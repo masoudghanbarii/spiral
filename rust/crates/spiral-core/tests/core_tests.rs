@@ -1,10 +1,11 @@
 //! Rust mirror of `tests/test_agent_dashboard_core.py` — pure lifecycle-core
 //! tests: pairing, queue, stream health, assignment, contract shape and
-//! robustness (issue #7: rewrite Spiral in Rust). Same fixtures, same
-//! assertions; numbers compare via as_f64 (Python `==` parity for int/float).
+//! robustness (issue #7: rewrite Spiral in Rust; issue #11: moved into
+//! `spiral-core`). Same fixtures, same assertions; numbers compare via as_f64
+//! (Python `==` parity for int/float).
 
 use serde_json::Value;
-use spiral_dashboard::core;
+use spiral_core::lifecycle as core;
 
 // ---------------------------------------------------------------- fixtures
 

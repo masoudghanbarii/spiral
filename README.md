@@ -23,6 +23,7 @@ implement the UI there"* / *"push this new repo to remote"*.
 
 ```bash
 python3 scripts/agent_dashboard.py --port 8321
+# or the Rust port (same flags and env overrides): spiral serve --port 8321
 # open http://127.0.0.1:8321
 ```
 
@@ -63,9 +64,12 @@ sections with `stream.health: "no-data"`. Huge logs are tail-read (last
 - `scripts/agent_dashboard.py` — thin stdlib HTTP server (binds 127.0.0.1 only)
 - `scripts/agent_dashboard_core.py` — pure lifecycle logic (pairing, queue
   snapshot, assignment map, smee gap math) — the testable seam
-- `rust/` — Rust rewrite of the dashboard (issue #7): a single crate
-  (`spiral-dashboard`) mirroring both Python modules, tested by its own
-  `cargo test` suites (see the Rust implementation section below)
+- `rust/` — the spiral cargo workspace (issue #11, ADR-0001 D2): four crates
+  — `crates/spiral-core` (pure lifecycle logic), `crates/spiral-store` and
+  `crates/spiral-exec` (phase-2 adapter shells, documented from their ADR
+  roles), and `crates/spiral-cli` (the `spiral` binary +
+  the loopback dashboard) — tested by `cargo test` in `rust/` (see the Rust
+  implementation section below)
 - `tests/` — pytest suite (CI-only; hardware rule keeps pytest off this Mac)
 - `.github/workflows/ci.yml` — CI on GitHub-hosted runners
 - `docs/handoffs/` — driving handoffs in the NyxProtocol house style
@@ -82,38 +86,52 @@ handoff: `docs/handoffs/2026-12-09_agent_lifecycle_ui_handoff.md`. Release =
 this repo's tagged artifact (no CD target; run locally per the section
 above).
 
-## Rust implementation (issue #7)
+## Rust implementation (issues #7 and #11)
 
-The same dashboard is also rewritten in Rust — `rust/` is a single crate
-(`spiral-dashboard`, serde_json only, no serde derive — it operates on JSON
-values directly to preserve the Python dict semantics exactly):
+The dashboard is also rewritten in Rust — since issue #11, `rust/` is a
+cargo workspace (`rust/Cargo.toml`) implementing ADR-0001 D2's four-crate
+layout: pure core, I/O only at the edge, third-party dependencies limited
+to serde / serde_json / toml (ADR-0001 D13). The dashboard originally
+operates on JSON values directly (serde_json only, no derive) to preserve
+the Python dict semantics exactly:
 
-- `rust/src/core.rs` — port of `agent_dashboard_core.py` (pure logic: log
-  parsing, run pairing/queue/stream/daemon builders, the `/api/lifecycle`
-  assembly; identical contract keys, limits and flags, including
+- `rust/crates/spiral-core/` — `lifecycle` (issue #7's `core.rs`, moved
+  here): port of `agent_dashboard_core.py` (pure logic: log parsing, run
+  pairing/queue/stream/daemon builders, the `/api/lifecycle` assembly;
+  identical contract keys, limits and flags, including
   `exited_not_recorded` / `stale_restart` / `runner_crashed` /
-  `finished_without_started` handling, first-max tie-breaking and per-source
-  log dedupe)
-- `rust/src/server.rs` — port of the `agent_dashboard.py` server layer
-  (CLI/env options with the same flags and `AGENT_DASHBOARD_*` env names,
-  loopback-only bind that refuses foreign binds with exit 2, the same
-  source-discovery rules, 2 MiB tail reads, one-thread-per-connection HTTP
-  server with the same routes: `/`, `/index.html`, `/favicon.png`,
-  `/favicon.ico`, `/api/lifecycle`, 404 JSON elsewhere, 501 for non-GET)
-- `rust/src/page.rs` — the dashboard page, byte-identical to the Python
-  constant
-- `rust/tests/` — 1:1 mirrors of both Python suites
-  (`tests/test_agent_dashboard_core.py` → `core_tests.rs`,
-  `tests/test_server_contract.py` → `server_contract.rs`, including live
-  HTTP round-trips on an ephemeral port), plus `tests/test_rust_port.py`
-  which runs the Rust suites from pytest when a toolchain is present
+  `finished_without_started` handling, first-max tie-breaking and
+  per-source log dedupe). No I/O, no clocks — time is a parameter, and the
+  clock fallback lives in `spiral-cli`
+- `rust/crates/spiral-cli/` — `serve` (issue #7's `server.rs`, moved here):
+  port of the `agent_dashboard.py` server layer (CLI/env options with the
+  same flags and `AGENT_DASHBOARD_*` env names, loopback-only bind that
+  refuses foreign binds with exit 2, the same source-discovery rules,
+  2 MiB tail reads, one-thread-per-connection HTTP server with the same
+  routes: `/`, `/index.html`, `/favicon.png`, `/favicon.ico`,
+  `/api/lifecycle`, 404 JSON elsewhere, 501 for non-GET) — plus `page`,
+  the dashboard page, byte-identical to the Python constant. The binary is
+  `spiral` (`spiral serve` runs the dashboard)
+- `rust/crates/spiral-store/` and `rust/crates/spiral-exec/` — library
+  shells for the phase-2 adapters (ADR-0001 D2 roles in their crate doc
+  comments), one smoke test each
+- tests: `spiral-core/tests/core_tests.rs` and
+  `spiral-cli/tests/server_contract.rs` — 1:1 mirrors of the Python suites
+  (`tests/test_agent_dashboard_core.py`, `tests/test_server_contract.py`,
+  including live HTTP round-trips on an ephemeral port), plus
+  `spiral-core/tests/purity.rs` which fails when `spiral-core/src` stops
+  being free of `std::fs` / `std::net` / `std::process` / clock use;
+  `tests/test_rust_port.py` still runs the two mirror suites from pytest
+  when a toolchain is present
 
 Run it:
 
 ```bash
-cargo run -p spiral-dashboard -- --port 8321        # binds 127.0.0.1 only
-cargo test  -p spiral-dashboard                      # the mirrored suites
+cargo run -p spiral-cli -- serve --port 8321   # = `spiral serve`; binds 127.0.0.1 only
+cargo test --workspace                          # the mirrored suites
 ```
+
+`spiral` with no subcommand prints usage and exits 2.
 
 Documented deviations (strictly safer, unobservable with real daemon logs):
 `to_epoch` accepts 1–9 fractional-second digits (Python ≥3.11 shape; Python

@@ -1,20 +1,19 @@
-[package]
-name = "spiral-dashboard"
+# The spiral cargo workspace (ADR-0001 D2): a pure core, the store and exec
+# adapter crates, and the CLI binary at the edge. Third-party dependencies are
+# limited to serde / serde_json / toml (ADR-0001 D13).
+[workspace]
+resolver = "2"
+members = [
+    "crates/spiral-core",
+    "crates/spiral-store",
+    "crates/spiral-exec",
+    "crates/spiral-cli",
+]
+
+[workspace.package]
 version = "1.0.0"
 edition = "2021"
-description = "Rust port of the issue-agent lifecycle dashboard (agent_dashboard.py + agent_dashboard_core.py)"
 license = "MIT"
-
-[dependencies]
-serde_json = { version = "1", features = ["preserve_order"] }
-
-[lib]
-name = "spiral_dashboard"
-path = "src/lib.rs"
-
-[[bin]]
-name = "spiral-dashboard"
-path = "src/main.rs"
 
 [profile.release]
 opt-level = 2

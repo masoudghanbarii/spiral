@@ -1,12 +1,13 @@
-//! spiral_dashboard::server — thin HTTP server layer (all I/O lives here).
+//! spiral_cli::serve — thin loopback HTTP server (all I/O lives here).
 //!
 //! Rust port of the I/O half of `scripts/agent_dashboard.py`: CLI/env
 //! options plumbing, loopback-only binding (foreign binds refuse with exit
 //! 2), source discovery + tail reads, and the GET routes
-//! (`/`, `/favicon.png`, `/api/lifecycle`). The pure logic lives in `core`.
+//! (`/`, `/favicon.png`, `/api/lifecycle`). The pure logic lives in
+//! `spiral-core::lifecycle` (ADR-0001 D2).
 
-use crate::core;
 use serde_json::Value;
+use spiral_core::lifecycle;
 use std::io::{Read, Seek, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
@@ -16,7 +17,17 @@ pub const LOOPBACK_HOSTS: [&str; 4] = ["", "127.0.0.1", "localhost", "::ffff:127
 pub const READ_TAIL_BYTES: u64 = 2 * 1024 * 1024; // per-source read cap (logs rotate at 5 MiB)
 pub const SERVER_VERSION: &str = "agent-dashboard/1.0";
 
-pub const USAGE: &str = "usage: spiral-dashboard [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n";
+pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n";
+
+/// Wall-clock seconds since the epoch — the edge-only clock: ADR-0001 D2
+/// (the pure core takes time as a parameter; `spiral-cli` owns all I/O,
+/// including reading the clock, that the moved server code needs).
+pub fn system_now_f64() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
 
 // --------------------------------------------------------------------------
 // Options plumbing (CLI flags > env overrides > defaults)
@@ -471,7 +482,7 @@ fn enrich_run_log_stats(payload: &mut Value, options: &Options) {
                     if let Some(mtime) = st.get("mtime").and_then(|v| v.as_f64()) {
                         ro.insert(
                             "log_mtime_iso".into(),
-                            core::iso(Some(mtime))
+                            lifecycle::iso(Some(mtime))
                                 .map(Value::String)
                                 .unwrap_or(Value::Null),
                         );
@@ -485,14 +496,14 @@ fn enrich_run_log_stats(payload: &mut Value, options: &Options) {
 /// Read every source on disk and build the lifecycle payload (server layer:
 /// all I/O happens here; the pure core only sees data).
 pub fn collect_payload(options: &Options) -> Value {
-    let now = core::system_now_f64();
+    let now = system_now_f64();
     let (log_paths, ledger_sources) = discover_sources(options);
     let texts: Vec<String> = log_paths
         .iter()
         .map(|p| read_text_tail(p, READ_TAIL_BYTES))
         .collect();
     let ledger_data = load_json_file(ledger_path_from(&ledger_sources));
-    let mut payload = core::build_lifecycle(
+    let mut payload = lifecycle::build_lifecycle(
         &texts,
         if ledger_data.is_object() {
             Some(&ledger_data)
@@ -501,7 +512,7 @@ pub fn collect_payload(options: &Options) -> Value {
         },
         Some(now),
         Some(Value::Array(ledger_sources)),
-        core::DEFAULT_TAIL,
+        lifecycle::DEFAULT_TAIL,
     );
     if let Some(o) = payload.as_object_mut() {
         o.insert(
@@ -528,8 +539,9 @@ fn favicon_candidates() -> Vec<String> {
             out.push(v);
         }
     }
-    let manifest = env!("CARGO_MANIFEST_DIR"); // .../repo/rust
-    out.push(join(&parent_of(manifest), "docs/assets/favicon.png"));
+    let manifest = env!("CARGO_MANIFEST_DIR"); // .../repo/rust/crates/spiral-cli
+    let repo = parent_of(&parent_of(&parent_of(manifest)));
+    out.push(join(&repo, "docs/assets/favicon.png"));
     out.push("docs/assets/favicon.png".to_string());
     out
 }
@@ -656,7 +668,7 @@ fn send(code: u16, body: &[u8], ctype: &str) -> Vec<u8> {
         code,
         reason,
         SERVER_VERSION,
-        http_date(core::system_now_f64()),
+        http_date(system_now_f64()),
         ctype,
         body.len()
     );
@@ -667,7 +679,7 @@ fn send(code: u16, body: &[u8], ctype: &str) -> Vec<u8> {
 
 fn payload_error(now: f64, err: &str) -> Value {
     serde_json::json!({
-        "generated_ts": core::iso(Some(now)),
+        "generated_ts": lifecycle::iso(Some(now)),
         "in_flight": [],
         "assignments": {},
         "queue": [],
@@ -718,7 +730,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// GET /api/lifecycle — never crash the server on bad data.
 fn api_lifecycle(options: &Options) -> Vec<u8> {
-    let now = core::system_now_f64();
+    let now = system_now_f64();
     let payload = match std::panic::catch_unwind(|| collect_payload(options)) {
         Ok(p) => p,
         Err(_) => payload_error(now, "RuntimeError: payload build panicked"),

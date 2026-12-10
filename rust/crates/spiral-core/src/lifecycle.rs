@@ -1,9 +1,10 @@
-//! spiral_dashboard::core — PURE lifecycle builders for the issue-agent dashboard.
+//! spiral_core::lifecycle — PURE lifecycle builders for the dashboard.
 //!
-//! Rust port of `scripts/agent_dashboard_core.py` (issue #7: rewrite in Rust).
-//! Derives a lifecycle snapshot from on-disk truth that the *server* layer
-//! already read (`crate::server` owns all I/O; every function here takes data
-//! and never touches the filesystem):
+//! Rust port of `scripts/agent_dashboard_core.py` (issue #7: rewrite in Rust;
+//! issue #11: moved into the pure core of the spiral workspace). Derives a
+//! lifecycle snapshot from data that the edge layer (`spiral-cli::serve`)
+//! already read — every function here takes data and never touches the
+//! filesystem:
 //!
 //!   - run pairing by run_id (run_started / model_retry / agent_exit /
 //!     run_finished), in-flight detection, `exited_not_recorded` /
@@ -1186,7 +1187,7 @@ fn ledger_only_run(row: &Value) -> Value {
 ///   repo+issue after the queued line) drop OUT of the pending list.
 /// - entries older than the newest `started` line are marked stale=True.
 pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<Value> {
-    let now = now.unwrap_or_else(system_now_f64);
+    let now = now.unwrap_or(0.0);
     let queued_all: Vec<&Value> = entries
         .iter()
         .filter(|e| e.get("kind").and_then(|k| k.as_str()) == Some("queued"))
@@ -1306,7 +1307,7 @@ pub fn queue_drops(entries: &[Value], limit: usize) -> Vec<Value> {
 ///   last_error` (the down stretch that just ended); while down, `gap_s =
 ///   now - last_error` (ongoing). `missed_window`: human string for the span.
 pub fn stream_health(entries: &[Value], now: Option<f64>) -> Value {
-    let now = now.unwrap_or_else(system_now_f64);
+    let now = now.unwrap_or(0.0);
     let mut last_open: Option<f64> = None;
     let mut last_ready: Option<f64> = None;
     let mut last_error: Option<f64> = None;
@@ -1425,7 +1426,7 @@ pub fn stream_health(entries: &[Value], now: Option<f64>) -> Value {
 
 /// PID/version/model_chain/uptime from the newest `started` line.
 pub fn daemon_info(entries: &[Value], now: Option<f64>) -> Option<Value> {
-    let now = now.unwrap_or_else(system_now_f64);
+    let now = now.unwrap_or(0.0);
     let mut started: Option<&Value> = None;
     let mut startup_env: Option<&Value> = None;
     for entry in entries {
@@ -1504,13 +1505,6 @@ pub fn assignment_map(runs: &[Value], _now: Option<f64>) -> Value {
     Value::Object(out)
 }
 
-pub fn system_now_f64() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
-
 // --------------------------------------------------------------------------
 // Payload assembly (the /api/lifecycle contract)
 // --------------------------------------------------------------------------
@@ -1580,7 +1574,11 @@ pub fn build_lifecycle(
     tail: usize,
 ) -> Value {
     // Python: now = to_epoch(now) if now is not None else time.time()
-    let now_resolved = Some(now.unwrap_or_else(system_now_f64));
+    // ADR D2: the core has no clock. Python resolved `now=None` to
+    // time.time(); here the edge layer always passes the wall-clock now
+    // (spiral-cli::serve), so None falls back to the epoch for direct
+    // library calls.
+    let now_resolved = Some(now.unwrap_or(0.0));
     // Python degrades to the exception payload inside the try; the `now`
     // local is only unassigned if resolution itself raised — impossible
     // here, so the raw arg suffices for the degraded branch.

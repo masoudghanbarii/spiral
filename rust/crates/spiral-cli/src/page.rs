@@ -1,4 +1,4 @@
-//! spiral_dashboard::page — the single-file dashboard (inline HTML/JS,
+//! spiral_cli::page — the single-file dashboard (inline HTML/JS,
 //! no CDN, auto-refresh every 5s). Byte-identical to the Python constant.
 
 pub const PAGE: &str = r#"""

@@ -105,10 +105,35 @@ dependencies = [
 ]
 
 [[package]]
-name = "spiral-dashboard"
+name = "spiral-cli"
 version = "1.0.0"
 dependencies = [
  "serde_json",
+ "spiral-core",
+ "spiral-exec",
+ "spiral-store",
+]
+
+[[package]]
+name = "spiral-core"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "spiral-exec"
+version = "1.0.0"
+dependencies = [
+ "spiral-core",
+ "spiral-store",
+]
+
+[[package]]
+name = "spiral-store"
+version = "1.0.0"
+dependencies = [
+ "spiral-core",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 //! Rust mirror of `tests/test_server_contract.py` — loopback-only binding
 //! (foreign bind refused with exit-2 parity), CLI/env options plumbing,
 //! discovery helpers, and live HTTP round-trips on ephemeral ports
-//! (issue #7: rewrite Spiral in Rust).
+//! (issue #7: rewrite Spiral in Rust; issue #11: moved into `spiral-cli`).
 //!
 //! Python raises a catchable SystemExit for foreign binds; the Rust port's
 //! testable equivalent is `resolve_bind_result(..) == Err(())` plus the
@@ -9,7 +9,8 @@
 //! done by the binary). The exit flavor itself can't be observed in-process.
 
 use serde_json::Value;
-use spiral_dashboard::server::{self, AgentDashboard, Options, StartError};
+use spiral_cli::serve as server;
+use spiral_cli::serve::{AgentDashboard, Options, StartError};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;

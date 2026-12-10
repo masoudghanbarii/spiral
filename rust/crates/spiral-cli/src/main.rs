@@ -1,0 +1,67 @@
+//! `spiral` — the CLI binary of the spiral cargo workspace (ADR-0001 D2).
+//!
+//! `spiral serve` runs the loopback lifecycle dashboard (same flags and
+//! env overrides as the former `spiral-dashboard` binary). `spiral` with
+//! no subcommand prints usage and exits 2.
+
+use spiral_cli::serve::{self, Options, StartError};
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match argv.first().map(String::as_str) {
+        Some("serve") => serve_cmd(&argv[1..]),
+        Some("-h") | Some("--help") | Some("help") => print!("{}", serve::USAGE),
+        Some(other) => {
+            eprint!(
+                "spiral: unrecognized subcommand: {}\n\n{}",
+                other,
+                serve::USAGE
+            );
+            std::process::exit(2);
+        }
+        None => {
+            eprint!("spiral: expected a subcommand\n\n{}", serve::USAGE);
+            std::process::exit(2);
+        }
+    }
+}
+
+fn serve_cmd(flags: &[String]) {
+    let options: Options = match serve::load_options_from_env(flags) {
+        Ok(o) => o,
+        Err(e) if e == "__usage__" => {
+            print!("{}", serve::USAGE);
+            std::process::exit(0);
+        }
+        Err(e) => {
+            // argparse error parity (unrecognized flags / bad --port): exit 2
+            eprint!("{}", e);
+            std::process::exit(2);
+        }
+    };
+
+    // bind/port copied first: `new` takes ownership of the options (Python
+    // mutates its own copy too)
+    let bind = options.bind.clone();
+    let port = options.port;
+    let httpd = match serve::AgentDashboard::new(&bind, port, options) {
+        Ok(h) => h,
+        Err(StartError::ForeignBind(host)) => {
+            eprint!("{}", serve::refusal_message(&host));
+            std::process::exit(2);
+        }
+        Err(StartError::OSError(msg)) => {
+            eprintln!("agent_dashboard: OSError: {}", msg);
+            std::process::exit(1);
+        }
+    };
+
+    let port = httpd.local_port();
+    println!(
+        "agent_dashboard: http://127.0.0.1:{}/  (loopback only)",
+        port
+    );
+    // SIGINT terminates the process (Python caught KeyboardInterrupt to close
+    // the socket politely); the ephemeral listener needs no cleanup here.
+    httpd.serve_forever();
+}
