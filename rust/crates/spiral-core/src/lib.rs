@@ -10,3 +10,4 @@ pub mod lifecycle;
 pub mod scorecard;
 pub mod span;
 pub mod state;
+pub mod verify;
