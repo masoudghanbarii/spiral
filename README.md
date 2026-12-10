@@ -133,6 +133,46 @@ cargo test --workspace                          # the mirrored suites
 
 `spiral` with no subcommand prints usage and exits 2.
 
+## Install and update
+
+Delivery is pull-based (ADR-0001 D16): the machine fetches a published
+release, checks it, and switches a symlink — rolling back is switching the
+symlink back.
+
+```bash
+scripts/install.sh                 # latest release into ~/.spiral, switches it on
+scripts/install.sh --tag v0.2.0 --no-switch   # a pinned tag, without switching
+scripts/rollback.sh                # back to the version before the last switch
+```
+
+Both scripts default to `masoudghanbarii/spiral` and `$SPIRAL_HOME` (or
+`~/.spiral`), verify every downloaded asset against the release's
+`SHA256SUMS` (a mismatch is exit 3), health-check the binary (exit 4 when
+`bin/spiral --version` does not print the tag), keep the five newest
+versions, and print one JSON line. The layout:
+
+```
+~/.spiral/
+  versions/v0.1.0/   bin/spiral, Spiral.app when the release has it
+  versions/v0.2.0/
+  current            symlink -> versions/v0.2.0 (atomic rename switch)
+  previous           the target current had at the last switch
+```
+
+Put the current version on your PATH and check the running one:
+
+```bash
+export PATH="$HOME/.spiral/current/bin:$PATH"
+spiral --version          # the release build stamps SPIRAL_VERSION (no leading v)
+spiral update --check     # {"current": ..., "latest": ..., "update_available": ...}
+spiral update             # runs scripts/install.sh for the latest release
+```
+
+A checksum mismatch or a failed health check installs nothing and leaves
+`current` and the other versions untouched; a failed install's version
+directory is removed. `scripts/tests/install_test.sh` covers all of this
+with a fake `gh` and fixture archives — no network.
+
 Documented deviations (strictly safer, unobservable with real daemon logs):
 `to_epoch` accepts 1–9 fractional-second digits (Python ≥3.11 shape; Python
 3.9 only allowed 3 or 6) and treats naive timestamps as UTC; non-finite

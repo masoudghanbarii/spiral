@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# install.sh - on-machine delivery of a published release (ADR-0001, D16).
+#
+#   scripts/install.sh [--tag <tag>] [--repo <owner/repo>] [--home <dir>] [--no-switch]
+#
+# Pull-based delivery: the machine fetches a release (defaults: the latest
+# release of masoudghanbarii/spiral), verifies every asset against the
+# release's SHA256SUMS, unpacks it into <home>/versions/<tag>/, health-checks
+# the binary, switches <home>/current with an atomic rename and prints one
+# JSON line. --home defaults to $SPIRAL_HOME or ~/.spiral, --no-switch
+# installs without touching the current symlink. Rolling back is
+# scripts/rollback.sh.
+#
+# Exits: 2 usage, 3 checksum mismatch (nothing installed), 4 failed health
+# check (the new version directory is removed), 1 everything else.
+set -euo pipefail
+
+usage() {
+  echo "usage: install.sh [--tag <tag>] [--repo <owner/repo>] [--home <dir>] [--no-switch]" >&2
+  exit 2
+}
+
+tag=""
+repo="masoudghanbarii/spiral"
+home=""
+no_switch=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tag) [ $# -ge 2 ] || usage; tag="$2"; shift 2 ;;
+    --repo) [ $# -ge 2 ] || usage; repo="$2"; shift 2 ;;
+    --home) [ $# -ge 2 ] || usage; home="$2"; shift 2 ;;
+    --no-switch) no_switch=1; shift ;;
+    *) usage ;;
+  esac
+done
+
+if [ -z "$home" ]; then
+  home="${SPIRAL_HOME:-$HOME/.spiral}"
+fi
+
+if [ -z "$tag" ]; then
+  tag="$(gh release view --repo "$repo" --json tagName --jq .tagName)" || {
+    echo "install: could not read the latest release of $repo" >&2
+    exit 1
+  }
+fi
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+tar_asset="spiral-$tag-macos-universal.tar.gz"
+app_asset="Spiral-$tag-macos-universal.zip"
+
+gh release download "$tag" --repo "$repo" --dir "$tmp" \
+  --pattern "$tar_asset" --pattern "SHA256SUMS" >/dev/null \
+  || { echo "install: could not download the release assets of $tag" >&2; exit 1; }
+
+# The application archive is optional; a release that has no Spiral.app
+# still delivers the CLI.
+gh release download "$tag" --repo "$repo" --dir "$tmp" --pattern "$app_asset" >/dev/null \
+  || echo "install: no $app_asset on the release (the app archive is optional)" >&2
+
+if [ ! -f "$tmp/$tar_asset" ]; then
+  echo "install: the release does not publish $tar_asset" >&2
+  exit 1
+fi
+if [ ! -f "$tmp/SHA256SUMS" ]; then
+  echo "install: the release does not publish SHA256SUMS" >&2
+  exit 1
+fi
+
+sha256_of() { # sha256_of <file> — the hex digest, whichever tool exists
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    echo "install: no sha256 tool (shasum or sha256sum) on PATH" >&2
+    exit 1
+  fi
+}
+
+# Step 3: every downloaded asset must match its SHA256SUMS line. Any
+# mismatch (or an asset with no line) stops here and installs nothing.
+for asset in "$tmp"/*; do
+  name="$(basename "$asset")"
+  if [ "$name" = "SHA256SUMS" ]; then
+    continue
+  fi
+  expected="$(awk -v file="$name" '$2 == file {print $1}' "$tmp/SHA256SUMS")"
+  if [ -z "$expected" ]; then
+    echo "install: $name has no checksum in SHA256SUMS" >&2
+    exit 3
+  fi
+  actual="$(sha256_of "$asset")"
+  if [ "$actual" != "$expected" ]; then
+    echo "install: checksum mismatch for $name (expected $expected, got $actual)" >&2
+    exit 3
+  fi
+done
+
+# Step 4: unpack into <home>/versions/<tag>/ (bin/spiral, and Spiral.app
+# when the app archive was published). A re-install of the same tag
+# replaces it in place.
+version_dir="$home/versions/$tag"
+mkdir -p "$home/versions"
+rm -rf "$version_dir"
+mkdir -p "$version_dir"
+tar -xzf "$tmp/$tar_asset" -C "$version_dir" \
+  || { echo "install: could not unpack $tar_asset" >&2; rm -rf "$version_dir"; exit 1; }
+if [ -f "$tmp/$app_asset" ]; then
+  unzip -q -o "$tmp/$app_asset" -d "$version_dir" \
+    || { echo "install: could not unpack $app_asset" >&2; rm -rf "$version_dir"; exit 1; }
+fi
+
+# Step 5: the health check. bin/spiral --version must print the tag
+# without the leading v (the release build stamps it, ADR-0001 D16).
+binary="$version_dir/bin/spiral"
+expected_version="${tag#v}"
+health_fail() {
+  echo "install: health check failed for $tag ($1)" >&2
+  rm -rf "$version_dir"
+  exit 4
+}
+if [ ! -x "$binary" ]; then
+  health_fail "no executable bin/spiral"
+fi
+version_output="$("$binary" --version 2>/dev/null)" || version_output=""
+if [ "$version_output" != "$expected_version" ]; then
+  health_fail "bin/spiral --version printed '$version_output' instead of '$expected_version'"
+fi
+
+# Step 6: switch <home>/current to the new version — record the target in
+# <home>/previous first, then an atomic rename of a temporary symlink.
+current="$home/current"
+previous_file="$home/previous"
+previous_json="null"
+switched="false"
+protected="$tag"
+
+# switch_symlink <target> <link> — point <link> at <target> with an atomic
+# rename of a temporary symlink. BSD mv follows a destination that is a
+# symlink to a directory and has no -T, so rename(2) comes from GNU mv
+# first, then python3; where neither exists the fallback is two steps and
+# still correct.
+switch_symlink() {
+  local tmp_link
+  tmp_link="$(dirname "$2")/.current.swap.$$.tmp"
+  ln -sfn "$1" "$tmp_link"
+  if mv -T "$tmp_link" "$2" 2>/dev/null; then
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp_link" "$2"; then
+      return 0
+    fi
+  fi
+  ln -sfn "$1" "$2"
+  rm -f "$tmp_link"
+}
+
+if [ "$no_switch" -eq 0 ]; then
+  if [ -e "$current" ] && [ ! -L "$current" ]; then
+    echo "install: $current exists but is not a symlink; not switching" >&2
+    exit 1
+  fi
+  prev_target=""
+  if [ -L "$current" ]; then
+    prev_target="$(readlink "$current")"
+    previous_json="\"$(basename "$prev_target")\""
+    printf '%s\n' "$prev_target" > "$previous_file"
+  else
+    printf 'null\n' > "$previous_file"
+  fi
+  switch_symlink "versions/$tag" "$current"
+  switched="true"
+fi
+
+# The targets pruning must never remove: the current one (before and after
+# the switch) and the recorded previous one.
+if [ -L "$current" ]; then
+  protected="$protected $(basename "$(readlink "$current")")"
+fi
+if [ -f "$previous_file" ]; then
+  recorded="$(cat "$previous_file")"
+  if [ -n "$recorded" ] && [ "$recorded" != "null" ]; then
+    protected="$protected $(basename "$recorded")"
+  fi
+fi
+
+# Step 7: keep the five newest version directories. Current and previous
+# are never removed, even when they fall out of the newest five.
+prune_versions() {
+  local count=0 name
+  while IFS= read -r name; do
+    if [ -z "$name" ]; then
+      continue
+    fi
+    count=$((count + 1))
+    if [ "$count" -le 5 ]; then
+      continue
+    fi
+    case " $protected " in
+      *" $name "*) continue ;;
+    esac
+    rm -rf "$home/versions/$name"
+  done < <(ls -1t "$home/versions" 2>/dev/null)
+}
+prune_versions
+
+# Step 8: one JSON line. For --no-switch, previous reports the target that
+# current already has and switched reports false.
+if [ "$switched" = "false" ] && [ -L "$current" ]; then
+  previous_json="\"$(basename "$(readlink "$current")")\""
+fi
+printf '{"installed": "%s", "previous": %s, "switched": %s}\n' "$tag" "$previous_json" "$switched"
