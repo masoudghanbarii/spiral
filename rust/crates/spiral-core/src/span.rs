@@ -1,0 +1,397 @@
+//! spiral_core::span — the span record of ADR-0001 D4 (issue #12, F2).
+//!
+//! A span is one event in the factory's memory: a webhook delivery, a run
+//! start, a CI result, a verifier verdict, a release, a probe, a human
+//! comment (ADR-0001 D3). This module is the schema and its codec:
+//!
+//!   - [`Stage`], the pipeline stage, serialised in lowercase;
+//!   - [`ItemRef`], `owner/repo#issue`, parsed and displayed in one form;
+//!   - [`Span`], schema version 1, `serde` round-trip stable;
+//!   - [`span_id`], the FNV-1a 64-bit identity of a source record;
+//!   - [`parse_line`] / [`to_line`], the JSONL line codec.
+//!
+//! Pure: takes data and returns data. The codec never rejects input with a
+//! panic — every malformed line is a typed [`SpanError`], so trace readers
+//! can skip and count bad lines.
+
+use serde::de::{self, Deserializer};
+use serde::ser::Serializer;
+use serde::{Deserialize, Serialize};
+use serde_json::Map;
+use std::fmt;
+use std::str::FromStr;
+
+/// Schema version of the span record (ADR-0001 D4). A reader sees a line
+/// from any future schema as `SpanError::UnknownVersion` instead of
+/// silently mis-reading it.
+pub const SCHEMA_VERSION: u64 = 1;
+
+/// The pipeline stage of a span (ADR-0001 D4), serialised in lowercase:
+/// `intake`, `plan`, `build`, `verify`, `merge`, `release`, `deploy`,
+/// `run`, `improve`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    Intake,
+    Plan,
+    Build,
+    Verify,
+    Merge,
+    Release,
+    Deploy,
+    Run,
+    Improve,
+}
+
+/// A work item: `owner/repo#issue` (ADR-0001 D4). Serialised as that exact
+/// string form, both bare and as the `item` field of a span; the
+/// `Ord` order is owner, repo, issue.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ItemRef {
+    pub owner: String,
+    pub repo: String,
+    pub issue: u64,
+}
+
+impl ItemRef {
+    /// `owner/repo#12` → `ItemRef`. Requires exactly one `/` and exactly
+    /// one `#`, a numeric issue, and non-empty owner and repo; everything
+    /// else is rejected (`a#1`, `a/b`, `a/b#x`, `a/b/c#1`, `a/#1`).
+    pub fn parse(text: &str) -> Result<ItemRef, SpanError> {
+        if text.matches('/').count() != 1 {
+            return Err(bad_item(text, "exactly one '/' required"));
+        }
+        if text.matches('#').count() != 1 {
+            return Err(bad_item(text, "exactly one '#' required"));
+        }
+        let (owner, rest) = match text.split_once('/') {
+            Some(parts) => parts,
+            None => return Err(bad_item(text, "exactly one '/' required")),
+        };
+        let (repo, issue) = match rest.split_once('#') {
+            Some(parts) => parts,
+            None => return Err(bad_item(text, "exactly one '#' required")),
+        };
+        if owner.is_empty() {
+            return Err(bad_item(text, "empty owner"));
+        }
+        if repo.is_empty() {
+            return Err(bad_item(text, "empty repo"));
+        }
+        let issue = match issue.parse::<u64>() {
+            Ok(issue) => issue,
+            Err(_) => return Err(bad_item(text, "issue must be an integer")),
+        };
+        Ok(ItemRef {
+            owner: owner.into(),
+            repo: repo.into(),
+            issue,
+        })
+    }
+}
+
+fn bad_item(text: &str, reason: &str) -> SpanError {
+    SpanError::BadItem {
+        text: text.into(),
+        reason: reason.into(),
+    }
+}
+
+impl std::str::FromStr for ItemRef {
+    type Err = SpanError;
+    fn from_str(text: &str) -> Result<ItemRef, SpanError> {
+        ItemRef::parse(text)
+    }
+}
+
+impl fmt::Display for ItemRef {
+    /// The canonical string form: `owner/repo#issue`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}#{}", self.owner, self.repo, self.issue)
+    }
+}
+
+impl Serialize for ItemRef {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for ItemRef {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<ItemRef, D::Error> {
+        let text: &str = Deserialize::deserialize(deserializer)?;
+        ItemRef::parse(text).map_err(de::Error::custom)
+    }
+}
+
+/// One span, schema version 1 (ADR-0001 D4, issue #12). Field order here
+/// is the serialisation order, matching the ADR example:
+/// `v, id, ts, item, run, stage, kind, source, factory, attrs`.
+///
+/// `to_line` always emits all ten fields, optional ones as `null`, so a
+/// line round-trips byte-identical. Readers are lenient in the other
+/// direction: an absent `item` or `run` field reads as `null` (ADR-0001
+/// D4: readers never fail on one line they could still use).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Span {
+    /// Schema version; [`SCHEMA_VERSION`] today.
+    pub v: u64,
+    /// 16 lowercase hex characters, from [`span_id`].
+    pub id: String,
+    /// RFC 3339 UTC timestamp (`…Z`).
+    pub ts: String,
+    /// The work item, string form or `null` for fleet-level spans.
+    pub item: Option<ItemRef>,
+    /// The agent run, if the span belongs to one.
+    pub run: Option<u64>,
+    /// Pipeline stage.
+    pub stage: Stage,
+    /// Open kind string (`run_started`, `ci_finished`, …).
+    pub kind: String,
+    /// Event source (`daemon`, `github`, `ci`, `deploy`, `runtime`,
+    /// `spiral`, `human`) — an open set (ADR-0001 D3).
+    pub source: String,
+    /// Factory version (ADR-0001 D9): first 12 hex of the factory hash.
+    pub factory: String,
+    /// Free-form JSON object.
+    pub attrs: Map<String, serde_json::Value>,
+}
+
+/// The FNV-1a 64-bit offset basis; `span_id("", "")` is this value.
+const FNV1A_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+/// The FNV-1a 64-bit prime.
+const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
+
+/// The identity of a source record: FNV-1a 64-bit over the bytes of
+/// `source`, one `0x00` byte, then the bytes of `raw` — except when both
+/// inputs are empty, where the empty record is the offset basis itself
+/// (no bytes hashed: `cbf29ce484222325`). The separator makes the hash
+/// prefix-free in every other case, so `("a", "bc")` and `("ab", "c")`
+/// never collide. Output is 16 lowercase hex characters. Ingesting the
+/// same record twice yields the same id, and the store drops the
+/// duplicate, so ingest is idempotent (ADR-0001 D4).
+pub fn span_id(source: &str, raw: &str) -> String {
+    if source.is_empty() && raw.is_empty() {
+        return format!("{FNV1A_OFFSET:016x}");
+    }
+    let mut hash = FNV1A_OFFSET;
+    let mut step = |byte: u8| {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    };
+    for byte in source.bytes() {
+        step(byte);
+    }
+    step(0x00);
+    for byte in raw.bytes() {
+        step(byte);
+    }
+    format!("{hash:016x}")
+}
+
+/// One span as one JSONL line — no trailing newline.
+pub fn to_line(span: &Span) -> String {
+    serde_json::to_string(span).expect("span serialisation is infallible")
+}
+
+/// One JSONL line as one span. Malformed input (not a JSON object, a
+/// missing or wrongly-shaped field, a future schema version, a bad id or
+/// timestamp) is a typed [`SpanError`]; trace readers skip such lines and
+/// count them.
+pub fn parse_line(line: &str) -> Result<Span, SpanError> {
+    let span: Span = serde_json::from_str(line).map_err(|e| SpanError::Line(e.to_string()))?;
+    span.validate()?;
+    Ok(span)
+}
+
+impl Span {
+    /// A v1 span ready for the store: `v` preset, empty attrs. Time,
+    /// identity and factory version are the caller's — the core takes no
+    /// clock (ADR-0001 D2). Pass [`span_id`] output as `id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        id: String,
+        ts: String,
+        item: Option<ItemRef>,
+        run: Option<u64>,
+        stage: Stage,
+        kind: impl Into<String>,
+        source: impl Into<String>,
+        factory: impl Into<String>,
+        attrs: Map<String, serde_json::Value>,
+    ) -> Span {
+        Span {
+            v: SCHEMA_VERSION,
+            id,
+            ts,
+            item,
+            run,
+            stage,
+            kind: kind.into(),
+            source: source.into(),
+            factory: factory.into(),
+            attrs,
+        }
+    }
+
+    /// Schema-level checks beyond serde: `v` must be [`SCHEMA_VERSION`],
+    /// the id 16 lowercase hex characters, the timestamp RFC 3339 UTC. The
+    /// serde layer already covers the shapes (stage is an enum, item a
+    /// parsed [`ItemRef`], attrs a map).
+    pub fn validate(&self) -> Result<(), SpanError> {
+        if self.v != SCHEMA_VERSION {
+            return Err(SpanError::UnknownVersion(self.v));
+        }
+        if !is_hex_id(&self.id) {
+            return Err(SpanError::BadId {
+                text: self.id.clone(),
+                reason: "16 lowercase hex characters required".into(),
+            });
+        }
+        validate_ts(&self.ts)?;
+        Ok(())
+    }
+
+    /// Chronological sort key of the span's `ts` — (y, m, d, h, min, s,
+    /// nanoseconds of the fractional part). Lexicographic comparing of the
+    /// strings is not chronological once fractional seconds mix in
+    /// (`…06.5Z` sorts before `…06Z`), so trace readers sort on this key,
+    /// then on `id`. `None` only for a ts that failed `validate_ts`.
+    pub fn ts_key(&self) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
+        let year: u64 = self.ts.get(0..4)?.parse().ok()?;
+        let month: u64 = self.ts.get(5..7)?.parse().ok()?;
+        let day: u64 = self.ts.get(8..10)?.parse().ok()?;
+        let hour: u64 = self.ts.get(11..13)?.parse().ok()?;
+        let minute: u64 = self.ts.get(14..16)?.parse().ok()?;
+        let second: u64 = self.ts.get(17..19)?.parse().ok()?;
+        let rest = self.ts.get(19..)?;
+        let without_utc = rest
+            .strip_suffix('Z')
+            .or_else(|| rest.strip_suffix("+00:00"))
+            .or_else(|| rest.strip_suffix("-00:00"))?;
+        let nanos = if without_utc.is_empty() {
+            0
+        } else {
+            let digits = without_utc.strip_prefix('.')?;
+            if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            format!("{digits:0<9}").parse().ok()?
+        };
+        Some((year, month, day, hour, minute, second, nanos))
+    }
+}
+
+/// True when `id` is 16 lowercase hex characters.
+pub fn is_hex_id(id: &str) -> bool {
+    id.len() == 16
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// RFC 3339 UTC: `YYYY-MM-DDTHH:MM:SS`, an optional fractional part, and a
+/// `Z` suffix (the `+00:00` / `-00:00` UTC spellings also pass).
+pub fn validate_ts(ts: &str) -> Result<(), SpanError> {
+    let bad = |reason: &str| {
+        Err(SpanError::BadTs {
+            text: ts.into(),
+            reason: reason.into(),
+        })
+    };
+    let bytes = ts.as_bytes();
+    if bytes.len() < 20 {
+        return bad("too short for YYYY-MM-DDTHH:MM:SSZ");
+    }
+    if !bytes[..19].iter().all(u8::is_ascii) {
+        return bad("non-ASCII date part");
+    }
+    for (i, byte) in bytes[..19].iter().enumerate() {
+        let expected = match i {
+            4 | 7 => b'-',
+            10 => b'T',
+            13 | 16 => b':',
+            _ => continue,
+        };
+        if *byte != expected {
+            return bad("expected separator '-'/'T'/':' missing");
+        }
+    }
+    for (i, byte) in bytes[..19].iter().enumerate() {
+        if !matches!(i, 4 | 7 | 10 | 13 | 16) && !byte.is_ascii_digit() {
+            return bad("non-digit in date or time");
+        }
+    }
+    let month = u16::from_str(&ts[5..7]).unwrap_or(0);
+    let day = u16::from_str(&ts[8..10]).unwrap_or(0);
+    let hour = u16::from_str(&ts[11..13]).unwrap_or(0);
+    let minute = u16::from_str(&ts[14..16]).unwrap_or(0);
+    let second = u16::from_str(&ts[17..19]).unwrap_or(0);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return bad("impossible date");
+    }
+    if hour > 23 || minute > 59 || second > 60 {
+        return bad("time out of range (second 60 is a leap second)");
+    }
+    let rest = &ts[19..];
+    if let Some(frac) = rest.strip_suffix('Z') {
+        return check_fraction(frac, ts);
+    }
+    if rest.len() >= 6 {
+        let (head, tail) = rest.split_at(rest.len() - 6);
+        if tail == "+00:00" || tail == "-00:00" {
+            return check_fraction(head, ts);
+        }
+    }
+    bad("must end in 'Z' (UTC)")
+}
+
+fn check_fraction(frac: &str, ts: &str) -> Result<(), SpanError> {
+    if frac.is_empty() {
+        return Ok(());
+    }
+    if let Some(digits) = frac.strip_prefix('.') {
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(());
+        }
+    }
+    Err(SpanError::BadTs {
+        text: ts.into(),
+        reason: "malformed fractional seconds".into(),
+    })
+}
+
+/// Why a line is not a v1 span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpanError {
+    /// The line is not a JSON object with the v1 field set.
+    Line(String),
+    /// The line claims a schema version this reader does not know.
+    UnknownVersion(u64),
+    /// The `id` field is not 16 lowercase hex characters.
+    BadId { text: String, reason: String },
+    /// The `ts` field is not an RFC 3339 UTC timestamp.
+    BadTs { text: String, reason: String },
+    /// The `item` field is not `owner/repo#issue`.
+    BadItem { text: String, reason: String },
+}
+
+impl fmt::Display for SpanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SpanError::Line(detail) => write!(f, "not a v1 span line: {detail}"),
+            SpanError::UnknownVersion(v) => {
+                write!(
+                    f,
+                    "unknown span schema version {v} (reader knows {SCHEMA_VERSION})"
+                )
+            }
+            SpanError::BadId { text, reason } => write!(f, "bad span id {text:?}: {reason}"),
+            SpanError::BadTs { text, reason } => write!(f, "bad span ts {text:?}: {reason}"),
+            SpanError::BadItem { text, reason } => write!(f, "bad item ref {text:?}: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for SpanError {}

@@ -4,3 +4,4 @@
 //! is passed in as a parameter. Enforced by `tests/purity.rs`.
 
 pub mod lifecycle;
+pub mod span;

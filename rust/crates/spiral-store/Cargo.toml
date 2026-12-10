@@ -8,8 +8,5 @@ description = "Trace store and file-based ingest adapters — file I/O only (ADR
 [dependencies]
 spiral-core = { path = "../spiral-core" }
 
-# The dependency edge is structural (ADR-0001 D2); the crate shell does not
-# call spiral-core yet. Silence cargo's unused-dependency warning until
-# phase 2 wires the store.
-[lints.cargo]
-unused_dependencies = "allow"
+[dev-dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }

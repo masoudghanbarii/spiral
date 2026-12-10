@@ -1,0 +1,355 @@
+//! Acceptance tests for the JSONL trace store (issue #12, ADR-0001 F2):
+//! file placement, duplicate drop, read-back with tolerant parsing, sorted
+//! item listing, and owner-only permissions.
+
+use spiral_core::span::{span_id, ItemRef, Span, Stage};
+use spiral_store::trace::{spiral_home, AppendStatus, TraceStore};
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A temporary store home, unique per construction (process id + counter),
+/// removed on drop — even when the test body panics.
+struct TempHome {
+    path: PathBuf,
+}
+
+impl TempHome {
+    fn new(label: &str) -> TempHome {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "spiral-trace-test-{}-{}-{label}-{id}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0),
+        ));
+        TempHome { path }
+    }
+
+    fn store(&self) -> TraceStore {
+        TraceStore::open(&self.path).expect("fresh store opens")
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        if self.path.exists() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn attrs(entry: &str) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::json!({ "entry": entry, "nested": { "n": [1, 2] } })
+        .as_object()
+        .unwrap()
+        .clone()
+}
+
+fn span(ts: &str, item: Option<&str>, attrs: serde_json::Map<String, serde_json::Value>) -> Span {
+    let source = "daemon";
+    let raw = format!("{ts}-{}", item.unwrap_or("_fleet"));
+    Span::new(
+        span_id(source, &raw),
+        ts.into(),
+        item.map(|i| i.parse().unwrap()),
+        Some(11),
+        Stage::Build,
+        "run_started",
+        source,
+        "3fa9c1e2b7d0",
+        attrs,
+    )
+}
+
+fn ts(h: u32, s: u32) -> String {
+    format!("2026-12-10T21:{h:02}:{s:02}Z")
+}
+
+#[test]
+fn spiral_home_prefers_the_env_and_defaults_to_dot_spiral() {
+    std::env::set_var("SPIRAL_HOME", "/tmp/spiral-from-env");
+    assert_eq!(spiral_home(), PathBuf::from("/tmp/spiral-from-env"));
+    std::env::remove_var("SPIRAL_HOME");
+    // Either HOME is set (normal case) or neither is; only assert the HOME
+    // branch, since another test running in parallel could have unset HOME.
+    if std::env::var("HOME")
+        .map(|h| !h.is_empty())
+        .unwrap_or(false)
+    {
+        let expected = PathBuf::from(std::env::var("HOME").unwrap()).join(".spiral");
+        assert_eq!(spiral_home(), expected);
+    }
+}
+
+#[test]
+fn open_creates_traces_and_cursors_with_0700() {
+    let home = TempHome::new("modes");
+    let store = home.store();
+
+    let mode = |p: &std::path::Path| -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
+    };
+    assert_eq!(mode(&home.path), 0o700, "store home");
+    assert_eq!(mode(&home.path.join("traces")), 0o700, "traces/");
+    assert_eq!(mode(&home.path.join("cursors")), 0o700, "cursors/");
+    let _ = store; // the modes were set by the open above
+}
+
+#[test]
+fn item_spans_land_in_the_item_file_and_fleet_spans_in_the_fleet_file() {
+    let home = TempHome::new("placement");
+    let store = home.store();
+
+    let item_span = span(&ts(0, 1), Some("owner/repo#5"), attrs("item"));
+    assert_eq!(store.append(&item_span).unwrap(), AppendStatus::Appended);
+    assert!(home.path.join("traces/owner__repo/5.jsonl").is_file());
+
+    let fleet_span = span(&ts(0, 2), None, attrs("fleet"));
+    assert_eq!(store.append(&fleet_span).unwrap(), AppendStatus::Appended);
+    assert!(home.path.join("traces/_fleet/2026-12-10.jsonl").is_file());
+}
+
+#[test]
+fn created_files_have_mode_0600() {
+    let home = TempHome::new("file-modes");
+    let store = home.store();
+    store
+        .append(&span(&ts(1, 0), Some("owner/repo#7"), attrs("x")))
+        .unwrap();
+    store.append(&span(&ts(1, 1), None, attrs("x"))).unwrap();
+
+    let mode = |p: &std::path::Path| -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
+    };
+    assert_eq!(mode(&home.path.join("traces/owner__repo/7.jsonl")), 0o600);
+    assert_eq!(
+        mode(&home.path.join("traces/_fleet/2026-12-10.jsonl")),
+        0o600
+    );
+    assert_eq!(
+        mode(&home.path.join("traces/owner__repo")),
+        0o700,
+        "item dir"
+    );
+    assert_eq!(mode(&home.path.join("traces/_fleet")), 0o700, "fleet dir");
+}
+
+#[test]
+fn appending_the_same_span_twice_appends_one_line_and_returns_duplicate() {
+    let home = TempHome::new("dup");
+    let store = home.store();
+    let the_span = span(&ts(0, 0), Some("owner/repo#5"), attrs("twice"));
+
+    assert_eq!(store.append(&the_span).unwrap(), AppendStatus::Appended);
+    assert_eq!(store.append(&the_span).unwrap(), AppendStatus::Duplicate);
+
+    let file = fs::read_to_string(home.path.join("traces/owner__repo/5.jsonl")).unwrap();
+    assert_eq!(file.lines().count(), 1, "one line per unique span: {file}");
+
+    // Also a distinct span that repeats the id (id is the dedupe key, not
+    // the whole line), and a duplicate in the fleet file.
+    assert_eq!(store.append(&the_span).unwrap(), AppendStatus::Duplicate);
+    let fleet = span(&ts(0, 30), None, attrs("twice"));
+    assert_eq!(store.append(&fleet).unwrap(), AppendStatus::Appended);
+    assert_eq!(store.append(&fleet).unwrap(), AppendStatus::Duplicate);
+    let fleet_file = fs::read_to_string(home.path.join("traces/_fleet/2026-12-10.jsonl")).unwrap();
+    assert_eq!(fleet_file.lines().count(), 1, "{fleet_file}");
+}
+
+#[test]
+fn read_item_returns_sorted_valid_spans_and_counts_malformed_lines() {
+    let home = TempHome::new("read-item");
+    let store = home.store();
+
+    // Appended out of ts order; read_item must sort them back.
+    store
+        .append(&span(&ts(9, 0), Some("owner/repo#3"), attrs("late")))
+        .unwrap();
+    store
+        .append(&span(&ts(1, 0), Some("owner/repo#3"), attrs("early")))
+        .unwrap();
+
+    // A malformed line: the store was written directly with junk, exactly
+    // what a partially-written line looks like.
+    let path = home.path.join("traces/owner__repo/3.jsonl");
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(file, "{{\"v\":1,\"id\":\"not json").unwrap();
+    drop(file);
+
+    let item: ItemRef = "owner/repo#3".parse().unwrap();
+    let trace = store.read_item(&item);
+    assert_eq!(trace.parse_errors, 1);
+    assert_eq!(trace.spans.len(), 2);
+    assert_eq!(
+        trace.spans[0].attrs.get("entry"),
+        Some(&serde_json::json!("early"))
+    );
+    assert_eq!(
+        trace.spans[1].attrs.get("entry"),
+        Some(&serde_json::json!("late"))
+    );
+    assert!(trace.spans[0].ts < trace.spans[1].ts, "sorted by ts");
+
+    // Fractional-precision mixes must still order chronologically: at the
+    // same second, …06.5Z is before …07.2Z, and …06Z before …06.5Z.
+    let home2 = TempHome::new("read-item-frac");
+    let store2 = home2.store();
+    let with_frac = |ts_text: &str, entry: &str| span(ts_text, Some("o/r#1"), attrs(entry));
+    store2
+        .append(&with_frac("2026-12-10T21:07:07.2Z", "b"))
+        .unwrap();
+    store2
+        .append(&with_frac("2026-12-10T21:07:06Z", "a-plain"))
+        .unwrap();
+    store2
+        .append(&with_frac("2026-12-10T21:07:06.5Z", "a-half"))
+        .unwrap();
+    let trace = store2.read_item(&"o/r#1".parse().unwrap());
+    let entries: Vec<&str> = trace
+        .spans
+        .iter()
+        .map(|s| s.attrs.get("entry").and_then(|v| v.as_str()).unwrap())
+        .collect();
+    assert_eq!(
+        entries,
+        vec!["a-plain", "a-half", "b"],
+        "chronological, then by id"
+    );
+    assert_eq!(trace.parse_errors, 0);
+}
+
+#[test]
+fn read_fleet_has_the_same_shape_for_fleet_days() {
+    let home = TempHome::new("read-fleet");
+    let store = home.store();
+    store
+        .append(&span(&ts(2, 0), None, attrs("fleet-day")))
+        .unwrap();
+
+    let trace = store.read_fleet("2026-12-10");
+    assert_eq!(trace.spans.len(), 1);
+    assert_eq!(trace.spans[0].item, None);
+    assert_eq!(trace.parse_errors, 0);
+
+    // Another day: empty. A non-date: empty.
+    assert_eq!(store.read_fleet("2026-12-11").spans.len(), 0);
+    assert_eq!(store.read_fleet("nope").spans.len(), 0);
+}
+
+#[test]
+fn unknown_items_and_empty_stores_read_empty() {
+    let home = TempHome::new("empty");
+    let store = home.store();
+    let trace = store.read_item(&"owner/repo#404".parse().unwrap());
+    assert!(trace.spans.is_empty());
+    assert_eq!(trace.parse_errors, 0);
+}
+
+#[test]
+fn list_items_returns_every_item_sorted() {
+    let home = TempHome::new("list");
+    let store = home.store();
+    for item in ["a/b#2", "a/b#11", "a/c#1", "ab/cd#3"] {
+        store
+            .append(&span(&ts(3, 0), Some(item), attrs("x")))
+            .unwrap();
+    }
+    let items = store.list_items().unwrap();
+    assert_eq!(
+        items.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
+        vec!["a/b#2", "a/b#11", "a/c#1", "ab/cd#3"],
+        "sorted owner, repo, then issue as number"
+    );
+    assert_eq!(
+        items[1].issue, 11,
+        "11 sorts after 2 numerically, not 11<2 lexically"
+    );
+
+    // `_fleet` directories and non-numeric files are not items.
+    store.append(&span(&ts(3, 1), None, attrs("x"))).unwrap();
+    assert_eq!(store.list_items().unwrap().len(), 4);
+}
+
+#[test]
+fn reopen_keeps_append_only_history_and_dedupes_pre_existing_lines() {
+    let home = TempHome::new("reopen");
+    let the_span = span(&ts(4, 0), Some("owner/repo#9"), attrs("reopen"));
+    {
+        let store = home.store();
+        assert_eq!(store.append(&the_span).unwrap(), AppendStatus::Appended);
+    } // store dropped (files closed)
+    let store = home.store(); // a fresh open over the same home
+    assert_eq!(
+        store.append(&the_span).unwrap(),
+        AppendStatus::Duplicate,
+        "id already in file"
+    );
+    assert_eq!(
+        fs::read_to_string(home.path.join("traces/owner__repo/9.jsonl"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+
+    // The dedup check skips malformed lines rather than failing on them.
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(home.path.join("traces/owner__repo/9.jsonl"))
+        .unwrap();
+    writeln!(file, "corrupt").unwrap();
+    drop(file);
+    assert_eq!(store.append(&the_span).unwrap(), AppendStatus::Duplicate);
+    assert_eq!(
+        fs::read_to_string(home.path.join("traces/owner__repo/9.jsonl"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    let trace = store.read_item(&"owner/repo#9".parse().unwrap());
+    assert_eq!(trace.spans.len(), 1, "corrupt line skipped");
+    assert_eq!(trace.parse_errors, 1);
+}
+
+#[test]
+fn append_rejects_spans_that_would_be_malformed_lines() {
+    let home = TempHome::new("reject");
+    let store = home.store();
+
+    let mut bad_ts = span(&ts(5, 0), None, attrs("x"));
+    bad_ts.ts = "neverdate".into();
+    assert!(
+        store.append(&bad_ts).is_err(),
+        "fleet spans need a yyyy-mm-dd ts"
+    );
+
+    let mut bad_id = span(&ts(5, 1), Some("o/r#1"), attrs("x"));
+    bad_id.id = "x".into();
+    assert!(store.append(&bad_id).is_err());
+
+    let mut future = span(&ts(5, 2), Some("o/r#1"), attrs("x"));
+    future.v = 2;
+    assert!(store.append(&future).is_err());
+}
+
+#[test]
+fn nested_attrs_survive_a_store_lap() {
+    let home = TempHome::new("attrs");
+    let store = home.store();
+    let the_span = span(&ts(6, 0), Some("o/r#1"), attrs("survives"));
+    store.append(&the_span).unwrap();
+    let trace = store.read_item(&"o/r#1".parse().unwrap());
+    assert_eq!(trace.spans.len(), 1);
+    assert_eq!(
+        trace.spans[0], the_span,
+        "full span equality, nested attrs included"
+    );
+}

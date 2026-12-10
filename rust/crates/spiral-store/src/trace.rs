@@ -1,0 +1,298 @@
+//! spiral_store::trace — the append-only JSONL trace store (ADR-0001 D4,
+//! issue #12, F2). The factory's memory: one file per work item plus a
+//! daily file for spans that belong to no item, everything append-only,
+//! with reader-side tolerance for malformed lines.
+//!
+//! File layout under the store home (`$SPIRAL_HOME`, default `~/.spiral`):
+//!
+//! ```text
+//! traces/<owner>__<repo>/<issue>.jsonl   every span for one work item
+//! traces/_fleet/<yyyy-mm-dd>.jsonl       spans belonging to no item
+//! cursors/<source>.json                  per-source ingest positions
+//! ```
+//!
+//! Directories are created `0700`, files `0600` (ADR-0001 D12): traces
+//! contain repository content and stay owner-only. Appends write one line
+//! per span; a span whose id is already in the target file is not written
+//! again, so ingest is idempotent (ADR-0001 D4). A full scan of a file is
+//! cheap at this volume (ADR-0001 D4), which is what dedup and reads do.
+
+use spiral_core::span::{parse_line, to_line, ItemRef, Span};
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+/// Directory names under the store home (ADR-0001 D4).
+const TRACES: &str = "traces";
+/// Directory name for per-source ingest positions (ADR-0001 D4).
+const CURSORS: &str = "cursors";
+/// The subdirectory of `traces/` holding spans that belong to no work item.
+const FLEET: &str = "_fleet";
+
+/// The store's home: `$SPIRAL_HOME` when set (and non-empty), otherwise
+/// `~/.spiral` (ADR-0001 D4).
+pub fn spiral_home() -> PathBuf {
+    match env::var("SPIRAL_HOME") {
+        Ok(home) if !home.is_empty() => PathBuf::from(home),
+        _ => match env::var("HOME") {
+            Ok(home) if !home.is_empty() => PathBuf::from(home).join(".spiral"),
+            // No HOME at all: stay relative rather than guess an absolute
+            // path. Callers that care always set SPIRAL_HOME.
+            _ => PathBuf::from(".spiral"),
+        },
+    }
+}
+
+/// The outcome of an append. A `Duplicate` is a success: the span was
+/// already in the store, nothing was written, and the caller carries on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppendStatus {
+    /// The span line was appended.
+    Appended,
+    /// The target file already holds a span with this id; not written.
+    Duplicate,
+}
+
+/// Everything about one work item (or one fleet day) read back from the
+/// store. Malformed lines are skipped and counted in `parse_errors`, and
+/// the valid spans stay, sorted by `ts`, then `id` (ADR-0001 D4).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ItemTrace {
+    pub spans: Vec<Span>,
+    pub parse_errors: usize,
+}
+
+/// The append-only JSONL trace store rooted at a home directory.
+#[derive(Debug, Clone)]
+pub struct TraceStore {
+    home: PathBuf,
+}
+
+impl TraceStore {
+    /// Open (or create) a store under `home`: creates `home`, `traces/`
+    /// and `cursors/` with mode `0700` as needed (ADR-0001 D4). The home
+    /// itself is included, so a fresh `$SPIRAL_HOME` is private from the
+    /// first byte; an already-correct directory is left untouched, and an
+    /// existing lax one is tightened back to `0700` (ADR-0001 D12).
+    pub fn open(home: impl Into<PathBuf>) -> io::Result<TraceStore> {
+        let home = home.into();
+        for dir in [&home, &home.join(TRACES), &home.join(CURSORS)] {
+            if let Err(e) = fs::create_dir(dir) {
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!("could not create {}: {e}", dir.display()),
+                    ));
+                }
+            }
+            enforce_dir_mode(dir, 0o700)?;
+        }
+        Ok(TraceStore { home })
+    }
+
+    /// The store home, under which `traces/` and `cursors/` live.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// The file holding one item's spans:
+    /// `traces/<owner>__<repo>/<issue>.jsonl`.
+    fn item_path(&self, item: &ItemRef) -> PathBuf {
+        self.home
+            .join(TRACES)
+            .join(format!("{}__{}", item.owner, item.repo))
+            .join(format!("{}.jsonl", item.issue))
+    }
+
+    /// The file holding one fleet day's spans:
+    /// `traces/_fleet/<yyyy-mm-dd>.jsonl`.
+    fn fleet_path(&self, date: &str) -> PathBuf {
+        self.home
+            .join(TRACES)
+            .join(FLEET)
+            .join(format!("{date}.jsonl"))
+    }
+
+    /// Which file a span belongs to: per item for spans with an item, per
+    /// `ts` date for spans without one (ADR-0001 D4).
+    fn target_of(&self, span: &Span) -> io::Result<PathBuf> {
+        match &span.item {
+            Some(item) => Ok(self.item_path(item)),
+            None => Ok(self.fleet_path(date_of(&span.ts)?)),
+        }
+    }
+
+    /// Append one span to its target file. The span line is written once;
+    /// a span whose id is already present in the target file is returned
+    /// as [`AppendStatus::Duplicate`] and nothing is written. The file is
+    /// created with mode `0600` on first append, its directory with
+    /// `0700` (ADR-0001 D12).
+    pub fn append(&self, span: &Span) -> io::Result<AppendStatus> {
+        // Nothing malformed may reach a file: a later read would count the
+        // line as an error, so reject it here instead.
+        span.validate()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        let path = self.target_of(span)?;
+        if let Some(parent) = path.parent() {
+            if let Err(e) = fs::create_dir(parent) {
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!("could not create {}: {e}", parent.display()),
+                    ));
+                }
+            }
+            enforce_dir_mode(parent, 0o700)?;
+        }
+        if self.has_id(&path, &span.id)? {
+            return Ok(AppendStatus::Duplicate);
+        }
+        // `mode` applies only when the file is created here (ADR-0001 D12).
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| {
+                io::Error::new(e.kind(), format!("could not open {}: {e}", path.display()))
+            })?;
+        file.write_all(to_line(span).as_bytes())?;
+        file.write_all(b"\n")?;
+        Ok(AppendStatus::Appended)
+    }
+
+    /// Whether a parsed span in the file already carries this id. Lines
+    /// that do not parse cannot match: they are malformed, and their id —
+    /// if any — is not schema-valid enough to read.
+    fn has_id(&self, path: &Path, id: &str) -> io::Result<bool> {
+        let content = match fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(io::Error::new(e.kind(), e.to_string())),
+        };
+        for line in content.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(other) = parse_line(line) {
+                if other.id == id {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Everything about one work item. An item never seen returns an empty
+    /// trace, so readers never fail on absence (ADR-0001 D4); malformed
+    /// lines are skipped and counted.
+    pub fn read_item(&self, item: &ItemRef) -> ItemTrace {
+        read_file(&self.item_path(item))
+    }
+
+    /// Everything for one fleet day, in `read_item`'s shape. A day never
+    /// seen (or a `date` that is not `yyyy-mm-dd`) returns an empty trace.
+    pub fn read_fleet(&self, date: &str) -> ItemTrace {
+        match date_of(date) {
+            Ok(date) => read_file(&self.fleet_path(date)),
+            Err(_) => ItemTrace::default(),
+        }
+    }
+
+    /// Every work item that has a trace file, sorted owner, repo, issue.
+    /// Unreadable or odd entries are skipped, never fatal.
+    pub fn list_items(&self) -> io::Result<Vec<ItemRef>> {
+        let mut items = Vec::new();
+        for entry in fs::read_dir(self.home.join(TRACES))?.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == FLEET || !entry.path().is_dir() {
+                continue;
+            }
+            // `owner__repo`: GitHub owners (users and orgs) never contain
+            // underscores, so the first separator is the boundary; repos
+            // may contain `__` and stay intact.
+            let Some((owner, repo)) = name.split_once("__") else {
+                continue;
+            };
+            for file in fs::read_dir(entry.path())?.flatten() {
+                let file_name = file.file_name();
+                let file_name = file_name.to_string_lossy();
+                let Some(issue) = file_name.strip_suffix(".jsonl") else {
+                    continue;
+                };
+                if let Ok(issue) = issue.parse::<u64>() {
+                    items.push(ItemRef {
+                        owner: owner.into(),
+                        repo: repo.into(),
+                        issue,
+                    });
+                }
+            }
+        }
+        items.sort();
+        Ok(items)
+    }
+}
+
+/// The `yyyy-mm-dd` date prefix of a timestamp, which is where fleet files
+/// take their name from (the date in `ts`).
+fn date_of(ts: &str) -> Result<&str, io::Error> {
+    let bytes = ts.as_bytes();
+    let valid = bytes.len() >= 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && [&bytes[..4], &bytes[5..7], &bytes[8..10]]
+            .into_iter()
+            .all(|part| part.iter().all(|b| b.is_ascii_digit()));
+    if !valid {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("ts {ts:?} has no yyyy-mm-dd date"),
+        ));
+    }
+    Ok(&ts[..10])
+}
+
+/// Read every line of one trace file into spans, or an empty trace when
+/// the file does not exist.
+fn read_file(path: &Path) -> ItemTrace {
+    let mut trace = ItemTrace::default();
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        // A never-written file is an empty item; any other read failure is
+        // treated the same way because this reader cannot fail on one file
+        // without stalling the fold (ADR-0001 D4). Appends and listing do
+        // surface real I/O errors.
+        Err(_) => return trace,
+    };
+    for line in content.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        match parse_line(line) {
+            Ok(span) => trace.spans.push(span),
+            Err(_) => trace.parse_errors += 1,
+        }
+    }
+    // By `ts`, then `id` (F2). `ts_key` is chronological rather than
+    // lexicographic, so fractional seconds order correctly.
+    trace
+        .spans
+        .sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
+    trace
+}
+
+/// Keep a directory owner-only (ADR-0001 D12). Creation already happens
+/// with the right mode; this tightens a directory that exists from before,
+/// so a store stays private after the fact too.
+fn enforce_dir_mode(dir: &Path, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let permissions = fs::metadata(dir)?.permissions();
+    if permissions.mode() & 0o777 != mode {
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}

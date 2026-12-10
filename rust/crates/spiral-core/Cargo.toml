@@ -6,4 +6,5 @@ license.workspace = true
 description = "Pure lifecycle domain logic — no I/O, no clock, no process spawning (ADR-0001 D2)"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
