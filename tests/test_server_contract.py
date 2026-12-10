@@ -178,3 +178,34 @@ def test_missing_sources_no_data_never_a_crash(tmp_path):
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=10)
+
+
+# ----------------------------------------------------------------- favicon
+
+def test_page_links_favicon():
+    assert 'rel="icon"' in server.PAGE and "/favicon.ico" in server.PAGE
+
+
+def test_favicon_round_trip_serves_the_coil_logo_png(tmp_path):
+    options = make_options(tmp_path)
+    httpd, thread = _start_server(tmp_path, options)
+    try:
+        status, body, headers = _get(httpd, "/favicon.ico")
+        assert status == 200
+        assert headers.get("Content-Type") == "image/png"
+        assert body[:8] == b"\x89PNG\r\n\x1a\n"  # PNG magic — not an error page
+    finally:
+        httpd.shutdown()
+
+
+def test_favicon_missing_asset_falls_back_to_contract_404(tmp_path, monkeypatch):
+    options = make_options(tmp_path)
+    monkeypatch.setattr(server, "FAVICON_PATH", str(tmp_path / "absent.png"))
+    httpd, thread = _start_server(tmp_path, options)
+    try:
+        status, body, headers = _get(httpd, "/favicon.ico")
+        assert status == 404
+        assert headers.get("Content-Type") == "application/json; charset=utf-8"
+        assert json.loads(body.decode("utf-8"))["error"] == "not_found"
+    finally:
+        httpd.shutdown()

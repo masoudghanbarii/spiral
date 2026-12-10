@@ -38,6 +38,7 @@ READ_TAIL_BYTES = 2 * 1024 * 1024  # per-source read cap (daemon logs rotate at 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>issue-agent · lifecycle</title>
+<link rel="icon" type="image/png" href="/favicon.ico">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 :root{--bg:#0d1117;--panel:#161b22;--line:#21262d;--txt:#c9d1d9;--dim:#8b949e;
@@ -356,6 +357,14 @@ class AgentDashboard(ThreadingHTTPServer):
         ThreadingHTTPServer.__init__(self, (bind, address[1]), Handler)
 
 
+# Favicon: the coil logo ships in docs/assets (referenced by the README logo).
+# Resolved at import time relative to this file so the server works from any
+# checkout layout.
+FAVICON_PATH = os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), os.pardir,
+    "docs", "assets", "spiral-logo.png"))
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "agent-dashboard/1.0"
 
@@ -397,6 +406,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps(payload, default=str)
                            .encode("utf-8"),
                            "application/json; charset=utf-8")
+            elif path == "/favicon.ico":
+                # The tab icon: the coil logo from docs/assets. 404 keeps the
+                # API-shaped error contract when the asset is absent.
+                try:
+                    with open(FAVICON_PATH, "rb") as fh:
+                        self._send(200, fh.read(), "image/png")
+                except OSError:
+                    self._send(404, b'{"error":"not_found"}',
+                       "application/json; charset=utf-8")
             else:
                 self._send(404, b'{"error":"not_found"}',
                            "application/json; charset=utf-8")
