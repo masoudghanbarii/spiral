@@ -2,6 +2,8 @@
 
 <p align="center">
   <img src="docs/assets/spiral-logo.png" alt="Spiral — thin coil logo" width="160">
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/assets/helix-loader.gif" alt="The Spiral loader: a flat spinning spiral tilts into a climbing helix" width="160">
 </p>
 
 <p align="center">
