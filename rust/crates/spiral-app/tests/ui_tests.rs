@@ -1,19 +1,30 @@
-//! Headless UI tests for the Spiral app shell (ADR-0001 A1): an
+//! Headless UI tests for the fleet sidebar and the work-item list
+//! (ADR-0001 A2) on top of the ADR-0001 A1 shell tests: an
 //! `egui_kittest` harness paints `spiral_app::ui::paint` against a literal
 //! `AppState` and queries the resulting accessibility tree. No GPU, no
-//! window, no trace store — the worker thread is never involved here.
+//! window, no trace store — the worker thread is never involved here,
+//! and every message the paint forwards goes through the pure
+//! `spiral_core::app::update`, exactly like the window does.
 
+use egui::accesskit::Role;
 use egui_kittest::kittest::{By, Queryable};
 use egui_kittest::Harness;
 
 use spiral_app::ui;
-use spiral_core::app::{update, AppState, ReactorHealth, StreamHealth};
+use spiral_core::app::{glyph, update, AppState, Filter, ReactorHealth, StateGroup, StreamHealth};
 use spiral_core::span::ItemRef;
 use spiral_core::state::{ItemState, ItemView};
 
+/// The fixed `last_ts` the default test rows carry.
+const TS: &str = "2026-12-01T10:00:00Z";
+
+/// `now` a constant five minutes after [`TS`], so every default row paints
+/// the same deterministic relative age: `5m`.
+const NOW: u64 = 1_796_119_200 + 300;
+
 /// Paint the app exactly the way the window does, applying every message
-/// the paint releases through the pure `update`, so clicks move state the
-/// way they would in the shell.
+/// the paint releases through the pure `update`, so clicks, typing and
+/// key presses move state the way they would in the shell.
 fn harness(state: AppState) -> Harness<'static, AppState> {
     Harness::builder()
         .with_size(egui::vec2(1024.0, 768.0))
@@ -41,14 +52,24 @@ fn item(text: &str) -> ItemRef {
     ItemRef::parse(text).unwrap_or_else(|e| panic!("test item {text:?} does not parse: {e}"))
 }
 
-/// One folded view for a test row: identity, state, and a fixed
-/// `last_ts` so the view is non-trivially complete.
+/// One folded view for a test row: identity, state, one run, no retries
+/// and a fixed `last_ts`, so the row is non-trivially complete.
 fn view(ref_: &str, state: ItemState) -> ItemView {
     ItemView {
         item: Some(item(ref_)),
         state: Some(state),
-        last_ts: Some("2026-12-01T10:00:00Z".into()),
+        runs: vec![1],
+        last_ts: Some(TS.into()),
         ..ItemView::default()
+    }
+}
+
+/// [`view`] with an explicit `last_ts`, for tests that pin the visible
+/// (newest-first) order.
+fn view_ts(ref_: &str, state: ItemState, last_ts: &str) -> ItemView {
+    ItemView {
+        last_ts: Some(last_ts.into()),
+        ..view(ref_, state)
     }
 }
 
@@ -62,20 +83,36 @@ fn three_items() -> Vec<ItemView> {
     ]
 }
 
-/// A state builder: the given items, the given selection, and a
-/// well-formed health so the top bar has something to paint.
+/// A state builder: the given items, the given selection, the live `now`
+/// fixed at [`NOW`], and a well-formed health so the top bar has
+/// something to paint.
 fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
     AppState {
         items,
         selected,
-        filter: None,
+        filter: Filter::default(),
         health: ReactorHealth {
-            last_ingest_ts: Some("2026-12-01T10:00:00Z".into()),
+            last_ingest_ts: Some(TS.into()),
             stream: StreamHealth::Up,
         },
-        now: 0,
+        now: NOW,
         last_load: 0,
     }
+}
+
+/// The exact text of one central row (ADR-0001 A2): glyph, item
+/// reference, state, run count, retry count and the relative age of the
+/// last activity — the same words `ui::row_text` paints, rebuilt here so
+/// a mismatch fails the test with both texts in the message.
+fn central_row(ref_: &str, state: ItemState, runs: usize, retries: usize) -> String {
+    let run_word = if runs == 1 { "run" } else { "runs" };
+    let retry_word = if retries == 1 { "retry" } else { "retries" };
+    format!(
+        "{} {} · {:?} · {runs} {run_word} · {retries} {retry_word} · 5m",
+        glyph(state),
+        ref_,
+        state
+    )
 }
 
 #[test]
@@ -91,8 +128,10 @@ fn empty_state_says_no_traces_yet() {
     harness.get_by_label("Stream: up");
     harness.get_by_label("Last ingest: 2026-12-01T10:00:00Z");
 
-    // And the sidebar placeholder headings exist.
+    // The sidebar carries the "All repos" row even with nothing loaded.
     harness.get_by_label("Fleet");
+    harness.get_by_label("All repos");
+    harness.get_by_label("No repos loaded yet.");
     harness.get_by_label("Work items");
 }
 
@@ -103,11 +142,14 @@ fn three_items_show_their_count_and_rows() {
     // The central panel states the count …
     harness.get_by_label("3 items");
 
-    // … and one row per item, each with its house glyph: running ●,
-    // waiting ○, attention ⚡.
-    harness.get_by_label("● masoudghanbarii/spiral#24");
-    harness.get_by_label("○ masoudghanbarii/spiral#11");
-    harness.get_by_label("⚡ masoudghanbarii/acme#5");
+    // … and one row per item, each carrying its house glyph, state, run
+    // count, retry count and relative age: running ●, waiting ○,
+    // attention ⚡.
+    harness
+        .get_by_label(central_row("masoudghanbarii/spiral#24", ItemState::Building, 1, 0).as_str());
+    harness
+        .get_by_label(central_row("masoudghanbarii/spiral#11", ItemState::Queued, 1, 0).as_str());
+    harness.get_by_label(central_row("masoudghanbarii/acme#5", ItemState::Failed, 1, 0).as_str());
 }
 
 #[test]
@@ -139,7 +181,9 @@ fn inspector_appears_when_an_item_is_selected() {
 fn clicking_an_item_selects_it() {
     let mut harness = harness(state_with(three_items(), None));
 
-    harness.get_by_label("⚡ masoudghanbarii/acme#5").click();
+    harness
+        .get_by_label_contains("masoudghanbarii/acme#5")
+        .click();
     harness.run();
 
     assert_eq!(
@@ -157,4 +201,251 @@ fn clicking_an_item_selects_it() {
     assert_eq!(harness.state().selected, None);
     let inspectors = harness.query_all(By::new().label("Inspector"));
     assert_eq!(inspectors.count(), 0);
+}
+
+#[test]
+fn sidebar_shows_one_row_per_repo_with_the_right_counts() {
+    let harness = harness(state_with(three_items(), None));
+
+    // The "All repos" row over the whole fleet …
+    harness.get_by_label("All repos");
+
+    // … and exactly one row per repo, with that repo's counts: acme's
+    // one attention item, spiral's one running and one waiting item.
+    for row in [
+        "⚡ acme · 0 running · 0 waiting · 1 attention · 1 total",
+        "● spiral · 1 running · 1 waiting · 0 attention · 2 total",
+    ] {
+        let found = harness.query_all(By::new().label(row));
+        assert_eq!(
+            found.count(),
+            1,
+            "the sidebar must show exactly one row {row:?}"
+        );
+    }
+    let spirals = harness.query_all(By::new().label_contains("spiral · "));
+    assert_eq!(
+        spirals.count(),
+        1,
+        "exactly one sidebar row per repo, not one per item"
+    );
+}
+
+#[test]
+fn clicking_a_repo_row_shows_only_that_repos_items() {
+    let mut harness = harness(state_with(three_items(), None));
+
+    harness
+        .get_by_label("● spiral · 1 running · 1 waiting · 0 attention · 2 total")
+        .click();
+    harness.run();
+
+    // The fold recorded the scope …
+    assert_eq!(harness.state().filter.repo, Some("spiral".into()));
+
+    // … the central list answers it: only spiral's items, none of acme's.
+    harness.get_by_label("2 items");
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("masoudghanbarii/spiral#24"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("masoudghanbarii/acme#5"))
+            .count(),
+        0,
+        "acme's items must be filtered out"
+    );
+
+    // And the "All repos" row returns the whole fleet.
+    harness.get_by_label("All repos").click();
+    harness.run();
+    harness.get_by_label("3 items");
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("masoudghanbarii/acme#5"))
+            .count(),
+        1
+    );
+    assert_eq!(harness.state().filter.repo, None);
+}
+
+#[test]
+fn typing_a_query_that_matches_nothing_shows_no_items_match() {
+    let mut harness = harness(state_with(three_items(), None));
+
+    // Type into the one search field (a TextInput) the way an operator
+    // would: focus it, then type.
+    let field = harness.get_by_role(Role::TextInput);
+    field.focus();
+    harness.run();
+    harness.get_by_role(Role::TextInput).type_text("zzz");
+    harness.run();
+
+    assert_eq!(harness.state().filter.query, "zzz");
+    harness.get_by_label("0 items");
+    let empty = harness.query_all(By::new().label("No items match."));
+    assert_eq!(empty.count(), 1, "the empty result must say so");
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("masoudghanbarii/spiral#24"))
+            .count(),
+        0,
+        "no item survives a query that matches nothing"
+    );
+}
+
+#[test]
+fn a_repo_with_a_parked_item_shows_the_attention_glyph() {
+    let items = vec![
+        view("ops/acme#5", ItemState::Parked),
+        // The store marks the row finished, but the repo's glyph is the
+        // umbrella's most urgent group: ⚡ even with one item done.
+        ItemView {
+            item: Some(item("ops/acme#6")),
+            state: Some(ItemState::Merged),
+            last_ts: Some(TS.into()),
+            ..ItemView::default()
+        },
+    ];
+    let harness = harness(state_with(items, None));
+
+    let row = "⚡ acme · 0 running · 0 waiting · 1 attention · 2 total";
+    let found = harness.query_all(By::new().label(row));
+    assert_eq!(found.count(), 1, "the parked repo's row shows the ⚡ glyph");
+}
+
+#[test]
+fn the_group_toggles_filter_the_central_list() {
+    let items = vec![
+        view("r/done#3", ItemState::Merged),
+        view("r/wait#4", ItemState::Queued),
+    ];
+    let mut harness = harness(state_with(items, None));
+
+    // Four toggles, one per group.
+    harness.get_by_label("running");
+    harness.get_by_label("waiting");
+    harness.get_by_label("done");
+    harness.get_by_label("attention");
+
+    harness.get_by_label("done").click();
+    harness.run();
+
+    assert_eq!(harness.state().filter.group, Some(StateGroup::Done));
+    harness.get_by_label("1 items");
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("r/done#3"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("r/wait#4"))
+            .count(),
+        0
+    );
+
+    // Clicking a lit toggle turns it off again.
+    harness.get_by_label("done").click();
+    harness.run();
+    assert_eq!(harness.state().filter.group, None);
+    harness.get_by_label("2 items");
+}
+
+#[test]
+fn arrow_keys_move_the_selection_and_escape_clears_it() {
+    // In store order the oldest first, so the visible order (newest
+    // first) is #3, #2, #1 — the keys walk that order.
+    let items = vec![
+        view_ts("r/a#1", ItemState::Building, "2026-12-01T08:00:00Z"),
+        view_ts("r/b#2", ItemState::Queued, "2026-12-01T09:00:00Z"),
+        view_ts("r/c#3", ItemState::Failed, "2026-12-01T10:00:00Z"),
+    ];
+    let mut harness = harness(state_with(items, None));
+
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(
+        harness.state().selected,
+        Some(item("r/c#3")),
+        "the first ArrowDown enters the list at its first row"
+    );
+
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(harness.state().selected, Some(item("r/b#2")));
+
+    // Escape clears the selection …
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(harness.state().selected, None);
+
+    // … and ArrowUp enters the list from its other end, the last visible
+    // row.
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    assert_eq!(
+        harness.state().selected,
+        Some(item("r/a#1")),
+        "ArrowUp with nothing selected selects the list's last row"
+    );
+}
+
+#[test]
+fn a_click_then_the_arrow_moves_the_selection_from_it() {
+    // Same store order as the arrow test, so the visible order is
+    // (newest first) #3, #2, #1.
+    let items = vec![
+        view_ts("r/a#1", ItemState::Building, "2026-12-01T08:00:00Z"),
+        view_ts("r/b#2", ItemState::Queued, "2026-12-01T09:00:00Z"),
+        view_ts("r/c#3", ItemState::Failed, "2026-12-01T10:00:00Z"),
+    ];
+    let mut harness = harness(state_with(items, None));
+
+    // Clicking a row selects it …
+    harness.get_by_label_contains("r/b#2").click();
+    harness.run();
+    assert_eq!(harness.state().selected, Some(item("r/b#2")));
+
+    // … and the keys move from the clicked row within the visible list.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(harness.state().selected, Some(item("r/a#1")));
+}
+
+#[test]
+fn an_item_row_click_selects_the_visible_order_survives_the_group_view() {
+    // The group toggle narrows the list while something is selected; the
+    // keys only ever walk the narrowed list the operator sees.
+    let items = vec![
+        view("r/done#3", ItemState::Merged),
+        view("r/wait#4", ItemState::Queued),
+    ];
+    let mut harness = harness(state_with(items, None));
+
+    harness.get_by_label("waiting").click();
+    harness.run();
+    // The done item is out of the list the operator sees.
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("r/done#3"))
+            .count(),
+        0
+    );
+
+    // With exactly one visible row, next enters at it and stays there.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(harness.state().selected, Some(item("r/wait#4")));
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(
+        harness.state().selected,
+        Some(item("r/wait#4")),
+        "the step stops at the list's end, which here is the only row"
+    );
 }

@@ -1,17 +1,21 @@
 //! spiral_core::app — the pure state of the Spiral desktop app (ADR-0001
-//! A1, issue #24). The app window is only a view over [`AppState`]: it
-//! paints what this module holds and forwards every interaction as a
-//! [`Msg`], and [`update`] folds messages into state and returns the
-//! [`Effect`]s the app should run on its background thread — refreshing
-//! the work-item list and the reactor health from the trace store. The
+//! A1 and A2, issues #24 and #27). The app window is only a view over
+//! [`AppState`]: it paints what this module holds and forwards every
+//! interaction as a [`Msg`], and [`update`] folds messages into state
+//! and returns the [`Effect`]s the app should run on its background
+//! thread — refreshing the work-item list and the reactor health from
+//! the trace store. Everything the windows show is decided here: the
+//! fleet rows ([`fleet`]), the filtered and sorted item list
+//! ([`visible`]) and the relative ages ([`relative_time`]). The
 //! `spiral-app` crate only paints and forwards input; it never decides.
 //!
 //! Pure: takes data and returns data — no I/O, no clock, no process
 //! spawning (ADR-0001 D2). Time enters through `Msg::Tick` (unix
 //! seconds), never from a clock read here.
 
-use crate::span::ItemRef;
+use crate::span::{ts_key, ItemRef};
 use crate::state::{ItemState, ItemView};
+use serde::{Deserialize, Serialize};
 
 /// The load gate (ADR-0001 A1): a `Msg::Tick` returns the load effects
 /// only when at least this many seconds passed since the last one. The UI
@@ -58,16 +62,253 @@ impl StreamHealth {
     }
 }
 
-/// Everything the app window shows (ADR-0001 A1). The pure fold of all
-/// messages this session received; the fold [`update`] owns.
+/// The four glyph groups of [A1], collapsed one step (ADR-0001 A2): the
+/// sidebar's per-repo counts and the central panel's toggles both speak
+/// these, never the twelve raw [`ItemState`]s. The groups match the
+/// glyphs [`glyph`] paints: `●` running, `○` waiting, `✓` done, `⚡`
+/// needs attention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateGroup {
+    Running,
+    Waiting,
+    Done,
+    Attention,
+}
+
+impl StateGroup {
+    /// The house glyph of the group, the same one [`glyph`] paints for
+    /// each member state.
+    pub fn glyph(self) -> &'static str {
+        match self {
+            StateGroup::Running => "●",
+            StateGroup::Waiting => "○",
+            StateGroup::Done => "✓",
+            StateGroup::Attention => "⚡",
+        }
+    }
+
+    /// The word the group toggles show.
+    pub fn word(self) -> &'static str {
+        match self {
+            StateGroup::Running => "running",
+            StateGroup::Waiting => "waiting",
+            StateGroup::Done => "done",
+            StateGroup::Attention => "attention",
+        }
+    }
+}
+
+/// Which [`StateGroup`] an [`ItemState`] sits in — the exhaustive link
+/// between the fold's states and ADR-0001 A2's four groups. A new
+/// `ItemState` variant is a compile error here until it is placed.
+pub fn group_of(state: ItemState) -> StateGroup {
+    match state {
+        ItemState::Building | ItemState::Verifying => StateGroup::Running,
+        ItemState::Seen | ItemState::Queued => StateGroup::Waiting,
+        ItemState::Merged
+        | ItemState::Released
+        | ItemState::Live
+        | ItemState::Closed
+        | ItemState::Answered => StateGroup::Done,
+        ItemState::Failed | ItemState::Parked | ItemState::RolledBack => StateGroup::Attention,
+    }
+}
+
+/// The central panel's view of the fleet (ADR-0001 A2): which repo is
+/// scoped, which state group is toggled on, and the search text the
+/// operator typed. The window builds messages that fold into this; the
+/// filtering itself happens in [`visible`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Filter {
+    /// Only items of this repo; `None` shows every repo ("All repos").
+    pub repo: Option<String>,
+    /// Only items in this glyph group; `None` shows every group.
+    pub group: Option<StateGroup>,
+    /// Case-insensitive substring match against the item reference
+    /// (`owner/repo#12`); the empty query (the default) matches all.
+    pub query: String,
+}
+
+impl Filter {
+    /// Does the view pass this filter? An item the fold lost the
+    /// identity of answers every non-trivial filter with "no": it cannot
+    /// be named, grouped or searched.
+    fn matches(&self, view: &ItemView) -> bool {
+        if let Some(repo) = &self.repo {
+            let in_repo = view
+                .item
+                .as_ref()
+                .is_some_and(|item| item.repo.as_str() == repo.as_str());
+            if !in_repo {
+                return false;
+            }
+        }
+        if let Some(group) = self.group {
+            match view.state {
+                Some(state) if group_of(state) == group => {}
+                _ => return false,
+            }
+        }
+        if !self.query.is_empty() {
+            let Some(item) = &view.item else {
+                return false;
+            };
+            let haystack = item.to_string().to_lowercase();
+            if !haystack.contains(&self.query.to_lowercase()) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// One sidebar row (ADR-0001 A2): a repo and how many of its items sit
+/// in each group. `total` is every item of the repo, done or stateless
+/// ones included; the per-group counts only the states their group
+/// covers. Sorted by repo in [`fleet`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FleetRow {
+    /// The repo name (`spiral` in `owner/spiral#12`).
+    pub repo: String,
+    /// Items currently building or verifying (`●`).
+    pub running: usize,
+    /// Items seen or queued (`○`).
+    pub waiting: usize,
+    /// Items failed, parked or rolled back (`⚡`).
+    pub attention: usize,
+    /// Every item of the repo, all groups and stateless ones included.
+    pub total: usize,
+}
+
+impl FleetRow {
+    /// The glyph of the row's most urgent group (ADR-0001 A2):
+    /// attention, then running, then waiting, then done.
+    pub fn glyph(&self) -> &'static str {
+        if self.attention > 0 {
+            StateGroup::Attention.glyph()
+        } else if self.running > 0 {
+            StateGroup::Running.glyph()
+        } else if self.waiting > 0 {
+            StateGroup::Waiting.glyph()
+        } else {
+            StateGroup::Done.glyph()
+        }
+    }
+}
+
+/// The fleet, one [`FleetRow`] per repo (ADR-0001 A2), sorted by repo.
+/// Items the fold lost the identity of have no repo to sit under and are
+/// skipped. Pure: takes data and returns data.
+pub fn fleet(items: &[ItemView]) -> Vec<FleetRow> {
+    fn record(row: &mut FleetRow, view: &ItemView) {
+        row.total += 1;
+        if let Some(state) = view.state {
+            match group_of(state) {
+                StateGroup::Running => row.running += 1,
+                StateGroup::Waiting => row.waiting += 1,
+                StateGroup::Done => {}
+                StateGroup::Attention => row.attention += 1,
+            }
+        }
+    }
+
+    let mut rows: Vec<FleetRow> = Vec::new();
+    for view in items {
+        let Some(item) = &view.item else { continue };
+        match rows.iter().position(|row| row.repo == item.repo) {
+            Some(index) => record(&mut rows[index], view),
+            None => {
+                let mut row = FleetRow {
+                    repo: item.repo.clone(),
+                    ..FleetRow::default()
+                };
+                record(&mut row, view);
+                rows.push(row);
+            }
+        }
+    }
+    rows.sort_by(|a, b| a.repo.cmp(&b.repo));
+    rows
+}
+
+/// The items of the current [`Filter`]'s scope (ADR-0001 A2): passed by
+/// repo, by [`StateGroup`] and by a case-insensitive [`Filter::query`]
+/// match against the item reference, sorted by `last_ts` newest first.
+/// A timestamp with no usable sort key sorts last (it is the only
+/// unknown); equal timestamps keep the store's order. Items the fold
+/// lost the identity of are dropped: they can neither be named nor
+/// searched. Pure: takes data and returns data.
+pub fn visible<'a>(items: &'a [ItemView], filter: &Filter) -> Vec<&'a ItemView> {
+    let mut rows: Vec<&'a ItemView> = items
+        .iter()
+        .filter(|view| view.item.is_some() && filter.matches(view))
+        .collect();
+    // `Reverse` makes `Some(key)` sort before `None`, which is "newest
+    // first" with an unknown timestamp last; `sort_by_key` is stable.
+    rows.sort_by_key(|view| std::cmp::Reverse(ts_key(view.last_ts.as_deref().unwrap_or(""))));
+    rows
+}
+
+/// The last activity as a short relative age (ADR-0001 A2): how far
+/// behind `now` (unix seconds, from `Msg::Tick`) the timestamp is,
+/// bucketed into `s`, `m`, `h` and `d`. `None` reads as an em dash; a
+/// timestamp that cannot be parsed (for instance a future-proofed new
+/// format) is painted as-is rather than mislabelled. Pure: the clock
+/// enters through `now`, never from here.
+pub fn relative_time(ts: Option<&str>, now: u64) -> String {
+    let Some(ts) = ts else {
+        return "—".to_string();
+    };
+    let Some(key) = ts_key(ts) else {
+        return ts.to_string();
+    };
+    let (year, month, day, hour, minute, second, _) = key;
+    let epoch = epoch_seconds(year, month, day, hour, minute, second);
+    let age = now.saturating_sub(epoch);
+    if age < 8 {
+        "now".to_string()
+    } else if age < 60 {
+        format!("{age}s")
+    } else if age < 3600 {
+        format!("{}m", age / 60)
+    } else if age < 86_400 {
+        format!("{}h", age / 3600)
+    } else {
+        format!("{}d", age / 86_400)
+    }
+}
+
+/// Unix seconds of one UTC civil date plus the day's time (ADR-0001 A2's
+/// `relative_time`). Days since the epoch come from Howard Hinnant's
+/// `days_from_civil`; a date before 1970 clamps to the epoch.
+fn epoch_seconds(year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64) -> u64 {
+    fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let mp = (m + 9) % 12; // March is 0 … February is 11.
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
+    }
+    let days = days_from_civil(year as i64, month as i64, day as i64);
+    let seconds = days * 86_400 + (hour * 3600 + minute * 60 + second) as i64;
+    seconds.max(0) as u64
+}
+
+/// Everything the app window shows (ADR-0001 A1 → A2). The pure fold of
+/// all messages this session received; the fold [`update`] owns.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppState {
-    /// The work items of the fleet, as the store folds them. Sorted by
-    /// the store (owner, repo, issue) until [A2] brings real ordering.
+    /// The work items of the fleet, as the store folds them, in store
+    /// order (owner, repo, issue). The central panel shows the
+    /// [`visible`] slice of this, sorted by `last_ts`.
     pub items: Vec<ItemView>,
-    /// Placeholder scope filter: [A2] replaces this with the real
-    /// `Filter` type and the messages that drive it.
-    pub filter: Option<String>,
+    /// The live filters and search text ([A2]): [`Filter::repo`] from the
+    /// sidebar, [`Filter::group`] from the toggles, [`Filter::query`]
+    /// from the search field.
+    pub filter: Filter,
     /// The selected work item, if any — the inspector's subject.
     pub selected: Option<ItemRef>,
     /// The reactor health shown in the top bar.
@@ -79,9 +320,9 @@ pub struct AppState {
     pub last_load: u64,
 }
 
-/// One message from the world to the app (ADR-0001 A1). The window sends
-/// the selection messages; its reader thread answers the load effects
-/// with the loaded messages.
+/// One message from the world to the app (ADR-0001 A1, A2). The window
+/// sends the selection and filter messages; its reader thread answers
+/// the load effects with the loaded messages.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
     /// `Effect::LoadItems` finished: the folded work items, in store order.
@@ -92,6 +333,20 @@ pub enum Msg {
     Select(ItemRef),
     /// The operator closed the inspector.
     ClearSelection,
+    /// The operator clicked a sidebar row (ADR-0001 A2): `None` is the
+    /// "All repos" row, `Some(repo)` one repo's row.
+    SetRepo(Option<String>),
+    /// The operator toggled a group on (or off with `None`).
+    SetGroup(Option<StateGroup>),
+    /// The operator typed in the search field.
+    SetQuery(String),
+    /// The operator pressed the down arrow (ADR-0001 A2): move the
+    /// selection to the next visible item, stopping at the list's last.
+    SelectNext,
+    /// The operator pressed the up arrow (ADR-0001 A2): move the
+    /// selection to the previous visible item, stopping at the list's
+    /// first.
+    SelectPrevious,
     /// Time passed: `now` is unix seconds. Tick carries the only time the
     /// app ever sees (ADR-0001 D2).
     Tick(u64),
@@ -108,10 +363,11 @@ pub enum Effect {
     LoadHealth,
 }
 
-/// Fold one message into the app state (ADR-0001 A1) and return the
+/// Fold one message into the app state (ADR-0001 A1, A2) and return the
 /// effects to run. Load messages replace their slice of state and ask for
-/// no effect; the selection messages move the inspector's subject; `Tick`
-/// records `now` and returns `LoadItems` then `LoadHealth` when at least
+/// no effect; the filter messages set what [`visible`] will show; the
+/// selection messages move the inspector's subject; `Tick` records `now`
+/// and returns `LoadItems` then `LoadHealth` when at least
 /// [`LOAD_INTERVAL_SECONDS`] passed since the last load.
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
@@ -131,6 +387,28 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.selected = None;
             Vec::new()
         }
+        Msg::SetRepo(repo) => {
+            state.filter.repo = repo;
+            // The visible list loses nothing the fold can recompute; no
+            // effect (a reload) is needed for a pure re-filter.
+            Vec::new()
+        }
+        Msg::SetGroup(group) => {
+            state.filter.group = group;
+            Vec::new()
+        }
+        Msg::SetQuery(query) => {
+            state.filter.query = query;
+            Vec::new()
+        }
+        Msg::SelectNext => {
+            step_selection(state, 1);
+            Vec::new()
+        }
+        Msg::SelectPrevious => {
+            step_selection(state, -1);
+            Vec::new()
+        }
         Msg::Tick(now) => {
             state.now = now;
             if now >= state.last_load + LOAD_INTERVAL_SECONDS {
@@ -141,6 +419,33 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
         }
     }
+}
+
+/// Move the selection one step through the visible list (ADR-0001 A2):
+/// `direction` is `1` for [`Msg::SelectNext`] and `-1` for
+/// [`Msg::SelectPrevious`]. Nothing selected (or a selection that fell
+/// out of the visible list) enters the list at its near end — first for
+/// next, last for previous; the far end stops the step. An empty visible
+/// list changes nothing.
+fn step_selection(state: &mut AppState, direction: isize) {
+    let refs: Vec<ItemRef> = visible(&state.items, &state.filter)
+        .iter()
+        .filter_map(|view| view.item.clone())
+        .collect();
+    if refs.is_empty() {
+        return;
+    }
+    let position = state
+        .selected
+        .as_ref()
+        .and_then(|selected| refs.iter().position(|item| item == selected));
+    let next = match (position, direction > 0) {
+        (Some(current), true) => current.saturating_add(1).min(refs.len() - 1),
+        (Some(current), false) => current.saturating_sub(1),
+        (None, true) => 0,
+        (None, false) => refs.len() - 1,
+    };
+    state.selected = Some(refs[next].clone());
 }
 
 /// The house glyph for a work-item state (ADR-0001 A1): `●` running,
@@ -183,10 +488,24 @@ mod tests {
         ItemState::RolledBack,
     ];
 
+    /// The timestamp the tests that do not care about order carry.
+    const TS: &str = "2026-12-01T10:00:00Z";
+
     /// A convenient `owner/repo#issue`, parsed rather than constructed, so
     /// a `ItemRef` change surfaces here first.
     fn item(text: &str) -> ItemRef {
         ItemRef::parse(text).unwrap_or_else(|e| panic!("test item {text:?} does not parse: {e}"))
+    }
+
+    /// One folded view for a test row: identity, `state` and the given
+    /// `last_ts` so the sort order has something to bite on.
+    fn view(ref_: &str, state: Option<ItemState>, last_ts: &str) -> ItemView {
+        ItemView {
+            item: Some(item(ref_)),
+            state,
+            last_ts: Some(last_ts.into()),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -330,5 +649,383 @@ mod tests {
         // The default is no-data: the store holds no stream spans yet.
         assert_eq!(StreamHealth::default().word(), "no-data");
         assert_eq!(StreamHealth::default(), StreamHealth::NoData);
+    }
+
+    #[test]
+    fn group_of_places_every_state_in_a_glyph_group() {
+        for state in ALL_STATES {
+            // Every group_of answer must be one of the four groups; the
+            // exhaustive match in `group_of` proves coverage, this proves
+            // the four group glyphs agree with the state glyphs.
+            assert_eq!(group_of(state).glyph(), glyph(state));
+        }
+    }
+
+    #[test]
+    fn group_of_samples() {
+        assert_eq!(group_of(ItemState::Verifying), StateGroup::Running);
+        assert_eq!(group_of(ItemState::Queued), StateGroup::Waiting);
+        assert_eq!(group_of(ItemState::Live), StateGroup::Done);
+        assert_eq!(group_of(ItemState::Parked), StateGroup::Attention);
+    }
+
+    #[test]
+    fn fleet_counts_and_sorts_the_repos() {
+        let items = vec![
+            view("b/acme#1", Some(ItemState::Failed), "2026-12-01T10:00:00Z"),
+            view(
+                "b/acme#2",
+                Some(ItemState::Building),
+                "2026-12-01T09:00:00Z",
+            ),
+            view(
+                "a/spiral#11",
+                Some(ItemState::Queued),
+                "2026-12-01T08:00:00Z",
+            ),
+            view(
+                "a/spiral#12",
+                Some(ItemState::Merged),
+                "2026-12-01T07:00:00Z",
+            ),
+            view(
+                "a/spiral#13",
+                Some(ItemState::Parked),
+                "2026-12-01T06:00:00Z",
+            ),
+            // A stateless item still counts in the repo's total.
+            view("a/spiral#14", None, "2026-12-01T05:00:00Z"),
+        ];
+
+        let rows = fleet(&items);
+        assert_eq!(rows.len(), 2, "one row per repo");
+
+        // Sorted by repo: acme before spiral.
+        assert_eq!(rows[0].repo, "acme");
+        assert_eq!(
+            (
+                rows[0].running,
+                rows[0].waiting,
+                rows[0].attention,
+                rows[0].total
+            ),
+            (1, 0, 1, 2)
+        );
+        // Attention is the most urgent group present, so its glyph wins.
+        assert_eq!(rows[0].glyph(), "⚡");
+
+        assert_eq!(rows[1].repo, "spiral");
+        assert_eq!(
+            (
+                rows[1].running,
+                rows[1].waiting,
+                rows[1].attention,
+                rows[1].total
+            ),
+            (0, 1, 1, 4)
+        );
+        assert_eq!(rows[1].glyph(), "⚡");
+    }
+
+    #[test]
+    fn fleet_glyph_walks_the_urgency_order() {
+        // Attention first …
+        let parked = fleet(&[view("r/x#1", Some(ItemState::Parked), TS)]);
+        assert_eq!(parked[0].glyph(), "⚡");
+        // … then running, over waiting and done …
+        let building = fleet(&[view("r/x#1", Some(ItemState::Building), TS)]);
+        assert_eq!(building[0].glyph(), "●");
+        // … then waiting …
+        let queued = fleet(&[view("r/x#1", Some(ItemState::Queued), TS)]);
+        assert_eq!(queued[0].glyph(), "○");
+        // … and done last.
+        let done = fleet(&[view("r/x#1", Some(ItemState::Merged), TS)]);
+        assert_eq!(done[0].glyph(), "✓");
+    }
+
+    #[test]
+    fn fleet_ignores_unnameable_items() {
+        let items = vec![ItemView {
+            item: None,
+            state: Some(ItemState::Building),
+            ..Default::default()
+        }];
+        assert!(fleet(&items).is_empty(), "no repo to sit under, no row");
+    }
+
+    #[test]
+    fn visible_filters_by_repo() {
+        let items = vec![
+            view("a/spiral#11", Some(ItemState::Building), TS),
+            view("a/other#2", Some(ItemState::Building), TS),
+        ];
+        let filter = Filter {
+            repo: Some("spiral".into()),
+            ..Filter::default()
+        };
+        let rows = visible(&items, &filter);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].item.as_ref().map(|it| it.to_string()).as_deref(),
+            Some("a/spiral#11")
+        );
+    }
+
+    #[test]
+    fn visible_filters_by_group() {
+        let items = vec![
+            view("r/a#1", Some(ItemState::Building), TS),
+            view("r/b#2", Some(ItemState::Queued), TS),
+            view("r/c#3", Some(ItemState::Merged), TS),
+            view("r/d#4", Some(ItemState::Parked), TS),
+        ];
+        let filter = Filter {
+            group: Some(StateGroup::Running),
+            ..Filter::default()
+        };
+        let rows = visible(&items, &filter);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, Some(ItemState::Building));
+    }
+
+    #[test]
+    fn visible_matches_the_query_on_repo_and_number_and_case() {
+        let items = vec![
+            view("acme/widget#12", Some(ItemState::Building), TS),
+            view("acme/widget#13", Some(ItemState::Queued), TS),
+        ];
+
+        // On the repo name …
+        let on_repo = Filter {
+            query: "widget".into(),
+            ..Filter::default()
+        };
+        assert_eq!(visible(&items, &on_repo).len(), 2);
+
+        // … on the `#12` part, including its hash …
+        let on_number = Filter {
+            query: "#12".into(),
+            ..Filter::default()
+        };
+        let rows = visible(&items, &on_number);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].item.as_ref().map(|it| it.to_string()).as_deref(),
+            Some("acme/widget#12")
+        );
+
+        // … and regardless of case, of both the query and the reference.
+        let shouty = Filter {
+            query: "ACME/WIDGET".into(),
+            ..Filter::default()
+        };
+        assert_eq!(visible(&items, &shouty).len(), 2);
+    }
+
+    #[test]
+    fn visible_combines_the_filters_and_finds_the_empty_result() {
+        let items = vec![
+            view("a/spiral#11", Some(ItemState::Building), TS),
+            view("a/spiral#12", Some(ItemState::Merged), TS),
+        ];
+        let filter = Filter {
+            repo: Some("spiral".into()),
+            group: Some(StateGroup::Running),
+            ..Filter::default()
+        };
+        assert_eq!(visible(&items, &filter).len(), 1);
+
+        // A query that matches nothing wins over everything else.
+        let nothing = Filter {
+            query: "no-such-thing".into(),
+            ..Filter::default()
+        };
+        assert!(visible(&items, &nothing).is_empty());
+        // The default query (`""`) matches everything.
+        assert_eq!(visible(&items, &Filter::default()).len(), 2);
+    }
+
+    #[test]
+    fn visible_sorts_newest_first_and_unknowns_last() {
+        let items = vec![
+            view("r/a#1", Some(ItemState::Building), "2026-12-01T10:00:00Z"),
+            // Newest — lands first despite being last in the input.
+            view("r/b#2", Some(ItemState::Queued), "2026-12-02T09:00:00Z"),
+            // Same ts as #1: a tie keeps the store's order (stable sort).
+            view("r/c#3", Some(ItemState::Failed), "2026-12-01T10:00:00Z"),
+            // Fractional seconds sort chronologically, not lexicographically.
+            view("r/d#4", Some(ItemState::Failed), "2026-12-01T10:00:00.5Z"),
+            // An unparseable ts is the only unknown and sorts last.
+            view("r/e#5", Some(ItemState::Merged), "not-a-timestamp"),
+        ];
+
+        let rows = visible(&items, &Filter::default());
+        let refs: Vec<String> = rows
+            .iter()
+            .filter_map(|view| view.item.as_ref())
+            .map(|item| item.to_string())
+            .collect();
+        assert_eq!(refs, vec!["r/b#2", "r/d#4", "r/a#1", "r/c#3", "r/e#5",]);
+    }
+
+    #[test]
+    fn selection_steps_through_the_visible_list_and_stops_at_its_ends() {
+        // In store order the oldest first, so the visible order (newest
+        // first) is #3, #2, #1 — the selection moves in that order.
+        let items = vec![
+            view("r/x#1", Some(ItemState::Building), "2026-12-01T08:00:00Z"),
+            view("r/x#2", Some(ItemState::Queued), "2026-12-01T09:00:00Z"),
+            view("r/x#3", Some(ItemState::Failed), "2026-12-01T10:00:00Z"),
+        ];
+        let mut state = AppState {
+            items,
+            ..AppState::default()
+        };
+
+        // Nothing selected: next enters the list at its first.
+        update(&mut state, Msg::SelectNext);
+        assert_eq!(state.selected, Some(item("r/x#3")));
+        // Down through the list …
+        update(&mut state, Msg::SelectNext);
+        assert_eq!(state.selected, Some(item("r/x#2")));
+        update(&mut state, Msg::SelectNext);
+        assert_eq!(state.selected, Some(item("r/x#1")));
+        // … and it stops at the last: further nexts change nothing.
+        update(&mut state, Msg::SelectNext);
+        assert_eq!(state.selected, Some(item("r/x#1")));
+
+        // Back up …
+        update(&mut state, Msg::SelectPrevious);
+        assert_eq!(state.selected, Some(item("r/x#2")));
+        update(&mut state, Msg::SelectPrevious);
+        assert_eq!(state.selected, Some(item("r/x#3")));
+        // … and it stops at the first.
+        update(&mut state, Msg::SelectPrevious);
+        assert_eq!(state.selected, Some(item("r/x#3")));
+
+        // Nothing selected: previous enters from the list's other end,
+        // the last visible item.
+        update(&mut state, Msg::ClearSelection);
+        update(&mut state, Msg::SelectPrevious);
+        assert_eq!(state.selected, Some(item("r/x#1")));
+    }
+
+    #[test]
+    fn selection_does_nothing_on_an_empty_visible_list() {
+        let items = vec![view("r/x#1", Some(ItemState::Building), TS)];
+        let mut state = AppState {
+            items,
+            ..AppState::default()
+        };
+
+        // The query matches nothing, so the visible list is empty.
+        update(&mut state, Msg::SetQuery("zzz".into()));
+        for msg in [Msg::SelectNext, Msg::SelectPrevious] {
+            let what = format!("{msg:?}");
+            let effects = update(&mut state, msg);
+            assert!(effects.is_empty());
+            assert_eq!(
+                state.selected, None,
+                "{what} on an empty list must not select"
+            );
+        }
+    }
+
+    #[test]
+    fn selection_reenters_the_visible_list_when_it_fell_out_of_it() {
+        let items = vec![
+            view("r/x#1", Some(ItemState::Building), "2026-12-01T08:00:00Z"),
+            view("r/y#2", Some(ItemState::Queued), "2026-12-01T09:00:00Z"),
+        ];
+        let mut state = AppState {
+            items,
+            ..AppState::default()
+        };
+
+        update(&mut state, Msg::Select(item("r/x#1")));
+        // The repo filter drops the selected item from the visible list.
+        update(&mut state, Msg::SetRepo(Some("y".into())));
+        update(&mut state, Msg::SelectNext);
+        assert_eq!(
+            state.selected,
+            Some(item("r/y#2")),
+            "next re-enters at the first visible"
+        );
+        // And previous re-enters at the last visible.
+        state.selected = None;
+        update(&mut state, Msg::Select(item("r/x#1")));
+        update(&mut state, Msg::SelectPrevious);
+        assert_eq!(state.selected, Some(item("r/y#2")));
+    }
+
+    #[test]
+    fn filter_messages_set_their_slice_of_state() {
+        let mut state = AppState::default();
+        assert!(update(&mut state, Msg::SetRepo(Some("spiral".into()))).is_empty());
+        assert!(update(&mut state, Msg::SetGroup(Some(StateGroup::Waiting))).is_empty());
+        assert!(update(&mut state, Msg::SetQuery("#12".into())).is_empty());
+        assert_eq!(
+            state.filter,
+            Filter {
+                repo: Some("spiral".into()),
+                group: Some(StateGroup::Waiting),
+                query: "#12".into(),
+            }
+        );
+        // And they clear, one by one.
+        update(&mut state, Msg::SetRepo(None));
+        update(&mut state, Msg::SetGroup(None));
+        update(&mut state, Msg::SetQuery(String::new()));
+        assert_eq!(state.filter, Filter::default());
+    }
+
+    #[test]
+    fn relative_time_buckets_the_age() {
+        // The fixed `last_ts` the test views carry: 2026-12-01T10:00:00Z.
+        const EPOCH: u64 = 1_796_119_200;
+
+        assert_eq!(relative_time(None, 0), "—");
+        // A timestamp the parser cannot read is painted as-is.
+        assert_eq!(relative_time(Some("not-a-timestamp"), 0), "not-a-timestamp");
+        // A future timestamp (clock skew) reads as *now*, never negative.
+        assert_eq!(relative_time(Some("2026-12-01T10:00:00Z"), 0), "now");
+
+        assert_eq!(relative_time(Some("2026-12-01T10:00:00Z"), EPOCH), "now");
+        assert_eq!(
+            relative_time(Some("2026-12-01T10:00:00Z"), EPOCH + 7),
+            "now"
+        );
+        assert_eq!(
+            relative_time(Some("2026-12-01T10:00:00Z"), EPOCH + 30),
+            "30s"
+        );
+        assert_eq!(
+            relative_time(Some("2026-12-01T10:00:00Z"), EPOCH + 59),
+            "59s"
+        );
+        assert_eq!(
+            relative_time(Some("2026-12-01T10:00:00Z"), EPOCH + 61),
+            "1m"
+        );
+        assert_eq!(
+            relative_time(Some("2026-12-01T10:00:00Z"), EPOCH + 3599),
+            "59m"
+        );
+        assert_eq!(
+            relative_time(Some("2026-12-01T10:00:00Z"), EPOCH + 3601),
+            "1h"
+        );
+        assert_eq!(
+            relative_time(Some("2026-12-01T10:00:00Z"), EPOCH + 86_399),
+            "23h"
+        );
+        assert_eq!(
+            relative_time(Some("2026-12-01T10:00:00Z"), EPOCH + 86_401),
+            "1d"
+        );
+        assert_eq!(
+            relative_time(Some("2026-12-01T10:00:00Z"), EPOCH + 90_000),
+            "1d"
+        );
     }
 }
