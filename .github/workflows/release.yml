@@ -1,0 +1,206 @@
+# Release pipeline for Spiral (ADR-0001, D16).
+# Owner-maintained: agents must not edit workflows.
+#
+# Trigger: a published GitHub Release (pre-releases never build).
+# gate    -> the tag is well formed, its commit is on master, and CI passed on it
+# build   -> universal macOS binaries (CLI and, when present, the desktop app), Linux CLI
+# publish -> archives and SHA256SUMS attached to the release
+# Installing on a machine is pull-based: scripts/install.sh (ADR-0001, D16).
+name: release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+  checks: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  gate:
+    name: release gate
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      has_cli: ${{ steps.detect.outputs.has_cli }}
+      has_app: ${{ steps.detect.outputs.has_app }}
+      has_bundle: ${{ steps.detect.outputs.has_bundle }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+      - name: Tag is a version
+        run: |
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::tag '$TAG' is not of the form vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+      - name: Commit is on master
+        run: |
+          git fetch --quiet origin master
+          if ! git merge-base --is-ancestor HEAD origin/master; then
+            echo "::error::the released commit is not on master"
+            exit 1
+          fi
+      - name: CI passed on the released commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          sha="$(git rev-parse HEAD)"
+          # CI for a fresh merge may still be running. Wait up to 20 minutes.
+          for attempt in $(seq 1 40); do
+            conclusions="$(gh api "repos/$REPO/commits/$sha/check-runs" --paginate \
+              --jq '.check_runs[] | select(.name == "ci ok") | (.conclusion // "pending")')"
+            if printf '%s\n' "$conclusions" | grep -qx success; then
+              echo "CI passed on $sha"
+              exit 0
+            fi
+            if [ -n "$conclusions" ] && ! printf '%s\n' "$conclusions" | grep -qx pending; then
+              echo "::error::CI did not pass on $sha (ci ok: $conclusions)"
+              exit 1
+            fi
+            echo "attempt $attempt: waiting for 'ci ok' on $sha"
+            sleep 30
+          done
+          echo "::error::no successful 'ci ok' check on $sha after 20 minutes"
+          exit 1
+      - name: Detect what to build
+        id: detect
+        run: |
+          if [ -f rust/crates/spiral-cli/Cargo.toml ]; then echo "has_cli=true" >> "$GITHUB_OUTPUT"; fi
+          if [ -f rust/crates/spiral-app/Cargo.toml ]; then echo "has_app=true" >> "$GITHUB_OUTPUT"; fi
+          if [ -f scripts/bundle-macos.sh ]; then echo "has_bundle=true" >> "$GITHUB_OUTPUT"; fi
+
+  build-macos:
+    name: build macOS (universal)
+    needs: gate
+    if: needs.gate.outputs.has_cli == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Install toolchain and targets
+        working-directory: rust
+        run: |
+          if [ -f rust-toolchain.toml ]; then
+            rustup toolchain install
+          else
+            rustup default stable
+          fi
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustc --version
+      - name: Build the CLI
+        working-directory: rust
+        run: |
+          export SPIRAL_VERSION="${TAG#v}"
+          locked=""
+          if [ -f Cargo.lock ]; then locked="--locked"; fi
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release $locked --target "$target" -p spiral-cli
+          done
+          mkdir -p ../dist/cli/bin
+          lipo -create -output ../dist/cli/bin/spiral \
+            target/aarch64-apple-darwin/release/spiral \
+            target/x86_64-apple-darwin/release/spiral
+          chmod 0755 ../dist/cli/bin/spiral
+      - name: Package the CLI
+        run: |
+          mkdir -p dist/out
+          tar -czf "dist/out/spiral-${TAG}-macos-universal.tar.gz" -C dist/cli bin
+      - name: Build the desktop app
+        if: needs.gate.outputs.has_app == 'true'
+        working-directory: rust
+        run: |
+          export SPIRAL_VERSION="${TAG#v}"
+          locked=""
+          if [ -f Cargo.lock ]; then locked="--locked"; fi
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release $locked --target "$target" -p spiral-app
+          done
+          mkdir -p ../dist/app-bin
+          lipo -create -output ../dist/app-bin/spiral-app \
+            target/aarch64-apple-darwin/release/spiral-app \
+            target/x86_64-apple-darwin/release/spiral-app
+          chmod 0755 ../dist/app-bin/spiral-app
+      - name: Bundle the desktop app
+        if: needs.gate.outputs.has_app == 'true' && needs.gate.outputs.has_bundle == 'true'
+        run: |
+          bash scripts/bundle-macos.sh dist/app-bin/spiral-app "$TAG" dist/app
+          ditto -c -k --keepParent dist/app/Spiral.app "dist/out/Spiral-${TAG}-macos-universal.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  build-linux:
+    name: build Linux CLI
+    needs: gate
+    if: needs.gate.outputs.has_cli == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Install toolchain
+        working-directory: rust
+        run: |
+          if [ -f rust-toolchain.toml ]; then
+            rustup toolchain install
+          else
+            rustup default stable
+          fi
+          rustc --version
+      - name: Build and package the CLI
+        working-directory: rust
+        run: |
+          export SPIRAL_VERSION="${TAG#v}"
+          locked=""
+          if [ -f Cargo.lock ]; then locked="--locked"; fi
+          cargo build --release $locked -p spiral-cli
+          mkdir -p ../dist/cli/bin ../dist/out
+          cp target/release/spiral ../dist/cli/bin/spiral
+          chmod 0755 ../dist/cli/bin/spiral
+          tar -czf "../dist/out/spiral-${TAG}-linux-x86_64.tar.gz" -C ../dist/cli bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish assets
+    needs: [gate, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" dist/* --repo "$REPO" --clobber

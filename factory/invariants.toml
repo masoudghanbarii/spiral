@@ -1,0 +1,12 @@
+# Frozen invariants (ADR-0001, D11). Owner-maintained.
+# Agents must not edit this file. A CI job fails any agent PR that touches it.
+schema = 1
+
+[ceilings]         # factory.toml budgets may not exceed these
+retries_per_item = 5
+run_minutes = 60
+runs_per_hour = 10
+improve_max_open = 5
+
+[frozen]
+paths = [".github/workflows/**", "factory/invariants.toml"]

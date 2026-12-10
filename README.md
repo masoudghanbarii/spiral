@@ -67,6 +67,10 @@ sections with `stream.health: "no-data"`. Huge logs are tail-read (last
 - `.github/workflows/ci.yml` — CI on GitHub-hosted runners
 - `docs/handoffs/` — driving handoffs in the NyxProtocol house style
 
+## Direction
+
+Spiral is becoming a Rust desktop app and an autonomous software factory. The decision record is [ADR-0001](docs/adr/0001-software-factory-in-rust.md), and its backlog is in [`docs/adr/0001/issues/`](docs/adr/0001/issues/). The factory definition is in [`factory/`](factory/).
+
 ## Status
 
 Implemented (pairing, queue, stream health, CLI + config paths) and

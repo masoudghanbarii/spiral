@@ -1,0 +1,41 @@
+# The factory definition (ADR-0001, D9). Parsed by spiral-core.
+# Machine-specific values (health URLs, checkout paths) go in $SPIRAL_HOME/local.toml, never here.
+schema = 1
+trusted_authors = ["masoudghanbarii"]
+
+[modes]            # off | shadow | on  (ADR-0001, D10)
+verify = "on"
+release = "shadow"
+rollback = "shadow"
+improve = "shadow"
+intake = "off"
+
+[promotion]
+after = 5
+
+[budgets]
+retries_per_item = 3
+run_minutes = 60
+runs_per_hour = 10
+
+[models]
+chain = ["ollama-cloud/glm-5.3-flash:cloud", "llamacpp/qwen4"]
+
+[release]
+quiet_minutes = 60
+
+[watch]
+minutes = 10
+
+[improve]
+max_open = 3
+trial_items = 10
+
+[frozen]
+paths = [".github/workflows/**", "factory/invariants.toml"]
+
+[[target]]
+repo = "masoudghanbarii/spiral"
+default_branch = "master"
+release = "tag"
+cd = false

@@ -1,0 +1,65 @@
+# Frozen-path guard (ADR-0001, D11).
+# Owner-maintained: agents must not edit workflows.
+#
+# Runs on pull_request_target, so the workflow definition and the frozen list
+# always come from the base branch. A pull request cannot change its own guard.
+# The pull request's code is never checked out or executed here.
+name: guard
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  frozen-paths:
+    name: frozen paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Agent branches must not touch frozen paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          case "$HEAD_REF" in
+            agent/*) ;;
+            *) echo "Branch '$HEAD_REF' is not an agent branch. Nothing to check."; exit 0 ;;
+          esac
+          gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename' > changed.txt
+          python3 - <<'PY'
+          import fnmatch, os, sys, tomllib
+
+          frozen = [".github/workflows/**", "factory/invariants.toml"]
+          path = "factory/invariants.toml"
+          if os.path.exists(path):
+              with open(path, "rb") as fh:
+                  listed = tomllib.load(fh).get("frozen", {}).get("paths", [])
+              frozen = sorted(set(frozen) | set(listed))
+
+          def is_frozen(name):
+              for pattern in frozen:
+                  if pattern.endswith("/**"):
+                      if name.startswith(pattern[:-2]):
+                          return True
+                  elif fnmatch.fnmatchcase(name, pattern):
+                      return True
+              return False
+
+          with open("changed.txt") as fh:
+              changed = [line.strip() for line in fh if line.strip()]
+          hits = [name for name in changed if is_frozen(name)]
+          print("frozen patterns:", frozen)
+          print("changed files:", len(changed))
+          if hits:
+              for name in hits:
+                  print(f"::error file={name}::frozen path changed by an agent branch")
+              sys.exit(1)
+          print("No frozen path is touched.")
+          PY
