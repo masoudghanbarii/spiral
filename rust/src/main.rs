@@ -37,7 +37,10 @@ fn main() {
     };
 
     let port = httpd.local_port();
-    println!("agent_dashboard: http://127.0.0.1:{}/  (loopback only)", port);
+    println!(
+        "agent_dashboard: http://127.0.0.1:{}/  (loopback only)",
+        port
+    );
     // SIGINT terminates the process (Python caught KeyboardInterrupt to close
     // the socket politely); the ephemeral listener needs no cleanup here.
     httpd.serve_forever();

@@ -93,21 +93,27 @@ pub fn load_options(
                 | "--help"
                 | "-h"
         ) {
-            return Err(format!("agent_dashboard: error: unrecognized arguments: {}\n", flag));
+            return Err(format!(
+                "agent_dashboard: error: unrecognized arguments: {}\n",
+                flag
+            ));
         }
         if matches!(flag, "--help" | "-h") {
             return Err("__usage__".to_string());
         }
         i += 1;
         if i >= argv.len() {
-            return Err(format!("agent_dashboard: error: argument {} requires a value\n", flag));
+            return Err(format!(
+                "agent_dashboard: error: argument {} requires a value\n",
+                flag
+            ));
         }
         let val = &argv[i];
         match flag {
             "--port" => {
-                opts.port = val
-                    .parse()
-                    .map_err(|_| format!("agent_dashboard: error: invalid int value: {:?}\n", val))?
+                opts.port = val.parse().map_err(|_| {
+                    format!("agent_dashboard: error: invalid int value: {:?}\n", val)
+                })?
             }
             "--bind" => opts.bind = val.clone(),
             "--ledger" => opts.ledger = val.clone(),
@@ -145,6 +151,7 @@ pub fn refusal_message(host: &str) -> String {
     )
 }
 
+#[allow(clippy::result_unit_err)]
 pub fn resolve_bind_result(host: &str) -> Result<String, ()> {
     let h = host.trim().to_lowercase();
     if LOOPBACK_HOSTS.contains(&h.as_str()) {
@@ -198,7 +205,7 @@ fn home_expand(p: &str) -> String {
 
 fn find_daemon_home(options: &Options) -> Option<String> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    for cand in [
+    [
         Some(options.daemon_dir_hint.clone()).filter(|s| !s.is_empty()),
         env("ISSUE_AGENT_DIR"),
         Some(home_expand("~/repositories/issue-agent")),
@@ -206,12 +213,7 @@ fn find_daemon_home(options: &Options) -> Option<String> {
     ]
     .into_iter()
     .flatten()
-    {
-        if std::path::Path::new(&cand).is_dir() {
-            return Some(cand);
-        }
-    }
-    None
+    .find(|cand| std::path::Path::new(cand).is_dir())
 }
 
 /// Files directly under `dir` matching `prefix + * + suffix`
@@ -244,7 +246,7 @@ fn glob_ledger_leaves(daemon_dir: &str) -> Vec<String> {
         let subdirs: Vec<String> = rd
             .flatten()
             .map(|e| e.path().to_string_lossy().to_string())
-            .filter(|p| std::path::Path::new(&*p).is_dir())
+            .filter(|p| std::path::Path::new(p).is_dir())
             .collect();
         for sub in &subdirs {
             hits.extend(glob_dir(sub, "ledger", ".json"));
@@ -252,7 +254,7 @@ fn glob_ledger_leaves(daemon_dir: &str) -> Vec<String> {
                 let sub2s: Vec<String> = rd2
                     .flatten()
                     .map(|e| e.path().to_string_lossy().to_string())
-                    .filter(|p| std::path::Path::new(&*p).is_dir())
+                    .filter(|p| std::path::Path::new(p).is_dir())
                     .collect();
                 for sub2 in &sub2s {
                     hits.extend(glob_dir(sub2, "ledger", ".json"));
@@ -296,7 +298,10 @@ pub fn discover_sources(options: &Options) -> (Vec<String>, Vec<Value>) {
         }
     } else if let Some(dd) = &daemon_dir {
         let logs_dir = join(dd, "logs");
-        for c in [join(&logs_dir, "daemon.jsonl"), join(&logs_dir, "daemon.jsonl.1")] {
+        for c in [
+            join(&logs_dir, "daemon.jsonl"),
+            join(&logs_dir, "daemon.jsonl.1"),
+        ] {
             if is_file(&c) {
                 log_paths.push(c);
             }
@@ -314,7 +319,11 @@ pub fn discover_sources(options: &Options) -> (Vec<String>, Vec<Value>) {
         candidates.push(options.ledger.clone());
     } else if let Some(dd) = &daemon_dir {
         candidates.push(join(&join(dd, "state"), "ledger.json"));
-        candidates.extend(glob_ledger_leaves(dd).into_iter().filter(|h| !h.ends_with(".tmp")));
+        candidates.extend(
+            glob_ledger_leaves(dd)
+                .into_iter()
+                .filter(|h| !h.ends_with(".tmp")),
+        );
     }
     candidates.sort();
     candidates.dedup();
@@ -478,11 +487,18 @@ fn enrich_run_log_stats(payload: &mut Value, options: &Options) {
 pub fn collect_payload(options: &Options) -> Value {
     let now = core::system_now_f64();
     let (log_paths, ledger_sources) = discover_sources(options);
-    let texts: Vec<String> = log_paths.iter().map(|p| read_text_tail(p, READ_TAIL_BYTES)).collect();
+    let texts: Vec<String> = log_paths
+        .iter()
+        .map(|p| read_text_tail(p, READ_TAIL_BYTES))
+        .collect();
     let ledger_data = load_json_file(ledger_path_from(&ledger_sources));
     let mut payload = core::build_lifecycle(
         &texts,
-        if ledger_data.is_object() { Some(&ledger_data) } else { None },
+        if ledger_data.is_object() {
+            Some(&ledger_data)
+        } else {
+            None
+        },
         Some(now),
         Some(Value::Array(ledger_sources)),
         core::DEFAULT_TAIL,
@@ -549,8 +565,8 @@ pub struct AgentDashboard {
 impl AgentDashboard {
     /// Binds (bind, port) after refusing foreign binds (exit 2).
     pub fn new(bind: &str, port: i64, options: Options) -> Result<AgentDashboard, StartError> {
-        let bind = resolve_bind_result(bind)
-            .map_err(|_| StartError::ForeignBind(bind.to_string()))?;
+        let bind =
+            resolve_bind_result(bind).map_err(|_| StartError::ForeignBind(bind.to_string()))?;
         if !(0..=65535).contains(&port) {
             return Err(StartError::OSError(format!(
                 "[Errno 24] port {} out of range / not available",
@@ -617,7 +633,13 @@ fn http_date(epoch: f64) -> String {
     let wday = (days.rem_euclid(7) as usize + 3) % 7; // 1970-01-01 = Thursday (idx 1)
     format!(
         "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
-        WDAYS[wday], d, MONTHS[(mo - 1) as usize], y, rem / 3600, (rem % 3600) / 60, rem % 60
+        WDAYS[wday],
+        d,
+        MONTHS[(mo - 1) as usize],
+        y,
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
     )
 }
 
@@ -701,7 +723,11 @@ fn api_lifecycle(options: &Options) -> Vec<u8> {
         Ok(p) => p,
         Err(_) => payload_error(now, "RuntimeError: payload build panicked"),
     };
-    send(200, payload.to_string().as_bytes(), "application/json; charset=utf-8")
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
 }
 
 fn handle_conn(mut stream: TcpStream, options: &Options) {
@@ -717,7 +743,11 @@ fn handle_conn(mut stream: TcpStream, options: &Options) {
             "application/json; charset=utf-8",
         )
     } else if path == "/" || path == "/index.html" {
-        send(200, crate::page::PAGE.as_bytes(), "text/html; charset=utf-8")
+        send(
+            200,
+            crate::page::PAGE.as_bytes(),
+            "text/html; charset=utf-8",
+        )
     } else if path == "/favicon.png" || path == "/favicon.ico" {
         let body = favicon_bytes();
         if !body.is_empty() {
@@ -728,7 +758,11 @@ fn handle_conn(mut stream: TcpStream, options: &Options) {
     } else if path == "/api/lifecycle" {
         api_lifecycle(options)
     } else {
-        send(404, b"{\"error\":\"not_found\"}", "application/json; charset=utf-8")
+        send(
+            404,
+            b"{\"error\":\"not_found\"}",
+            "application/json; charset=utf-8",
+        )
     };
     let _ = stream.write_all(&resp);
     let _ = stream.flush();

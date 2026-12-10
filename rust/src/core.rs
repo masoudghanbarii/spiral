@@ -250,7 +250,11 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
         return None;
     }
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let dim = if m == 2 && leap { 29 } else { MDAYS[(m - 1) as usize] };
+    let dim = if m == 2 && leap {
+        29
+    } else {
+        MDAYS[(m - 1) as usize]
+    };
     if d > dim {
         return None;
     }
@@ -290,7 +294,10 @@ pub fn iso(ts: Option<f64>) -> Option<String> {
     let rem = secs.rem_euclid(86400);
     let (y, mo, d) = civil_from_days(days);
     let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-    Some(format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}+00:00", y, mo, d, h, mi, s))
+    Some(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}+00:00",
+        y, mo, d, h, mi, s
+    ))
 }
 
 fn round1(x: f64) -> f64 {
@@ -393,7 +400,9 @@ pub fn parse_logs(texts: &[String], tail: usize) -> (Vec<Value>, i64, Vec<Value>
         }));
     }
     raw.sort_by(|a, b| {
-        (a.1, a.0, a.2).partial_cmp(&(b.1, b.0, b.2)).unwrap_or(std::cmp::Ordering::Equal)
+        (a.1, a.0, a.2)
+            .partial_cmp(&(b.1, b.0, b.2))
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
     let entries = raw.into_iter().map(|t| t.3).collect();
     let total: i64 = stats
@@ -421,13 +430,34 @@ fn entry_ts(entry: &Value) -> Option<f64> {
 fn new_run(entry: &Value) -> Value {
     let nul = Value::Null;
     let mut r = Map::new();
-    r.insert("run_id".into(), entry.get("run_id").cloned().unwrap_or(nul.clone()));
-    r.insert("repo".into(), entry.get("repo").cloned().unwrap_or(nul.clone()));
-    r.insert("issue".into(), entry.get("issue").cloned().unwrap_or(nul.clone()));
-    r.insert("event".into(), entry.get("event").cloned().unwrap_or(nul.clone()));
-    r.insert("action".into(), entry.get("action").cloned().unwrap_or(nul.clone()));
-    r.insert("models".into(), or_falsy(entry.get("models"), Value::Array(vec![])));
-    r.insert("log".into(), entry.get("log").cloned().unwrap_or(nul.clone()));
+    r.insert(
+        "run_id".into(),
+        entry.get("run_id").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "repo".into(),
+        entry.get("repo").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "issue".into(),
+        entry.get("issue").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "event".into(),
+        entry.get("event").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "action".into(),
+        entry.get("action").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "models".into(),
+        or_falsy(entry.get("models"), Value::Array(vec![])),
+    );
+    r.insert(
+        "log".into(),
+        entry.get("log").cloned().unwrap_or(nul.clone()),
+    );
     r.insert("queued_ts".into(), nul.clone());
     r.insert("queued_iso".into(), nul.clone());
     r.insert("queue_position".into(), nul.clone());
@@ -435,7 +465,10 @@ fn new_run(entry: &Value) -> Value {
     r.insert("seen_ts".into(), nul.clone());
     r.insert("seen_iso".into(), nul.clone());
     r.insert("started_ts".into(), num_or_null(entry_ts(entry)));
-    r.insert("started_iso".into(), entry.get("ts").cloned().unwrap_or(nul.clone()));
+    r.insert(
+        "started_iso".into(),
+        entry.get("ts").cloned().unwrap_or(nul.clone()),
+    );
     r.insert("exits".into(), Value::Array(vec![]));
     r.insert("model_retries".into(), Value::Array(vec![]));
     r.insert("session".into(), nul.clone());
@@ -486,7 +519,10 @@ fn merge_ledger_row(run: &mut Value, row: &Value) {
             );
             o.insert(
                 "finished_iso".into(),
-                or_falsy(o.get("finished_iso"), iso(ts).map(Value::String).unwrap_or(Value::Null)),
+                or_falsy(
+                    o.get("finished_iso"),
+                    iso(ts).map(Value::String).unwrap_or(Value::Null),
+                ),
             );
             if o.get("duration_s").map(|v| v.is_null()).unwrap_or(true) {
                 o.insert(
@@ -500,7 +536,10 @@ fn merge_ledger_row(run: &mut Value, row: &Value) {
         let o = run.as_object_mut().unwrap();
         o.insert(
             "session".into(),
-            or_falsy(o.get("session"), row.get("session").cloned().unwrap_or(Value::Null)),
+            or_falsy(
+                o.get("session"),
+                row.get("session").cloned().unwrap_or(Value::Null),
+            ),
         );
         let tried_empty = o
             .get("models_tried")
@@ -561,7 +600,10 @@ fn find_open_idx<F: Fn(&Value) -> bool>(runs: &[Value], at: Option<f64>, pred: F
 fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
     let nul = Value::Null;
     let mut r = Map::new();
-    r.insert("run_id".into(), entry.get("run_id").cloned().unwrap_or(nul.clone()));
+    r.insert(
+        "run_id".into(),
+        entry.get("run_id").cloned().unwrap_or(nul.clone()),
+    );
     r.insert("repo".into(), nul.clone());
     r.insert("issue".into(), nul.clone());
     r.insert("event".into(), nul.clone());
@@ -578,19 +620,40 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
     r.insert("seen_iso".into(), nul.clone());
     r.insert("started_ts".into(), nul.clone());
     r.insert("started_iso".into(), nul.clone());
-    r.insert("log".into(), entry.get("log").cloned().unwrap_or(nul.clone()));
-    r.insert("session".into(), entry.get("session").cloned().unwrap_or(nul.clone()));
-    r.insert("model".into(), entry.get("model").cloned().unwrap_or(nul.clone()));
+    r.insert(
+        "log".into(),
+        entry.get("log").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "session".into(),
+        entry.get("session").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "model".into(),
+        entry.get("model").cloned().unwrap_or(nul.clone()),
+    );
     r.insert("exit_code".into(), nul.clone());
     r.insert("exit_ts".into(), nul.clone());
     r.insert("exit_iso".into(), nul.clone());
     r.insert("exit_duration_s".into(), nul.clone());
-    r.insert("status".into(), entry.get("status").cloned().unwrap_or(nul.clone()));
+    r.insert(
+        "status".into(),
+        entry.get("status").cloned().unwrap_or(nul.clone()),
+    );
     r.insert("finished_ts".into(), num_or_null(ts));
-    r.insert("finished_iso".into(), entry.get("ts").cloned().unwrap_or(nul.clone()));
-    r.insert("duration_s".into(), entry.get("duration_s").cloned().unwrap_or(nul.clone()));
+    r.insert(
+        "finished_iso".into(),
+        entry.get("ts").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "duration_s".into(),
+        entry.get("duration_s").cloned().unwrap_or(nul.clone()),
+    );
     r.insert("in_flight".into(), Value::Bool(false));
-    r.insert("flagged".into(), Value::String("finished_without_started".into()));
+    r.insert(
+        "flagged".into(),
+        Value::String("finished_without_started".into()),
+    );
     r.insert("elapsed_s".into(), nul);
     Value::Object(r)
 }
@@ -613,6 +676,7 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
 ///   "exited_not_recorded"; a started run with neither exit nor finish is
 ///   in-flight.
 /// - `ledger_runs` (state/ledger.json rows) merge finish truth + models.
+///
 /// Returns all records (chronological, oldest first).
 pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> Vec<Value> {
     let ledger_runs: Vec<&Value> = ledger_runs.iter().filter(|r| r.is_object()).collect();
@@ -636,7 +700,9 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
         .iter()
         .filter(|e| e.get("kind").and_then(|k| k.as_str()) == Some("started"))
         .filter_map(entry_ts)
-        .fold(None, |acc: Option<f64>, t| Some(acc.map_or(t, |a| a.max(t))));
+        .fold(None, |acc: Option<f64>, t| {
+            Some(acc.map_or(t, |a| a.max(t)))
+        });
 
     // Owned clones so `_pair` can be attached like Python's `entry["_pair"]`.
     let mut owned: Vec<Value> = entries.to_vec();
@@ -657,10 +723,7 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                 for j in (0..pending_seen.len()).rev() {
                     let cand = &pending_seen[j];
                     if cand.get("delivery") == Some(&deliver) {
-                        pair.insert(
-                            "seen_ts".into(),
-                            num_or_null(entry_ts(cand)),
-                        );
+                        pair.insert("seen_ts".into(), num_or_null(entry_ts(cand)));
                         pair.insert(
                             "seen_iso".into(),
                             cand.get("ts").cloned().unwrap_or(Value::Null),
@@ -670,7 +733,10 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                     }
                 }
             }
-            entry.as_object_mut().unwrap().insert("_pair".into(), Value::Object(pair));
+            entry
+                .as_object_mut()
+                .unwrap()
+                .insert("_pair".into(), Value::Object(pair));
         }
         let _ = i;
     }
@@ -697,20 +763,32 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
             {
                 continue;
             }
-            let pair = cand.get("_pair").cloned().unwrap_or(Value::Object(Map::new()));
+            let pair = cand
+                .get("_pair")
+                .cloned()
+                .unwrap_or(Value::Object(Map::new()));
             {
                 let o = run.as_object_mut().unwrap();
                 o.insert("queued_ts".into(), num_or_null(cand_ts));
-                o.insert("queued_iso".into(), cand.get("ts").cloned().unwrap_or(Value::Null));
+                o.insert(
+                    "queued_iso".into(),
+                    cand.get("ts").cloned().unwrap_or(Value::Null),
+                );
                 o.insert(
                     "queue_position".into(),
                     cand.get("queue_size").cloned().unwrap_or(Value::Null),
                 );
-                o.insert("delivery".into(), cand.get("delivery").cloned().unwrap_or(Value::Null));
+                o.insert(
+                    "delivery".into(),
+                    cand.get("delivery").cloned().unwrap_or(Value::Null),
+                );
                 let seen_ts = pair.get("seen_ts");
                 if seen_ts.map(|v| !v.is_null()).unwrap_or(false) {
                     o.insert("seen_ts".into(), seen_ts.unwrap().clone());
-                    o.insert("seen_iso".into(), pair.get("seen_iso").cloned().unwrap_or(Value::Null));
+                    o.insert(
+                        "seen_iso".into(),
+                        pair.get("seen_iso").cloned().unwrap_or(Value::Null),
+                    );
                 }
             }
             claimed_by_row.insert(i);
@@ -761,15 +839,24 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                     .unwrap()
                     .push(exit_line);
                 // keep the LATEST attempt's exit as the headline
-                o.insert("exit_code".into(), entry.get("exit_code").cloned().unwrap_or(Value::Null));
+                o.insert(
+                    "exit_code".into(),
+                    entry.get("exit_code").cloned().unwrap_or(Value::Null),
+                );
                 o.insert("exit_ts".into(), num_or_null(ts));
-                o.insert("exit_iso".into(), entry.get("ts").cloned().unwrap_or(Value::Null));
+                o.insert(
+                    "exit_iso".into(),
+                    entry.get("ts").cloned().unwrap_or(Value::Null),
+                );
                 o.insert(
                     "exit_duration_s".into(),
                     entry.get("duration_s").cloned().unwrap_or(Value::Null),
                 );
                 if truthy(entry.get("session").unwrap_or(&Value::Null)) {
-                    o.insert("session".into(), entry.get("session").cloned().unwrap_or(Value::Null));
+                    o.insert(
+                        "session".into(),
+                        entry.get("session").cloned().unwrap_or(Value::Null),
+                    );
                 }
             }
         } else if kind == Some("runner_crash") {
@@ -781,7 +868,10 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
             }) {
                 let o = runs[ri].as_object_mut().unwrap();
                 o.insert("crashed_ts".into(), num_or_null(ts));
-                o.insert("crash_detail".into(), entry.get("detail").cloned().unwrap_or(Value::Null));
+                o.insert(
+                    "crash_detail".into(),
+                    entry.get("detail").cloned().unwrap_or(Value::Null),
+                );
             }
         } else if kind == Some("run_finished") {
             let rid = entry.get("run_id").cloned().unwrap_or(Value::Null);
@@ -799,9 +889,15 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
             match close {
                 Some(ri) => {
                     let o = runs[ri].as_object_mut().unwrap();
-                    o.insert("status".into(), entry.get("status").cloned().unwrap_or(Value::Null));
+                    o.insert(
+                        "status".into(),
+                        entry.get("status").cloned().unwrap_or(Value::Null),
+                    );
                     o.insert("finished_ts".into(), num_or_null(ts));
-                    o.insert("finished_iso".into(), entry.get("ts").cloned().unwrap_or(Value::Null));
+                    o.insert(
+                        "finished_iso".into(),
+                        entry.get("ts").cloned().unwrap_or(Value::Null),
+                    );
                     o.insert(
                         "duration_s".into(),
                         entry.get("duration_s").cloned().unwrap_or(Value::Null),
@@ -813,7 +909,10 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                         );
                     }
                     if truthy(entry.get("model").unwrap_or(&Value::Null)) {
-                        o.insert("model".into(), entry.get("model").cloned().unwrap_or(Value::Null));
+                        o.insert(
+                            "model".into(),
+                            entry.get("model").cloned().unwrap_or(Value::Null),
+                        );
                     }
                 }
                 None => runs.push(orphan_finish(entry, ts)),
@@ -822,9 +921,19 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
     }
 
     let mut ledger_consumed: HashSet<String> = HashSet::new();
-    classify_runs(&mut runs, &by_run_id, &mut ledger_consumed, now, last_started_ts);
+    classify_runs(
+        &mut runs,
+        &by_run_id,
+        &mut ledger_consumed,
+        now,
+        last_started_ts,
+    );
     merge_ledger_only_runs(&mut runs, &ledger_runs, &by_run_id, &ledger_consumed);
-    runs.sort_by(|a, b| run_sort_ts(a).partial_cmp(&run_sort_ts(b)).unwrap_or(std::cmp::Ordering::Equal)); // stable, oldest first
+    runs.sort_by(|a, b| {
+        run_sort_ts(a)
+            .partial_cmp(&run_sort_ts(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    }); // stable, oldest first
     runs
 }
 
@@ -834,7 +943,7 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
 /// to the run whose agent_exit sits within a few seconds of the row's finish
 /// ts; fallback = newest still-open run with that id.
 fn classify_runs(
-    runs: &mut Vec<Value>,
+    runs: &mut [Value],
     by_run_id: &HashMap<String, &Value>,
     ledger_consumed: &mut HashSet<String>,
     now: Option<f64>,
@@ -863,7 +972,10 @@ fn classify_runs(
             o.insert("in_flight".into(), Value::Bool(false));
         } else if !o.get("exit_code").map(|v| v.is_null()).unwrap_or(true) {
             // exit recorded but never followed by run_finished
-            o.insert("flagged".into(), Value::String("exited_not_recorded".into()));
+            o.insert(
+                "flagged".into(),
+                Value::String("exited_not_recorded".into()),
+            );
             o.insert("in_flight".into(), Value::Bool(false));
         } else if !o.get("crash_detail").map(|v| v.is_null()).unwrap_or(true) {
             // the runner loop crashed before spawning — the run never ran
@@ -882,7 +994,10 @@ fn classify_runs(
             }
             o.insert("in_flight".into(), Value::Bool(true));
             if let (Some(st), Some(n)) = (started, now) {
-                o.insert("elapsed_s".into(), serde_json::json!(round1((n - st).max(0.0))));
+                o.insert(
+                    "elapsed_s".into(),
+                    serde_json::json!(round1((n - st).max(0.0))),
+                );
             }
         }
     }
@@ -898,14 +1013,18 @@ fn pick_ledger_target_idx(runs: &[Value], row: &Value) -> Option<usize> {
     let exited: Vec<usize> = runs
         .iter()
         .enumerate()
-        .filter(|(_, r)| !r.get("exit_ts").map(|v| v.is_null()).unwrap_or(true) && veq(r.get("run_id"), rid))
+        .filter(|(_, r)| {
+            !r.get("exit_ts").map(|v| v.is_null()).unwrap_or(true) && veq(r.get("run_id"), rid)
+        })
         .map(|(i, _)| i)
         .collect();
     if let Some(rts) = row_ts {
         let near: Vec<usize> = exited
             .iter()
             .copied()
-            .filter(|i| (to_epoch_scalar(runs[*i].get("exit_ts")).unwrap_or(0.0) - rts).abs() <= 5.0)
+            .filter(|i| {
+                (to_epoch_scalar(runs[*i].get("exit_ts")).unwrap_or(0.0) - rts).abs() <= 5.0
+            })
             .collect();
         if near.len() == 1 {
             return Some(near[0]);
@@ -914,7 +1033,9 @@ fn pick_ledger_target_idx(runs: &[Value], row: &Value) -> Option<usize> {
     let open_runs: Vec<usize> = runs
         .iter()
         .enumerate()
-        .filter(|(_, r)| veq(r.get("run_id"), rid) && r.get("status").map(|v| v.is_null()).unwrap_or(true))
+        .filter(|(_, r)| {
+            veq(r.get("run_id"), rid) && r.get("status").map(|v| v.is_null()).unwrap_or(true)
+        })
         .map(|(i, _)| i)
         .collect();
     if !open_runs.is_empty() {
@@ -988,11 +1109,26 @@ fn ledger_only_run(row: &Value) -> Value {
     };
     let nul = Value::Null;
     let mut r = Map::new();
-    r.insert("run_id".into(), row.get("run_id").cloned().unwrap_or(nul.clone()));
-    r.insert("repo".into(), row.get("repo").cloned().unwrap_or(nul.clone()));
-    r.insert("issue".into(), row.get("issue").cloned().unwrap_or(nul.clone()));
-    r.insert("event".into(), row.get("event").cloned().unwrap_or(nul.clone()));
-    r.insert("action".into(), row.get("action").cloned().unwrap_or(nul.clone()));
+    r.insert(
+        "run_id".into(),
+        row.get("run_id").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "repo".into(),
+        row.get("repo").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "issue".into(),
+        row.get("issue").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "event".into(),
+        row.get("event").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "action".into(),
+        row.get("action").cloned().unwrap_or(nul.clone()),
+    );
     r.insert("models".into(), Value::Array(vec![]));
     r.insert("models_tried".into(), Value::Array(models_tried));
     r.insert("model_retries".into(), Value::Array(vec![]));
@@ -1006,19 +1142,31 @@ fn ledger_only_run(row: &Value) -> Value {
     r.insert("started_ts".into(), num_or_null(ts));
     r.insert("started_iso".into(), started_iso);
     r.insert("log".into(), row.get("log").cloned().unwrap_or(nul.clone()));
-    r.insert("session".into(), row.get("session").cloned().unwrap_or(nul.clone()));
-    r.insert("model".into(), row.get("model").cloned().unwrap_or(nul.clone()));
+    r.insert(
+        "session".into(),
+        row.get("session").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "model".into(),
+        row.get("model").cloned().unwrap_or(nul.clone()),
+    );
     r.insert("exit_code".into(), nul.clone());
     r.insert("exit_ts".into(), nul.clone());
     r.insert("exit_iso".into(), nul.clone());
     r.insert("exit_duration_s".into(), nul.clone());
     r.insert("status".into(), nul.clone());
     r.insert("finished_ts".into(), num_or_null(ts));
-    r.insert("finished_iso".into(), match ts {
-        Some(t) if t != 0.0 => iso_ts(Some(t)),
-        _ => Value::Null,
-    });
-    r.insert("duration_s".into(), row.get("duration_s").cloned().unwrap_or(nul.clone()));
+    r.insert(
+        "finished_iso".into(),
+        match ts {
+            Some(t) if t != 0.0 => iso_ts(Some(t)),
+            _ => Value::Null,
+        },
+    );
+    r.insert(
+        "duration_s".into(),
+        row.get("duration_s").cloned().unwrap_or(nul.clone()),
+    );
     r.insert("in_flight".into(), Value::Bool(false));
     r.insert("flagged".into(), Value::String("ledger_only".into()));
     r.insert("elapsed_s".into(), nul);
@@ -1080,7 +1228,7 @@ pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<
     let last_started: Option<f64> = entries
         .iter()
         .filter(|e| e.get("kind").and_then(|k| k.as_str()) == Some("started"))
-        .filter_map(|e| Some(entry_ts(e).unwrap_or(0.0)))
+        .map(|e| entry_ts(e).unwrap_or(0.0))
         .fold(None, |acc: Option<f64>, t| {
             Some(acc.map_or(t, |a| if t > a { t } else { a }))
         });
@@ -1116,10 +1264,14 @@ pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<
         }));
     }
     out.sort_by(|a, b| {
-        let ka = (a.get("ts_epoch").map(|v| v.is_null()).unwrap_or(true),
-                  to_epoch_scalar(a.get("ts_epoch")).unwrap_or(0.0));
-        let kb = (b.get("ts_epoch").map(|v| v.is_null()).unwrap_or(true),
-                  to_epoch_scalar(b.get("ts_epoch")).unwrap_or(0.0));
+        let ka = (
+            a.get("ts_epoch").map(|v| v.is_null()).unwrap_or(true),
+            to_epoch_scalar(a.get("ts_epoch")).unwrap_or(0.0),
+        );
+        let kb = (
+            b.get("ts_epoch").map(|v| v.is_null()).unwrap_or(true),
+            to_epoch_scalar(b.get("ts_epoch")).unwrap_or(0.0),
+        );
         ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
     });
     out
@@ -1174,7 +1326,11 @@ pub fn stream_health(entries: &[Value], now: Option<f64>) -> Value {
             if kind == Some("smee_reconnect") {
                 reconnects += 1;
             }
-            if last_error.is_none() || ts.unwrap() >= last_error.unwrap() {
+            let is_newer = match (ts, last_error) {
+                (Some(t), Some(le)) => t >= le,
+                _ => true,
+            };
+            if is_newer {
                 last_error = ts;
                 last_error_detail = Some(serde_json::json!({
                     "kind": entry.get("kind").cloned().unwrap_or(Value::Null),
@@ -1203,21 +1359,22 @@ pub fn stream_health(entries: &[Value], now: Option<f64>) -> Value {
             goods.push(t);
         }
     }
-    let last_good: Option<f64> = goods.iter().copied().fold(None, |a: Option<f64>, t| {
-        Some(a.map_or(t, |x| x.max(t)))
-    });
+    let last_good: Option<f64> = goods
+        .iter()
+        .copied()
+        .fold(None, |a: Option<f64>, t| Some(a.map_or(t, |x| x.max(t))));
 
     let health = if last_good.is_none() && last_error.is_none() {
         "no-data"
-    } else if last_error.is_some() && (last_good.is_none() || last_error.unwrap() > last_good.unwrap())
+    } else if last_error.is_some()
+        && (last_good.is_none() || last_error.unwrap() > last_good.unwrap())
     {
         "down"
     } else {
         "up"
     };
 
-    let (gap_s, missed_window) = if health == "down" && last_error.is_some() {
-        let le = last_error.unwrap();
+    let (gap_s, missed_window) = if let (true, Some(le)) = (health == "down", last_error) {
         let gap = round1((now - le).max(0.0));
         let err = last_error_detail
             .as_ref()
@@ -1298,12 +1455,10 @@ pub fn daemon_info(entries: &[Value], now: Option<f64>) -> Option<Value> {
     };
     let repos = match started.get("repos").cloned().unwrap_or(Value::Null) {
         // Python: repos if isinstance(repos, int) else None (bool IS an int)
-        v @ (Value::Number(_) | Value::Bool(_)) => {
-            match &v {
-                Value::Number(n) if !n.is_i64() && !n.is_u64() => Value::Null,
-                _ => v,
-            }
-        }
+        v @ (Value::Number(_) | Value::Bool(_)) => match &v {
+            Value::Number(n) if !n.is_i64() && !n.is_u64() => Value::Null,
+            _ => v,
+        },
         _ => Value::Null,
     };
     let ts = entry_ts(started);
@@ -1327,10 +1482,7 @@ pub fn assignment_map(runs: &[Value], _now: Option<f64>) -> Value {
     let mut out = Map::new();
     for run in runs {
         let in_flight = run.get("in_flight").map(truthy).unwrap_or(false);
-        if in_flight
-            && truthy_get(run, "repo").is_some()
-            && truthy_get(run, "issue").is_some()
-        {
+        if in_flight && truthy_get(run, "repo").is_some() && truthy_get(run, "issue").is_some() {
             let key = format!(
                 "{}#{}",
                 py_str(run.get("repo").unwrap()),
@@ -1449,7 +1601,13 @@ pub fn build_lifecycle(
         Some(Value::Array(items)) => items.iter().filter(|r| r.is_object()).cloned().collect(),
         Some(Value::Object(_)) | Some(Value::String(_)) => vec![],
         Some(other) if truthy(other) => {
-            return error_payload(now_raw, &format!("TypeError: '{}' object is not iterable", type_name_of(other)));
+            return error_payload(
+                now_raw,
+                &format!(
+                    "TypeError: '{}' object is not iterable",
+                    type_name_of(other)
+                ),
+            );
         }
         _ => vec![],
     };
@@ -1475,7 +1633,9 @@ pub fn build_lifecycle(
         .collect();
     let mut ranked: Vec<Value> = runs.clone();
     ranked.sort_by(|a, b| {
-        run_sort_ts(a).partial_cmp(&run_sort_ts(b)).unwrap_or(std::cmp::Ordering::Equal)
+        run_sort_ts(a)
+            .partial_cmp(&run_sort_ts(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
     }); // stable, oldest first (Python parity)
     ranked.reverse();
     let recent: Vec<Value> = ranked.into_iter().take(RECENT_RUNS).collect();
@@ -1483,14 +1643,20 @@ pub fn build_lifecycle(
     let drops = queue_drops(&entries, QUEUE_DROPS_LIMIT);
 
     let mut p = Map::new();
-    p.insert("generated_ts".into(), iso(now_resolved).map(Value::String).unwrap_or(Value::Null));
+    p.insert(
+        "generated_ts".into(),
+        iso(now_resolved).map(Value::String).unwrap_or(Value::Null),
+    );
     p.insert("in_flight".into(), Value::Array(in_flight));
     p.insert("assignments".into(), assignment_map(&runs, now_resolved));
     p.insert("queue".into(), Value::Array(queue));
     p.insert("queue_drops".into(), Value::Array(drops));
     p.insert("recent_runs".into(), Value::Array(recent));
     p.insert("stream".into(), stream_health(&entries, now_resolved));
-    p.insert("daemon".into(), daemon_info(&entries, now_resolved).unwrap_or(Value::Null));
+    p.insert(
+        "daemon".into(),
+        daemon_info(&entries, now_resolved).unwrap_or(Value::Null),
+    );
     p.insert(
         "ledger_stats".into(),
         serde_json::json!({
@@ -1499,7 +1665,10 @@ pub fn build_lifecycle(
             "runs_recorded": ledger_runs.len(),
         }),
     );
-    p.insert("ledger_sources".into(), ledger_sources.unwrap_or_else(|| Value::Array(vec![])));
+    p.insert(
+        "ledger_sources".into(),
+        ledger_sources.unwrap_or_else(|| Value::Array(vec![])),
+    );
     p.insert("log_sources".into(), Value::Array(per_source));
     p.insert("parse_errors".into(), serde_json::json!(parse_errors));
     Value::Object(p)

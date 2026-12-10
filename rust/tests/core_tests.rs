@@ -45,7 +45,15 @@ fn run_line_kw(epoch: f64, rid: i64, repo: &str, issue: i64, extra: &[(&str, Val
 }
 
 fn exit_line(epoch: f64) -> String {
-    exit_line_kw(epoch, "masoudghanbarii/R", 30, 0, "ollama-cloud/m", 10.0, &[])
+    exit_line_kw(
+        epoch,
+        "masoudghanbarii/R",
+        30,
+        0,
+        "ollama-cloud/m",
+        10.0,
+        &[],
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -70,7 +78,13 @@ fn finish_line(epoch: f64, rid: i64) -> String {
     finish_line_kw(epoch, rid, "success", 12.0, &[])
 }
 
-fn finish_line_kw(epoch: f64, rid: i64, status: &str, duration: f64, extra: &[(&str, Value)]) -> String {
+fn finish_line_kw(
+    epoch: f64,
+    rid: i64,
+    status: &str,
+    duration: f64,
+    extra: &[(&str, Value)],
+) -> String {
     let d = serde_json::json!({
         "ts": ts(epoch), "kind": "run_finished", "run_id": rid,
         "status": status, "model": "ollama-cloud/m", "session": "ses_x",
@@ -123,7 +137,8 @@ fn py_eq(a: &Value, b: &Value) -> bool {
         (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
-                && x.iter().all(|(k, v)| y.get(k).map(|w| py_eq(v, w)).unwrap_or(false))
+                && x.iter()
+                    .all(|(k, v)| y.get(k).map(|w| py_eq(v, w)).unwrap_or(false))
         }
         (Value::Array(x), Value::Array(y)) => {
             x.len() == y.len() && x.iter().zip(y).all(|(u, v)| py_eq(u, v))
@@ -133,7 +148,8 @@ fn py_eq(a: &Value, b: &Value) -> bool {
 }
 
 fn f(v: &Value, key: &str) -> f64 {
-    v.get(key).and_then(|x| x.as_f64())
+    v.get(key)
+        .and_then(|x| x.as_f64())
         .unwrap_or_else(|| panic!("missing/NaN {} in {}", key, v))
 }
 
@@ -222,10 +238,26 @@ fn test_model_retry_chain() {
     let p = build(
         vec![one_text(vec![
             run_line(t0, 4),
-            exit_line_kw(t0 + 5.0, "masoudghanbarii/R", 30, 1, "ollama-cloud/m", 10.0, &[]),
+            exit_line_kw(
+                t0 + 5.0,
+                "masoudghanbarii/R",
+                30,
+                1,
+                "ollama-cloud/m",
+                10.0,
+                &[],
+            ),
             retry_line(t0 + 6.0, 4, "ollama-cloud/m", 1),
             retry_line(t0 + 8.0, 4, "llamacpp/q", 3),
-            exit_line_kw(t0 + 20.0, "masoudghanbarii/R", 30, 0, "llamacpp/q", 10.0, &[]),
+            exit_line_kw(
+                t0 + 20.0,
+                "masoudghanbarii/R",
+                30,
+                0,
+                "llamacpp/q",
+                10.0,
+                &[],
+            ),
             finish_line_kw(t0 + 21.0, 4, "success", 12.0, &[]),
         ])],
         None,
@@ -233,12 +265,19 @@ fn test_model_retry_chain() {
     );
     let r = &p["recent_runs"][0];
     let models: Vec<String> = r["model_retries"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .map(|m| m["model"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(models, vec!["ollama-cloud/m".to_string(), "llamacpp/q".to_string()]);
+    assert_eq!(
+        models,
+        vec!["ollama-cloud/m".to_string(), "llamacpp/q".to_string()]
+    );
     let codes: Vec<f64> = r["model_retries"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .map(|m| m["exit_code"].as_f64().unwrap())
         .collect();
     assert_eq!(codes, vec![1.0, 3.0]);
@@ -251,12 +290,20 @@ fn test_model_retry_chain() {
         "models_tried": [{"model": "a", "exit_code": 1}, {"model": "b", "exit_code": 0}],
         "session": "ses_l", "duration_s": 30.0}]});
     let p2 = build(
-        vec![one_text(vec![run_line_kw(200.0, 5, "masoudghanbarii/R", 31, &[])])],
+        vec![one_text(vec![run_line_kw(
+            200.0,
+            5,
+            "masoudghanbarii/R",
+            31,
+            &[],
+        )])],
         Some(ledger),
         Some(201.0),
     );
     let r2 = p2["recent_runs"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|x| x["run_id"] == serde_json::json!(5))
         .unwrap();
     assert_eq!(r2["status"], serde_json::json!("success"));
@@ -274,13 +321,25 @@ fn test_pair_run_id_collisions() {
         run_line(30.0, 1),
         run_line_kw(40.0, 1, "masoudghanbarii/R", 24, &[]),
         serde_json::json!({"ts": ts(45.0), "kind": "started", "version": 1,
-                           "repos": 1, "model_chain": ["m"], "pid": 1}).to_string(),
-        exit_line_kw(70.0, "masoudghanbarii/R", 24, 0, "ollama-cloud/m", 30.0, &[]),
+                           "repos": 1, "model_chain": ["m"], "pid": 1})
+        .to_string(),
+        exit_line_kw(
+            70.0,
+            "masoudghanbarii/R",
+            24,
+            0,
+            "ollama-cloud/m",
+            30.0,
+            &[],
+        ),
         finish_line_kw(71.0, 1, "success", 12.0, &[]),
     ];
     let p = build(vec![one_text(lines)], None, Some(80.0));
     let runs = p["recent_runs"].as_array().unwrap();
-    let closed: Vec<&Value> = runs.iter().filter(|r| r["status"] == serde_json::json!("success")).collect();
+    let closed: Vec<&Value> = runs
+        .iter()
+        .filter(|r| r["status"] == serde_json::json!("success"))
+        .collect();
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0]["issue"], serde_json::json!(24));
     assert_eq!(closed[0]["started_iso"], serde_json::json!(ts(40.0))); // the run that actually ran
@@ -301,7 +360,8 @@ fn test_pair_finished_without_started_and_stale_restart() {
         finish_line_kw(50.0, 99, "success", 12.0, &[]),
         run_line(10.0, 5),
         serde_json::json!({"ts": ts(60.0), "kind": "started", "version": 1,
-                           "repos": 1, "model_chain": ["m"], "pid": 2}).to_string(),
+                           "repos": 1, "model_chain": ["m"], "pid": 2})
+        .to_string(),
     ];
     let p = build(vec![one_text(lines)], None, Some(70.0));
     let mut flagged = std::collections::HashMap::new();
@@ -321,7 +381,8 @@ fn test_runner_crashed_never_becomes_in_flight() {
     let lines = vec![
         run_line(10.0, 8),
         serde_json::json!({"ts": ts(11.0), "kind": "runner_crash", "repo":
-                           "masoudghanbarii/R", "detail": "KeyError('n')"}).to_string(),
+                           "masoudghanbarii/R", "detail": "KeyError('n')"})
+        .to_string(),
     ];
     let p = build(vec![one_text(lines)], None, Some(50.0));
     let r = &p["recent_runs"][0];
@@ -363,7 +424,8 @@ fn test_queue_stale_flags_prior_daemon_generation() {
     let lines = vec![
         queued_line(10.0, "old", 1, 1), // pre-restart, lost
         serde_json::json!({"ts": ts(20.0), "kind": "started", "version": 1,
-                           "repos": 1, "model_chain": ["m"], "pid": 3}).to_string(),
+                           "repos": 1, "model_chain": ["m"], "pid": 3})
+        .to_string(),
         queued_line(30.0, "new", 2, 1),
     ];
     let p = build(vec![one_text(lines)], None, Some(60.0));
@@ -379,13 +441,17 @@ fn test_queue_stale_flags_prior_daemon_generation() {
 fn test_queue_drops_recorded() {
     let lines = vec![
         serde_json::json!({"ts": ts(1.0), "kind": "queue_full_drop",
-                           "repo": "masoudghanbarii/R", "issue": 2}).to_string(),
+                           "repo": "masoudghanbarii/R", "issue": 2})
+        .to_string(),
         serde_json::json!({"ts": ts(2.0), "kind": "queue_full_drop",
-                           "repo": "masoudghanbarii/R", "issue": 3}).to_string(),
+                           "repo": "masoudghanbarii/R", "issue": 3})
+        .to_string(),
     ];
     let p = build(vec![one_text(lines)], None, Some(10.0));
     let drops: Vec<i64> = p["queue_drops"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .map(|d| d["issue"].as_i64().unwrap())
         .collect();
     assert_eq!(drops, vec![3, 2]); // newest first
@@ -398,7 +464,15 @@ fn test_assignment_map_only_in_flight() {
     let lines = vec![
         run_line_kw(100.0, 1, "masoudghanbarii/R", 10, &[]),
         run_line_kw(110.0, 2, "masoudghanbarii/R", 11, &[]),
-        exit_line_kw(120.0, "masoudghanbarii/R", 10, 0, "ollama-cloud/m", 10.0, &[]), // no finish -> exited_not_recorded
+        exit_line_kw(
+            120.0,
+            "masoudghanbarii/R",
+            10,
+            0,
+            "ollama-cloud/m",
+            10.0,
+            &[],
+        ), // no finish -> exited_not_recorded
     ];
     let p = build(vec![one_text(lines)], None, Some(130.0));
     let keys: Vec<&String> = p["assignments"].as_object().unwrap().keys().collect();
@@ -416,17 +490,18 @@ fn smee_lines() -> Vec<String> {
         serde_json::json!({"ts": ts(1000.0), "kind": "smee_stream_open"}).to_string(),
         serde_json::json!({"ts": ts(1005.0), "kind": "smee_ready"}).to_string(),
         serde_json::json!({"ts": ts(1060.0), "kind": "smee_stream_error",
-                           "error": "ConnectionResetError(54)"}).to_string(),
+                           "error": "ConnectionResetError(54)"})
+        .to_string(),
         serde_json::json!({"ts": ts(1060.0), "kind": "smee_stream_closed",
-                           "retry_in": 1}).to_string(),
+                           "retry_in": 1})
+        .to_string(),
         serde_json::json!({"ts": ts(1080.0), "kind": "smee_stream_open"}).to_string(),
     ]
 }
 
 #[test]
 fn test_stream_gap_open_error_open() {
-    let (entries, _errs, _ps) =
-        core::parse_logs(&[one_text(smee_lines())], core::DEFAULT_TAIL);
+    let (entries, _errs, _ps) = core::parse_logs(&[one_text(smee_lines())], core::DEFAULT_TAIL);
     let s = core::stream_health(&entries, Some(2000.0));
     assert_eq!(s["health"], serde_json::json!("up"));
     assert_eq!(s["last_open"], serde_json::json!(ts(1080.0)));
@@ -434,7 +509,10 @@ fn test_stream_gap_open_error_open() {
     // contract: gap_s = last_open - last_error
     assert_eq!(f(&s, "gap_s"), 20.0);
     let mw = s["missed_window"].as_str().unwrap();
-    assert!(mw.contains("20s") && mw.contains('\u{2192}'), "missed_window={mw}");
+    assert!(
+        mw.contains("20s") && mw.contains('\u{2192}'),
+        "missed_window={mw}"
+    );
 }
 
 #[test]
@@ -442,23 +520,35 @@ fn test_stream_down_no_marker_kind() {
     let lines = vec![
         serde_json::json!({"ts": ts(100.0), "kind": "smee_stream_open"}).to_string(),
         serde_json::json!({"ts": ts(160.0), "kind": "smee_stream_error",
-                           "error": "gaierror(8)"}).to_string(),
+                           "error": "gaierror(8)"})
+        .to_string(),
         serde_json::json!({"ts": ts(160.0), "kind": "smee_reconnect",
-                           "error": "gaierror(8)", "retry_in": 4.0}).to_string(),
+                           "error": "gaierror(8)", "retry_in": 4.0})
+        .to_string(),
     ];
     let (entries, _, _) = core::parse_logs(&[one_text(lines)], core::DEFAULT_TAIL);
     let s = core::stream_health(&entries, Some(200.0));
     assert_eq!(s["health"], serde_json::json!("down"));
     assert_eq!(f(&s, "gap_s"), 40.0); // now - last_error (ongoing)
     let mw = s["missed_window"].as_str().unwrap();
-    assert!(mw.contains("ongoing") && mw.contains("gaierror"), "missed_window={mw}");
+    assert!(
+        mw.contains("ongoing") && mw.contains("gaierror"),
+        "missed_window={mw}"
+    );
     assert_eq!(s["reconnects"], serde_json::json!(1));
-    assert_eq!(s["last_error_detail"]["kind"], serde_json::json!("smee_reconnect"));
+    assert_eq!(
+        s["last_error_detail"]["kind"],
+        serde_json::json!("smee_reconnect")
+    );
 }
 
 #[test]
 fn test_stream_no_data_and_tolerated_recovered() {
-    let p = build(vec![format!("{{\"ts\": \"{}\", \"kind\": \"ping\"}}", ts(1.0))], None, Some(10.0));
+    let p = build(
+        vec![format!("{{\"ts\": \"{}\", \"kind\": \"ping\"}}", ts(1.0))],
+        None,
+        Some(10.0),
+    );
     assert_eq!(p["stream"]["health"], serde_json::json!("no-data"));
     assert!(p["stream"]["last_open"].is_null());
     assert!(p["stream"]["gap_s"].is_null());
@@ -468,7 +558,8 @@ fn test_stream_no_data_and_tolerated_recovered() {
     let mut lines = smee_lines();
     lines.push(
         serde_json::json!({"ts": ts(1090.0), "kind": "smee_recovered", "gap_s": 20.0,
-                           "missed_window": "20s"}).to_string(),
+                           "missed_window": "20s"})
+        .to_string(),
     );
     let p_rec = build(vec![one_text(lines)], None, Some(1100.0));
     assert_eq!(p_rec["stream"]["health"], serde_json::json!("up"));
@@ -482,7 +573,8 @@ fn test_daemon_info_uptime_and_chain() {
     let lines = vec![
         serde_json::json!({"ts": ts(70.0), "kind": "started", "version": 1,
                            "repos": 7, "model_chain": [serde_json::Value::Null, "llamacpp/q"],
-                           "pid": 4242}).to_string(),
+                           "pid": 4242})
+        .to_string(),
         serde_json::json!({"ts": ts(71.0), "kind": "startup_env", "path": "/x"}).to_string(),
     ];
     let p = build(vec![one_text(lines)], None, Some(120.0));
@@ -536,12 +628,14 @@ fn test_huge_log_tailed_to_last_5000() {
         .map(|i| {
             serde_json::json!({"ts": ts(i as f64), "kind": "run_finished",
                                "run_id": i, "status": "failed", "duration_s": 1.0})
-                .to_string()
+            .to_string()
         })
         .collect();
     let p = build(vec![one_text(lines)], None, Some(7000.0));
     let rids: std::collections::HashSet<i64> = p["recent_runs"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .map(|r| r["run_id"].as_i64().unwrap())
         .collect();
     assert_eq!(rids.len(), 25);
@@ -561,7 +655,8 @@ fn test_contract_keys() {
         run_line_kw(100.0, 1, "masoudghanbarii/R", 30, &[]),
         queued_line(101.0, "d", 30, 1),
         serde_json::json!({"ts": ts(99.0), "kind": "started", "version": 1,
-                           "repos": 2, "model_chain": ["a"], "pid": 9}).to_string(),
+                           "repos": 2, "model_chain": ["a"], "pid": 9})
+        .to_string(),
         exit_line(110.0),
         finish_line_kw(111.0, 1, "success", 12.0, &[]),
     ];
@@ -575,7 +670,14 @@ fn test_contract_keys() {
         Some(ledger_sources.clone()),
         core::DEFAULT_TAIL,
     );
-    for key in ["in_flight", "queue", "recent_runs", "stream", "daemon", "parse_errors"] {
+    for key in [
+        "in_flight",
+        "queue",
+        "recent_runs",
+        "stream",
+        "daemon",
+        "parse_errors",
+    ] {
         assert!(p.get(key).is_some(), "missing contract key {key}");
     }
     for key in ["health", "last_open", "last_error", "gap_s"] {
@@ -595,7 +697,11 @@ fn test_contract_keys() {
 #[test]
 fn test_build_never_raises_on_garbage_inputs() {
     let garbage = "[42, null, {\"not\": \"a list\"}, \"\\u0000 junk bytes\"]";
-    let p = build(vec![garbage.to_string()], Some(serde_json::json!("not-a-dict")), None);
+    let p = build(
+        vec![garbage.to_string()],
+        Some(serde_json::json!("not-a-dict")),
+        None,
+    );
     assert!(p["parse_errors"].as_i64().unwrap_or(-999) >= 0);
     assert!(p.get("in_flight").is_some());
 }
