@@ -37,10 +37,10 @@ jobs:
     env:
       CI_ARTIFACTS: ${{ github.workspace }}/.ci-artifacts
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # setup-python assumes a hosted runner layout. On a self-hosted macOS runner
       # scripts/ci.sh uses uv's managed Python instead.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: runner.environment == 'github-hosted'
         with:
           python-version: "3.12"
@@ -69,7 +69,7 @@ jobs:
       - name: Persistent build cache (self-hosted)
         if: runner.environment != 'github-hosted'
         run: echo "CARGO_TARGET_DIR=$HOME/.cache/spiral-ci/target" >> "$GITHUB_ENV"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: runner.environment == 'github-hosted' && hashFiles('rust/Cargo.toml') != ''
         with:
           path: |
@@ -84,7 +84,7 @@ jobs:
           MODE: ${{ github.event_name == 'push' && 'fast' || 'full' }}
         run: bash scripts/ci.sh "$MODE"
       # rustfmt.patch and the regenerated Cargo.lock, for fixing without a local toolchain.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: ci-artifacts

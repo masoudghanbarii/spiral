@@ -299,6 +299,8 @@ The design follows NyxProtocol's pipeline: full checks once on the pull request,
 
 **Where jobs run.** Every job uses `runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}`. The owner sets the repository variable `CI_RUNNER` to `["self-hosted","hmac"]` once a runner is registered for this repository (`docs/runner-setup.md`). From then on CI, the release build and delivery all run on the owner's machine. Without the variable they run on GitHub-hosted runners, so the pipeline works before the runner exists and a missing runner never leaves pull requests queued.
 
+**Action versions.** Workflows pin each action to a major version whose runtime is a supported Node.js release (Node 24 at the time of writing: `checkout@v7`, `setup-python@v7`, `cache@v6`, `upload-artifact@v7`). A deprecation warning on a run is treated as a defect and fixed by the owner.
+
 **`ci.yml`**, on pull requests to `master`, pushes to `master`, and manual dispatch.
 
 | Event | Mode | Notes |

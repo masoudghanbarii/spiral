@@ -43,7 +43,7 @@ jobs:
       has_bundle: ${{ steps.detect.outputs.has_bundle }}
       has_install: ${{ steps.detect.outputs.has_install }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.release.tag_name }}
           fetch-depth: 0
@@ -88,7 +88,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["macos-latest"]') }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.release.tag_name }}
       - name: Toolchain and targets
@@ -152,7 +152,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.release.tag_name }}
           fetch-depth: 0

@@ -20,7 +20,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Agent branches must not touch frozen paths
         env:
           GH_TOKEN: ${{ github.token }}
