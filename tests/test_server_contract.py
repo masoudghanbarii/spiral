@@ -161,6 +161,29 @@ def test_bound_host_is_loopback_and_api_contract(tmp_path):
         thread.join(timeout=10)
 
 
+def test_favicon_served_and_linked_from_page(tmp_path):
+    """The spiral tab icon: page links it, /favicon.png serves the real PNG, and
+    the legacy /favicon.ico probe gets the same bytes."""
+    httpd, thread = _start_server(tmp_path, make_options(tmp_path))
+    try:
+        status, page, _ = _get(httpd, "/")
+        assert status == 200
+        assert b'<link rel="icon" type="image/png" href="/favicon.png">' in page
+
+        status, icon, headers = _get(httpd, "/favicon.png")
+        assert status == 200
+        assert headers["Content-Type"] == "image/png"
+        assert icon[:8] == b"\x89PNG\r\n\x1a\n"      # PNG signature
+        assert len(icon) > 1000
+
+        status, icon2, _ = _get(httpd, "/favicon.ico")
+        assert status == 200 and icon2 == icon
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=10)
+
+
 def test_missing_sources_no_data_never_a_crash(tmp_path):
     options = make_options(
         tmp_path, daemon_log=tmp_path / "does-not-exist.jsonl",

@@ -34,10 +34,18 @@ import agent_dashboard_core as core  # noqa: E402
 DEFAULT_PORT = 8321
 LOOPBACK_HOSTS = ("", "127.0.0.1", "localhost", "::ffff:127.0.0.1")
 READ_TAIL_BYTES = 2 * 1024 * 1024  # per-source read cap (daemon logs rotate at 5 MiB)
+# Tab icon: the spiral coil from docs/assets (128px derivation of spiral-logo.png,
+# resolved relative to THIS script so the server runs from any cwd).
+FAVICON_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "docs", "assets", "favicon.png")
+_favicon_cache = None
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>issue-agent · lifecycle</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="apple-touch-icon" href="/favicon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 :root{--bg:#0d1117;--panel:#161b22;--line:#21262d;--txt:#c9d1d9;--dim:#8b949e;
@@ -345,6 +353,18 @@ def _enrich_run_log_stats(payload, options):
 # HTTP surface
 # --------------------------------------------------------------------------
 
+def favicon_bytes():
+    """Cached favicon bytes (empty when the asset is absent — route 404s, never crashes)."""
+    global _favicon_cache
+    if _favicon_cache is None:
+        try:
+            with open(FAVICON_PATH, "rb") as fh:
+                _favicon_cache = fh.read()
+        except OSError:
+            _favicon_cache = b""
+    return _favicon_cache
+
+
 class AgentDashboard(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -379,6 +399,13 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/", "/index.html"):
                 self._send(200, PAGE.encode("utf-8"),
                            "text/html; charset=utf-8")
+            elif path in ("/favicon.png", "/favicon.ico"):
+                body = favicon_bytes()
+                if body:
+                    self._send(200, body, "image/png")
+                else:
+                    self._send(404, b"favicon not found",
+                               "text/plain; charset=utf-8")
             elif path == "/api/lifecycle":
                 try:
                     payload = collect_payload(self.server.options)
