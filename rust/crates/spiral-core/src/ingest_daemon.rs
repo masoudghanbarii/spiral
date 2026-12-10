@@ -1,0 +1,351 @@
+//! spiral_core::ingest_daemon — daemon records into spans (ADR-0001 F3,
+//! issue #13). The issue-agent daemon writes one JSON object per line to
+//! `logs/daemon.jsonl` (rotated to `daemon.jsonl.1`) and keeps run history
+//! in `state/ledger.json`; this module is the pure record → [`Span`]
+//! conversion. The file side (byte-offset cursors, missing files) lives in
+//! `spiral_store::ingest` (ADR-0001 D2) — nothing here touches a file.
+//!
+//! Field routing: `ts` → `ts`, `kind` → `kind`, `repo` + `issue` →
+//! `item`, `run_id` → `run`; `attrs` holds every other field unchanged —
+//! a field that was not routed (a lone `repo`, an unusable `run_id`)
+//! stays in `attrs`, so nothing is lost. The keys `url`, `secret`,
+//! `token` and `hook_secret` are dropped at any nesting depth
+//! (ADR-0001 D12: spiral never stores tokens; daemon records carry them
+//! only to hand them to smee, not to remember them).
+//!
+//! Stages (ADR-0001 D4): the daemon's own run-lifecycle kinds —
+//! `run_started`, `model_retry`, `agent_exit`, `run_finished`,
+//! `run_elapsed_warning` — are `build`; every other kind, including kinds
+//! this code does not know, is `intake`.
+//!
+//! Failure shapes: `daemon_line_to_span` rejects a non-object line, a
+//! record without a usable `kind`, and a record without a usable
+//! timestamp (strict — a corrupt log line is a typed error the store
+//! counts). `ledger_run_to_span` never errors: a row that cannot become
+//! a span returns `None`, and a row with a malformed item ref degrades
+//! to `item: None` with the raw keys kept in `attrs`.
+
+use crate::lifecycle::to_epoch;
+use crate::span::{span_id, validate_ts, ItemRef, Span, SpanError, Stage};
+use serde_json::{Map, Value};
+use std::collections::BTreeSet;
+
+/// Source label of every daemon-record span (ADR-0001 D3).
+pub const DAEMON_SOURCE: &str = "daemon";
+
+/// The span kind of every ledger row (ADR-0001 F3).
+pub const LEDGER_KIND: &str = "ledger_run";
+
+/// The daemon kinds that are pipeline `build` records; everything else is
+/// `intake` (ADR-0001 F3).
+const BUILD_KINDS: [&str; 5] = [
+    "run_started",
+    "model_retry",
+    "agent_exit",
+    "run_finished",
+    "run_elapsed_warning",
+];
+
+/// Keys never copied into `attrs`, at any nesting depth (ADR-0001 D12).
+const REDACTED_KEYS: [&str; 4] = ["url", "secret", "token", "hook_secret"];
+
+/// One daemon JSONL record → one span, or `Ok(None)` for a blank line
+/// (padding, not a record). Every other malformed input is a typed
+/// [`SpanError`]: not JSON, not an object, no usable `kind`, no usable
+/// `ts`, or a `repo`/`issue` pair that does not parse as an item —
+/// the ingest pass counts these as parse errors and carries on
+/// (ADR-0001 F3). `factory_version` goes to the span's `factory` field.
+pub fn daemon_line_to_span(
+    raw_line: &str,
+    factory_version: &str,
+) -> Result<Option<Span>, SpanError> {
+    if raw_line.trim().is_empty() {
+        return Ok(None);
+    }
+    let record: Value =
+        serde_json::from_str(raw_line).map_err(|e| SpanError::Line(e.to_string()))?;
+    let obj = record
+        .as_object()
+        .ok_or_else(|| SpanError::Line("record is not a JSON object".into()))?;
+    let kind = match obj.get("kind") {
+        Some(Value::String(kind)) if !kind.is_empty() => kind.clone(),
+        _ => return Err(SpanError::Line("record has no usable kind".into())),
+    };
+    let ts = normalise_ts(obj.get("ts"))?;
+    let (item, item_routed) = build_item(obj)?;
+    let (run, run_routed) = build_run(obj);
+    let mut attrs = Map::new();
+    for (key, value) in obj {
+        if key == "ts" || key == "kind" {
+            continue;
+        }
+        if item_routed && (key == "repo" || key == "issue") {
+            continue;
+        }
+        if run_routed && key == "run_id" {
+            continue;
+        }
+        if REDACTED_KEYS.contains(&key.as_str()) {
+            continue;
+        }
+        attrs.insert(key.clone(), redact_value(value));
+    }
+    let stage = if BUILD_KINDS.contains(&kind.as_str()) {
+        Stage::Build
+    } else {
+        Stage::Intake
+    };
+    let id = span_id(DAEMON_SOURCE, raw_line);
+    Ok(Some(Span::new(
+        id,
+        ts,
+        item,
+        run,
+        stage,
+        kind,
+        DAEMON_SOURCE,
+        factory_version,
+        attrs,
+    )))
+}
+
+/// One `state/ledger.json` run row → one span, or `None` when the row
+/// cannot become one: not an object, or no usable timestamp — `ts_epoch`
+/// (epoch seconds) first, then the `ts` string (ADR-0001 F3). Kind
+/// [`LEDGER_KIND`], stage `build`, source [`DAEMON_SOURCE`]. The id comes
+/// from the canonical JSON of the row (object keys sorted), so a row
+/// re-recorded with the same content maps to the same span id and the
+/// store drops the duplicate (ADR-0001 D4).
+pub fn ledger_run_to_span(run_object: &Value, factory_version: &str) -> Option<Span> {
+    let obj = run_object.as_object()?;
+    let ts_key = if usable_epoch(obj.get("ts_epoch")) {
+        "ts_epoch"
+    } else if usable_epoch(obj.get("ts")) {
+        "ts"
+    } else {
+        return None;
+    };
+    let ts = normalise_ts(obj.get(ts_key)).ok()?;
+    // A malformed repo/issue pair never fails a whole ledger row: the
+    // rest of the record is fine, so the item degrades to None and the
+    // raw keys stay in attrs.
+    let (item, item_routed) = build_item(obj).unwrap_or((None, false));
+    let (run, run_routed) = build_run(obj);
+    let mut attrs = Map::new();
+    for (key, value) in obj {
+        if key == ts_key || (item_routed && (key == "repo" || key == "issue")) {
+            continue;
+        }
+        if run_routed && key == "run_id" {
+            continue;
+        }
+        if REDACTED_KEYS.contains(&key.as_str()) {
+            continue;
+        }
+        attrs.insert(key.clone(), redact_value(value));
+    }
+    let id = span_id(DAEMON_SOURCE, &canonical_json(run_object));
+    Some(Span::new(
+        id,
+        ts,
+        item,
+        run,
+        Stage::Build,
+        LEDGER_KIND,
+        DAEMON_SOURCE,
+        factory_version,
+        attrs,
+    ))
+}
+
+/// Canonical compact JSON of a value: object keys sorted (serde_json's
+/// `preserve_order` keeps insertion order, which must not leak into an
+/// identity), arrays in order, scalars verbatim. Deterministic across
+/// runs, which is what the ledger-row id needs.
+fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut keys: BTreeSet<&String> = BTreeSet::new();
+            for key in map.keys() {
+                keys.insert(key);
+            }
+            let mut out = String::from("{");
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(
+                    &serde_json::to_string(*key).expect("string serialisation is infallible"),
+                );
+                out.push(':');
+                out.push_str(&canonical_json(
+                    map.get(*key).expect("key comes from this same map"),
+                ));
+            }
+            out.push('}');
+            out
+        }
+        Value::Array(items) => {
+            let mut out = String::from("[");
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&canonical_json(item));
+            }
+            out.push(']');
+            out
+        }
+        other => serde_json::to_string(other).expect("scalar serialisation is infallible"),
+    }
+}
+
+/// Drop the redacted keys at any nesting depth; everything else passes
+/// through unchanged (ADR-0001 D12).
+fn redact_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (key, item) in map {
+                if REDACTED_KEYS.contains(&key.as_str()) {
+                    continue;
+                }
+                out.insert(key.clone(), redact_value(item));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(redact_value).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The record's `ts` normalised to RFC 3339 UTC with a `Z` suffix. A
+/// timestamp that already validates keeps its digits (only the UTC
+/// suffix is rewritten, so `+00:00` input round-trips exactly); anything
+/// else goes through the epoch conversion. Missing or unusable input is
+/// a typed [`SpanError::BadTs`]/[`SpanError::Line`].
+fn normalise_ts(raw: Option<&Value>) -> Result<String, SpanError> {
+    let raw = match raw {
+        Some(value) => value,
+        None => return Err(bad_ts("(missing)", "record has no ts field")),
+    };
+    if let Value::String(text) = raw {
+        if validate_ts(text).is_ok() {
+            if text.ends_with('Z') {
+                return Ok(text.clone());
+            }
+            // validate_ts admits only `Z` and the `±00:00` spellings
+            // after the seconds, so the suffix is exactly 6 characters.
+            return Ok(format!("{}Z", &text[..text.len() - 6]));
+        }
+    }
+    match to_epoch(raw) {
+        Some(epoch) => format_epoch_utc(epoch),
+        None => Err(bad_ts(&raw.to_string(), "not a usable timestamp")),
+    }
+}
+
+fn bad_ts(text: &str, reason: &str) -> SpanError {
+    SpanError::BadTs {
+        text: text.into(),
+        reason: reason.into(),
+    }
+}
+
+/// Epoch seconds → `YYYY-MM-DDTHH:MM:SS[.frac]Z` (UTC). Years outside
+/// `0000..=9999` are rejected: the span schema is a 4-digit-date format.
+/// The fractional digits come from the shortest round-trip text of the
+/// epoch — the same spelling the daemon wrote — not from a padded
+/// conversion, so `1796769875.7210948` keeps `.7210948` exactly.
+fn format_epoch_utc(epoch: f64) -> Result<String, SpanError> {
+    let secs = epoch.floor() as i64;
+    let days = secs.div_euclid(86_400);
+    let (y, mo, d) = civil_from_days(days);
+    if !(0..=9999).contains(&y) {
+        return Err(bad_ts(
+            &epoch.to_string(),
+            "year out of the 0000..=9999 span-schema range",
+        ));
+    }
+    let rem = secs.rem_euclid(86_400);
+    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    let mut out = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}");
+    if let Some(frac) = format!("{epoch}").split('.').nth(1) {
+        let digits: String = frac.chars().take(9).collect();
+        let digits = digits.trim_end_matches('0');
+        if !digits.is_empty() {
+            out.push('.');
+            out.push_str(digits);
+        }
+    }
+    out.push('Z');
+    Ok(out)
+}
+
+/// Days since 1970-01-01 → civil (year, month, day) — Howard Hinnant's
+/// algorithm, the same date math `lifecycle::iso` uses.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097); // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32; // [1, 31]
+    let m = ((mp + 2) % 12 + 1) as u32; // [1, 12]
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Is this value a timestamp `to_epoch` can read? (The default only
+/// applies when the other spelling cannot be read at all.)
+fn usable_epoch(raw: Option<&Value>) -> bool {
+    matches!(raw, Some(value) if to_epoch(value).is_some())
+}
+
+/// `item` from `repo` and `issue`: present and usable together → the
+/// parsed item ref (routed out of attrs); anything short of that →
+/// `None`, keys left in attrs. A pair that is present-but-unparseable is
+/// a [`SpanError::BadItem`] (strict for log lines; see the module docs).
+fn build_item(obj: &Map<String, Value>) -> Result<(Option<ItemRef>, bool), SpanError> {
+    match (repo_of(obj), issue_of(obj)) {
+        (Some(repo), Some(issue)) => {
+            let item = ItemRef::parse(&format!("{repo}#{issue}"))?;
+            Ok((Some(item), true))
+        }
+        _ => Ok((None, false)),
+    }
+}
+
+/// `run` from `run_id`: a u64 number (or a numeric string) → Some, else
+/// None with the key left in attrs (ADR-0001 F3: lossless).
+fn build_run(obj: &Map<String, Value>) -> (Option<u64>, bool) {
+    match obj.get("run_id") {
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(run) => (Some(run), true),
+            None => (None, false),
+        },
+        Some(Value::String(text)) => match text.trim().parse::<u64>() {
+            Ok(run) => (Some(run), true),
+            Err(_) => (None, false),
+        },
+        _ => (None, false),
+    }
+}
+
+/// The record's `repo`: a non-empty string.
+fn repo_of(obj: &Map<String, Value>) -> Option<&str> {
+    match obj.get("repo") {
+        Some(Value::String(repo)) if !repo.is_empty() => Some(repo),
+        _ => None,
+    }
+}
+
+/// The record's `issue`: a u64 number, or a numeric string.
+fn issue_of(obj: &Map<String, Value>) -> Option<u64> {
+    match obj.get("issue") {
+        Some(Value::Number(n)) => n.as_u64(),
+        Some(Value::String(text)) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}

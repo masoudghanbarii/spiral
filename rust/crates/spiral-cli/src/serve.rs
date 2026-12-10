@@ -17,7 +17,7 @@ pub const LOOPBACK_HOSTS: [&str; 4] = ["", "127.0.0.1", "localhost", "::ffff:127
 pub const READ_TAIL_BYTES: u64 = 2 * 1024 * 1024; // per-source read cap (logs rotate at 5 MiB)
 pub const SERVER_VERSION: &str = "agent-dashboard/1.0";
 
-pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n";
+pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n";
 
 /// Wall-clock seconds since the epoch — the edge-only clock: ADR-0001 D2
 /// (the pure core takes time as a parameter; `spiral-cli` owns all I/O,
@@ -214,10 +214,14 @@ fn home_expand(p: &str) -> String {
     p.to_string()
 }
 
-fn find_daemon_home(options: &Options) -> Option<String> {
+/// Resolve a daemon home: an explicit hint (`--daemon-dir`), then the
+/// `ISSUE_AGENT_DIR` env override, then the two conventional homes — the
+/// first candidate that exists as a directory wins. `spiral serve` and
+/// `spiral ingest` resolve the daemon directory the same way (ADR-0001 F3).
+pub fn resolve_daemon_dir(daemon_dir_hint: &str) -> Option<String> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     [
-        Some(options.daemon_dir_hint.clone()).filter(|s| !s.is_empty()),
+        Some(daemon_dir_hint.to_string()).filter(|s| !s.is_empty()),
         env("ISSUE_AGENT_DIR"),
         Some(home_expand("~/repositories/issue-agent")),
         Some(home_expand("~/issue-agent")),
@@ -225,6 +229,10 @@ fn find_daemon_home(options: &Options) -> Option<String> {
     .into_iter()
     .flatten()
     .find(|cand| std::path::Path::new(cand).is_dir())
+}
+
+fn find_daemon_home(options: &Options) -> Option<String> {
+    resolve_daemon_dir(&options.daemon_dir_hint)
 }
 
 /// Files directly under `dir` matching `prefix + * + suffix`

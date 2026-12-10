@@ -1,0 +1,330 @@
+//! Acceptance tests for the daemon ingest pass (issue #13, ADR-0001 F3):
+//! report counts, idempotency, incremental tails, rotation, and the
+//! missing-directory behaviour. All fixtures are inline strings written
+//! into temporary directories; the real daemon directory is never read.
+
+use serde_json::Value;
+use spiral_core::span::{ItemRef, Stage};
+use spiral_store::ingest::{ingest_daemon, IngestReport};
+use spiral_store::trace::TraceStore;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A temporary store home, unique per construction, removed on drop —
+/// even when the test body panics.
+struct TempHome {
+    path: PathBuf,
+}
+
+impl TempHome {
+    fn new(label: &str) -> TempHome {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "spiral-ingest-test-{}-{label}-{id}",
+            std::process::id() as u64 + id * 1_000_000,
+        ));
+        TempHome { path }
+    }
+
+    fn store(&self) -> TraceStore {
+        TraceStore::open(&self.path).expect("fresh store opens")
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        if self.path.exists() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// A fake daemon directory with inline fixture files, removed on drop.
+struct TempDaemonDir {
+    path: PathBuf,
+}
+
+impl TempDaemonDir {
+    fn new(label: &str) -> TempDaemonDir {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "spiral-ingest-daemon-{}-{label}-{id}",
+            std::process::id() as u64 + id * 1_000_000,
+        ));
+        fs::create_dir_all(path.join("logs")).expect("logs dir");
+        fs::create_dir_all(path.join("state")).expect("state dir");
+        TempDaemonDir { path }
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        let path = self.path.join(rel);
+        fs::create_dir_all(path.parent().expect("has a parent")).expect("parent dir");
+        fs::write(path, content).expect("fixture write");
+    }
+}
+
+impl Drop for TempDaemonDir {
+    fn drop(&mut self) {
+        if self.path.exists() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+const RUN_STARTED_OLD: &str = r#"{"ts":"2026-12-08T22:40:00+00:00","kind":"run_started","run_id":7,"repo":"masoudghanbarii/spiral","issue":13,"event":"issues","action":"labeled"}"#;
+const SMEE_OPEN: &str = r#"{"ts":"2026-12-08T22:41:00+00:00","kind":"smee_stream_open","url":"https://smee.io/HZvkDPDg9cz1oxxs","pid":7671}"#;
+const NOT_JSON: &str = "this line is not json";
+const RUN_STARTED_NEW: &str = r#"{"ts":"2026-12-08T22:42:00+00:00","kind":"run_started","run_id":8,"repo":"masoudghanbarii/spiral","issue":13,"event":"issues","action":"opened"}"#;
+const LEDGER_DOC: &str = r#"{"deliveries": {}, "runs": [
+  {"run_id": 7, "repo": "masoudghanbarii/spiral", "issue": 13, "ts": "2026-12-08T22:40:05+00:00", "status": "success"},
+  {"run_id": 9, "repo": "masoudghanbarii/spiral", "issue": 13}
+]}"#;
+
+fn setup(rotated: &str, live: &str, ledger: &str) -> (TempHome, TempDaemonDir) {
+    let home = TempHome::new("ingest");
+    let daemon = TempDaemonDir::new("ingest");
+    if !rotated.is_empty() {
+        daemon.write("logs/daemon.jsonl.1", rotated);
+    }
+    if !live.is_empty() {
+        daemon.write("logs/daemon.jsonl", live);
+    }
+    if !ledger.is_empty() {
+        daemon.write("state/ledger.json", ledger);
+    }
+    (home, daemon)
+}
+
+fn pass(store: &TraceStore, dir: &Path) -> IngestReport {
+    ingest_daemon(store, dir, "unversioned").expect("ingest pass succeeds")
+}
+
+#[test]
+fn first_pass_counts_every_record_and_appends_the_good_ones() {
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("\n{SMEE_OPEN}\n{NOT_JSON}\n{RUN_STARTED_NEW}\n"),
+        LEDGER_DOC,
+    );
+    let store = home.store();
+    let report = pass(&store, &daemon.path);
+
+    // Records: 1 rotated line (blank lines are padding) + live blank,
+    // smee line and run_started (garbage is an error, still a record read)
+    // + 2 ledger rows (one has no usable timestamp).
+    assert_eq!(
+        report,
+        IngestReport {
+            read: 1 + 3 + 2,
+            appended: 4,
+            duplicates: 0,
+            parse_errors: 1,
+        }
+    );
+
+    // The run_started lines landed on the item trace…
+    let item = ItemRef::parse("masoudghanbarii/spiral#13").unwrap();
+    let trace = store.read_item(&item);
+    assert_eq!(trace.spans.len(), 3); // 2 log lines + 1 ledger row
+    let started = trace
+        .spans
+        .iter()
+        .find(|s| s.kind == "run_started")
+        .expect("run_started spans stored");
+    assert_eq!(started.stage, Stage::Build);
+    // …the smee span went to the fleet day of its timestamp, without a url.
+    assert!(trace.spans.iter().all(|s| !s.attrs.contains_key("url")));
+    let fleet = store.read_fleet("2026-12-08");
+    assert_eq!(fleet.spans.len(), 1);
+    assert_eq!(fleet.spans[0].kind, "smee_stream_open");
+    assert!(fleet.spans[0].item.is_none());
+    assert!(fleet.spans[0].attrs.get("url").is_none());
+}
+
+#[test]
+fn a_second_pass_over_the_same_files_appends_zero_spans() {
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("{SMEE_OPEN}\n{RUN_STARTED_NEW}\n"),
+        LEDGER_DOC,
+    );
+    let store = home.store();
+    let first = pass(&store, &daemon.path);
+    assert_eq!(first.appended, 1 + 2 + 1);
+
+    let second = pass(&store, &daemon.path);
+    assert_eq!(second.appended, 0, "nothing new to append");
+    assert_eq!(second.read, 2, "only the ledger rows are re-read");
+    assert_eq!(
+        second.duplicates, 1,
+        "the re-read ledger row is a duplicate"
+    );
+    assert_eq!(second.parse_errors, 0);
+}
+
+#[test]
+fn newly_appended_lines_are_the_only_new_spans_of_the_next_pass() {
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("{SMEE_OPEN}\n"),
+        LEDGER_DOC,
+    );
+    let store = home.store();
+    let first = pass(&store, &daemon.path);
+    assert_eq!(first.appended, 1 + 1 + 1);
+
+    daemon.write(
+        "logs/daemon.jsonl",
+        &format!("{SMEE_OPEN}\n{RUN_STARTED_NEW}\n"),
+    );
+    let second = pass(&store, &daemon.path);
+    assert_eq!(second.read, 1 + 2, "one new log line + the ledger rows");
+    assert_eq!(second.appended, 1, "only the new line was appended");
+    assert_eq!(second.duplicates, 1);
+    assert_eq!(second.parse_errors, 0);
+}
+
+#[test]
+fn a_replaced_shorter_log_is_read_from_the_start_without_duplicates() {
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("{SMEE_OPEN}\n{NOT_JSON}\n{RUN_STARTED_NEW}\n"),
+        LEDGER_DOC,
+    );
+    let store = home.store();
+    assert_eq!(pass(&store, &daemon.path).appended, 4);
+
+    // Rotation-in-place: the live log is replaced by a much shorter file
+    // holding old, already-ingested content plus one brand-new line.
+    const RUN_STARTED_NEWER: &str = r#"{"ts":"2026-12-08T22:43:00+00:00","kind":"run_finished","run_id":8,"repo":"masoudghanbarii/spiral","issue":13,"status":"success"}"#;
+    daemon.write(
+        "logs/daemon.jsonl",
+        &format!("{RUN_STARTED_NEW}\n{RUN_STARTED_NEWER}\n"),
+    );
+    let report = pass(&store, &daemon.path);
+    assert_eq!(report.read, 2 + 2, "the replaced log was read from 0");
+    assert_eq!(report.appended, 1, "only the brand-new line was appended");
+    assert_eq!(
+        report.duplicates, 2,
+        "the re-read old line and the ledger row are duplicates"
+    );
+    assert_eq!(report.parse_errors, 0, "the garbage line is gone");
+}
+
+#[test]
+fn a_missing_daemon_directory_yields_an_all_zero_report() {
+    let home = TempHome::new("missing");
+    let store = home.store();
+    let nowhere = home.path.join("does-not-exist");
+    let report =
+        ingest_daemon(&store, &nowhere, "unversioned").expect("a missing dir is not an error");
+    assert_eq!(
+        report,
+        IngestReport {
+            read: 0,
+            appended: 0,
+            duplicates: 0,
+            parse_errors: 0,
+        }
+    );
+}
+
+#[test]
+fn every_file_missing_counts_zero_but_the_pass_still_succeeds() {
+    let (home, daemon) = (
+        TempHome::new("empty-files"),
+        TempDaemonDir::new("empty-files"),
+    );
+    // The logs/ and state/ dirs exist but hold no files. An empty ledger
+    // document would parse to an object without `runs` — zero rows.
+    let store = home.store();
+    let report = pass(&store, &daemon.path);
+    assert_eq!(
+        report,
+        IngestReport {
+            read: 0,
+            appended: 0,
+            duplicates: 0,
+            parse_errors: 0,
+        }
+    );
+}
+
+#[test]
+fn a_partial_final_line_is_left_for_the_next_pass() {
+    let (home, daemon) = setup("", "", LEDGER_DOC);
+    let store = home.store();
+    // Two complete lines and one without its newline, as if the daemon
+    // were mid-write.
+    daemon.write("logs/daemon.jsonl", &format!("{SMEE_OPEN}\n"));
+    daemon.write("logs/daemon.jsonl", &format!("{SMEE_OPEN}\n{{\"ts\":"));
+    assert_eq!(pass(&store, &daemon.path).appended, 1 + 1);
+
+    // The line completes; the next pass reads exactly that line.
+    daemon.write(
+        "logs/daemon.jsonl",
+        &format!("{SMEE_OPEN}\n{{\"ts\":\"2026-12-08T22:50:00+00:00\",\"kind\":\"smee_ready\"}}\n"),
+    );
+    let report = pass(&store, &daemon.path);
+    assert_eq!(report.read, 1 + 2, "only the completed line was new");
+    assert_eq!(report.appended, 1);
+    assert_eq!(report.parse_errors, 0);
+}
+
+#[test]
+fn the_cursor_file_records_one_offset_per_file() {
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("{SMEE_OPEN}\n"),
+        LEDGER_DOC,
+    );
+    let store = home.store();
+    pass(&store, &daemon.path);
+    let text =
+        fs::read_to_string(home.path.join("cursors").join("daemon.json")).expect("cursor file");
+    let cursors: Value = serde_json::from_str(&text).expect("cursor JSON");
+    let cursors = cursors.as_object().expect("cursor object");
+    assert_eq!(cursors.len(), 3);
+    assert_eq!(
+        cursors.get("logs/daemon.jsonl.1").and_then(Value::as_u64),
+        Some((RUN_STARTED_OLD.len() + 1) as u64)
+    );
+    assert_eq!(
+        cursors.get("logs/daemon.jsonl").and_then(Value::as_u64),
+        Some((SMEE_OPEN.len() + 1) as u64)
+    );
+    // The ledger is re-read every pass: its cursor stays at the restart.
+    assert_eq!(
+        cursors.get("state/ledger.json").and_then(Value::as_u64),
+        Some(0)
+    );
+}
+
+#[test]
+fn a_missing_live_log_with_only_a_rotated_one_still_ingests() {
+    let (home, daemon) = setup(&format!("{RUN_STARTED_OLD}\n"), "", "");
+    let store = home.store();
+    let report = pass(&store, &daemon.path);
+    assert_eq!(
+        report,
+        IngestReport {
+            read: 1,
+            appended: 1,
+            duplicates: 0,
+            parse_errors: 0,
+        }
+    );
+}
+
+#[test]
+fn an_unparsable_ledger_counts_one_parse_error_and_never_stops_the_pass() {
+    let (home, daemon) = setup("", &format!("{SMEE_OPEN}\n"), "{not json");
+    let store = home.store();
+    let report = pass(&store, &daemon.path);
+    assert_eq!(report.parse_errors, 1);
+    assert_eq!(report.read, 1);
+    assert_eq!(report.appended, 1);
+}

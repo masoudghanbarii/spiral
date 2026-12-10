@@ -3,4 +3,5 @@
 //! between the pure core (which it depends on) and `spiral-exec` (which
 //! depends on it). Process spawning lives in `spiral-exec`, never here.
 
+pub mod ingest;
 pub mod trace;

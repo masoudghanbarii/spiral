@@ -5,5 +5,6 @@
 //! lives in `spiral-core::lifecycle`); `page` is the single-file dashboard
 //! HTML, byte-identical to the Python.
 
+pub mod ingest;
 pub mod page;
 pub mod serve;

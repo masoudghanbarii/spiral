@@ -4,12 +4,14 @@
 //! env overrides as the former `spiral-dashboard` binary). `spiral` with
 //! no subcommand prints usage and exits 2.
 
+use spiral_cli::ingest;
 use spiral_cli::serve::{self, Options, StartError};
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
         Some("serve") => serve_cmd(&argv[1..]),
+        Some("ingest") => std::process::exit(ingest::run(&argv[1..])),
         Some("-h") | Some("--help") | Some("help") => print!("{}", serve::USAGE),
         Some(other) => {
             eprint!(

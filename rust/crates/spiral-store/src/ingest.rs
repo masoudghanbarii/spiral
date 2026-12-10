@@ -1,0 +1,232 @@
+//! spiral_store::ingest — file-side ingest of daemon records into the
+//! trace store (ADR-0001 F3, issue #13). One pass reads
+//!
+//! ```text
+//! <daemon_dir>/logs/daemon.jsonl.1   rotated log, oldest side first
+//! <daemon_dir>/logs/daemon.jsonl     the live log
+//! <daemon_dir>/state/ledger.json     run history (one JSON document)
+//! ```
+//!
+//! and appends every converted span through [`TraceStore::append`], which
+//! drops duplicates — so a whole-file re-read is safe and the pass is
+//! idempotent (ADR-0001 D4). A missing file counts as zero records and is
+//! not an error. The conversion itself is pure and lives in
+//! `spiral_core::ingest_daemon`; this module only does file I/O, cursors
+//! and counting (ADR-0001 D2).
+//!
+//! Cursors: `cursors/daemon.json` holds one byte offset per file. The
+//! JSONL logs are append-only, so the offset is a resume position; when a
+//! file is shorter than its cursor (rotation), reading restarts at
+//! offset 0 — any overlap is dropped by the store as duplicates. The
+//! ledger is a rewritten JSON document, not an append-only log, so byte
+//! offsets cannot resume into it: every pass re-reads the whole document
+//! (its cursor stays 0, the "restart" position) and relies on the
+//! duplicate drop for the rows it has seen before.
+
+use crate::trace::{AppendStatus, TraceStore};
+use serde_json::{json, Map, Value};
+use spiral_core::ingest_daemon::{daemon_line_to_span, ledger_run_to_span};
+use spiral_core::span::Span;
+use std::fs;
+use std::io;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+/// The per-file ingest cursor file under `cursors/` (ADR-0001 F3).
+pub const CURSOR_FILE: &str = "daemon.json";
+
+/// Relative daemon-dir paths, in read order (rotated file first).
+const LOG_ROTATED: &str = "logs/daemon.jsonl.1";
+const LOG_LIVE: &str = "logs/daemon.jsonl";
+const LEDGER: &str = "state/ledger.json";
+
+/// The outcome of one ingest pass, in record counts (ADR-0001 F3). An
+/// all-zero report is a healthy pass over nothing (no daemon directory /
+/// no files yet).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IngestReport {
+    /// Records read: log lines that were records (blank lines are not
+    /// records) plus ledger rows.
+    pub read: usize,
+    /// Spans appended to the store.
+    pub appended: usize,
+    /// Spans the store dropped because an equal id was already there.
+    pub duplicates: usize,
+    /// Records that could not become spans (bad JSON, no kind, no ts).
+    pub parse_errors: usize,
+}
+
+/// Run one ingest pass. `daemon_dir` may be missing altogether — the
+/// pass then sees zero records and yields an all-zero report.
+pub fn ingest_daemon(
+    store: &TraceStore,
+    daemon_dir: &Path,
+    factory_version: &str,
+) -> io::Result<IngestReport> {
+    let mut report = IngestReport::default();
+    let cursors = load_cursors(&cursor_path(store));
+
+    // -- the two JSONL logs: resume at the byte cursor --------------------
+    let mut offsets = Map::new();
+    for (rel, prior) in [
+        (LOG_ROTATED, cursor_of(&cursors, LOG_ROTATED)),
+        (LOG_LIVE, cursor_of(&cursors, LOG_LIVE)),
+    ] {
+        let path = daemon_dir.join(rel);
+        let content = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            // A missing file is zero records. Restart from 0 next time:
+            // re-reading is always safe, the store drops the duplicates.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                offsets.insert(rel.to_string(), json!(0));
+                continue;
+            }
+            // Unreadable (mid-rotation, permissions): count one error and
+            // keep the old cursor — the next pass retries from where the
+            // previous one stopped.
+            Err(_) => {
+                report.parse_errors += 1;
+                offsets.insert(rel.to_string(), json!(prior));
+                continue;
+            }
+        };
+        // Rotation: a file shorter than its cursor (re)starts reading at 0.
+        let start = if (content.len() as u64) < prior {
+            0
+        } else {
+            prior
+        };
+        // Guard the resume boundary (must be a char boundary after a
+        // '\n'); a bogus cursor falls back to the whole file, which the
+        // store's dedup makes safe.
+        let tail = content.get(start as usize..).unwrap_or(&content);
+        let mut consumed = 0usize;
+        for line in tail.split_inclusive('\n') {
+            if !line.ends_with('\n') {
+                // The last line is still being written; it is read on a
+                // later pass once it has its newline.
+                break;
+            }
+            consumed += line.len();
+            ingest_line(&mut report, store, line, factory_version)?;
+        }
+        offsets.insert(rel.to_string(), json!(start + consumed as u64));
+    }
+
+    // -- the ledger: a rewritten document, re-read whole every pass -------
+    let ledger_path = daemon_dir.join(LEDGER);
+    let doc: Value = match fs::read_to_string(&ledger_path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            offsets.insert(LEDGER.to_string(), json!(0));
+            Value::Null
+        }
+        Err(_) => {
+            report.parse_errors += 1;
+            offsets.insert(LEDGER.to_string(), json!(0));
+            Value::Null
+        }
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(doc) => doc,
+            Err(_) => {
+                report.parse_errors += 1;
+                offsets.insert(LEDGER.to_string(), json!(0));
+                Value::Null
+            }
+        },
+    };
+    for row in ledger_rows(&doc) {
+        report.read += 1;
+        if let Some(span) = ledger_run_to_span(row, factory_version) {
+            append_span(&mut report, store, &span)?;
+        }
+    }
+    offsets.insert(LEDGER.to_string(), json!(0));
+
+    write_cursors(&cursor_path(store), &offsets)?;
+    Ok(report)
+}
+
+/// Which array holds the run rows: a bare array document, or an object's
+/// `runs` key; anything else (a deliveries-only legacy ledger) has none.
+fn ledger_rows(doc: &Value) -> Vec<&Value> {
+    match doc {
+        Value::Array(rows) => rows.iter().collect(),
+        doc => doc
+            .get("runs")
+            .and_then(Value::as_array)
+            .map(|rows| rows.iter().collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// One raw log line into the report: blank lines are padding (not
+/// records), malformed records are counted and skipped (ADR-0001 F3:
+/// one bad line never stops the pass).
+fn ingest_line(
+    report: &mut IngestReport,
+    store: &TraceStore,
+    raw_line: &str,
+    factory_version: &str,
+) -> io::Result<()> {
+    let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    match daemon_line_to_span(line, factory_version) {
+        Ok(None) => {}
+        Ok(Some(span)) => {
+            report.read += 1;
+            append_span(report, store, &span)?;
+        }
+        Err(_) => {
+            report.read += 1;
+            report.parse_errors += 1;
+        }
+    }
+    Ok(())
+}
+
+fn append_span(report: &mut IngestReport, store: &TraceStore, span: &Span) -> io::Result<()> {
+    match store.append(span)? {
+        AppendStatus::Appended => report.appended += 1,
+        AppendStatus::Duplicate => report.duplicates += 1,
+    }
+    Ok(())
+}
+
+fn cursor_path(store: &TraceStore) -> std::path::PathBuf {
+    store.home().join("cursors").join(CURSOR_FILE)
+}
+
+/// The stored offset for `rel`, or 0.
+fn cursor_of(cursors: &Map<String, Value>, rel: &str) -> u64 {
+    cursors.get(rel).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// The cursor file as a map, or an empty map when it is missing or
+/// malformed — a broken cursor never blocks ingest (ADR-0001 D4: readers
+/// never fail on one file they could still use).
+fn load_cursors(path: &Path) -> Map<String, Value> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(_) => return Map::new(),
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(value) => value.as_object().cloned().unwrap_or_default(),
+        Err(_) => Map::new(),
+    }
+}
+
+/// Write the cursor map back, owner-only (ADR-0001 D12: files 0600).
+fn write_cursors(path: &Path, offsets: &Map<String, Value>) -> io::Result<()> {
+    use std::io::Write;
+    let doc = serde_json::to_string(&Value::Object(offsets.clone()))
+        .expect("cursor serialisation is infallible");
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(doc.as_bytes())?;
+    file.write_all(b"\n")?;
+    Ok(())
+}
