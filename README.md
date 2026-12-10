@@ -48,6 +48,23 @@ crashes on a bad line. Missing sources (fresh machine) render empty
 sections with `stream.health: "no-data"`. Huge logs are tail-read (last
 5000 lines per file, last 2 MiB per file).
 
+## Desktop app
+
+Spiral is also a desktop app (issue #24, ADR-0001 [A1]). `spiral-app` is the
+`eframe` window over the pure app state in
+`rust/crates/spiral-core/src/app.rs`: a left **Fleet** sidebar, a central
+**Work items** panel with the item count, a right **Inspector** shown only
+while an item is selected, and a top bar with the stream health and the time
+of the last ingest. A background thread reads the trace store through
+`spiral-store` (never writes it); with no store yet the app shows
+"No traces yet. Run `spiral ingest`."
+
+```bash
+cargo run   -p spiral-app   # open the window ("Spiral", dark theme)
+cargo build -p spiral-app   # build only
+cargo test  -p spiral-app   # headless UI tests (egui_kittest: no GPU, no window)
+```
+
 ## `/api/lifecycle` contract
 
 ```json
@@ -66,11 +83,12 @@ sections with `stream.health: "no-data"`. Huge logs are tail-read (last
 - `scripts/agent_dashboard.py` — thin stdlib HTTP server (binds 127.0.0.1 only)
 - `scripts/agent_dashboard_core.py` — pure lifecycle logic (pairing, queue
   snapshot, assignment map, smee gap math) — the testable seam
-- `rust/` — the spiral cargo workspace (issue #11, ADR-0001 D2): four crates
+- `rust/` — the spiral cargo workspace (issue #11, ADR-0001 D2): five crates
   — `crates/spiral-core` (pure lifecycle logic), `crates/spiral-store` and
   `crates/spiral-exec` (phase-2 adapter shells, documented from their ADR
-  roles), and `crates/spiral-cli` (the `spiral` binary +
-  the loopback dashboard) — tested by `cargo test` in `rust/` (see the Rust
+  roles), `crates/spiral-cli` (the `spiral` binary +
+  the loopback dashboard), and `crates/spiral-app` (the desktop app, issue
+  #24) — tested by `cargo test` in `rust/` (see the Rust
   implementation section below)
 - `tests/` — pytest suite (CI-only; hardware rule keeps pytest off this Mac)
 - `.github/workflows/ci.yml` — CI on GitHub-hosted runners

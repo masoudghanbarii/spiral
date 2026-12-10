@@ -1,6 +1,7 @@
 # The spiral cargo workspace (ADR-0001 D2): a pure core, the store and exec
 # adapter crates, and the CLI binary at the edge. Third-party dependencies are
-# limited to serde / serde_json / toml (ADR-0001 D13).
+# limited to serde / serde_json / toml (ADR-0001 D13), plus the exactly-pinned
+# eframe / egui / egui_kittest UI stack of the app crate (ADR-0001 A1).
 [workspace]
 resolver = "2"
 members = [
@@ -8,6 +9,7 @@ members = [
     "crates/spiral-store",
     "crates/spiral-exec",
     "crates/spiral-cli",
+    "crates/spiral-app",
 ]
 
 [workspace.package]

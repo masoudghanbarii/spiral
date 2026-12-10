@@ -1,0 +1,128 @@
+//! spiral-app::shell — the eframe `App` that couples the pure
+//! `spiral_core::app` state to the world. `eframe::App::logic` runs once
+//! per pass (and while the window is hidden): it sends one `Msg::Tick`
+//! with the wall clock, applies the reader thread's answers and forwards
+//! the effects those responses release to the reader thread. The paint
+//! pass applies the selection messages `ui::paint` produces. The window
+//! thread never touches the trace store itself (ADR-0001 D15).
+
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use egui::ViewportBuilder;
+
+use spiral_core::app::{update, AppState, Effect, Msg};
+
+use crate::ui;
+use crate::worker;
+
+/// How often the shell asks for another pass, so ticks keep flowing and
+/// the loads they release reach the reader thread at most every
+/// [`spiral_core::app::LOAD_INTERVAL_SECONDS`].
+const REPAINT_AFTER: Duration = Duration::from_millis(500);
+
+/// The running app: the pure state plus the two channel ends to the
+/// reader thread. There is exactly one per process.
+struct Shell {
+    /// The pure state; only this thread mutates it.
+    state: AppState,
+    /// The effects the core asks for, sent to the reader thread.
+    effects: Sender<Effect>,
+    /// The reader thread's answers.
+    msgs: Receiver<Msg>,
+}
+
+/// Open the window: run the [`Shell`] until it is closed.
+pub fn run() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_title("Spiral")
+            .with_inner_size(egui::vec2(1280.0, 800.0)),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Spiral",
+        options,
+        Box::new(|cc| {
+            // Dark theme, whatever the operating system's taste.
+            cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
+            Ok(Box::new(Shell::new()))
+        }),
+    )
+}
+
+impl Shell {
+    /// The initial state plus the reader thread holding the other ends of
+    /// both channels. The thread reads `$SPIRAL_HOME` (default
+    /// `~/.spiral`); when it dies — it should not — the app keeps
+    /// running, it just stops refreshing.
+    fn new() -> Shell {
+        let (effects, effects_rx) = mpsc::channel();
+        let (msgs_tx, msgs) = mpsc::channel();
+        let home = spiral_store::trace::spiral_home();
+
+        std::thread::Builder::new()
+            .name("spiral-app:store-reader".into())
+            .spawn(move || worker::run(home, effects_rx, msgs_tx))
+            .expect("could not spawn the trace-store reader thread");
+
+        Shell {
+            state: AppState::default(),
+            effects,
+            msgs,
+        }
+    }
+
+    /// Send one effect to the reader thread. A closed channel (thread
+    /// gone) is not an error for the UI; it just has nothing to run.
+    fn request(&self, effect: Effect) {
+        let _ = self.effects.send(effect);
+    }
+
+    /// Apply every answer the reader thread has queued so far, in arrival
+    /// order, and return the effects those answers released.
+    fn drain_msgs(&mut self) -> Vec<Effect> {
+        let mut released = Vec::new();
+        while let Ok(msg) = self.msgs.try_recv() {
+            for effect in update(&mut self.state, msg) {
+                released.push(effect);
+            }
+        }
+        released
+    }
+}
+
+impl eframe::App for Shell {
+    /// The bookkeeping pass: one tick, the reader thread's answers, the
+    /// new effects they release to the reader thread. No painting here.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        for effect in update(&mut self.state, Msg::Tick(now_secs())) {
+            self.request(effect);
+        }
+        for effect in self.drain_msgs() {
+            self.request(effect);
+        }
+        ctx.request_repaint_after(REPAINT_AFTER);
+    }
+
+    /// The paint pass: paint the state, forward the messages the paint
+    /// produced (a row click selects an item; the inspector's Close
+    /// button clears the selection) and run the effects they returned.
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        for msg in ui::paint(&self.state, ui) {
+            for effect in update(&mut self.state, msg) {
+                self.request(effect);
+            }
+        }
+    }
+}
+
+/// The current unix time in whole seconds — the one clock read in this
+/// crate, and the only time the core ever receives. A clock before the
+/// epoch reads as `0` instead of panicking.
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
