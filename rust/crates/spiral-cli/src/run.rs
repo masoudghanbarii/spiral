@@ -1,0 +1,229 @@
+//! `spiral run` — the reactor loop (ADR-0001 D5, issue #26, V2). The loop
+//! that turns spiral from an observer into an actor, one pass at a time:
+//!
+//!   1. load the factory (both files, validated, versioned); a load error
+//!      is printed and exits 2,
+//!   2. ingest the daemon log and GitHub,
+//!   3. fold every item,
+//!   4. collect the keys with `action_done`, `action_shadow` or
+//!      `action_abandoned` spans, then call `spiral_core::decide`,
+//!   5. execute each action under its capability's effective mode
+//!      (ADR-0001 D10),
+//!   6. print one JSON pass line to stderr
+//!      (`ts`, `items`, `actions`, `done`, `shadow`, `failed`),
+//!   7. sleep `--interval` seconds and repeat; `--once` exits after one
+//!      pass.
+//!
+//! An error while handling one item is logged and does not end the loop
+//! (per-item isolation); whole-pass errors — the store cannot be opened,
+//! or the items cannot even be listed — do end it.
+
+use serde_json::{json, Value};
+use spiral_core::decide::{self, Capability};
+use spiral_core::factory::{Factory, Mode};
+use spiral_core::span::Span;
+use spiral_exec::executor::{self, Outcome};
+use spiral_exec::github::GhCli;
+use spiral_exec::ingest_github::{ingest_github, views_from_store};
+use spiral_store::factory_files::load_factory;
+use spiral_store::ingest::ingest_daemon;
+use spiral_store::trace::{spiral_home, TraceStore};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// The default seconds between passes (issue #26).
+pub const DEFAULT_INTERVAL_SECS: u64 = 30;
+
+/// Run the reactor loop; returns the process exit code.
+pub fn run(flags: &[String]) -> i32 {
+    // -- the flags -----------------------------------------------------------
+    let mut once = false;
+    let mut interval = DEFAULT_INTERVAL_SECS;
+    let mut i = 0;
+    while i < flags.len() {
+        match flags[i].as_str() {
+            "--once" => {
+                once = true;
+                i += 1;
+                continue;
+            }
+            "--interval" => match flags.get(i + 1).and_then(|value| value.parse::<u64>().ok()) {
+                Some(seconds) => {
+                    interval = seconds;
+                    i += 2;
+                    continue;
+                }
+                None => {
+                    eprintln!("spiral: --interval requires a number of seconds");
+                    return 2;
+                }
+            },
+            other => {
+                if let Some(seconds) = other.strip_prefix("--interval=") {
+                    match seconds.parse::<u64>() {
+                        Ok(parsed) => {
+                            interval = parsed;
+                            i += 1;
+                            continue;
+                        }
+                        Err(_) => {
+                            eprintln!("spiral: --interval {seconds:?} is not a number of seconds");
+                            return 2;
+                        }
+                    }
+                }
+                eprintln!("spiral: unrecognized flag: {other}");
+                return 2;
+            }
+        }
+    }
+
+    // -- the loop ------------------------------------------------------------
+    loop {
+        // 1. Load the factory. An invalid factory is a configuration
+        // problem, not a retry: print it and exit 2 (issue #26).
+        let (factory, factory_version) = match load_factory(std::path::Path::new(".")) {
+            Ok((factory, _invariants, version)) => (factory, version),
+            Err(e) => {
+                eprintln!("spiral run: {e}");
+                return 2;
+            }
+        };
+
+        let store = match TraceStore::open(spiral_home()) {
+            Ok(store) => store,
+            Err(e) => {
+                eprintln!("spiral run: could not open the trace store: {e}");
+                return 1;
+            }
+        };
+        let now = now_utc();
+
+        // 2. Ingest the daemon log and GitHub. A daemon-log hiccup is
+        // logged and the pass carries on — the store may still act, and
+        // the action-key idempotency keeps any repeat effect from
+        // happening twice.
+        let dir = match crate::serve::resolve_daemon_dir("") {
+            Some(dir) => PathBuf::from(dir),
+            None => PathBuf::from("no-daemon-directory-found"),
+        };
+        if let Err(e) = ingest_daemon(&store, &dir, &factory_version) {
+            eprintln!("spiral run: daemon ingest: {e}");
+        }
+
+        let gh = GhCli::new();
+        if let Ok(views) = views_from_store(&store) {
+            let report = ingest_github(&store, &gh, &views, &factory_version, &now);
+            if report.errors > 0 {
+                eprintln!(
+                    "spiral run: GitHub ingest had {} item error(s)",
+                    report.errors
+                );
+            }
+        }
+
+        // 3. Fold every item — fresh, so this pass's own GitHub facts
+        // (`pr_opened` with its head SHA) count in the decision.
+        let views = match views_from_store(&store) {
+            Ok(views) => views,
+            Err(e) => {
+                eprintln!("spiral run: could not fold work items: {e}");
+                return 1;
+            }
+        };
+
+        // 4. The settled keys and the capability evidence, then decide.
+        let (done_keys, evidence) = action_history(&store);
+        let actions = decide::decide(&views, &done_keys, &factory);
+
+        // 5. Execute each decision under the effective mode of its
+        // capability (ADR-0001 D10): the factory's base mode, promoted or
+        // demoted by the capability's evidence.
+        let (mut done, mut shadow, mut failed) = (0u64, 0u64, 0u64);
+        for action in &actions {
+            let capability = action.capability();
+            let mode = effective_mode(&factory, capability, &evidence);
+            match executor::execute(action, mode, &store, &gh, &now, &factory_version) {
+                Outcome::Done => done += 1,
+                Outcome::Shadow => shadow += 1,
+                Outcome::Failed => failed += 1,
+                Outcome::Skipped => {}
+            }
+        }
+
+        // 6. One JSON pass line, to stderr (the loop's stdout stays free).
+        eprintln!(
+            "{}",
+            json!({
+                "ts": now,
+                "items": views.len(),
+                "actions": actions.len(),
+                "done": done,
+                "shadow": shadow,
+                "failed": failed,
+            })
+        );
+
+        // 7. Bounded polling: the interval between passes (ADR-0001 D5);
+        // `--once` exits after the first pass.
+        if once {
+            return 0;
+        }
+        std::thread::sleep(Duration::from_secs(interval));
+    }
+}
+
+/// The capability's effective mode for this pass: its
+/// [`decide::base_mode`] in `factory`, reconciled with the evidence spans
+/// of the whole item history ([`decide::effective_mode`]).
+fn effective_mode(factory: &Factory, capability: Capability, evidence: &[Span]) -> Mode {
+    decide::effective_mode(
+        decide::base_mode(factory, capability),
+        capability,
+        evidence,
+        factory.promotion.after,
+    )
+}
+
+/// The action history of the store: every span (sorted by `ts`, then `id`,
+/// the store reader's order) and the action keys already settled with an
+/// `action_done`, `action_shadow` or `action_abandoned` span ([`decide`]
+/// skips them). A store that cannot be listed has no history — the pass
+/// decides from the fold alone, and the executor's own key guard keeps a
+/// repeat effect from happening.
+fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>) {
+    let mut spans = Vec::new();
+    match store.list_items() {
+        Ok(items) => {
+            for item in items {
+                spans.extend(store.read_item(&item).spans);
+            }
+        }
+        Err(e) => eprintln!("spiral run: could not list work items: {e}"),
+    }
+    spans.sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
+
+    let mut done_keys: HashSet<String> = HashSet::new();
+    for span in &spans {
+        if decide::is_settled_kind(&span.kind) {
+            if let Some(key) = span.attrs.get("key").and_then(Value::as_str) {
+                done_keys.insert(key.to_string());
+            }
+        }
+    }
+    (done_keys, spans)
+}
+
+/// One pass's timestamp, RFC 3339 UTC (`lifecycle::iso`); empty when the
+/// clock cannot be read — an action span with an empty `ts` is a rejected
+/// span, but that only happens on a broken clock, and the store logs it.
+fn now_utc() -> String {
+    spiral_core::lifecycle::iso(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs_f64()),
+    )
+    .unwrap_or_default()
+}

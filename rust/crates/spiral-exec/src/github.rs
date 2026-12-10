@@ -1,22 +1,29 @@
-//! spiral-exec::github — read-only GitHub facts behind a trait (ADR-0001 F6,
+//! spiral-exec::github — GitHub facts behind a trait (ADR-0001 F6,
 //! issue #16). The daemon log shows that a run happened; the pull request,
 //! the CI result, the merge and the release are read from here, through the
 //! `gh` CLI (ADR-0001 D5: bounded polling; D12: all GitHub access goes
 //! through `gh`, no token is read or stored).
 //!
-//! [`GitHub`] is the trait; every call is read-only. [`GhCli`] implements it
-//! by running `gh <subcommand> --json …` and parsing the output with
+//! [`GitHub`] is the trait; since V2 (issue #26) it also carries the one
+//! write the loop performs, [`GitHub::set_status`] (ADR-0001 D6.4: the
+//! `spiral/verify` commit status). Writes are effects: the executor calls
+//! them in mode `On`, never in mode `Off`/`Shadow`, and records the attempt
+//! as an action span.
+//! [`GhCli`] implements the trait
+//! by running `gh <subcommand> … --json …` and parsing the output with
 //! `serde_json`; each call is killed 30 seconds in ([`GH_TIMEOUT_SECS`]).
 //! [`FakeGitHub`] is the in-memory implementation the tests use (ADR-0001
 //! D2: tests use in-memory fakes; no test spawns a process or touches the
-//! network). The `state`/`status`/`conclusion` string values are gh's,
+//! network) — it records every `set_status` call in
+//! [`FakeGitHub::statuses`], so a test can assert the effect did or did
+//! not happen. The `state`/`status`/`conclusion` string values are gh's,
 //! lowercased, so callers compare a single vocabulary.
 
 use serde_json::Value;
 use std::fmt;
 use std::io;
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::Duration;
 
@@ -127,9 +134,9 @@ pub struct Release {
     pub target_sha: Option<String>,
 }
 
-/// Read-only GitHub facts (ADR-0001 F6). Every method is a read: writes
-/// start in V2 and live behind their own trait. Tests implement this with
-/// [`FakeGitHub`]; the only process ever spawned is `gh`, from [`GhCli`].
+/// Read and write GitHub facts (ADR-0001 F6; the write arrives with V2,
+/// issue #26). Tests implement this with [`FakeGitHub`]; the only process
+/// ever spawned is `gh`, from [`GhCli`].
 pub trait GitHub {
     /// The pull request of `branch` on `repo` — the newest one when a
     /// branch accumulated several (`--state all`), `None` when there is
@@ -142,6 +149,17 @@ pub trait GitHub {
     fn issue(&self, repo: &str, number: u64) -> Result<Issue, GhError>;
     /// The newest `limit` published releases of `repo.
     fn releases(&self, repo: &str, limit: usize) -> Result<Vec<Release>, GhError>;
+    /// Set one commit status of `repo` on `sha` (ADR-0001 D6.4, issue #26):
+    /// `pending` when a pull request opens, the verdict (V3) later. The
+    /// executor performs this only in mode `On`.
+    fn set_status(
+        &self,
+        repo: &str,
+        sha: &str,
+        context: &str,
+        state: &str,
+        description: &str,
+    ) -> Result<(), GhError>;
 }
 
 /// Pull request builders, shared by [`FakeGitHub`] and tests.
@@ -234,10 +252,30 @@ impl Release {
     }
 }
 
+/// One `set_status` call, recorded by [`FakeGitHub`] (issue #26): the
+/// effect the executor (or anything else) asked for, exactly as the call
+/// carried it. An action performed twice is visible here as a duplicate
+/// — in On mode the executor's key guard makes that a bug.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusCall {
+    /// The repository the status was set on, `owner/name`.
+    pub repo: String,
+    /// The commit the status attaches to.
+    pub sha: String,
+    /// The status context (`spiral/verify`).
+    pub context: String,
+    /// The requested state, gh's lowercase vocabulary.
+    pub state: String,
+    /// The requested short description.
+    pub description: String,
+}
+
 /// The in-memory [`GitHub`] (ADR-0001 D2): the tests' fake. Everything
 /// unconfigured answers read-only defaults — no PR for a branch, no checks,
 /// no releases, and a default open issue for any issue never configured.
-/// Every call is counted in [`FakeGitHub::calls`], so a test can assert a
+/// Every `set_status` is recorded in the call order of
+/// [`FakeGitHub::statuses`]. Every call is counted in [`FakeGitHub::calls`],
+/// so a test can assert a
 /// state caused no GitHub calls at all.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeGitHub {
@@ -245,6 +283,7 @@ pub struct FakeGitHub {
     checks: std::collections::BTreeMap<(String, u64), Vec<Check>>,
     issues: std::collections::BTreeMap<(String, u64), Issue>,
     releases: std::collections::BTreeMap<String, Vec<Release>>,
+    statuses: std::cell::RefCell<Vec<StatusCall>>,
     failing_repo: Option<String>,
     /// Total calls, `Cell` because the trait reads through `&self`.
     calls: std::cell::Cell<u64>,
@@ -284,7 +323,8 @@ impl FakeGitHub {
     }
 
     /// Make every call on `repo` fail — the per-item error isolation of one
-    /// repo never stops the ingest pass (issue #16).
+    /// repo never stops the ingest pass (issue #16), and a failing
+    /// `set_status` is the executor's failure path (issue #26).
     pub fn with_failing_repo(mut self, repo: &str) -> Self {
         self.failing_repo = Some(repo.into());
         self
@@ -293,6 +333,13 @@ impl FakeGitHub {
     /// How many GitHub calls were made in total.
     pub fn calls(&self) -> u64 {
         self.calls.get()
+    }
+
+    /// Every `set_status` call recorded so far, in call order (issue #26).
+    /// The fake is read through `&self` (the rest of the trait is), so the
+    /// record lives behind a `RefCell` — a clone of the record comes back.
+    pub fn statuses(&self) -> Vec<StatusCall> {
+        self.statuses.borrow().clone()
     }
 
     /// Count the call and fail when the repo was configured to fail.
@@ -348,6 +395,25 @@ impl GitHub for FakeGitHub {
         self.fail(repo)?;
         Ok(self.releases.get(repo).cloned().unwrap_or_default())
     }
+
+    fn set_status(
+        &self,
+        repo: &str,
+        sha: &str,
+        context: &str,
+        state: &str,
+        description: &str,
+    ) -> Result<(), GhError> {
+        self.fail(repo)?;
+        self.statuses.borrow_mut().push(StatusCall {
+            repo: repo.into(),
+            sha: sha.into(),
+            context: context.into(),
+            state: state.into(),
+            description: description.into(),
+        });
+        Ok(())
+    }
 }
 
 /// Chronological key of an RFC 3339 UTC timestamp (spiral-core `ts_key`),
@@ -385,9 +451,12 @@ impl GhCli {
         GhCli { timeout }
     }
 
-    /// Run `gh` with `args`, capture its JSON stderr-bounded output, and
-    /// parse it. The child is killed when the timeout closes in.
-    fn gh_json(&self, args: &[String]) -> Result<Value, GhError> {
+    /// Run `gh` with `args`, capture its stdout and stderr, and return the
+    /// three of them with the exit status. The child is killed when the
+    /// timeout closes in. The JSON calls parse `stdout`; the write calls
+    /// (`api`, issue #26) read the exit status and carry `stderr` in the
+    /// error.
+    fn gh_capture(&self, args: &[String]) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), GhError> {
         let mut cmd = Command::new("gh");
         cmd.args(args)
             .stdin(Stdio::null())
@@ -429,18 +498,35 @@ impl GhCli {
         }
         let stdout = stdout_reader.join().unwrap_or_default();
         let stderr = stderr_reader.join().unwrap_or_default();
-        match child.wait() {
-            Ok(status) if status.success() => {
-                let text = String::from_utf8_lossy(&stdout);
-                serde_json::from_str::<Value>(&text).map_err(|e| GhError::Json(e.to_string()))
-            }
-            Ok(_) => Err(GhError::Failed {
-                stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
-            }),
-            Err(e) => Err(GhError::Failed {
-                stderr: e.to_string(),
-            }),
+        let status = child.wait().map_err(|e| GhError::Failed {
+            stderr: e.to_string(),
+        })?;
+        Ok((stdout, stderr, status))
+    }
+
+    /// Run a JSON-carrying `gh` call and parse its stdout.
+    fn gh_json(&self, args: &[String]) -> Result<Value, GhError> {
+        let (stdout, stderr, status) = self.gh_capture(args)?;
+        if status.success() {
+            let text = String::from_utf8_lossy(&stdout);
+            return serde_json::from_str::<Value>(&text).map_err(|e| GhError::Json(e.to_string()));
         }
+        Err(GhError::Failed {
+            stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
+        })
+    }
+
+    /// Run a `gh` call whose success is its exit status and whose stdout
+    /// this caller does not parse — the write calls, `api` (issue #26:
+    /// the status response body needs no reading).
+    fn gh_run(&self, args: &[String]) -> Result<(), GhError> {
+        let (_, stderr, status) = self.gh_capture(args)?;
+        if status.success() {
+            return Ok(());
+        }
+        Err(GhError::Failed {
+            stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
+        })
     }
 }
 
@@ -531,6 +617,31 @@ impl GitHub for GhCli {
             });
         }
         Ok(releases)
+    }
+
+    /// Set one commit status (issue #26): `gh api
+    /// repos/<repo>/statuses/<sha>` with the state, context and
+    /// description as form fields. The response body (a status object)
+    /// goes unread; the exit status answers the call.
+    fn set_status(
+        &self,
+        repo: &str,
+        sha: &str,
+        context: &str,
+        state: &str,
+        description: &str,
+    ) -> Result<(), GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/statuses/{sha}"),
+            "-f".into(),
+            format!("state={state}"),
+            "-f".into(),
+            format!("context={context}"),
+            "-f".into(),
+            format!("description={description}"),
+        ];
+        self.gh_run(&args)
     }
 }
 
