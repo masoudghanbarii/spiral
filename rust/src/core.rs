@@ -1374,6 +1374,10 @@ pub fn stream_health(entries: &[Value], now: Option<f64>) -> Value {
         "up"
     };
 
+    let recovered = match (last_open, last_error) {
+        (Some(lo), Some(le)) if health == "up" && lo >= le => Some((lo, le)),
+        _ => None,
+    };
     let (gap_s, missed_window) = if let (true, Some(le)) = (health == "down", last_error) {
         let gap = round1((now - le).max(0.0));
         let err = last_error_detail
@@ -1389,13 +1393,8 @@ pub fn stream_health(entries: &[Value], now: Option<f64>) -> Value {
                 err
             )),
         )
-    } else if health == "up"
-        && last_open.is_some()
-        && last_error.is_some()
-        && last_open.unwrap() >= last_error.unwrap()
-    {
+    } else if let Some((lo, le)) = recovered {
         // contract: gap_s = last_open - last_error (the just-ended down stretch)
-        let (lo, le) = (last_open.unwrap(), last_error.unwrap());
         let gap = round1((lo - le).max(0.0));
         (
             Some(gap),
