@@ -14,9 +14,3 @@ spiral-core = { path = "../spiral-core" }
 spiral-store = { path = "../spiral-store" }
 spiral-exec = { path = "../spiral-exec" }
 serde_json = { version = "1", features = ["preserve_order"] }
-
-# The spiral-store / spiral-exec dependency edges are structural (ADR-0001
-# D2); spiral-cli uses spiral-core and serde_json today. Silence cargo's
-# unused-dependency warning until phase 2 routes the edge crates through.
-[lints.cargo]
-unused_dependencies = "allow"

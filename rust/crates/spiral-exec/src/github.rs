@@ -1,0 +1,971 @@
+//! spiral-exec::github — read-only GitHub facts behind a trait (ADR-0001 F6,
+//! issue #16). The daemon log shows that a run happened; the pull request,
+//! the CI result, the merge and the release are read from here, through the
+//! `gh` CLI (ADR-0001 D5: bounded polling; D12: all GitHub access goes
+//! through `gh`, no token is read or stored).
+//!
+//! [`GitHub`] is the trait; every call is read-only. [`GhCli`] implements it
+//! by running `gh <subcommand> --json …` and parsing the output with
+//! `serde_json`; each call is killed 30 seconds in ([`GH_TIMEOUT_SECS`]).
+//! [`FakeGitHub`] is the in-memory implementation the tests use (ADR-0001
+//! D2: tests use in-memory fakes; no test spawns a process or touches the
+//! network). The `state`/`status`/`conclusion` string values are gh's,
+//! lowercased, so callers compare a single vocabulary.
+
+use serde_json::Value;
+use std::fmt;
+use std::io;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
+
+/// The per-call limit: a `gh` call still running after this long is killed
+/// (issue #16, ADR-0001 F6).
+pub const GH_TIMEOUT_SECS: u64 = 30;
+
+/// How often the bounded run polls the child for exit.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Why a GitHub read did not produce a fact. Never a panic: every gh
+/// failure mode is a typed error the ingest pass counts and carries on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GhError {
+    /// `gh` could not start (not on PATH, not executable).
+    Spawn(String),
+    /// `gh` was still running when the timeout closed in and was killed.
+    TimedOut {
+        /// The enforced limit, in seconds.
+        seconds: u64,
+    },
+    /// `gh` exited non-zero; `stderr` carries its (trimmed) message.
+    Failed { stderr: String },
+    /// `gh` produced JSON this parser could not use as the expected shape.
+    Json(String),
+}
+
+impl fmt::Display for GhError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GhError::Spawn(detail) => write!(f, "could not start gh: {detail}"),
+            GhError::TimedOut { seconds } => {
+                write!(f, "gh call killed after the {seconds}s limit")
+            }
+            GhError::Failed { stderr } => {
+                let detail = if stderr.is_empty() {
+                    "(no stderr)"
+                } else {
+                    stderr
+                };
+                write!(f, "gh exited non-zero: {detail}")
+            }
+            GhError::Json(detail) => write!(f, "gh JSON is not the expected shape: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for GhError {}
+
+/// One pull request seen through the trait (ADR-0001 F6). `state` is gh's,
+/// lowercased (`open`, `closed`, `merged`); a merged PR carries `merged_at`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequest {
+    /// The PR number.
+    pub number: u64,
+    /// The commit the PR currently points at.
+    pub head_sha: String,
+    /// gh's state, lowercased.
+    pub state: String,
+    /// When the PR was created (RFC 3339, as gh reported it).
+    pub created_at: String,
+    /// When the PR was merged, for merged PRs.
+    pub merged_at: Option<String>,
+}
+
+/// One CI check of a pull request's status rollup (ADR-0001 F6). Both gh
+/// check runs and commit-status entries normalise into this shape; a commit
+/// status maps `state` onto `status`/`conclusion` (terminal states are
+/// `completed`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    /// The check's display name.
+    pub name: String,
+    /// Lowercase (`completed`, `in_progress`, `pending`, …).
+    pub status: String,
+    /// The terminal conclusion, lowercased (`success`, `failure`, …); none
+    /// while still running.
+    pub conclusion: Option<String>,
+    /// When the check completed, if it has.
+    pub completed_at: Option<String>,
+}
+
+/// One issue seen through the trait (ADR-0001 F6). `state` is gh's,
+/// lowercased (`open`, `closed`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    /// gh's state, lowercased.
+    pub state: String,
+    /// The issue title.
+    pub title: String,
+    /// The issue body, when it has one.
+    pub body: Option<String>,
+    /// When the issue was closed, for closed issues.
+    pub closed_at: Option<String>,
+    /// The author's login (the name when there is no login, else empty).
+    pub author: String,
+}
+
+/// One release seen through the trait (ADR-0001 F6). Draft releases have no
+/// `published_at` and are never returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    /// The release tag (`v0.1.1`).
+    pub tag: String,
+    /// When the release was published (RFC 3339, as gh reported it).
+    pub published_at: String,
+    /// The commit the release points at, when gh reports one.
+    pub target_sha: Option<String>,
+}
+
+/// Read-only GitHub facts (ADR-0001 F6). Every method is a read: writes
+/// start in V2 and live behind their own trait. Tests implement this with
+/// [`FakeGitHub`]; the only process ever spawned is `gh`, from [`GhCli`].
+pub trait GitHub {
+    /// The pull request of `branch` on `repo` — the newest one when a
+    /// branch accumulated several (`--state all`), `None` when there is
+    /// none.
+    fn pr_for_branch(&self, repo: &str, branch: &str) -> Result<Option<PullRequest>, GhError>;
+    /// The status-rollup checks of pull request `pr` on `repo` (the checks
+    /// of the PR's head SHA).
+    fn checks(&self, repo: &str, pr: u64) -> Result<Vec<Check>, GhError>;
+    /// One issue on `repo`.
+    fn issue(&self, repo: &str, number: u64) -> Result<Issue, GhError>;
+    /// The newest `limit` published releases of `repo.
+    fn releases(&self, repo: &str, limit: usize) -> Result<Vec<Release>, GhError>;
+}
+
+/// Pull request builders, shared by [`FakeGitHub`] and tests.
+impl PullRequest {
+    /// An open pull request.
+    pub fn open(number: u64, head_sha: impl Into<String>, created_at: impl Into<String>) -> Self {
+        PullRequest {
+            number,
+            head_sha: head_sha.into(),
+            state: "open".into(),
+            created_at: created_at.into(),
+            merged_at: None,
+        }
+    }
+
+    /// A merged pull request (`merged_at` is when the merge happened).
+    pub fn merged(
+        number: u64,
+        head_sha: impl Into<String>,
+        created_at: impl Into<String>,
+        merged_at: impl Into<String>,
+    ) -> Self {
+        PullRequest {
+            number,
+            head_sha: head_sha.into(),
+            state: "merged".into(),
+            created_at: created_at.into(),
+            merged_at: Some(merged_at.into()),
+        }
+    }
+}
+
+/// Check builders, shared by [`FakeGitHub`] and tests.
+impl Check {
+    /// A finished check.
+    pub fn completed(name: impl Into<String>, conclusion: &str, completed_at: &str) -> Self {
+        Check {
+            name: name.into(),
+            status: "completed".into(),
+            conclusion: Some(conclusion.into()),
+            completed_at: Some(completed_at.into()),
+        }
+    }
+
+    /// A check still running.
+    pub fn in_progress(name: impl Into<String>) -> Self {
+        Check {
+            name: name.into(),
+            status: "in_progress".into(),
+            conclusion: None,
+            completed_at: None,
+        }
+    }
+}
+
+/// Issue builders, shared by [`FakeGitHub`] and tests.
+impl Issue {
+    /// An open issue.
+    pub fn open(title: impl Into<String>, author: impl Into<String>) -> Self {
+        Issue {
+            state: "open".into(),
+            title: title.into(),
+            body: None,
+            closed_at: None,
+            author: author.into(),
+        }
+    }
+
+    /// A closed issue closed at `closed_at`.
+    pub fn closed(title: impl Into<String>, author: impl Into<String>, closed_at: &str) -> Self {
+        Issue {
+            state: "closed".into(),
+            title: title.into(),
+            body: None,
+            closed_at: Some(closed_at.into()),
+            author: author.into(),
+        }
+    }
+}
+
+/// Release builder, shared by [`FakeGitHub`] and tests.
+impl Release {
+    /// A published release.
+    pub fn new(tag: impl Into<String>, published_at: &str, target_sha: Option<String>) -> Self {
+        Release {
+            tag: tag.into(),
+            published_at: published_at.into(),
+            target_sha,
+        }
+    }
+}
+
+/// The in-memory [`GitHub`] (ADR-0001 D2): the tests' fake. Everything
+/// unconfigured answers read-only defaults — no PR for a branch, no checks,
+/// no releases, and a default open issue for any issue never configured.
+/// Every call is counted in [`FakeGitHub::calls`], so a test can assert a
+/// state caused no GitHub calls at all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FakeGitHub {
+    prs: std::collections::BTreeMap<(String, String), Vec<PullRequest>>,
+    checks: std::collections::BTreeMap<(String, u64), Vec<Check>>,
+    issues: std::collections::BTreeMap<(String, u64), Issue>,
+    releases: std::collections::BTreeMap<String, Vec<Release>>,
+    failing_repo: Option<String>,
+    /// Total calls, `Cell` because the trait reads through `&self`.
+    calls: std::cell::Cell<u64>,
+}
+
+impl FakeGitHub {
+    /// An empty fake that answers nothing but the defaults.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Configure the pull request of one branch.
+    pub fn with_pr(mut self, repo: &str, branch: &str, pr: PullRequest) -> Self {
+        self.prs
+            .entry((repo.into(), branch.into()))
+            .or_default()
+            .push(pr);
+        self
+    }
+
+    /// Configure the checks of one pull request.
+    pub fn with_checks(mut self, repo: &str, pr: u64, checks: Vec<Check>) -> Self {
+        self.checks.insert((repo.into(), pr), checks);
+        self
+    }
+
+    /// Configure one issue.
+    pub fn with_issue(mut self, repo: &str, number: u64, issue: Issue) -> Self {
+        self.issues.insert((repo.into(), number), issue);
+        self
+    }
+
+    /// Configure the released list of one repo (newest first, like gh).
+    pub fn with_releases(mut self, repo: &str, releases: Vec<Release>) -> Self {
+        self.releases.insert(repo.into(), releases);
+        self
+    }
+
+    /// Make every call on `repo` fail — the per-item error isolation of one
+    /// repo never stops the ingest pass (issue #16).
+    pub fn with_failing_repo(mut self, repo: &str) -> Self {
+        self.failing_repo = Some(repo.into());
+        self
+    }
+
+    /// How many GitHub calls were made in total.
+    pub fn calls(&self) -> u64 {
+        self.calls.get()
+    }
+
+    /// Count the call and fail when the repo was configured to fail.
+    fn fail(&self, repo: &str) -> Result<(), GhError> {
+        self.calls.set(self.calls.get() + 1);
+        if self.failing_repo.as_deref() == Some(repo) {
+            return Err(GhError::Failed {
+                stderr: "simulated failure".into(),
+            });
+        }
+        Ok(())
+    }
+}
+
+impl GitHub for FakeGitHub {
+    fn pr_for_branch(&self, repo: &str, branch: &str) -> Result<Option<PullRequest>, GhError> {
+        self.fail(repo)?;
+        Ok(self
+            .prs
+            .get(&(repo.to_string(), branch.to_string()))
+            .and_then(|prs| {
+                prs.iter()
+                    .max_by(|a, b| ordered_ts(&a.created_at).cmp(&ordered_ts(&b.created_at)))
+                    .cloned()
+            }))
+    }
+
+    fn checks(&self, repo: &str, pr: u64) -> Result<Vec<Check>, GhError> {
+        self.fail(repo)?;
+        Ok(self
+            .checks
+            .get(&(repo.to_string(), pr))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn issue(&self, repo: &str, number: u64) -> Result<Issue, GhError> {
+        self.fail(repo)?;
+        Ok(self
+            .issues
+            .get(&(repo.to_string(), number))
+            .cloned()
+            .unwrap_or_else(|| Issue {
+                state: "open".into(),
+                title: format!("issue {number}"),
+                body: None,
+                closed_at: None,
+                author: String::new(),
+            }))
+    }
+
+    fn releases(&self, repo: &str, _limit: usize) -> Result<Vec<Release>, GhError> {
+        self.fail(repo)?;
+        Ok(self.releases.get(repo).cloned().unwrap_or_default())
+    }
+}
+
+/// Chronological key of an RFC 3339 UTC timestamp (spiral-core `ts_key`),
+/// for ordering that survives fractional seconds.
+fn ordered_ts(ts: &str) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
+    spiral_core::span::ts_key(ts)
+}
+
+/// The `gh` CLI implementation of [`GitHub`] (ADR-0001 F6): every call runs
+/// `gh <subcommand> … --json …`, is killed [`GH_TIMEOUT_SECS`] seconds in,
+/// and no token is read or stored (ADR-0001 D12) — `gh` brings its own
+/// auth, found on `PATH`.
+#[derive(Debug, Clone)]
+pub struct GhCli {
+    timeout: Duration,
+}
+
+impl Default for GhCli {
+    fn default() -> Self {
+        GhCli {
+            timeout: Duration::from_secs(GH_TIMEOUT_SECS),
+        }
+    }
+}
+
+impl GhCli {
+    /// A gh client with the default 30-second per-call limit.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A gh client with a different per-call limit (tests of the bounded
+    /// run use this; the shipped default is the [`GH_TIMEOUT_SECS`] const).
+    pub fn with_timeout(timeout: Duration) -> Self {
+        GhCli { timeout }
+    }
+
+    /// Run `gh` with `args`, capture its JSON stderr-bounded output, and
+    /// parse it. The child is killed when the timeout closes in.
+    fn gh_json(&self, args: &[String]) -> Result<Value, GhError> {
+        let mut cmd = Command::new("gh");
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| GhError::Spawn(e.to_string()))?;
+        // Drain both pipes from their own threads, so a chatty gh never
+        // blocks on a full pipe while the poll loop waits for exit.
+        let stdout_pipe = child.stdout.take().expect("stdout is piped");
+        let stderr_pipe = child.stderr.take().expect("stderr is piped");
+        let stdout_reader = thread::spawn(move || {
+            let mut buffer = Vec::new();
+            let mut pipe = stdout_pipe;
+            let _ = pipe.read_to_end(&mut buffer);
+            buffer
+        });
+        let stderr_reader = thread::spawn(move || {
+            let mut buffer = Vec::new();
+            let mut pipe = stderr_pipe;
+            let _ = pipe.read_to_end(&mut buffer);
+            buffer
+        });
+        let finished = wait_for(
+            self.timeout,
+            &mut || child.try_wait().map(|status| status.is_some()),
+            // The shipped path sleeps for real; tests inject their own step
+            // function into the same loop.
+            &mut |step| thread::sleep(step),
+        )
+        .map_err(|e| GhError::Spawn(e.to_string()))?;
+        if !finished {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
+            return Err(GhError::TimedOut {
+                seconds: self.timeout.as_secs(),
+            });
+        }
+        let stdout = stdout_reader.join().unwrap_or_default();
+        let stderr = stderr_reader.join().unwrap_or_default();
+        match child.wait() {
+            Ok(status) if status.success() => {
+                let text = String::from_utf8_lossy(&stdout);
+                serde_json::from_str::<Value>(&text).map_err(|e| GhError::Json(e.to_string()))
+            }
+            Ok(_) => Err(GhError::Failed {
+                stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
+            }),
+            Err(e) => Err(GhError::Failed {
+                stderr: e.to_string(),
+            }),
+        }
+    }
+}
+
+impl GitHub for GhCli {
+    fn pr_for_branch(&self, repo: &str, branch: &str) -> Result<Option<PullRequest>, GhError> {
+        let args = vec![
+            "pr".to_string(),
+            "list".to_string(),
+            "-R".into(),
+            repo.into(),
+            "--state".into(),
+            "all".into(),
+            "--head".into(),
+            branch.into(),
+            "--limit".into(),
+            "5".into(),
+            "--json".into(),
+            "number,headRefOid,state,createdAt,mergedAt".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        let mut prs = parse_pr_list(&value)?;
+        // Newest first on the client side, so the newest PR of the branch
+        // wins whichever order gh listed in.
+        prs.sort_by_key(|pr| std::cmp::Reverse(ordered_ts(&pr.created_at)));
+        Ok(prs.into_iter().next())
+    }
+
+    fn checks(&self, repo: &str, pr: u64) -> Result<Vec<Check>, GhError> {
+        let args = vec![
+            "pr".to_string(),
+            "view".to_string(),
+            pr.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--json".into(),
+            "statusCheckRollup".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        parse_checks(&value)
+    }
+
+    fn issue(&self, repo: &str, number: u64) -> Result<Issue, GhError> {
+        let args = vec![
+            "issue".to_string(),
+            "view".to_string(),
+            number.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--json".into(),
+            "state,title,body,closedAt,author".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        parse_issue(&value)
+    }
+
+    fn releases(&self, repo: &str, limit: usize) -> Result<Vec<Release>, GhError> {
+        let args = vec![
+            "release".to_string(),
+            "list".to_string(),
+            "-R".into(),
+            repo.into(),
+            "--limit".into(),
+            limit.to_string(),
+            "--json".into(),
+            "tagName,publishedAt".into(),
+        ];
+        let list = self.gh_json(&args)?;
+        let listed = parse_release_list(&list)?;
+        // One view call per tag for the target commit; `releases` is the
+        // only trait method that needs a second call, and the limit keeps
+        // it bounded.
+        let mut releases = Vec::with_capacity(listed.len());
+        for (tag, published_at) in listed {
+            let args = vec![
+                "release".to_string(),
+                "view".to_string(),
+                tag.clone(),
+                "-R".into(),
+                repo.into(),
+                "--json".into(),
+                "targetCommitish".into(),
+            ];
+            let detail = self.gh_json(&args)?;
+            releases.push(Release {
+                tag,
+                published_at,
+                target_sha: parse_release_target(&detail)?,
+            });
+        }
+        Ok(releases)
+    }
+}
+
+/// Poll `poll` until it returns `Ok(true)` or `timeout` of injected sleep
+/// has passed; `Ok(false)` means "timed out". `sleep` is injected so the
+/// enforcement loop is tested without spawning anything (issue #16: no
+/// test spawns a process).
+fn wait_for(
+    timeout: Duration,
+    poll: &mut dyn FnMut() -> io::Result<bool>,
+    sleep: &mut dyn FnMut(Duration),
+) -> io::Result<bool> {
+    let mut waited = Duration::ZERO;
+    loop {
+        if poll()? {
+            return Ok(true);
+        }
+        if waited >= timeout {
+            return Ok(false);
+        }
+        sleep(POLL_INTERVAL);
+        waited += POLL_INTERVAL;
+    }
+}
+
+// -- gh JSON parsers -------------------------------------------------------
+//
+// These unit-test the exact gh output shapes with canned values, so no
+// network and no process is involved in testing the adapter.
+
+/// Parse the error detail out of a JSON value: the message field when the
+/// value is an object and has one, else its text form.
+fn as_string(value: Option<&Value>, what: &str) -> Result<String, GhError> {
+    match value {
+        Some(Value::String(text)) => Ok(text.clone()),
+        _ => Err(GhError::Json(format!("{what} is not a string"))),
+    }
+}
+
+/// A nested string field: `value[field][key]` as a required string.
+fn nested_string(value: &Value, field: &str, key: &str) -> Option<String> {
+    value
+        .get(field)
+        .and_then(|inner| inner.get(key))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// gh's `pr list --json number,headRefOid,state,createdAt,mergedAt`.
+fn parse_pr_list(value: &Value) -> Result<Vec<PullRequest>, GhError> {
+    let entries = value
+        .as_array()
+        .ok_or_else(|| GhError::Json("pr list is not an array".into()))?;
+    let mut prs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        prs.push(PullRequest {
+            number: entry
+                .get("number")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| GhError::Json("pr has no number".into()))?,
+            head_sha: as_string(entry.get("headRefOid"), "pr headRefOid")?,
+            state: as_string(entry.get("state"), "pr state")?.to_lowercase(),
+            created_at: as_string(entry.get("createdAt"), "pr createdAt")?,
+            merged_at: entry
+                .get("mergedAt")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    Ok(prs)
+}
+
+/// One status-rollup entry → a [`Check`], normalising both gh check runs
+/// (`status`/`conclusion`) and commit-status entries (`state`). Entries
+/// without a usable name are skipped.
+fn parse_check(entry: &Value) -> Option<Check> {
+    let name = entry.get("name").and_then(Value::as_str)?.to_string();
+    if let Some(status) = entry.get("status").and_then(Value::as_str) {
+        let conclusion = entry
+            .get("conclusion")
+            .and_then(Value::as_str)
+            .map(str::to_lowercase);
+        return Some(Check {
+            name,
+            status: status.to_lowercase(),
+            conclusion,
+            completed_at: entry
+                .get("completedAt")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    // Commit-status entry: `state` carries success/pending/failure.
+    let state = entry.get("state").and_then(Value::as_str)?.to_lowercase();
+    let (status, conclusion) = match state.as_str() {
+        "pending" | "expected" => (state.clone(), None),
+        other => ("completed".into(), Some(other.to_string())),
+    };
+    Some(Check {
+        name,
+        status,
+        conclusion,
+        completed_at: entry
+            .get("completedAt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+/// gh's `pr view --json statusCheckRollup`.
+fn parse_checks(value: &Value) -> Result<Vec<Check>, GhError> {
+    let rollup = value
+        .get("statusCheckRollup")
+        .and_then(Value::as_array)
+        .ok_or_else(|| GhError::Json("no statusCheckRollup array".into()))?;
+    Ok(rollup.iter().filter_map(parse_check).collect())
+}
+
+/// gh's `issue view --json state,title,body,closedAt,author`.
+fn parse_issue(value: &Value) -> Result<Issue, GhError> {
+    let author = nested_string(value, "author", "login")
+        .or_else(|| nested_string(value, "author", "name"))
+        .unwrap_or_default();
+    Ok(Issue {
+        state: as_string(value.get("state"), "issue state")?.to_lowercase(),
+        title: as_string(value.get("title"), "issue title")?,
+        body: value
+            .get("body")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        closed_at: value
+            .get("closedAt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        author,
+    })
+}
+
+/// gh's `release list --json tagName,publishedAt`: `(tag, published_at)`
+/// pairs of published releases; drafts carry no `publishedAt` and are
+/// skipped (nothing about them is a published fact).
+fn parse_release_list(value: &Value) -> Result<Vec<(String, String)>, GhError> {
+    let entries = value
+        .as_array()
+        .ok_or_else(|| GhError::Json("release list is not an array".into()))?;
+    let mut listed = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let tag = as_string(entry.get("tagName"), "release tagName")?;
+        let Some(published_at) = entry.get("publishedAt").and_then(Value::as_str) else {
+            continue;
+        };
+        listed.push((tag, published_at.to_string()));
+    }
+    Ok(listed)
+}
+
+/// gh's `release view --json targetCommitish`.
+fn parse_release_target(value: &Value) -> Result<Option<String>, GhError> {
+    Ok(value
+        .get("targetCommitish")
+        .and_then(Value::as_str)
+        .map(str::to_string))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn gh_timeout_is_thirty_seconds() {
+        assert_eq!(GH_TIMEOUT_SECS, 30);
+        assert_eq!(GhCli::default().timeout, Duration::from_secs(30));
+    }
+
+    /// The bounded-run loop keeps polling while the child runs and stops as
+    /// soon as it is done — with injected sleeps, no process spawned.
+    #[test]
+    fn wait_for_returns_true_when_the_child_finishes() {
+        let mut remaining = 2;
+        let mut polls = 0;
+        let mut slept = Duration::ZERO;
+        let done = wait_for(
+            Duration::from_secs(30),
+            &mut || {
+                polls += 1;
+                if remaining == 0 {
+                    Ok(true)
+                } else {
+                    remaining -= 1;
+                    Ok(false)
+                }
+            },
+            &mut |step| slept += step,
+        )
+        .expect("poll never errors");
+        assert!(done, "the finishing poll wins");
+        assert_eq!(polls, 3);
+        assert_eq!(slept, 2 * POLL_INTERVAL);
+    }
+
+    /// A child still running at the timeout yields `Ok(false)` — the caller
+    /// then kills. The poll count shows the deadline gates the loop.
+    #[test]
+    fn wait_for_returns_false_at_the_deadline() {
+        let mut polls = 0;
+        let mut sleeps = 0;
+        let done = wait_for(
+            Duration::from_millis(100),
+            &mut || {
+                polls += 1;
+                Ok(false)
+            },
+            &mut |_step| {
+                sleeps += 1;
+            },
+        )
+        .expect("poll never errors");
+        assert!(!done, "the deadline closes the loop");
+        // POLL_INTERVAL is 25ms: 4 sleeps cover 100ms.
+        assert_eq!(sleeps, 4);
+        assert_eq!(polls, 5); // before each sleep, plus once at the deadline
+    }
+
+    /// A failing poll is the error path of the loop.
+    #[test]
+    fn wait_for_propagates_a_failing_poll() {
+        let mut polls = 0;
+        let result = wait_for(
+            Duration::from_secs(30),
+            &mut || {
+                polls += 1;
+                Err(io::Error::other("kaboom"))
+            },
+            &mut |_step| {},
+        );
+        assert!(result.is_err());
+        assert_eq!(polls, 1);
+    }
+
+    #[test]
+    fn parse_pr_list_reads_the_gh_shape() {
+        let doc = json!([
+            {
+                "createdAt": "2026-12-10T22:13:35Z",
+                "headRefName": "agent/issue-13",
+                "headRefOid": "f5d4bf1dc1244820e8b8bcf37ae24ef19349c04e",
+                "mergedAt": "2026-12-10T22:15:55Z",
+                "number": 23,
+                "state": "MERGED"
+            },
+            {
+                "createdAt": "2026-12-10T21:00:00Z",
+                "headRefOid": "abc",
+                "mergedAt": null,
+                "number": 24,
+                "state": "OPEN"
+            }
+        ]);
+        let prs = parse_pr_list(&doc).expect("the gh shape parses");
+        assert_eq!(prs.len(), 2);
+        assert_eq!(prs[0].number, 23);
+        assert_eq!(prs[0].state, "merged");
+        assert_eq!(prs[0].merged_at.as_deref(), Some("2026-12-10T22:15:55Z"));
+        assert_eq!(prs[1].state, "open");
+        assert_eq!(prs[1].merged_at, None);
+    }
+
+    #[test]
+    fn parse_pr_list_no_prs_is_an_empty_list() {
+        assert_eq!(
+            parse_pr_list(&json!([])).expect("[]"),
+            Vec::<PullRequest>::new()
+        );
+    }
+
+    #[test]
+    fn parse_pr_list_rejects_a_wrong_shape() {
+        assert!(parse_pr_list(&json!({"oops": 1})).is_err());
+        let missing_head =
+            json!([{"createdAt": "2026-12-10T21:00:00Z", "number": 1, "state": "OPEN"}]);
+        assert!(parse_pr_list(&missing_head).is_err());
+    }
+
+    #[test]
+    fn parse_checks_reads_check_runs_and_status_contexts() {
+        let doc = json!({
+            "statusCheckRollup": [
+                {
+                    "__typename": "CheckRun",
+                    "completedAt": "2026-12-10T22:31:40Z",
+                    "conclusion": "SUCCESS",
+                    "name": "checks (full)",
+                    "status": "COMPLETED"
+                },
+                {
+                    "__typename": "CheckRun",
+                    "completedAt": null,
+                    "conclusion": null,
+                    "name": "checks (fast)",
+                    "status": "IN_PROGRESS"
+                },
+                {
+                    "__typename": "StatusContext",
+                    "name": "guard",
+                    "state": "SUCCESS"
+                },
+                {
+                    "__typename": "StatusContext",
+                    "name": "pending-thing",
+                    "state": "EXPECTED"
+                }
+            ]
+        });
+        let checks = parse_checks(&doc).expect("the rollup parses");
+        assert_eq!(checks.len(), 4);
+        assert_eq!(checks[0].status, "completed");
+        assert_eq!(checks[0].conclusion.as_deref(), Some("success"));
+        assert_eq!(checks[1].status, "in_progress");
+        assert_eq!(checks[1].conclusion, None);
+        assert_eq!(checks[2].status, "completed");
+        assert_eq!(checks[2].conclusion.as_deref(), Some("success"));
+        assert_eq!(checks[3].status, "expected"); // not completed
+        assert_eq!(checks[3].conclusion, None);
+    }
+
+    #[test]
+    fn parse_checks_names_the_missing_rollup() {
+        assert!(parse_checks(&json!({})).is_err());
+    }
+
+    #[test]
+    fn parse_issue_reads_author_login_and_body() {
+        let doc = json!({
+            "author": {"login": "masoudghanbarii", "name": "Masoud"},
+            "body": "the body",
+            "closedAt": null,
+            "state": "OPEN",
+            "title": "[ADR-0001 F6] title"
+        });
+        let issue = parse_issue(&doc).expect("parses");
+        assert_eq!(issue.state, "open");
+        assert_eq!(issue.author, "masoudghanbarii");
+        assert_eq!(issue.body.as_deref(), Some("the body"));
+        assert_eq!(issue.closed_at, None);
+
+        let closed = json!({
+            "author": {"login": "someone"},
+            "body": null,
+            "closedAt": "2026-12-10T22:40:00Z",
+            "state": "CLOSED",
+            "title": "done"
+        });
+        let issue = parse_issue(&closed).expect("parses");
+        assert_eq!(issue.state, "closed");
+        assert_eq!(issue.closed_at.as_deref(), Some("2026-12-10T22:40:00Z"));
+        assert_eq!(issue.body, None);
+    }
+
+    #[test]
+    fn parse_release_list_skips_drafts_and_view_gives_the_target() {
+        let doc = json!([
+            {"isDraft": false, "publishedAt": "2026-12-10T21:57:29Z", "tagName": "v0.1.1"},
+            {"isDraft": true, "publishedAt": null, "tagName": "v0.2.0-rc1"},
+            {"isDraft": false, "publishedAt": "2026-12-09T22:23:26Z", "tagName": "v0.1.0"}
+        ]);
+        let released = parse_release_list(&doc).expect("parses");
+        assert_eq!(
+            released,
+            vec![
+                ("v0.1.1".to_string(), "2026-12-10T21:57:29Z".to_string()),
+                ("v0.1.0".to_string(), "2026-12-09T22:23:26Z".to_string()),
+            ]
+        );
+
+        let detail = json!({"targetCommitish": "257f549dd5ab74295f6fc9fd5961b9df44dab061"});
+        assert_eq!(
+            parse_release_target(&detail).expect("parses").as_deref(),
+            Some("257f549dd5ab74295f6fc9fd5961b9df44dab061")
+        );
+    }
+
+    #[test]
+    fn fake_github_answers_defaults_and_counts_calls() {
+        let gh = FakeGitHub::new();
+        assert_eq!(
+            gh.pr_for_branch("octo/sp", "agent/issue-1").expect("no pr"),
+            None
+        );
+        assert!(gh.checks("octo/sp", 1).expect("no checks").is_empty());
+        assert_eq!(gh.issue("octo/sp", 1).expect("default issue").state, "open");
+        assert!(gh.releases("octo/sp", 20).expect("no releases").is_empty());
+        assert_eq!(gh.calls(), 4);
+    }
+
+    #[test]
+    fn fake_github_returns_the_newest_pr_of_a_branch() {
+        let gh = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-1",
+                PullRequest::open(5, "a", "2026-12-10T10:00:00Z"),
+            )
+            .with_pr(
+                "octo/sp",
+                "agent/issue-1",
+                PullRequest::merged(7, "b", "2026-12-10T11:00:00Z", "2026-12-10T11:30:00Z"),
+            )
+            .with_pr(
+                "octo/other",
+                "agent/issue-1",
+                PullRequest::open(9, "c", "2026-12-10T09:00:00Z"),
+            );
+        let pr = gh
+            .pr_for_branch("octo/sp", "agent/issue-1")
+            .expect("reads")
+            .expect("a PR exists");
+        assert_eq!(pr.number, 7);
+        assert_eq!(pr.state, "merged");
+        assert!(gh
+            .pr_for_branch("octo/sp", "agent/issue-2")
+            .expect("reads")
+            .is_none());
+    }
+
+    #[test]
+    fn fake_github_fails_only_the_configured_repo() {
+        let gh = FakeGitHub::new().with_failing_repo("octo/bad").with_pr(
+            "octo/good",
+            "agent/issue-1",
+            PullRequest::open(3, "a", "2026-12-10T10:00:00Z"),
+        );
+        assert!(gh.pr_for_branch("octo/bad", "agent/issue-1").is_err());
+        assert!(gh.issue("octo/bad", 4).is_err());
+        assert!(gh.checks("octo/good", 3).is_ok());
+        assert!(gh.pr_for_branch("octo/good", "agent/issue-1").is_ok());
+    }
+}

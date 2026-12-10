@@ -6,11 +6,9 @@ license.workspace = true
 description = "Everything that spawns a process: gh reads and writes, agent runs, health probes (ADR-0001 D2)"
 
 [dependencies]
+serde_json = "1"
 spiral-core = { path = "../spiral-core" }
 spiral-store = { path = "../spiral-store" }
 
-# The dependency edges are structural (ADR-0001 D2); the crate shell does not
-# call either yet. Silence cargo's unused-dependency warning until phase 2
-# wires the exec adapters.
-[lints.cargo]
-unused_dependencies = "allow"
+# Third-party dependencies stay within the ADR-0001 D13 list (serde /
+# serde_json / toml); spiral-exec needs serde_json for the gh --json output.

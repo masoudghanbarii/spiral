@@ -1,0 +1,824 @@
+//! spiral-exec::ingest_github — one pass of GitHub facts into the trace
+//! store (ADR-0001 F6, issue #16). The daemon log shows that a run
+//! happened; here the factory reads what came after it — the pull request,
+//! the CI result, the merge, the closed issue, the release — and appends
+//! each fact as a `github` span, stamping the span with the GitHub
+//! timestamp of the fact, never with the ingest time (ADR-0001 D3/D4).
+//!
+//! Only items whose fold says `Building` or `Verifying` — or `Merged` with
+//! `unreleased` — are considered (ADR-0001 D5: bounded polling, only for
+//! items that can still move); the builder's branch is `agent/issue-<n>`.
+//! An error for one item is counted in the report and does not stop the
+//! pass, and the store drops repeats by span id, so an unchanged GitHub
+//! state appends nothing on the next pass (ADR-0001 D4).
+//!
+//! I/O sits beside the fold: the views come in folded ([`views_from_store`]
+//! or the caller's own fold), [`GitHub`] is the trait of
+//! `spiral_exec::github`, and this module only reads through it and
+//! appends.
+
+use crate::github::{Check, GitHub};
+use serde_json::{json, Map, Value};
+use spiral_core::span::{span_id, ts_key, validate_ts, ItemRef, Span, Stage};
+use spiral_core::state::{fold, ItemState, ItemView};
+use spiral_store::trace::{AppendStatus, TraceStore};
+
+/// Source label of every GitHub-fact span (ADR-0001 D3).
+pub const GH_SOURCE: &str = "github";
+
+/// How many of a repo's newest releases one pass looks at when looking for
+/// the release that shipped a merged item; the bound keeps the pass bounded
+/// (ADR-0001 D5).
+pub const RELEASE_SCAN_LIMIT: usize = 20;
+
+/// The outcome of one GitHub ingest pass, in item and span counts (ADR-0001
+/// F6). An `errors` count is per failing item, never per failing call, and
+/// a nonzero count does not stop the pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IngestReport {
+    /// Items whose fold state made them GitHub candidates (`Building`,
+    /// `Verifying`, or `Merged` with `unreleased`).
+    pub considered: usize,
+    /// Spans appended to the store.
+    pub appended: usize,
+    /// Spans the store dropped because an equal id was already there.
+    pub duplicates: usize,
+    /// Items whose GitHub reads did not all succeed.
+    pub errors: usize,
+}
+
+/// Fold every work item of the store into its [`ItemView`] — the ingest
+/// side of the fold (the server has its own reading in `spiral-cli`): the
+/// items of `store` in [`list_items`](TraceStore::list_items) order, each
+/// folded from its spans by the pure [`fold`].
+pub fn views_from_store(store: &TraceStore) -> std::io::Result<Vec<(ItemRef, ItemView)>> {
+    let mut views = Vec::new();
+    for item in store.list_items()? {
+        let trace = store.read_item(&item);
+        views.push((item, fold(&trace.spans)));
+    }
+    Ok(views)
+}
+
+/// Run one GitHub ingest pass over `views` (ADR-0001 F6). The `now` stamp
+/// is the ingest time, passed in as the house rule goes (ADR-0001 D2); it
+/// upper-bounds the release window only — every span is stamped with the
+/// GitHub timestamp of its fact (F6), never with `now`.
+pub fn ingest_github(
+    store: &TraceStore,
+    gh: &dyn GitHub,
+    views: &[(ItemRef, ItemView)],
+    factory_version: &str,
+    now: &str,
+) -> IngestReport {
+    let mut report = IngestReport::default();
+    for (item, view) in views {
+        // Building or Verifying, or Merged with unreleased — anything else
+        // causes no GitHub calls (issue #16).
+        let considered = matches!(
+            view.state,
+            Some(ItemState::Building) | Some(ItemState::Verifying)
+        ) || view.unreleased;
+        if !considered {
+            continue;
+        }
+        report.considered += 1;
+        if let Err(e) = ingest_item(store, gh, item, view, factory_version, now, &mut report) {
+            eprintln!("spiral ingest github: {}: {e}", item);
+            report.errors += 1;
+        }
+    }
+    report
+}
+
+/// The facts of one considered item, in pipeline order. Every GitHub read
+/// error (and every append failure) turns into the item's one counted
+/// error; nothing stops the pass, and the other items still process.
+fn ingest_item(
+    store: &TraceStore,
+    gh: &dyn GitHub,
+    item: &ItemRef,
+    view: &ItemView,
+    factory_version: &str,
+    now: &str,
+    report: &mut IngestReport,
+) -> Result<(), String> {
+    let repo = format!("{}/{}", item.owner, item.repo);
+    let branch = format!("agent/issue-{}", item.issue);
+
+    // -- the pull request of the builder's branch --------------------------
+    let pr = match gh.pr_for_branch(&repo, &branch) {
+        Ok(pr) => pr,
+        Err(e) => return Err(format!("pr_for_branch {repo}: {e}")),
+    };
+    if let Some(pr) = &pr {
+        // `pr_opened`: a pull request exists for the branch.
+        emit(
+            store,
+            report,
+            fact_span(
+                &format!("pr_opened:{repo}:{}", pr.number),
+                Some(&pr.created_at),
+                Some(item),
+                Stage::Verify,
+                "pr_opened",
+                factory_version,
+                vec![("pr", json!(pr.number)), ("sha", json!(pr.head_sha))],
+            ),
+        )?;
+
+        // `ci_completed`: every check on the head SHA is completed —
+        // `success` when all of them succeeded, `failure` otherwise.
+        match gh.checks(&repo, pr.number) {
+            Ok(checks) => {
+                if let Some(completed_at) = all_checks_completed_at(&checks) {
+                    let conclusion = overall_conclusion(&checks);
+                    emit(
+                        store,
+                        report,
+                        fact_span(
+                            &format!("ci_completed:{repo}:{}:{conclusion}", pr.head_sha),
+                            Some(&completed_at),
+                            Some(item),
+                            Stage::Verify,
+                            "ci_completed",
+                            factory_version,
+                            vec![
+                                ("pr", json!(pr.number)),
+                                ("sha", json!(pr.head_sha)),
+                                ("conclusion", json!(conclusion)),
+                            ],
+                        ),
+                    )?;
+                }
+            }
+            Err(e) => return Err(format!("checks for pr {}: {e}", pr.number)),
+        }
+
+        // `pr_merged`: the pull request is merged.
+        if let Some(merged_at) = &pr.merged_at {
+            emit(
+                store,
+                report,
+                fact_span(
+                    &format!("pr_merged:{repo}:{}", pr.number),
+                    Some(merged_at),
+                    Some(item),
+                    Stage::Merge,
+                    "pr_merged",
+                    factory_version,
+                    vec![("pr", json!(pr.number)), ("sha", json!(pr.head_sha))],
+                ),
+            )?;
+        }
+    }
+
+    // -- the closed issue (an independent GitHub fact) ----------------------
+    match gh.issue(&repo, item.issue) {
+        Ok(issue) => {
+            if issue.state == "closed" {
+                if let Some(closed_at) = &issue.closed_at {
+                    emit(
+                        store,
+                        report,
+                        fact_span(
+                            &format!("issue_closed:{repo}:{}:{closed_at}", item.issue),
+                            Some(closed_at),
+                            Some(item),
+                            Stage::Merge,
+                            "issue_closed",
+                            factory_version,
+                            Vec::<(&str, Value)>::new(),
+                        ),
+                    )?;
+                }
+            }
+        }
+        Err(e) => return Err(format!("issue {}: {e}", item.issue)),
+    }
+
+    // -- the release that shipped the item (Merged and unreleased only) -----
+    if view.unreleased {
+        if let Some(merge_ts) = latest_pr_merged_ts(store, item) {
+            match gh.releases(&repo, RELEASE_SCAN_LIMIT) {
+                Ok(releases) => {
+                    // The earliest release published in the window (merge,
+                    // now] is the one that shipped this item; releases
+                    // beyond it belong to the items merged later.
+                    let shipped = releases
+                        .iter()
+                        .filter(|release| in_release_window(&release.published_at, &merge_ts, now))
+                        .min_by_key(|release| ordered(&release.published_at));
+                    if let Some(release) = shipped {
+                        emit(
+                            store,
+                            report,
+                            fact_span(
+                                &format!("release_published:{repo}:{}:{}", release.tag, item.issue),
+                                Some(&release.published_at),
+                                Some(item),
+                                Stage::Release,
+                                "release_published",
+                                factory_version,
+                                vec![("tag", json!(release.tag))],
+                            ),
+                        )?;
+                    }
+                }
+                Err(e) => return Err(format!("releases {repo}: {e}")),
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Append one fact span to the store and count it. An append failure is an
+/// error of one item, not a stopped pass, so it becomes an `Err`.
+fn emit(store: &TraceStore, report: &mut IngestReport, span: Option<Span>) -> Result<(), String> {
+    let Some(span) = span else {
+        return Ok(()); // no usable timestamp: no fact to append
+    };
+    match store.append(&span) {
+        Ok(AppendStatus::Appended) => {
+            report.appended += 1;
+            Ok(())
+        }
+        Ok(AppendStatus::Duplicate) => {
+            report.duplicates += 1;
+            Ok(())
+        }
+        Err(e) => Err(format!("append span {}: {e}", span.id)),
+    }
+}
+
+/// One GitHub fact as a v1 span: source `github`, the GitHub timestamp of
+/// the fact, the id from `span_id("github", id_seed)` so an unchanged fact
+/// is a duplicate on the next pass (ADR-0001 D4). `None` when the
+/// timestamp is missing or does not validate — one unusable fact is
+/// skipped, never a rejected line in the store.
+fn fact_span(
+    id_seed: &str,
+    ts: Option<&str>,
+    item: Option<&ItemRef>,
+    stage: Stage,
+    kind: &str,
+    factory_version: &str,
+    attrs: Vec<(&str, Value)>,
+) -> Option<Span> {
+    let ts = ts?;
+    if validate_ts(ts).is_err() {
+        return None;
+    }
+    let mut span_attrs = Map::new();
+    for (key, value) in attrs {
+        span_attrs.insert(key.to_string(), value);
+    }
+    Some(Span::new(
+        span_id(GH_SOURCE, id_seed),
+        ts.to_string(),
+        item.cloned(),
+        None,
+        stage,
+        kind,
+        GH_SOURCE,
+        factory_version,
+        span_attrs,
+    ))
+}
+
+/// The completion timestamp of a pull request's checks: the newest
+/// `completed_at` of the checks — but only when the rollup is non-empty,
+/// every check is completed, and at least one completion timestamp
+/// validates (an empty rollup is a CI that has not spoken yet).
+fn all_checks_completed_at(checks: &[Check]) -> Option<String> {
+    if checks.is_empty() || !checks.iter().all(|check| check.status == "completed") {
+        return None;
+    }
+    checks
+        .iter()
+        .filter_map(|check| check.completed_at.as_deref())
+        .filter(|ts| ordered(ts).is_some())
+        .max_by_key(|ts| ordered(ts).unwrap_or_default())
+        .map(str::to_string)
+}
+
+/// `success` when every check concluded success, else `failure` (issue #16:
+/// `ci_completed` carries the overall conclusion).
+fn overall_conclusion(checks: &[Check]) -> &'static str {
+    if checks
+        .iter()
+        .all(|check| check.conclusion.as_deref() == Some("success"))
+    {
+        "success"
+    } else {
+        "failure"
+    }
+}
+
+/// The timestamp of the item's newest `pr_merged` span — the item's merge,
+/// which the shipping release must be published after. The span exists
+/// whenever a fold says `Merged` (the fold only gets there over it).
+fn latest_pr_merged_ts(store: &TraceStore, item: &ItemRef) -> Option<String> {
+    let trace = store.read_item(item);
+    trace
+        .spans
+        .iter()
+        .filter(|span| span.kind == "pr_merged")
+        .filter_map(|span| ordered(&span.ts).map(|key| (key, span.ts.clone())))
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, ts)| ts)
+}
+
+/// `published_at` is in the release window: after (or at) the item's merge
+/// and, when `now` itself parses, before the ingest time.
+fn in_release_window(published_at: &str, merge_ts: &str, now: &str) -> bool {
+    let Some(published) = ordered(published_at) else {
+        return false;
+    };
+    let after_merge = ordered(merge_ts).is_none_or(|merge| published >= merge);
+    let before_now = ordered(now).is_none_or(|now| published <= now);
+    after_merge && before_now
+}
+
+/// Chronological sort key of an RFC 3339 UTC timestamp (spiral-core
+/// `ts_key`), the comparison every ordering here is built on.
+fn ordered(ts: &str) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
+    ts_key(ts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::{FakeGitHub, Issue, PullRequest, Release};
+    use spiral_core::span::ItemRef;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Ingest time of the test passes — deliberately far away from every
+    /// GitHub timestamp, so any span stamped with it would be obvious.
+    const NOW: &str = "2027-01-01T00:00:00Z";
+    const FACTORY: &str = "testfactory";
+
+    /// A temporary store home, unique per construction (process id +
+    /// counter), removed on drop — even when the test body panics.
+    struct TempHome {
+        path: PathBuf,
+    }
+
+    impl TempHome {
+        fn new(label: &str) -> TempHome {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "spiral-ingest-github-test-{}-{}-{label}-{id}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0),
+            ));
+            TempHome { path }
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    /// A fresh store in a fresh home.
+    fn open_store(home: &TempHome) -> TraceStore {
+        TraceStore::open(home.path.clone()).expect("the store opens")
+    }
+
+    /// A work item reference from its canonical string.
+    fn item(text: &str) -> ItemRef {
+        ItemRef::parse(text).expect("a valid item ref")
+    }
+
+    /// One synthetic span appended straight to the store, so a test can
+    /// place an item in any fold state before the GitHub pass runs. The
+    /// stage is irrelevant to the fold; `Run` keeps the seed neutral.
+    fn seed(store: &TraceStore, item: &ItemRef, kind: &str, ts: &str, attrs: &[(&str, Value)]) {
+        let mut map = Map::new();
+        for (key, value) in attrs {
+            map.insert((*key).to_string(), value.clone());
+        }
+        let span = Span::new(
+            span_id("test", &format!("{item}/{kind}/{ts}")),
+            ts.to_string(),
+            Some(item.clone()),
+            None,
+            Stage::Run,
+            kind,
+            "daemon",
+            FACTORY,
+            map,
+        );
+        store.append(&span).expect("the seed appends");
+    }
+
+    /// The pass's input: every item of the store, freshly folded.
+    fn views(store: &TraceStore) -> Vec<(ItemRef, ItemView)> {
+        views_from_store(store).expect("the items fold")
+    }
+
+    /// The `github`-source spans of one item currently in the store.
+    fn github_spans(store: &TraceStore, item: &ItemRef) -> Vec<Span> {
+        store
+            .read_item(item)
+            .spans
+            .into_iter()
+            .filter(|span| span.source == GH_SOURCE)
+            .collect()
+    }
+
+    fn attr<'a>(span: &'a Span, key: &str) -> Option<&'a Value> {
+        span.attrs.get(key)
+    }
+
+    #[test]
+    fn a_building_item_ingests_the_verify_facts() {
+        let home = TempHome::new("building");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+
+        let gh = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-7",
+                PullRequest::open(5, "abc123", "2026-12-10T10:00:00Z"),
+            )
+            .with_checks(
+                "octo/sp",
+                5,
+                vec![
+                    Check::completed("checks (full)", "success", "2026-12-10T10:30:00Z"),
+                    Check::completed("guard", "success", "2026-12-10T10:31:40Z"),
+                ],
+            );
+        let report = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+
+        assert_eq!(report.considered, 1);
+        assert_eq!(report.appended, 2, "pr_opened and ci_completed");
+        assert_eq!(report.duplicates, 0);
+        assert_eq!(report.errors, 0);
+
+        let spans = github_spans(&store, &it);
+        assert_eq!(spans.len(), 2);
+        // `pr_opened`: the spec id, the GitHub timestamp (not `NOW`), the
+        // verify stage, the pr/sha attrs.
+        let opened = &spans[0];
+        assert_eq!(opened.id, span_id("github", "pr_opened:octo/sp:5"));
+        assert_eq!(opened.ts, "2026-12-10T10:00:00Z");
+        assert_eq!(opened.stage, Stage::Verify);
+        assert_eq!(opened.kind, "pr_opened");
+        assert_eq!(opened.item.as_ref(), Some(&it));
+        assert_eq!(attr(opened, "pr"), Some(&json!(5)));
+        assert_eq!(attr(opened, "sha"), Some(&json!("abc123")));
+        // `ci_completed`: stamped with the newest completion timestamp.
+        let ci = &spans[1];
+        assert_eq!(
+            ci.id,
+            span_id("github", "ci_completed:octo/sp:abc123:success")
+        );
+        assert_eq!(ci.ts, "2026-12-10T10:31:40Z");
+        assert_eq!(ci.stage, Stage::Verify);
+        assert_eq!(attr(ci, "pr"), Some(&json!(5)));
+        assert_eq!(attr(ci, "sha"), Some(&json!("abc123")));
+        assert_eq!(attr(ci, "conclusion"), Some(&json!("success")));
+        // No span is stamped with the ingest time.
+        assert!(spans.iter().all(|span| span.ts != NOW));
+    }
+
+    #[test]
+    fn a_second_pass_re_appends_nothing() {
+        let home = TempHome::new("second-pass");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+
+        let gh = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-7",
+                PullRequest::open(5, "abc123", "2026-12-10T10:00:00Z"),
+            )
+            .with_checks(
+                "octo/sp",
+                5,
+                vec![Check::completed("ci", "success", "2026-12-10T10:30:00Z")],
+            );
+
+        let first = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        assert_eq!(first.appended, 2);
+
+        // The first pass's `pr_opened` fold moved the item to `Verifying`
+        // — still considered, and every fact is now a store duplicate.
+        let second = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        assert_eq!(second.considered, 1);
+        assert_eq!(second.appended, 0);
+        assert_eq!(second.duplicates, 2);
+        assert_eq!(second.errors, 0);
+        assert_eq!(github_spans(&store, &it).len(), 2, "no lines added");
+    }
+
+    #[test]
+    fn a_merged_unreleased_item_ingests_merge_and_release_facts() {
+        let home = TempHome::new("merged");
+        let store = open_store(&home);
+        let it = item("octo/sp#16");
+        // The item's fold state: Merged (with the merge timestamp), and
+        // nothing released after — `unreleased`.
+        seed(&store, &it, "pr_merged", "2026-12-10T11:00:00Z", &[]);
+
+        let gh = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-16",
+                PullRequest::merged(21, "dd01", "2026-12-10T10:55:00Z", "2026-12-10T11:00:00Z"),
+            )
+            .with_checks(
+                "octo/sp",
+                21,
+                vec![Check::completed(
+                    "checks",
+                    "success",
+                    "2026-12-10T10:58:00Z",
+                )],
+            )
+            .with_issue(
+                "octo/sp",
+                16,
+                Issue::closed(
+                    "[ADR-0001 F6] title",
+                    "masoudghanbarii",
+                    "2026-12-10T11:20:00Z",
+                ),
+            )
+            .with_releases(
+                "octo/sp",
+                vec![
+                    Release::new("v0.1.1", "2026-12-10T12:00:00Z", Some("dd01".into())),
+                    // Published before the merge: not this item's release.
+                    Release::new("v0.1.0", "2026-12-09T09:00:00Z", None),
+                ],
+            );
+        let report = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+
+        assert_eq!(report.considered, 1);
+        assert_eq!(
+            report.appended, 5,
+            "pr_opened, ci_completed, pr_merged, issue_closed, release_published"
+        );
+        assert_eq!(report.errors, 0);
+
+        let spans = github_spans(&store, &it);
+        assert_eq!(spans.len(), 5);
+        // `pr_merged`: merge stage, pr/sha attrs, the merge timestamp.
+        let merged = &spans[2];
+        assert_eq!(merged.id, span_id("github", "pr_merged:octo/sp:21"));
+        assert_eq!(merged.stage, Stage::Merge);
+        assert_eq!(merged.ts, "2026-12-10T11:00:00Z");
+        assert_eq!(attr(merged, "pr"), Some(&json!(21)));
+        assert_eq!(attr(merged, "sha"), Some(&json!("dd01")));
+        // `issue_closed`: merge stage, no attrs, the closed timestamp.
+        let closed = &spans[3];
+        assert_eq!(
+            closed.id,
+            span_id("github", "issue_closed:octo/sp:16:2026-12-10T11:20:00Z")
+        );
+        assert_eq!(closed.stage, Stage::Merge);
+        assert_eq!(closed.ts, "2026-12-10T11:20:00Z");
+        assert!(closed.attrs.is_empty(), "issue_closed carries no attrs");
+        // `release_published`: release stage, the tag attr, the shipping
+        // release of the window (merge, now].
+        let release = &spans[4];
+        assert_eq!(
+            release.id,
+            span_id("github", "release_published:octo/sp:v0.1.1:16")
+        );
+        assert_eq!(release.stage, Stage::Release);
+        assert_eq!(release.ts, "2026-12-10T12:00:00Z");
+        assert_eq!(attr(release, "tag"), Some(&json!("v0.1.1")));
+    }
+
+    #[test]
+    fn a_release_outside_the_window_is_not_the_shipping_one() {
+        let home = TempHome::new("release-window");
+        let store = open_store(&home);
+        let it = item("octo/sp#16");
+        seed(&store, &it, "pr_merged", "2026-12-10T11:00:00Z", &[]);
+        // The only release predates the merge; the item stays unreleased.
+        let gh = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-16",
+                PullRequest::merged(21, "dd01", "2026-12-10T10:55:00Z", "2026-12-10T11:00:00Z"),
+            )
+            .with_releases(
+                "octo/sp",
+                vec![Release::new("v0.0.9", "2026-12-10T10:00:00Z", None)],
+            );
+        let report = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+
+        assert_eq!(
+            report.appended, 2,
+            "pr_opened, pr_merged — no ci (no checks), no release"
+        );
+        assert!(!github_spans(&store, &it)
+            .iter()
+            .any(|span| span.kind == "release_published"));
+
+        // The item is still Merged and unreleased: the next pass considers
+        // it again and re-reads GitHub, appending nothing new.
+        let second = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        assert_eq!(second.considered, 1);
+        assert_eq!(second.appended, 0);
+        assert_eq!(second.duplicates, 2);
+    }
+
+    #[test]
+    fn side_exit_states_cause_no_github_calls() {
+        let home = TempHome::new("side-exits");
+        let store = open_store(&home);
+        let queued = item("octo/sp#1");
+        seed(&store, &queued, "queued", "2026-12-10T09:00:00Z", &[]);
+        let answered = item("octo/sp#2");
+        seed(
+            &store,
+            &answered,
+            "run_finished",
+            "2026-12-10T09:10:00Z",
+            &[("status", json!("success"))],
+        );
+        let parked = item("octo/sp#3");
+        seed(&store, &parked, "parked", "2026-12-10T09:20:00Z", &[]);
+        let closed = item("octo/sp#4");
+        seed(&store, &closed, "issue_closed", "2026-12-10T09:30:00Z", &[]);
+
+        let gh = FakeGitHub::new(); // unconfigured: any call would show up
+        let report = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+
+        assert_eq!(report.considered, 0);
+        assert_eq!(report.appended, 0);
+        assert_eq!(report.errors, 0);
+        assert_eq!(gh.calls(), 0, "a folded side-exit state reads no GitHub");
+    }
+
+    #[test]
+    fn one_failing_item_is_counted_and_does_not_stop_the_pass() {
+        let home = TempHome::new("failing");
+        let store = open_store(&home);
+        let bad = item("octo/bad#1");
+        seed(&store, &bad, "run_started", "2026-12-10T09:00:00Z", &[]);
+        let good = item("octo/good#2");
+        seed(&store, &good, "run_started", "2026-12-10T09:05:00Z", &[]);
+
+        let gh = FakeGitHub::new().with_failing_repo("octo/bad").with_pr(
+            "octo/good",
+            "agent/issue-2",
+            PullRequest::open(9, "fff", "2026-12-10T10:00:00Z"),
+        );
+        let report = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+
+        assert_eq!(report.considered, 2);
+        assert_eq!(report.errors, 1, "one item failed, not the pass");
+        assert_eq!(
+            report.appended,
+            1, // the failing item's error, not the pass
+            "the good item's pr_opened still appended"
+        );
+        assert!(github_spans(&store, &good).len() == 1);
+        assert!(
+            github_spans(&store, &bad).is_empty(),
+            "the failed item appended nothing"
+        );
+    }
+
+    #[test]
+    fn incomplete_checks_produce_no_ci_span() {
+        let home = TempHome::new("pending");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+
+        // One check still running: the rollup is not all-completed. And a
+        // second item with an empty rollup: a CI that has not spoken.
+        let running = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-7",
+                PullRequest::open(5, "abc123", "2026-12-10T10:00:00Z"),
+            )
+            .with_checks(
+                "octo/sp",
+                5,
+                vec![
+                    Check::completed("fast", "success", "2026-12-10T10:30:00Z"),
+                    Check::in_progress("full"),
+                ],
+            );
+        let report = ingest_github(&store, &running, &views(&store), FACTORY, NOW);
+        assert_eq!(report.appended, 1, "pr_opened only");
+        assert!(!github_spans(&store, &it)
+            .iter()
+            .any(|span| span.kind == "ci_completed"));
+
+        // A second item whose rollup is empty: a CI that has not spoken.
+        {
+            let home = TempHome::new("empty-rollup");
+            let st = open_store(&home);
+            seed(&st, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+            let empty = FakeGitHub::new().with_pr(
+                "octo/sp",
+                "agent/issue-7",
+                PullRequest::open(5, "abc123", "2026-12-10T10:00:00Z"),
+            );
+            let report = ingest_github(&st, &empty, &views(&st), FACTORY, NOW);
+            assert_eq!(report.appended, 1, "still only pr_opened");
+            assert!(!github_spans(&st, &it)
+                .iter()
+                .any(|span| span.kind == "ci_completed"));
+        }
+    }
+
+    #[test]
+    fn a_failing_check_rollup_concludes_failure() {
+        let home = TempHome::new("failing-ci");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+
+        let gh = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-7",
+                PullRequest::open(5, "abc123", "2026-12-10T10:00:00Z"),
+            )
+            .with_checks(
+                "octo/sp",
+                5,
+                vec![
+                    Check::completed("fast", "success", "2026-12-10T10:30:00Z"),
+                    Check::completed("full", "failure", "2026-12-10T10:45:00Z"),
+                ],
+            );
+        ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+
+        let ci = github_spans(&store, &it)
+            .into_iter()
+            .find(|span| span.kind == "ci_completed")
+            .expect("the ci fact exists");
+        assert_eq!(attr(&ci, "conclusion"), Some(&json!("failure")));
+        assert_eq!(
+            ci.id,
+            span_id("github", "ci_completed:octo/sp:abc123:failure")
+        );
+        assert_eq!(ci.ts, "2026-12-10T10:45:00Z", "the newest completion");
+    }
+
+    #[test]
+    fn an_unusable_fact_timestamp_is_skipped_not_an_error() {
+        let home = TempHome::new("bad-ts");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+
+        let gh = FakeGitHub::new().with_pr(
+            "octo/sp",
+            "agent/issue-7",
+            PullRequest::open(5, "abc123", "not-a-timestamp"),
+        );
+        let report = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        assert_eq!(report.appended, 0);
+        assert_eq!(report.errors, 0, "a skipped fact is not a failed item");
+        assert_eq!(report.considered, 1);
+    }
+
+    #[test]
+    fn views_from_store_folds_every_item_in_order() {
+        let home = TempHome::new("views");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+        let other = item("octo/sp#9");
+        seed(&store, &other, "queued", "2026-12-10T09:10:00Z", &[]);
+
+        let views = views(&store);
+        assert_eq!(
+            views
+                .iter()
+                .map(|(item, _)| item.clone())
+                .collect::<Vec<_>>(),
+            vec![it.clone(), other.clone()]
+        );
+        assert_eq!(views[0].1.state, Some(ItemState::Building));
+        assert_eq!(views[1].1.state, Some(ItemState::Queued));
+        assert!(!views[0].1.unreleased);
+    }
+}

@@ -1,9 +1,16 @@
 //! `spiral ingest` — one ingest pass of the daemon logs and ledger into
-//! the trace store (ADR-0001 F3, issue #13). Prints the report as one
-//! JSON line with the keys `read`, `appended`, `duplicates`,
-//! `parse_errors`. The daemon directory is resolved the same way
-//! `spiral serve` resolves it; a missing directory is a healthy, all-zero
-//! pass (exit 0), not an error.
+//! the trace store (ADR-0001 F3, issue #13). Prints the report as one JSON
+//! line with the keys `read`, `appended`, `duplicates`, `parse_errors`.
+//! The daemon directory is resolved the same way `spiral serve` resolves
+//! it; a missing directory is a healthy, all-zero pass (exit 0), not an
+//! error.
+//!
+//! With `--github` (ADR-0001 F6, issue #16) the pass continues after the
+//! daemon ingest: the items are folded, and the pull requests, CI results,
+//! merges, closed issues and releases of the still-moving items are read
+//! through the `gh` CLI and appended as `github` spans — a second JSON
+//! line with the keys `considered`, `appended`, `duplicates`, `errors`.
+//! Without the flag the behaviour is unchanged.
 //!
 //! Spans are stamped with the factory version of the checkout the command
 //! runs in (ADR-0001 D9, issue #15): `factory/` under the current
@@ -17,6 +24,8 @@ use spiral_store::trace::{spiral_home, TraceStore};
 use std::path::PathBuf;
 
 use crate::serve;
+use spiral_exec::github::GhCli;
+use spiral_exec::ingest_github::{ingest_github, views_from_store};
 
 /// The factory version stamped when `factory/` cannot be loaded
 /// (issue #15, ADR-0001 D9: every span carries a factory version).
@@ -25,6 +34,7 @@ pub const UNVERSIONED: &str = "unversioned";
 /// Run one ingest pass; returns the process exit code.
 pub fn run(flags: &[String]) -> i32 {
     let mut daemon_dir = None;
+    let mut github_pass = false;
     let mut i = 0;
     while i < flags.len() {
         match flags[i].as_str() {
@@ -38,6 +48,7 @@ pub fn run(flags: &[String]) -> i32 {
                     }
                 }
             }
+            "--github" => github_pass = true,
             other => match other.strip_prefix("--daemon-dir=") {
                 Some(value) => daemon_dir = Some(value.to_string()),
                 None => {
@@ -94,11 +105,52 @@ pub fn run(flags: &[String]) -> i32 {
                     "parse_errors": report.parse_errors,
                 })
             );
-            0
         }
         Err(e) => {
             eprintln!("spiral ingest: {e}");
-            1
+            return 1;
         }
     }
+
+    if !github_pass {
+        return 0;
+    }
+
+    // -- the GitHub pass (ADR-0001 F6, issue #16) ---------------------------
+    // The items are folded after the daemon ingest, then read through the
+    // gh CLI: pull requests, CI results, merges, closed issues and releases
+    // become `github` spans. Per-item errors are counted, not fatal; the
+    // report is the pass's second JSON line.
+    let views = match views_from_store(&store) {
+        Ok(views) => views,
+        Err(e) => {
+            eprintln!("spiral ingest: could not fold work items: {e}");
+            return 1;
+        }
+    };
+    let github_report = ingest_github(&store, &GhCli::new(), &views, &factory_version, &now_utc());
+    println!(
+        "{}",
+        json!({
+            "considered": github_report.considered,
+            "appended": github_report.appended,
+            "duplicates": github_report.duplicates,
+            "errors": github_report.errors,
+        })
+    );
+    0
+}
+
+/// The ingest time as an RFC 3339 UTC timestamp (the `lifecycle::iso` form);
+/// empty when the clock cannot be read — the release window then simply has
+/// no upper bound, and the spans keep their GitHub timestamps regardless
+/// (issue #16: `ts` is the fact's, not the ingest's).
+fn now_utc() -> String {
+    spiral_core::lifecycle::iso(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs_f64()),
+    )
+    .unwrap_or_default()
 }

@@ -137,6 +137,7 @@ dependencies = [
 name = "spiral-exec"
 version = "1.0.0"
 dependencies = [
+ "serde_json",
  "spiral-core",
  "spiral-store",
 ]
