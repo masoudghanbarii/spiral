@@ -63,6 +63,9 @@ sections with `stream.health: "no-data"`. Huge logs are tail-read (last
 - `scripts/agent_dashboard.py` — thin stdlib HTTP server (binds 127.0.0.1 only)
 - `scripts/agent_dashboard_core.py` — pure lifecycle logic (pairing, queue
   snapshot, assignment map, smee gap math) — the testable seam
+- `rust/` — Rust rewrite of the dashboard (issue #7): a single crate
+  (`spiral-dashboard`) mirroring both Python modules, tested by its own
+  `cargo test` suites (see the Rust implementation section below)
 - `tests/` — pytest suite (CI-only; hardware rule keeps pytest off this Mac)
 - `.github/workflows/ci.yml` — CI on GitHub-hosted runners
 - `docs/handoffs/` — driving handoffs in the NyxProtocol house style
@@ -74,3 +77,43 @@ CI-gated (`pytest` on ubuntu-latest — `master` pushes + PRs). Driving
 handoff: `docs/handoffs/2026-12-09_agent_lifecycle_ui_handoff.md`. Release =
 this repo's tagged artifact (no CD target; run locally per the section
 above).
+
+## Rust implementation (issue #7)
+
+The same dashboard is also rewritten in Rust — `rust/` is a single crate
+(`spiral-dashboard`, serde_json only, no serde derive — it operates on JSON
+values directly to preserve the Python dict semantics exactly):
+
+- `rust/src/core.rs` — port of `agent_dashboard_core.py` (pure logic: log
+  parsing, run pairing/queue/stream/daemon builders, the `/api/lifecycle`
+  assembly; identical contract keys, limits and flags, including
+  `exited_not_recorded` / `stale_restart` / `runner_crashed` /
+  `finished_without_started` handling, first-max tie-breaking and per-source
+  log dedupe)
+- `rust/src/server.rs` — port of the `agent_dashboard.py` server layer
+  (CLI/env options with the same flags and `AGENT_DASHBOARD_*` env names,
+  loopback-only bind that refuses foreign binds with exit 2, the same
+  source-discovery rules, 2 MiB tail reads, one-thread-per-connection HTTP
+  server with the same routes: `/`, `/index.html`, `/favicon.png`,
+  `/favicon.ico`, `/api/lifecycle`, 404 JSON elsewhere, 501 for non-GET)
+- `rust/src/page.rs` — the dashboard page, byte-identical to the Python
+  constant
+- `rust/tests/` — 1:1 mirrors of both Python suites
+  (`tests/test_agent_dashboard_core.py` → `core_tests.rs`,
+  `tests/test_server_contract.py` → `server_contract.rs`, including live
+  HTTP round-trips on an ephemeral port), plus `tests/test_rust_port.py`
+  which runs the Rust suites from pytest when a toolchain is present
+
+Run it:
+
+```bash
+cargo run -p spiral-dashboard -- --port 8321        # binds 127.0.0.1 only
+cargo test  -p spiral-dashboard                      # the mirrored suites
+```
+
+Documented deviations (strictly safer, unobservable with real daemon logs):
+`to_epoch` accepts 1–9 fractional-second digits (Python ≥3.11 shape; Python
+3.9 only allowed 3 or 6) and treats naive timestamps as UTC; non-finite
+epochs resolve to null instead of poisoning sorts. The Python scripts remain
+the CI-facing entry point (CI runs pytest); removing them is a follow-up
+that needs a CI change (out of scope for the repo's workflow rules).

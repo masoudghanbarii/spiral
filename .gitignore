@@ -8,3 +8,6 @@ __pycache__/
 
 # dashboard scratch fixtures
 /tmp/
+
+# rust build artifacts (Cargo.lock IS committed)
+target/

@@ -1,0 +1,121 @@
+//! spiral_dashboard::page — the single-file dashboard (inline HTML/JS,
+//! no CDN, auto-refresh every 5s). Byte-identical to the Python constant.
+
+pub const PAGE: &str = r#"""
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>issue-agent · lifecycle</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="apple-touch-icon" href="/favicon.png">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#21262d;--txt:#c9d1d9;--dim:#8b949e;
+--ok:#3fb950;--bad:#f85149;--warn:#d29922;--acc:#58a6ff;--mono:ui-monospace,Menlo,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);
+font:13px/1.45 -apple-system,system-ui,sans-serif;padding:16px}
+h1{font-size:15px;margin:0 0 2px}.sub{color:var(--dim);font-size:11px;margin-bottom:14px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);
+margin:18px 0 6px}
+table{border-collapse:collapse;width:100%}
+th{font-size:11px;color:var(--dim);text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)}
+td{padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+code{font-family:var(--mono);font-size:11px;color:var(--acc)}
+.pill{display:inline-block;padding:1px 8px;border-radius:9px;font-size:11px}
+.ok{background:rgba(63,185,80,.15);color:var(--ok)}
+.bad{background:rgba(248,81,73,.15);color:var(--bad)}
+.warn{background:rgba(210,153,34,.15);color:var(--warn)}
+.dim{color:var(--dim)} .panel{background:var(--panel);border:1px solid var(--line);
+border-radius:8px;padding:10px 6px}
+#refreshed{color:var(--dim);font-size:10px}
+.warnbar{border:1px solid var(--warn);border-radius:8px;padding:6px 10px;margin-bottom:10px;color:var(--warn)}
+a{color:var(--acc);text-decoration:none}
+timeline{font-size:11px}
+</style></head><body>
+<h1>issue-agent — lifecycle</h1>
+<div class="sub">local · loopback 127.0.0.1 only · refreshes every 5s · <span id="refreshed">—</span></div>
+<div id="warnbar"></div>
+<h2>In-flight runs</h2><div class="panel" id="inflight"></div>
+<h2>Queue</h2><div class="panel" id="queue"></div>
+<h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
+<h2>Stream health</h2><div class="panel" id="stream"></div>
+<h2>Daemon</h2><div class="panel" id="daemon"></div>
+<div class="sub" id="sources" style="margin-top:16px"></div>
+<script>
+const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;}[c]));
+const fmtS=s=>s==null?'—':(s<90?s+'s':(s<5400?(s/60).toFixed(1)+'m':(s/3600).toFixed(1)+'h'));
+const shortIso=s=>s?esc(String(s).replace('T',' ').slice(0,19)):'—';
+function pill(cls,txt){return '<span class="pill '+cls+'">'+esc(txt)+'</span>';}
+function runPill(r){if(r.status)return pill(r.status==='success'?'ok':(r.status==='failed'?'bad':'warn'),r.status);
+if(r.in_flight)return pill('ok','in-flight');
+if(r.flagged)return pill('warn',r.flagged);
+return pill('warn','unknown');}
+function timeline(r){const parts=[];
+if(r.seen_iso)parts.push('seen '+shortIso(r.seen_iso));
+if(r.queued_iso)parts.push('queued'+(r.queue_position!=null?' #'+esc(r.queue_position):'')+' '+shortIso(r.queued_iso));
+if(r.started_iso)parts.push('<b>started</b> '+shortIso(r.started_iso));
+(r.model_retries||[]).forEach(m=>parts.push('retry '+esc(m.model||'?')+' exit '+esc(m.exit_code)));
+(r.exits||[]).forEach(x=>parts.push('agent_exit '+shortIso(x.ts)+' code '+esc(x.exit_code)));
+if(r.finished_iso)parts.push('<b>finished</b> '+shortIso(r.finished_iso)+' '+fmtS(r.duration_s));
+const models=(r.models||[]).join(' → ');
+if(models)parts.push('<span class="dim">chain '+esc(models)+'</span>');
+if(!parts.length)parts.push('<span class="dim">(no timeline)</span>');
+return parts.join(' → ');}
+function runRow(r,live){const el=live?r.elapsed_s:(r.duration_s!=null?r.duration_s:r.exit_duration_s);
+return '<tr><td>'+runPill(r)+'</td><td>#'+esc(r.issue)+'</td><td class="dim">'+
+esc(String(r.repo||'').split('/')[1]||r.repo||'—')+'</td>'+
+'<td>'+esc(r.event||'')+'/'+esc(r.action||'')+'</td><td>'+esc(r.run_id==null?'—':r.run_id)+'</td>'+
+'<td>'+shortIso(r.started_iso)+'</td><td>'+(live?'<span class="dim">elapsed '+fmtS(el)+'</span>':fmtS(el))+'</td>'+
+'<td><code>'+esc((r.log||'').split('/').pop()||'')+'</code></td></tr>';}
+const TH='<tr><th>status</th><th>issue</th><th>repo</th><th>event</th><th>run</th><th>started</th><th>duration</th><th>transcript</th></tr>';
+async function poll(){try{const res=await fetch('/api/lifecycle',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+const d=await res.json();render(d);}catch(e){document.getElementById('refreshed').textContent='fetch failed: '+e;}}
+function render(d){
+document.getElementById('refreshed').textContent='updated '+shortIso(d.generated_ts)+
+' · parse_errors='+esc(d.parse_errors);
+const bars=[];
+if(d.error)bars.push('<div class="warnbar">⚠ lifecycle build failed: '+esc(d.error)+'</div>');
+if(d.parse_errors>0)bars.push('<div class="warnbar">⚠ '+esc(d.parse_errors)+
+' malformed daemon-log lines were skipped (parse_errors>0)</div>');
+const s=d.stream||{};
+if(s.health==='down')bars.push('<div class="warnbar">⚠ smee stream down — gap '+(fmtS(s.gap_s))+
+(s.last_error?' (last error '+shortIso(s.last_error)+')':'')+'</div>');
+document.getElementById('warnbar').innerHTML=bars.join('');
+const inf=document.getElementById('inflight');
+if(!d.in_flight.length)inf.innerHTML='<span class="dim">idle — no agent running</span>';
+else inf.innerHTML='<table>'+TH+d.in_flight.map(r=>runRow(r,true)).join('')+'</table>';
+const q=document.getElementById('queue');
+if(!d.queue.length)q.innerHTML='<span class="dim">empty</span>';
+else q.innerHTML='<table><tr><th>pos (qsize)</th><th>issue</th><th>event/action</th><th>repo</th><th>queued at</th><th>wait</th></tr>'+
+d.queue.map(qe=>'<tr><td>#'+esc(qe.position)+'</td><td>#'+esc(qe.issue)+'</td><td>'+
+esc(qe.event||'')+'/'+esc(qe.action||'')+'</td><td class="dim">'+
+esc(String(qe.repo||'').split('/')[1]||'')+'</td><td>'+shortIso(qe.ts)+
+(qe.stale?' <span class="pill warn">stale (daemon restarted)</span>':'')+'</td><td>'+fmtS(qe.elapsed_s)+'</td></tr>').join('')+'</table>'+
+((d.queue_drops||[]).length?'<div class="dim" style="padding:6px 8px 0">recent queue_full_drop events: '+
+esc(d.queue_drops.length)+'</div>':'');
+const rr=document.getElementById('runs');
+if(!d.recent_runs.length)rr.innerHTML='<span class="dim">no runs recorded (empty or missing daemon log + ledger)</span>';
+else{rows='';d.recent_runs.forEach(r=>{rows+=runRow(r,false)+
+'<tr><td colspan="8" class="dim" style="font-size:11px">'+timeline(r)+'</td></tr>';});
+rr.innerHTML='<table>'+TH+rows+'</table>';}
+const st=document.getElementById('stream');
+st.innerHTML='<table><tr><th>health</th><th>last open</th><th>last error</th><th>gap</th><th>last ready</th><th>reconnects</th></tr>'+
+'<tr><td>'+(s.health==='down'?pill('bad','down'):(s.health==='up'?pill('ok','up'):pill('warn',s.health||'no-data')))+'</td>'+
+'<td>'+shortIso(s.last_open)+'</td><td>'+(s.last_error?shortIso(s.last_error)+' <span class="bad">'+esc((s.last_error_detail||{}).error||'')+'</span>':'<span class="dim">—</span>')+
+'</td><td>'+fmtS(s.gap_s)+(s.missed_window?' <span class="dim">'+esc(s.missed_window)+'</span>':'')+
+'</td><td>'+shortIso(s.last_ready)+'</td><td>'+esc(s.reconnects==null?'—':s.reconnects)+'</td></tr></table>';
+const dd=d.daemon;const dm=document.getElementById('daemon');
+if(!dd)dm.innerHTML='<span class="dim">no `started` line found (empty or missing daemon log)</span>';
+else{dm.innerHTML='<table><tr><th>PID</th><th>version</th><th>model chain</th><th>uptime</th><th>started</th><th>watched repos</th></tr>'+
+'<tr><td>'+esc(dd.pid)+'</td><td>'+esc(dd.version)+'</td><td><code>'+esc((dd.model_chain||[]).join(' → '))+'</code></td>'+
+'<td>'+fmtS(dd.uptime_s)+'</td><td>'+shortIso(dd.started_iso)+'</td><td>'+esc(dd.repos==null?'—':dd.repos)+'</td></tr></table>';}
+const ls=(d.ledger_sources||[]).map(x=>'<code>'+esc(x.path)+'</code>'+(x.used?' <span class="pill ok">used</span>':(x.exists?'':' <span class="dim">missing</span>'))).join(' · ');
+const lgs=(d.log_sources||[]).map((x,i)=>'file '+i+': '+esc(x.lines_parsed)+' lines, '+esc(x.parse_errors)+' malformed').join(' · ');
+document.getElementById('sources').innerHTML='ledger: '+(ls||'<span class="dim">none discovered</span>')+
+' <span class="dim">| ledger runs recorded: '+esc((d.ledger_stats||{}).runs_recorded==null?'—':d.ledger_stats.runs_recorded)+'</span><br>'+
+'daemon log: '+(lgs||'<span class="dim">none discovered</span>')+
+' <span class="dim">| loopback-only local tool; no deployment target</span>';
+document.title='issue-agent · '+(d.in_flight.length?d.in_flight.length+' in flight':'idle');}
+poll();setInterval(poll,5000);
+</script></body></html>
+"""#;

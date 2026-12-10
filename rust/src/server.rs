@@ -1,0 +1,735 @@
+//! spiral_dashboard::server — thin HTTP server layer (all I/O lives here).
+//!
+//! Rust port of the I/O half of `scripts/agent_dashboard.py`: CLI/env
+//! options plumbing, loopback-only binding (foreign binds refuse with exit
+//! 2), source discovery + tail reads, and the GET routes
+//! (`/`, `/favicon.png`, `/api/lifecycle`). The pure logic lives in `core`.
+
+use crate::core;
+use serde_json::Value;
+use std::io::{Read, Seek, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+
+pub const DEFAULT_PORT: i64 = 8321;
+pub const LOOPBACK_HOSTS: [&str; 4] = ["", "127.0.0.1", "localhost", "::ffff:127.0.0.1"];
+pub const READ_TAIL_BYTES: u64 = 2 * 1024 * 1024; // per-source read cap (logs rotate at 5 MiB)
+pub const SERVER_VERSION: &str = "agent-dashboard/1.0";
+
+pub const USAGE: &str = "usage: spiral-dashboard [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n";
+
+// --------------------------------------------------------------------------
+// Options plumbing (CLI flags > env overrides > defaults)
+// --------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub port: i64,
+    pub bind: String,
+    pub ledger: String,
+    pub logs_dir: String,
+    pub daemon_log: String,
+    pub daemon_dir: String,
+    pub daemon_dir_hint: String,
+}
+
+impl Options {
+    /// The Python `make_options` test fixture shape (port 0 = ephemeral).
+    pub fn empty() -> Options {
+        Options {
+            port: 0,
+            bind: "127.0.0.1".to_string(),
+            ledger: String::new(),
+            logs_dir: String::new(),
+            daemon_log: String::new(),
+            daemon_dir: String::new(),
+            daemon_dir_hint: String::new(),
+        }
+    }
+}
+
+fn env_get(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
+    env(key).filter(|v| !v.is_empty())
+}
+
+/// CLI flags beat env overrides; missing env falls back to defaults.
+/// Env: AGENT_DASHBOARD_PORT|BIND|LEDGER|LOGS_DIR|DAEMON_LOG|DAEMON_DIR
+/// (also accepts ISSUE_AGENT_DIR for the daemon home), matching Python.
+pub fn load_options(
+    argv: &[String],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Options, String> {
+    let env_port = env_get(env, "AGENT_DASHBOARD_PORT");
+    let port: i64 = match env_port {
+        Some(v) => v
+            .parse()
+            .map_err(|_| format!("agent_dashboard: invalid AGENT_DASHBOARD_PORT {:?}\n", v))?,
+        None => DEFAULT_PORT,
+    };
+    let mut opts = Options {
+        port,
+        bind: env_get(env, "AGENT_DASHBOARD_BIND").unwrap_or_default(),
+        ledger: env_get(env, "AGENT_DASHBOARD_LEDGER").unwrap_or_default(),
+        logs_dir: env_get(env, "AGENT_DASHBOARD_LOGS_DIR").unwrap_or_default(),
+        daemon_log: env_get(env, "AGENT_DASHBOARD_DAEMON_LOG").unwrap_or_default(),
+        daemon_dir: env_get(env, "AGENT_DASHBOARD_DAEMON_DIR")
+            .or_else(|| env_get(env, "ISSUE_AGENT_DIR"))
+            .unwrap_or_default(),
+        daemon_dir_hint: String::new(),
+    };
+    opts.daemon_dir_hint = opts.daemon_dir.clone(); // Python: hint = args.daemon_dir
+
+    let mut i = 0;
+    while i < argv.len() {
+        let flag = argv[i].as_str();
+        if !matches!(
+            flag,
+            "--port"
+                | "--bind"
+                | "--ledger"
+                | "--logs-dir"
+                | "--daemon-log"
+                | "--daemon-dir"
+                | "--help"
+                | "-h"
+        ) {
+            return Err(format!("agent_dashboard: error: unrecognized arguments: {}\n", flag));
+        }
+        if matches!(flag, "--help" | "-h") {
+            return Err("__usage__".to_string());
+        }
+        i += 1;
+        if i >= argv.len() {
+            return Err(format!("agent_dashboard: error: argument {} requires a value\n", flag));
+        }
+        let val = &argv[i];
+        match flag {
+            "--port" => {
+                opts.port = val
+                    .parse()
+                    .map_err(|_| format!("agent_dashboard: error: invalid int value: {:?}\n", val))?
+            }
+            "--bind" => opts.bind = val.clone(),
+            "--ledger" => opts.ledger = val.clone(),
+            "--logs-dir" => opts.logs_dir = val.clone(),
+            "--daemon-log" => opts.daemon_log = val.clone(),
+            "--daemon-dir" => {
+                opts.daemon_dir = val.clone();
+                opts.daemon_dir_hint = val.clone();
+            }
+            _ => unreachable!(),
+        }
+        i += 1;
+    }
+    Ok(opts)
+}
+
+pub fn load_options_from_env(argv: &[String]) -> Result<Options, String> {
+    load_options(argv, &|key| std::env::var(key).ok())
+}
+
+// --------------------------------------------------------------------------
+// Bind policy
+// --------------------------------------------------------------------------
+
+/// Map a requested bind host to the loopback address. Refuses anything
+/// non-loopback (single-user, local view of private files; never exposes a
+/// network listener) — the caller turns the refusal into `SystemExit(2)`
+/// parity: `resolve_bind` prints the warning and exits 2, `AgentDashboard::new`
+/// reports it as `StartError::ForeignBind` for the binary to exit 2 on.
+pub fn refusal_message(host: &str) -> String {
+    format!(
+        "agent_dashboard: refusing non-loopback bind {:?} — this dashboard is \
+         local-only (use 127.0.0.1 / localhost)\n",
+        host
+    )
+}
+
+pub fn resolve_bind_result(host: &str) -> Result<String, ()> {
+    let h = host.trim().to_lowercase();
+    if LOOPBACK_HOSTS.contains(&h.as_str()) {
+        return Ok("127.0.0.1".to_string());
+    }
+    Err(())
+}
+
+/// Python `resolve_bind` parity: warn on stderr and `SystemExit(2)`.
+pub fn resolve_bind(host: &str) -> String {
+    match resolve_bind_result(host) {
+        Ok(b) => b,
+        Err(()) => {
+            eprint!("{}", refusal_message(host));
+            std::process::exit(2);
+        }
+    }
+}
+
+// --------------------------------------------------------------------------
+// Source discovery + reading (the I/O layer)
+// --------------------------------------------------------------------------
+
+fn is_file(p: &str) -> bool {
+    std::path::Path::new(p).is_file()
+}
+
+fn join(a: &str, b: &str) -> String {
+    format!("{}/{}", a.trim_end_matches('/'), b)
+}
+
+fn parent_of(p: &str) -> String {
+    match p.rfind('/') {
+        Some(i) => p[..i].to_string(),
+        None => String::new(),
+    }
+}
+
+fn basename_of(p: &str) -> String {
+    p.rsplit('/').next().unwrap_or(p).to_string()
+}
+
+fn home_expand(p: &str) -> String {
+    if let Some(rest) = p.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return format!("{}/{}", home, rest);
+        }
+    }
+    p.to_string()
+}
+
+fn find_daemon_home(options: &Options) -> Option<String> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    for cand in [
+        Some(options.daemon_dir_hint.clone()).filter(|s| !s.is_empty()),
+        env("ISSUE_AGENT_DIR"),
+        Some(home_expand("~/repositories/issue-agent")),
+        Some(home_expand("~/issue-agent")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if std::path::Path::new(&cand).is_dir() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Files directly under `dir` matching `prefix + * + suffix`
+/// (`*` matches the empty string too, like Python's glob).
+fn glob_dir(dir: &str, prefix: &str, suffix: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let path = e.path().to_string_lossy().to_string();
+            if !name.starts_with(prefix)
+                || !name.ends_with(suffix)
+                || name.len() < prefix.len() + suffix.len()
+            {
+                continue;
+            }
+            if is_file(&path) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// Python: glob(d/"ledger*.json") + glob(d/"*"/"ledger*.json") +
+/// glob(d/"*"/*"/"ledger*.json") — one shared sort afterwards at the caller.
+fn glob_ledger_leaves(daemon_dir: &str) -> Vec<String> {
+    let mut hits = glob_dir(daemon_dir, "ledger", ".json");
+    if let Ok(rd) = std::fs::read_dir(daemon_dir) {
+        let subdirs: Vec<String> = rd
+            .flatten()
+            .map(|e| e.path().to_string_lossy().to_string())
+            .filter(|p| std::path::Path::new(&*p).is_dir())
+            .collect();
+        for sub in &subdirs {
+            hits.extend(glob_dir(sub, "ledger", ".json"));
+            if let Ok(rd2) = std::fs::read_dir(sub) {
+                let sub2s: Vec<String> = rd2
+                    .flatten()
+                    .map(|e| e.path().to_string_lossy().to_string())
+                    .filter(|p| std::path::Path::new(&*p).is_dir())
+                    .collect();
+                for sub2 in &sub2s {
+                    hits.extend(glob_dir(sub2, "ledger", ".json"));
+                }
+            }
+        }
+    }
+    hits
+}
+
+/// Resolve the daemon-log paths and ledger candidates from options.
+/// Returns (log_paths, ledger_sources) where ledger_sources is a list of
+/// {path, exists, used} objects (used = the parsed ledger).
+pub fn discover_sources(options: &Options) -> (Vec<String>, Vec<Value>) {
+    let daemon_dir = if !options.daemon_dir.is_empty() {
+        Some(options.daemon_dir.clone())
+    } else {
+        find_daemon_home(options)
+    };
+    let mut log_paths: Vec<String> = Vec::new();
+    if !options.daemon_log.is_empty() {
+        log_paths.push(options.daemon_log.clone());
+    } else if !options.logs_dir.is_empty() {
+        // Python: sorted(glob("daemon.jsonl*") + glob("daemon*.jsonl*")) —
+        // overlapping patterns, duplicates kept (faithful, incl. the file
+        // counted twice on this opt-in flag path).
+        let mut candidates: Vec<String> = glob_dir(&options.logs_dir, "daemon.jsonl", "")
+            .into_iter()
+            .chain(
+                glob_dir(&options.logs_dir, "daemon", "")
+                    .into_iter()
+                    .filter(|p| basename_of(p).contains(".jsonl")),
+            )
+            .collect();
+        candidates.sort();
+        // Python: [c for c in candidates if os.path.isfile(c)]
+        log_paths = candidates.into_iter().filter(|c| is_file(c)).collect();
+        let launchd = join(&options.logs_dir, "launchd.out.log");
+        if is_file(&launchd) {
+            log_paths.push(launchd); // stdout mirror; byte-dupes are deduped
+        }
+    } else if let Some(dd) = &daemon_dir {
+        let logs_dir = join(dd, "logs");
+        for c in [join(&logs_dir, "daemon.jsonl"), join(&logs_dir, "daemon.jsonl.1")] {
+            if is_file(&c) {
+                log_paths.push(c);
+            }
+        }
+        let launchd = join(&logs_dir, "launchd.out.log");
+        if is_file(&launchd) {
+            log_paths.push(launchd);
+        }
+    }
+
+    // ledger: state/ledger.json is the daemon-truth path (Ledger(LEDGER_PATH));
+    // auto-discovery adds ledger*.json candidates under the daemon home.
+    let mut candidates: Vec<String> = Vec::new();
+    if !options.ledger.is_empty() {
+        candidates.push(options.ledger.clone());
+    } else if let Some(dd) = &daemon_dir {
+        candidates.push(join(&join(dd, "state"), "ledger.json"));
+        candidates.extend(glob_ledger_leaves(dd).into_iter().filter(|h| !h.ends_with(".tmp")));
+    }
+    candidates.sort();
+    candidates.dedup();
+    let ledger_path = candidates.iter().find(|p| is_file(p)).cloned();
+    let ledger_sources: Vec<Value> = candidates
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "path": p,
+                "exists": is_file(p),
+                "used": ledger_path.as_deref() == Some(p.as_str()),
+            })
+        })
+        .collect();
+    (log_paths, ledger_sources)
+}
+
+/// Last <= max_bytes of a text file; the first (partial) line is dropped
+/// when a seek happened (Python: seek + readline() + read(max_bytes)).
+/// Missing/unreadable -> "" (never panics).
+pub fn read_text_tail(path: &str, max_bytes: u64) -> String {
+    if path.is_empty() || !is_file(path) {
+        return String::new();
+    }
+    let size = match std::fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(_) => return String::new(),
+    };
+    let mut data = Vec::new();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut f = std::fs::File::open(path)?;
+        if size > max_bytes {
+            use std::io::SeekFrom;
+            f.seek(SeekFrom::Start(size - max_bytes))?;
+            // drop the partial line at the seek point (readline() parity):
+            // discard bytes up to and including the next '\n' — anything in
+            // that buffer after the newline is real data, kept (the file
+            // position stays linear, so the take() below continues cleanly).
+            let mut have = 0usize; // bytes filled into `data` from the buffer
+            loop {
+                let mut chunk = [0u8; 1024];
+                let n = f.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break; // EOF inside the partial line
+                }
+                if let Some(pos) = chunk[..n].iter().position(|&b| b == b'\n') {
+                    let tail = &chunk[pos + 1..n];
+                    data.extend_from_slice(tail);
+                    have += tail.len();
+                    break;
+                }
+                have += n; // whole chunk is the partial line: discard
+                if have as u64 >= max_bytes {
+                    break;
+                }
+            }
+            let remaining = (max_bytes as usize).saturating_sub(have);
+            f.take(remaining as u64).read_to_end(&mut data)
+        } else {
+            f.take(max_bytes).read_to_end(&mut data)
+        }
+    }));
+    match res {
+        Ok(Ok(_)) => String::from_utf8_lossy(&data).to_string(),
+        _ => String::new(),
+    }
+}
+
+fn jbool(v: Option<&Value>) -> bool {
+    matches!(v, Some(Value::Bool(true)))
+}
+
+fn ledger_path_from(ledger_sources: &[Value]) -> Option<String> {
+    ledger_sources
+        .iter()
+        .find(|s| jbool(s.get("used")) && jbool(s.get("exists")))
+        .and_then(|s| s.get("path").and_then(|p| p.as_str()))
+        .map(|p| p.to_string())
+}
+
+fn load_json_file(path: Option<String>) -> Value {
+    let path = match path {
+        Some(p) if !p.is_empty() => p,
+        _ => return serde_json::json!({}),
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(v) if v.is_object() => v,
+            _ => serde_json::json!({}),
+        },
+        Err(_) => serde_json::json!({}),
+    }
+}
+
+/// Attach transcripts/{size,mtime} info by basename (stat = I/O).
+fn enrich_run_log_stats(payload: &mut Value, options: &Options) {
+    let mut runs_dir = options.logs_dir.clone();
+    if runs_dir.is_empty() {
+        let dd = if !options.daemon_dir.is_empty() {
+            Some(options.daemon_dir.clone())
+        } else {
+            find_daemon_home(options)
+        };
+        if let Some(dd) = dd {
+            runs_dir = join(&join(&dd, "logs"), "runs");
+        }
+    }
+    let mut stats: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    if !runs_dir.is_empty() && std::path::Path::new(&runs_dir).is_dir() {
+        if let Ok(rd) = std::fs::read_dir(&runs_dir) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if !name.ends_with(".log") {
+                    continue;
+                }
+                if let Ok(md) = e.metadata() {
+                    let mtime = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs_f64())
+                        .unwrap_or(0.0);
+                    stats.insert(name, serde_json::json!({"size": md.len(), "mtime": mtime}));
+                }
+            }
+        }
+    }
+    if stats.is_empty() {
+        return;
+    }
+    let o = match payload.as_object_mut() {
+        Some(o) => o,
+        None => return,
+    };
+    for key in ["recent_runs", "in_flight"] {
+        if let Some(arr) = o.get_mut(key).and_then(|v| v.as_array_mut()) {
+            for run in arr.iter_mut() {
+                let log = run.get("log").and_then(|v| v.as_str()).unwrap_or("");
+                let base = basename_of(log);
+                if let Some(st) = stats.get(&base) {
+                    let ro = run.as_object_mut().unwrap();
+                    if let Some(size) = st.get("size") {
+                        ro.insert("log_size".into(), size.clone());
+                    }
+                    if let Some(mtime) = st.get("mtime").and_then(|v| v.as_f64()) {
+                        ro.insert(
+                            "log_mtime_iso".into(),
+                            core::iso(Some(mtime))
+                                .map(Value::String)
+                                .unwrap_or(Value::Null),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Read every source on disk and build the lifecycle payload (server layer:
+/// all I/O happens here; the pure core only sees data).
+pub fn collect_payload(options: &Options) -> Value {
+    let now = core::system_now_f64();
+    let (log_paths, ledger_sources) = discover_sources(options);
+    let texts: Vec<String> = log_paths.iter().map(|p| read_text_tail(p, READ_TAIL_BYTES)).collect();
+    let ledger_data = load_json_file(ledger_path_from(&ledger_sources));
+    let mut payload = core::build_lifecycle(
+        &texts,
+        if ledger_data.is_object() { Some(&ledger_data) } else { None },
+        Some(now),
+        Some(Value::Array(ledger_sources)),
+        core::DEFAULT_TAIL,
+    );
+    if let Some(o) = payload.as_object_mut() {
+        o.insert(
+            "log_paths".into(),
+            Value::Array(log_paths.iter().map(|p| serde_json::json!(p)).collect()),
+        );
+    }
+    enrich_run_log_stats(&mut payload, options);
+    payload
+}
+
+// --------------------------------------------------------------------------
+// HTTP surface
+// --------------------------------------------------------------------------
+
+static FAVICON_BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+
+/// favicon candidates: env override, then the repo layout (build-time
+/// manifest dir — the binary may run from any cwd), then cwd-relative.
+fn favicon_candidates() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(v) = std::env::var("AGENT_DASHBOARD_FAVICON") {
+        if !v.is_empty() {
+            out.push(v);
+        }
+    }
+    let manifest = env!("CARGO_MANIFEST_DIR"); // .../repo/rust
+    out.push(join(&parent_of(manifest), "docs/assets/favicon.png"));
+    out.push("docs/assets/favicon.png".to_string());
+    out
+}
+
+/// Cached favicon bytes (empty when the asset is absent — route 404s, never crashes).
+pub fn favicon_bytes() -> &'static [u8] {
+    FAVICON_BYTES.get_or_init(|| {
+        for p in favicon_candidates() {
+            if is_file(&p) {
+                if let Ok(bytes) = std::fs::read(&p) {
+                    return bytes;
+                }
+            }
+        }
+        Vec::new()
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartError {
+    /// Python-`SystemExit(2)` parity: the binary prints the refusal message
+    /// to stderr and exits 2.
+    ForeignBind(String),
+    /// Python-OSError parity: exit code 1 with the message on stderr.
+    OSError(String),
+}
+
+pub struct AgentDashboard {
+    pub listener: TcpListener,
+    pub options: Arc<Options>,
+}
+
+impl AgentDashboard {
+    /// Binds (bind, port) after refusing foreign binds (exit 2).
+    pub fn new(bind: &str, port: i64, options: Options) -> Result<AgentDashboard, StartError> {
+        let bind = resolve_bind_result(bind)
+            .map_err(|_| StartError::ForeignBind(bind.to_string()))?;
+        if !(0..=65535).contains(&port) {
+            return Err(StartError::OSError(format!(
+                "[Errno 24] port {} out of range / not available",
+                port
+            )));
+        }
+        let mut bound_opts = options.clone(); // Python: self.options = dict(options)
+        bound_opts.bind = bind.clone();
+        let listener = TcpListener::bind((bind.as_str(), port as u16))
+            .map_err(|e| StartError::OSError(format!("{}", e)))?;
+        Ok(AgentDashboard {
+            listener,
+            options: Arc::new(bound_opts),
+        })
+    }
+
+    pub fn local_port(&self) -> u16 {
+        self.listener.local_addr().map(|a| a.port()).unwrap_or(0)
+    }
+
+    pub fn local_host(&self) -> String {
+        self.listener
+            .local_addr()
+            .map(|a| a.ip().to_string())
+            .unwrap_or_else(|_| "127.0.0.1".to_string())
+    }
+
+    /// serve_forever: one detached thread per connection (daemon_threads).
+    pub fn serve_forever(&self) {
+        for stream in self.listener.incoming() {
+            match stream {
+                Ok(s) => {
+                    let opts = Arc::clone(&self.options);
+                    std::thread::spawn(move || handle_conn(s, &opts));
+                }
+                Err(_) => continue,
+            }
+        }
+    }
+}
+
+fn http_date(epoch: f64) -> String {
+    // RFC 7231 IMF-fixdate, e.g. Thu, 10 Dec 2026 21:56:00 GMT
+    // 1970-01-01 fell on a Thursday; weekday derived from days-since-epoch.
+    const WDAYS: [&str; 7] = ["Wed", "Thu", "Fri", "Sat", "Sun", "Mon", "Tue"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let secs = epoch.floor() as i64;
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (y, mo, d) = {
+        let z2 = days + 719468;
+        let era = if z2 >= 0 { z2 } else { z2 - 146096 } / 146097;
+        let doe = z2 - era * 146097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let yy = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let dd = doy - (153 * mp + 2) / 5 + 1;
+        let mm = if mp < 10 { mp + 3 } else { mp - 9 };
+        (if mm <= 2 { yy + 1 } else { yy }, mm, dd)
+    };
+    let wday = (days.rem_euclid(7) as usize + 3) % 7; // 1970-01-01 = Thursday (idx 1)
+    format!(
+        "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
+        WDAYS[wday], d, MONTHS[(mo - 1) as usize], y, rem / 3600, (rem % 3600) / 60, rem % 60
+    )
+}
+
+fn send(code: u16, body: &[u8], ctype: &str) -> Vec<u8> {
+    let reason = match code {
+        200 => "OK",
+        404 => "Not Found",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        _ => "OK",
+    };
+    let head = format!(
+        "HTTP/1.0 {} {}\r\nServer: {}\r\nDate: {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\r\n",
+        code,
+        reason,
+        SERVER_VERSION,
+        http_date(core::system_now_f64()),
+        ctype,
+        body.len()
+    );
+    let mut out = head.into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+fn payload_error(now: f64, err: &str) -> Value {
+    serde_json::json!({
+        "generated_ts": core::iso(Some(now)),
+        "in_flight": [],
+        "assignments": {},
+        "queue": [],
+        "queue_drops": [],
+        "recent_runs": [],
+        "stream": {
+            "health": "no-data", "last_open": null,
+            "last_error": null, "gap_s": null,
+        },
+        "daemon": null,
+        "ledger_stats": {},
+        "ledger_sources": [],
+        "log_sources": [],
+        "parse_errors": -1,
+        "error": err.chars().take(200).collect::<String>(),
+    })
+}
+
+/// Read the request head (request line + headers), return (method, path).
+fn parse_request(stream: &mut TcpStream) -> Option<(String, String)> {
+    let mut buf = [0u8; 8192];
+    let mut head = Vec::new();
+    loop {
+        let n = stream.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        head.extend_from_slice(&buf[..n]);
+        if find_subslice(&head, b"\r\n\r\n").is_some() {
+            break;
+        }
+        if head.len() > 16 * 1024 {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&head);
+    let pos = text.find("\r\n").unwrap_or(text.len());
+    let mut parts = text[..pos].split_whitespace();
+    let method = parts.next()?.to_string();
+    let raw_path = parts.next()?.to_string();
+    let path = raw_path.split('?').next().unwrap_or("").to_string();
+    Some((method, path))
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// GET /api/lifecycle — never crash the server on bad data.
+fn api_lifecycle(options: &Options) -> Vec<u8> {
+    let now = core::system_now_f64();
+    let payload = match std::panic::catch_unwind(|| collect_payload(options)) {
+        Ok(p) => p,
+        Err(_) => payload_error(now, "RuntimeError: payload build panicked"),
+    };
+    send(200, payload.to_string().as_bytes(), "application/json; charset=utf-8")
+}
+
+fn handle_conn(mut stream: TcpStream, options: &Options) {
+    let (method, path) = match parse_request(&mut stream) {
+        Some(x) => x,
+        None => return,
+    };
+    let resp = if method != "GET" {
+        // Python's BaseHTTPRequestHandler: unsupported method -> 501
+        send(
+            501,
+            b"{\"error\": \"unsupported method\"}",
+            "application/json; charset=utf-8",
+        )
+    } else if path == "/" || path == "/index.html" {
+        send(200, crate::page::PAGE.as_bytes(), "text/html; charset=utf-8")
+    } else if path == "/favicon.png" || path == "/favicon.ico" {
+        let body = favicon_bytes();
+        if !body.is_empty() {
+            send(200, body, "image/png")
+        } else {
+            send(404, b"favicon not found", "text/plain; charset=utf-8")
+        }
+    } else if path == "/api/lifecycle" {
+        api_lifecycle(options)
+    } else {
+        send(404, b"{\"error\":\"not_found\"}", "application/json; charset=utf-8")
+    };
+    let _ = stream.write_all(&resp);
+    let _ = stream.flush();
+}
