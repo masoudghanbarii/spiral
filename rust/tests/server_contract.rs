@@ -1,0 +1,285 @@
+//! Rust mirror of `tests/test_server_contract.py` — loopback-only binding
+//! (foreign bind refused with exit-2 parity), CLI/env options plumbing,
+//! discovery helpers, and live HTTP round-trips on ephemeral ports
+//! (issue #7: rewrite Spiral in Rust).
+//!
+//! Python raises a catchable SystemExit for foreign binds; the Rust port's
+//! testable equivalent is `resolve_bind_result(..) == Err(())` plus the
+//! documented exit mapping (`StartError::ForeignBind` -> `process::exit(2)`
+//! done by the binary). The exit flavor itself can't be observed in-process.
+
+use serde_json::Value;
+use spiral_dashboard::server::{self, AgentDashboard, Options, StartError};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+static TMP_N: AtomicUsize = AtomicUsize::new(0);
+
+fn tmp_path(tag: &str) -> String {
+    let n = TMP_N.fetch_add(1, Ordering::SeqCst);
+    std::env::temp_dir()
+        .join(format!("spiral-contract-{}-{}-{}", std::process::id(), tag, n))
+        .to_string_lossy()
+        .to_string()
+}
+
+fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
+    Options {
+        port: 0,
+        bind: "127.0.0.1".to_string(),
+        ledger: ledger.unwrap_or("").to_string(),
+        logs_dir: String::new(),
+        daemon_log: daemon_log.unwrap_or("").to_string(),
+        daemon_dir: String::new(),
+        daemon_dir_hint: String::new(),
+    }
+}
+
+// ------------------------------------------------------------- bind policy
+
+#[test]
+fn test_resolve_bind_allows_only_loopback() {
+    for host in ["", "127.0.0.1", "localhost", " localhost "] {
+        assert_eq!(server::resolve_bind_result(host), Ok("127.0.0.1".to_string()));
+    }
+}
+
+#[test]
+fn test_refuses_foreign_bind() {
+    for host in ["0.0.0.0", "::", "::1", "192.168.1.10", "example.com"] {
+        assert!(
+            server::resolve_bind_result(host).is_err(),
+            "foreign bind accepted: {host}"
+        );
+    }
+    // process::exit(2) parity is applied by resolve_bind/the binary; the
+    // refusal message names the host (stderr behavior).
+    let msg = server::refusal_message("0.0.0.0");
+    assert!(msg.contains("0.0.0.0") && msg.contains("local-only"));
+}
+
+#[test]
+fn test_constructor_refuses_foreign_bind() {
+    let options = make_options(None, None);
+    match AgentDashboard::new("0.0.0.0", 0, options) {
+        Err(StartError::ForeignBind(host)) => assert_eq!(host, "0.0.0.0"),
+        other => panic!("expected ForeignBind (SystemExit 2 parity), got {:?}", other.map(|_| ())),
+    }
+}
+
+// --------------------------------------------------------- options plumbing
+
+#[test]
+fn test_load_options_env_overrides_won_by_cli() {
+    let env: HashMap<String, String> = [
+        ("AGENT_DASHBOARD_PORT", "7000"),
+        ("AGENT_DASHBOARD_LEDGER", "/env/ledger.json"),
+        ("AGENT_DASHBOARD_DAEMON_LOG", "/env/daemon.jsonl"),
+        ("AGENT_DASHBOARD_LOGS_DIR", "/env/logs"),
+        ("AGENT_DASHBOARD_BIND", "127.0.0.1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let lookup = |k: &str| env.get(k).cloned();
+
+    let opts = server::load_options(&["--port".into(), "9001".into()], &lookup).unwrap();
+    assert_eq!(opts.port, 9001); // CLI beats env
+    assert_eq!(opts.ledger, "/env/ledger.json");
+    assert_eq!(opts.daemon_log, "/env/daemon.jsonl");
+    assert_eq!(opts.logs_dir, "/env/logs");
+
+    let opts2 = server::load_options(&[], &lookup).unwrap();
+    assert_eq!(opts2.port, 7000); // env wins when no flag
+    assert_eq!(opts2.bind, "127.0.0.1");
+}
+
+#[test]
+fn test_load_options_rejects_bad_args() {
+    // argparse parity: unrecognized flag / bad int are errors (exit 2 in main)
+    let lookup = |_: &str| None;
+    assert!(server::load_options(&["--wat".into()], &lookup).is_err());
+    assert!(server::load_options(&["--port".into(), "abc".into()], &lookup).is_err());
+    assert!(server::load_options(&["--port".into()], &lookup).is_err()); // missing value
+    assert_eq!(
+        server::load_options(&["--help".into()], &lookup).err().as_deref(),
+        Some("__usage__")
+    );
+}
+
+// ------------------------------------------------------- discovery helpers
+
+#[test]
+fn test_discover_sources_ledger_candidates() {
+    let base = tmp_path("disc");
+    let daemon_dir = format!("{base}/issue-agent");
+    let logs = format!("{daemon_dir}/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(format!("{logs}/daemon.jsonl"), "").unwrap();
+    let state = format!("{daemon_dir}/state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(format!("{state}/ledger.json"), "{}").unwrap();
+
+    let mut options = make_options(None, None);
+    options.daemon_dir = daemon_dir.clone();
+    let (log_paths, ledger_sources) = server::discover_sources(&options);
+    assert!(
+        log_paths.iter().any(|p| p.ends_with("logs/daemon.jsonl")),
+        "log_paths={log_paths:?}"
+    );
+    assert!(!ledger_sources.is_empty());
+    assert_eq!(
+        ledger_sources[0]["path"],
+        serde_json::json!(format!("{state}/ledger.json"))
+    );
+    assert_eq!(ledger_sources[0]["used"], serde_json::json!(true));
+    assert_eq!(ledger_sources[0]["exists"], serde_json::json!(true));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+// --------------------------------------------------------- live HTTP round
+
+fn get(port: u16, path: &str) -> (u16, Vec<u8>, HashMap<String, String>) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(stream, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).unwrap();
+    let header_end = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("no header terminator");
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap();
+    let status: u16 = status_line.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_lowercase(), v.trim().to_string());
+        }
+    }
+    (status, buf[header_end + 4..].to_vec(), headers)
+}
+
+#[test]
+fn test_bound_host_is_loopback_and_api_contract() {
+    let base = tmp_path("api");
+    std::fs::create_dir_all(&base).unwrap();
+    let log_path = format!("{base}/daemon.jsonl");
+    let lines = [
+        serde_json::json!({"ts": "2026-12-09T21:49:28+00:00", "kind": "queued",
+            "event": "issues", "repo": "masoudghanbarii/R", "issue": 38,
+            "action": "opened", "delivery": "dl", "queue_size": 1}).to_string(),
+        serde_json::json!({"ts": "2026-12-09T21:52:31+00:00", "kind": "run_started",
+            "run_id": 6, "repo": "masoudghanbarii/R", "issue": 38,
+            "event": "issues", "action": "opened",
+            "models": ["ollama-cloud/m", "llamacpp/q"],
+            "log": "/x/20261209T215231Z-run6-R-i38.log"}).to_string(),
+        serde_json::json!({"ts": "2026-12-09T21:52:31+00:00", "kind": "started",
+            "version": 1, "repos": 7, "model_chain": ["m"], "pid": 30635}).to_string(),
+        "not json on purpose".to_string(),
+    ];
+    std::fs::write(&log_path, lines.join("\n") + "\n").unwrap();
+    let ledger_path = format!("{base}/ledger.json");
+    std::fs::write(
+        &ledger_path,
+        serde_json::json!({"deliveries": {"dl": 1},
+                           "issue_last_run": {"masoudghanbarii/R#38": 1},
+                           "runs": []})
+            .to_string(),
+    )
+    .unwrap();
+
+    let options = make_options(Some(&log_path), Some(&ledger_path));
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let addr = httpd.listener.local_addr().unwrap();
+    assert_eq!(addr.ip().to_string(), "127.0.0.1"); // bound loopback, always
+    let port = addr.port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, headers) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    for key in ["in_flight", "queue", "recent_runs", "stream", "daemon", "parse_errors"] {
+        assert!(payload.get(key).is_some(), "missing key {key}");
+    }
+    // fixture run 6 was in-flight at 21:52; `started` line predates it
+    assert_eq!(payload["in_flight"][0]["run_id"], serde_json::json!(6));
+    assert_eq!(
+        payload["assignments"]["masoudghanbarii/R#38"]["run_id"],
+        serde_json::json!(6)
+    );
+    assert_eq!(payload["parse_errors"], serde_json::json!(1)); // the garbage line
+    assert_eq!(
+        payload["ledger_stats"]["deliveries_tracked"],
+        serde_json::json!(1)
+    );
+    assert_eq!(payload["ledger_sources"][0]["used"], serde_json::json!(true));
+    for key in ["health", "last_open", "last_error", "gap_s"] {
+        assert!(payload["stream"].get(key).is_some(), "missing stream key {key}");
+    }
+    assert_eq!(payload["stream"]["health"], serde_json::json!("no-data")); // no smee lines
+
+    let (status, body, headers) = get(port, "/");
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("text/html"));
+    let text = String::from_utf8_lossy(&body).to_string();
+    assert!(text.contains("issue-agent") && text.contains("lifecycle"));
+
+    let (status, _, _) = get(port, "/nope");
+    assert_eq!(status, 404);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_favicon_served_and_linked_from_page() {
+    // The spiral tab icon: page links it, /favicon.png serves the real PNG,
+    // and the legacy /favicon.ico probe gets the same bytes.
+    let options = make_options(None, None);
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, page, _) = get(port, "/");
+    assert_eq!(status, 200);
+    let text = String::from_utf8_lossy(&page).to_string();
+    assert!(text.contains(r#"<link rel="icon" type="image/png" href="/favicon.png">"#));
+
+    let (status, icon, headers) = get(port, "/favicon.png");
+    assert_eq!(status, 200);
+    assert_eq!(headers["content-type"], "image/png");
+    assert_eq!(&icon[..8], b"\x89PNG\r\n\x1a\n"); // PNG signature
+    assert!(icon.len() > 1000);
+
+    let (status, icon2, _) = get(port, "/favicon.ico");
+    assert_eq!(status, 200);
+    assert_eq!(icon2, icon);
+}
+
+#[test]
+fn test_missing_sources_no_data_never_a_crash() {
+    let base = tmp_path("missing");
+    std::fs::create_dir_all(&base).unwrap();
+    let options = make_options(
+        Some(&format!("{base}/does-not-exist.jsonl")),
+        Some(&format!("{base}/does-not-exist.json")),
+    );
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert!(payload["in_flight"].as_array().unwrap().is_empty());
+    assert!(payload["recent_runs"].as_array().unwrap().is_empty());
+    assert_eq!(payload["stream"]["health"], serde_json::json!("no-data"));
+    assert!(payload["daemon"].is_null());
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+    let _ = std::fs::remove_dir_all(&base);
+}

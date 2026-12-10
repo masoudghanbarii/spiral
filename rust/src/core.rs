@@ -1,0 +1,1506 @@
+//! spiral_dashboard::core — PURE lifecycle builders for the issue-agent dashboard.
+//!
+//! Rust port of `scripts/agent_dashboard_core.py` (issue #7: rewrite in Rust).
+//! Derives a lifecycle snapshot from on-disk truth that the *server* layer
+//! already read (`crate::server` owns all I/O; every function here takes data
+//! and never touches the filesystem):
+//!
+//!   - run pairing by run_id (run_started / model_retry / agent_exit /
+//!     run_finished), in-flight detection, `exited_not_recorded` /
+//!     `runner_crashed` / `finished_without_started` flags, and a ledger
+//!     merge for finish truth
+//!   - queue snapshot from `queued` lines (FIFO, position = queue_size,
+//!     dedupe by delivery id, dispatched items drop out)
+//!   - smee stream health derived ONLY from open/error timestamps
+//!     (`smee_recovered` is tolerated if the daemon ever emits it)
+//!   - daemon info (pid, version, model_chain, uptime) from the `started` line
+//!   - assignment map `repo#issue` -> in-flight run
+//!
+//! All dynamic values are `serde_json::Value` — the closest analogue of the
+//! Python dicts this logic was written against, so missing-key vs null-key
+//! semantics survive the port verbatim (`dict.get` maps to `Value::get`,
+//! which is `None` for both absent keys and JSON null).
+//!
+//! Documented deviations (both strictly safer, both unobservable with real
+//! daemon logs):
+//!   1. `to_epoch` accepts ISO-8601 fractional seconds of any length (Python
+//!      3.9's `fromisoformat` only accepts 3 or 6 digits) and treats naive
+//!      (timezone-less) timestamps as UTC (Python would guess local time).
+//!   2. Non-finite epochs (`inf`/`nan` strings) resolve to `None` instead of
+//!      poisoning sorts and JSON output.
+
+use serde_json::{Map, Value};
+use std::collections::{HashMap, HashSet};
+
+pub const RECENT_RUNS: usize = 25;
+pub const QUEUE_LIMIT: usize = 12;
+pub const QUEUE_DROPS_LIMIT: usize = 25;
+pub const DEFAULT_TAIL: usize = 5000;
+pub const SEEN_MATCH_WINDOW_S: f64 = 10.0; // kept for parity (vestigial upstream too)
+
+const STREAM_ERROR_KINDS: [&str; 3] = ["smee_stream_error", "smee_stream_closed", "smee_reconnect"];
+const SMEE_READY_KIND: &str = "smee_ready";
+const SMEE_OPEN_KIND: &str = "smee_stream_open";
+const SMEE_RECOVERED_KIND: &str = "smee_recovered"; // tolerated if ever emitted
+
+// --------------------------------------------------------------------------
+// JSON helpers (Python dict.get / truthiness / str() parity)
+// --------------------------------------------------------------------------
+
+/// Python truthiness for a JSON value (None/0/""/empty containers are falsy).
+pub fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+/// `x.get("k") or falsy_replacement` — returns the value only when truthy.
+fn truthy_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    let val = v.get(key)?;
+    if truthy(val) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+/// Python `or`-fallback on a fetched key: falsy value -> fallback.
+fn or_falsy(cur: Option<&Value>, fallback: Value) -> Value {
+    match cur {
+        Some(v) if truthy(v) => v.clone(),
+        _ => fallback,
+    }
+}
+
+/// Python `str()` for JSON scalars, used to build `repo#issue` map keys.
+pub fn py_str(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => {
+            if *b {
+                "True".into()
+            } else {
+                "False".into()
+            }
+        }
+        Value::Null => "None".into(),
+        Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(i), _) => i.to_string(),
+            (None, Some(u)) => u.to_string(),
+            _ => n.as_f64().map(|f| format!("{:?}", f)).unwrap_or_default(),
+        },
+        _ => v.to_string(),
+    }
+}
+
+fn num_or_null(f: Option<f64>) -> Value {
+    f.map(|x| serde_json::json!(x)).unwrap_or(Value::Null)
+}
+
+// --------------------------------------------------------------------------
+// Time helpers
+// --------------------------------------------------------------------------
+
+/// Coerce a timestamp (epoch number, ISO-8601 string) to seconds, else `None`.
+/// Python parity: bools and containers are rejected; strings are trimmed and
+/// tried as bare floats first, then as ISO-8601 (`Z` -> `+00:00` supported).
+pub fn to_epoch_scalar(v: Option<&Value>) -> Option<f64> {
+    match v?.clone() {
+        Value::Null | Value::Bool(_) => None,
+        Value::Number(n) => {
+            let f = n.as_f64()?;
+            if f.is_finite() {
+                Some(f)
+            } else {
+                None
+            }
+        }
+        Value::String(s) => to_epoch_str(&s),
+        _ => None,
+    }
+}
+
+pub fn to_epoch(v: &Value) -> Option<f64> {
+    to_epoch_scalar(Some(v))
+}
+
+fn to_epoch_str(raw: &str) -> Option<f64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(f) = s.parse::<f64>() {
+        // Python float(...) path; non-finite guarded out (module docs)
+        return if f.is_finite() { Some(f) } else { None };
+    }
+    parse_iso8601(s)
+}
+
+/// Parse `YYYY-MM-DD[ T]HH:MM[:SS[.frac]][Z|±HH[:MM][:SS]|±HHMM|±HH]`.
+fn parse_iso8601(s: &str) -> Option<f64> {
+    let b = s.as_bytes();
+    if b.len() < 10 {
+        return None;
+    }
+    let y: i64 = s.get(0..4)?.parse().ok()?;
+    if b[4] != b'-' {
+        return None;
+    }
+    let mo: i64 = s.get(5..7)?.parse().ok()?;
+    if b[7] != b'-' {
+        return None;
+    }
+    let d: i64 = s.get(8..10)?.parse().ok()?;
+    let mut h = 0i64;
+    let mut mi = 0i64;
+    let mut sec = 0i64;
+    let mut frac = 0f64;
+    let mut offset_s = 0i64;
+
+    if b.len() > 10 {
+        let sep = b[10];
+        if sep != b'T' && sep != b't' && sep != b' ' {
+            return None;
+        }
+        let rest = &s[11..];
+        // first tz opener at/after the minimum "HH:MM" span
+        let tz_idx = rest
+            .char_indices()
+            .skip(5)
+            .find(|(_, c)| matches!(c, '+' | '-' | 'Z' | 'z'))
+            .map(|(i, _)| i);
+        let (time_part, tz_part) = match tz_idx {
+            Some(i) => (&rest[..i], Some(&rest[i..])),
+            None => (rest, None),
+        };
+        let tparts: Vec<&str> = time_part.split(':').collect();
+        match tparts.len() {
+            2 => {
+                h = tparts[0].parse().ok()?;
+                mi = tparts[1].parse().ok()?;
+            }
+            3 => {
+                h = tparts[0].parse().ok()?;
+                mi = tparts[1].parse().ok()?;
+                let sfield = tparts[2];
+                if let Some(dot) = sfield.find('.') {
+                    sec = sfield[..dot].parse().ok()?;
+                    let digits: String = sfield[dot + 1..]
+                        .chars()
+                        .filter(|c| c.is_ascii_digit())
+                        .take(15)
+                        .collect();
+                    if !digits.is_empty() {
+                        frac = digits.parse::<f64>().ok()? / 10f64.powi(digits.len() as i32);
+                    }
+                } else {
+                    sec = sfield.parse().ok()?;
+                }
+            }
+            _ => return None,
+        }
+        if let Some(tz) = tz_part {
+            if tz == "Z" || tz == "z" {
+                offset_s = 0;
+            } else {
+                let sign = if tz.starts_with('-') { -1i64 } else { 1i64 };
+                let body = &tz[1..];
+                let nums: Vec<&str> = if body.contains(':') {
+                    body.split(':').collect()
+                } else if body.len() == 4 {
+                    vec![&body[..2], &body[2..]]
+                } else if body.len() == 2 {
+                    vec![body]
+                } else {
+                    return None;
+                };
+                let mut o = nums[0].parse::<i64>().ok()? * 3600;
+                if nums.len() >= 2 {
+                    o += nums[1].parse::<i64>().ok()? * 60;
+                }
+                if nums.len() == 3 {
+                    o += nums[2].parse::<i64>().ok()?;
+                }
+                if nums.len() > 3 {
+                    return None;
+                }
+                offset_s = sign * o;
+            }
+        }
+    }
+    let days = days_from_civil(y, mo, d)?;
+    let epoch = days * 86400 + h * 3600 + mi * 60 + sec;
+    let val = epoch as f64 - offset_s as f64 + frac;
+    if val.is_finite() {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+/// Days since 1970-01-01 from a civil date; `None` for impossible dates.
+fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
+    const MDAYS: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let dim = if m == 2 && leap { 29 } else { MDAYS[(m - 1) as usize] };
+    if d > dim {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146097 + doe - 719468)
+}
+
+/// Inverse of `days_from_civil`: civil date from days since epoch.
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Epoch -> ISO-8601 UTC string (whole seconds, `+00:00`); None-safe.
+/// Python parity: `datetime(*time.gmtime(ts)[:6]).isoformat()` — sub-second
+/// precision is dropped and negative epochs floor toward -inf.
+pub fn iso(ts: Option<f64>) -> Option<String> {
+    let t = ts?;
+    if !t.is_finite() {
+        return None;
+    }
+    let secs = t.floor() as i64;
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (y, mo, d) = civil_from_days(days);
+    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    Some(format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}+00:00", y, mo, d, h, mi, s))
+}
+
+fn round1(x: f64) -> f64 {
+    (x * 10.0).round() / 10.0
+}
+
+/// float seconds -> human 'window' string like '2m 3s'; None-safe.
+/// Python parity: `%d` truncates, so the rounded value is floored.
+pub fn fmt_duration(secs: Option<f64>) -> Option<String> {
+    let raw = secs?;
+    if !raw.is_finite() {
+        return None;
+    }
+    let s = if raw < 0.0 { 0.0 } else { raw };
+    if s < 90.0 {
+        return Some(format!("{}s", round1(s).trunc() as i64));
+    }
+    if s < 5400.0 {
+        return Some(format!(
+            "{}m {}s",
+            (s / 60.0).trunc() as i64,
+            (s % 60.0).trunc() as i64
+        ));
+    }
+    Some(format!(
+        "{}h {}m",
+        (s / 3600.0).trunc() as i64,
+        ((s % 3600.0) / 60.0).trunc() as i64
+    ))
+}
+
+// --------------------------------------------------------------------------
+// Log parsing (pure: takes file TEXTS)
+// --------------------------------------------------------------------------
+
+/// One daemon JSON log line -> Value, or None (malformed). Sets `ts_epoch`.
+pub fn parse_log_line(line: &str) -> Option<Value> {
+    let mut entry: Value = serde_json::from_str(line).ok()?;
+    if !entry.is_object() {
+        return None;
+    }
+    let obj = entry.as_object_mut().unwrap();
+    if !truthy(obj.get("kind")?) {
+        return None;
+    }
+    let ts_epoch = to_epoch_scalar(obj.get("ts"));
+    obj.insert("ts_epoch".into(), num_or_null(ts_epoch));
+    Some(entry)
+}
+
+/// File text -> the LAST `tail` meaningful lines (`tail == 0` = all).
+fn split_tail(text: &str, tail: usize) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    if tail > 0 && lines.len() > tail {
+        lines[lines.len() - tail..].to_vec()
+    } else {
+        lines
+    }
+}
+
+/// Parse daemon-log file texts into chronological entries.
+///
+/// The LAST `tail` lines of each text are considered; byte-identical
+/// duplicate lines are dropped *within each source* — Python keeps a
+/// per-source `seen` set inside the same loop, so the port mirrors that
+/// exactly (this is what makes the byte-identical stdout mirror dedupable
+/// against its sibling file... per-file duplicates). Entries are returned
+/// sorted chronologically; returns (entries, parse_errors, per_source_stats).
+pub fn parse_logs(texts: &[String], tail: usize) -> (Vec<Value>, i64, Vec<Value>) {
+    let mut raw: Vec<(usize, f64, usize, Value)> = Vec::new();
+    let mut stats: Vec<Value> = Vec::new();
+    for (idx, text) in texts.iter().enumerate() {
+        let mut seen: HashSet<String> = HashSet::new();
+        let (mut considered, mut parsed, mut errors) = (0i64, 0i64, 0i64);
+        for line in split_tail(text, tail) {
+            let stripped = line.trim();
+            if stripped.is_empty() {
+                continue; // blank: not a parse error
+            }
+            considered += 1;
+            if seen.contains(stripped) {
+                parsed += 1;
+                continue; // byte-identical duplicate
+            }
+            seen.insert(stripped.to_string());
+            match parse_log_line(stripped) {
+                Some(entry) => {
+                    let ts = to_epoch_scalar(entry.get("ts_epoch")).unwrap_or(0.0);
+                    raw.push((idx, ts, raw.len(), entry));
+                    parsed += 1;
+                }
+                None => errors += 1,
+            }
+        }
+        stats.push(serde_json::json!({
+            "index": idx,
+            "lines_considered": considered,
+            "lines_parsed": parsed,
+            "parse_errors": errors,
+        }));
+    }
+    raw.sort_by(|a, b| {
+        (a.1, a.0, a.2).partial_cmp(&(b.1, b.0, b.2)).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let entries = raw.into_iter().map(|t| t.3).collect();
+    let total: i64 = stats
+        .iter()
+        .filter_map(|s| s.get("parse_errors").and_then(|v| v.as_i64()))
+        .sum();
+    (entries, total, stats)
+}
+
+/// Timestamp of a parsed log entry, float epoch or None.
+fn entry_ts(entry: &Value) -> Option<f64> {
+    // Python: entry.get("ts_epoch") if ... is not None else entry.get("ts")
+    let te = entry.get("ts_epoch");
+    if te.map(|v| !v.is_null()).unwrap_or(false) {
+        to_epoch_scalar(te)
+    } else {
+        to_epoch_scalar(entry.get("ts"))
+    }
+}
+
+// --------------------------------------------------------------------------
+// Run pairing
+// --------------------------------------------------------------------------
+
+fn new_run(entry: &Value) -> Value {
+    let nul = Value::Null;
+    let mut r = Map::new();
+    r.insert("run_id".into(), entry.get("run_id").cloned().unwrap_or(nul.clone()));
+    r.insert("repo".into(), entry.get("repo").cloned().unwrap_or(nul.clone()));
+    r.insert("issue".into(), entry.get("issue").cloned().unwrap_or(nul.clone()));
+    r.insert("event".into(), entry.get("event").cloned().unwrap_or(nul.clone()));
+    r.insert("action".into(), entry.get("action").cloned().unwrap_or(nul.clone()));
+    r.insert("models".into(), or_falsy(entry.get("models"), Value::Array(vec![])));
+    r.insert("log".into(), entry.get("log").cloned().unwrap_or(nul.clone()));
+    r.insert("queued_ts".into(), nul.clone());
+    r.insert("queued_iso".into(), nul.clone());
+    r.insert("queue_position".into(), nul.clone());
+    r.insert("delivery".into(), nul.clone());
+    r.insert("seen_ts".into(), nul.clone());
+    r.insert("seen_iso".into(), nul.clone());
+    r.insert("started_ts".into(), num_or_null(entry_ts(entry)));
+    r.insert("started_iso".into(), entry.get("ts").cloned().unwrap_or(nul.clone()));
+    r.insert("exits".into(), Value::Array(vec![]));
+    r.insert("model_retries".into(), Value::Array(vec![]));
+    r.insert("session".into(), nul.clone());
+    r.insert("exit_code".into(), nul.clone());
+    r.insert("exit_ts".into(), nul.clone());
+    r.insert("exit_iso".into(), nul.clone());
+    r.insert("exit_duration_s".into(), nul.clone());
+    r.insert("status".into(), nul.clone()); // from run_finished (or ledger merge)
+    r.insert("finished_ts".into(), nul.clone());
+    r.insert("finished_iso".into(), nul.clone());
+    r.insert("duration_s".into(), nul.clone());
+    r.insert("models_tried".into(), Value::Array(vec![])); // from ledger row
+    r.insert("in_flight".into(), Value::Bool(false));
+    r.insert("flagged".into(), nul.clone());
+    r.insert("elapsed_s".into(), nul);
+    Value::Object(r)
+}
+
+fn run_sort_ts(run: &Value) -> f64 {
+    to_epoch_scalar(run.get("started_ts"))
+        .or_else(|| to_epoch_scalar(run.get("finished_ts")))
+        .or_else(|| to_epoch_scalar(run.get("exit_ts")))
+        .or_else(|| to_epoch_scalar(run.get("queued_ts")))
+        .unwrap_or(0.0)
+}
+
+/// Value-equality of two `.get()` results (Python `==` on JSON values).
+fn veq(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Ledger row is authoritative finish truth; never demote a status.
+fn merge_ledger_row(run: &mut Value, row: &Value) {
+    let row_status = row.get("status").cloned().unwrap_or(Value::Null);
+    let run_status = run.get("status");
+    if run_status.map(|v| v.is_null()).unwrap_or(true) && truthy(&row_status) {
+        let ts = ledger_row_ts(row);
+        {
+            let o = run.as_object_mut().unwrap();
+            o.insert("status".into(), row_status.clone());
+            o.insert(
+                "finished_ts".into(),
+                or_falsy(o.get("finished_ts"), num_or_null(ts)),
+            );
+            o.insert(
+                "finished_iso".into(),
+                or_falsy(o.get("finished_iso"), iso(ts).map(Value::String).unwrap_or(Value::Null)),
+            );
+            if o.get("duration_s").map(|v| v.is_null()).unwrap_or(true) {
+                o.insert(
+                    "duration_s".into(),
+                    row.get("duration_s").cloned().unwrap_or(Value::Null),
+                );
+            }
+        }
+    }
+    {
+        let o = run.as_object_mut().unwrap();
+        o.insert(
+            "session".into(),
+            or_falsy(o.get("session"), row.get("session").cloned().unwrap_or(Value::Null)),
+        );
+        let tried_empty = o
+            .get("models_tried")
+            .and_then(|v| v.as_array())
+            .map(|a| a.is_empty())
+            .unwrap_or(false);
+        if let Value::Array(items) = row.get("models_tried").cloned().unwrap_or(Value::Null) {
+            if tried_empty {
+                o.insert(
+                    "models_tried".into(),
+                    Value::Array(items.into_iter().filter(|t| t.is_object()).collect()),
+                );
+            }
+        }
+        if o.get("model").map(|v| v.is_null()).unwrap_or(true) {
+            if let Some(m) = row.get("model") {
+                if truthy(m) {
+                    o.insert("model".into(), m.clone());
+                }
+            }
+        }
+    }
+}
+
+/// `to_epoch(row.get("ts_epoch", row.get("ts")))` — the *default only applies
+/// when the KEY is missing* (a present-but-null ts_epoch yields None).
+fn ledger_row_ts(row: &Value) -> Option<f64> {
+    let raw = match row.get("ts_epoch") {
+        Some(_) => row.get("ts_epoch"),
+        None => row.get("ts"),
+    };
+    to_epoch_scalar(raw)
+}
+
+/// Newest run matching pred; `at` = wall-clock of the log line — runs that
+/// START after `at` are invisible (they don't exist yet on the daemon's
+/// timeline; the agent_exit line carries no run_id, so a later reuse of the
+/// same repo+issue must not steal an old exit).
+fn find_open_idx<F: Fn(&Value) -> bool>(runs: &[Value], at: Option<f64>, pred: F) -> Option<usize> {
+    for (i, run) in runs.iter().enumerate().rev() {
+        if let Some(at) = at {
+            let st = run.get("started_ts");
+            if st.map(|v| !v.is_null()).unwrap_or(false) {
+                if let Some(stv) = to_epoch_scalar(st) {
+                    if stv > at {
+                        continue;
+                    }
+                }
+            }
+        }
+        if pred(run) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
+    let nul = Value::Null;
+    let mut r = Map::new();
+    r.insert("run_id".into(), entry.get("run_id").cloned().unwrap_or(nul.clone()));
+    r.insert("repo".into(), nul.clone());
+    r.insert("issue".into(), nul.clone());
+    r.insert("event".into(), nul.clone());
+    r.insert("action".into(), nul.clone());
+    r.insert("models".into(), Value::Array(vec![]));
+    r.insert("models_tried".into(), Value::Array(vec![]));
+    r.insert("model_retries".into(), Value::Array(vec![]));
+    r.insert("exits".into(), Value::Array(vec![]));
+    r.insert("queued_ts".into(), nul.clone());
+    r.insert("queued_iso".into(), nul.clone());
+    r.insert("queue_position".into(), nul.clone());
+    r.insert("delivery".into(), nul.clone());
+    r.insert("seen_ts".into(), nul.clone());
+    r.insert("seen_iso".into(), nul.clone());
+    r.insert("started_ts".into(), nul.clone());
+    r.insert("started_iso".into(), nul.clone());
+    r.insert("log".into(), entry.get("log").cloned().unwrap_or(nul.clone()));
+    r.insert("session".into(), entry.get("session").cloned().unwrap_or(nul.clone()));
+    r.insert("model".into(), entry.get("model").cloned().unwrap_or(nul.clone()));
+    r.insert("exit_code".into(), nul.clone());
+    r.insert("exit_ts".into(), nul.clone());
+    r.insert("exit_iso".into(), nul.clone());
+    r.insert("exit_duration_s".into(), nul.clone());
+    r.insert("status".into(), entry.get("status").cloned().unwrap_or(nul.clone()));
+    r.insert("finished_ts".into(), num_or_null(ts));
+    r.insert("finished_iso".into(), entry.get("ts").cloned().unwrap_or(nul.clone()));
+    r.insert("duration_s".into(), entry.get("duration_s").cloned().unwrap_or(nul.clone()));
+    r.insert("in_flight".into(), Value::Bool(false));
+    r.insert("flagged".into(), Value::String("finished_without_started".into()));
+    r.insert("elapsed_s".into(), nul);
+    Value::Object(r)
+}
+
+/// Pair daemon log entries into run lifecycle records.
+///
+/// Rules (derived from agent_daemon.py, not from the prototype):
+/// - `run_started` opens a run; `queued`/`event_seen` pair to the run they
+///   preceded (by delivery id + repo#issue + chronology).
+/// - `agent_exit` has NO run_id — it attaches to the newest OPEN run with
+///   the same repo+issue; every attempt exit is kept in `exits`.
+/// - `run_finished(run_id)` closes the match: prefer an open run with that
+///   run_id that received an exit; else the newest open run with that id;
+///   colliding/stale run_ids are tolerated.
+/// - `run_finished` for an unknown run_id yields an orphan record flagged
+///   "finished_without_started".
+/// - `runner_crash(repo)` attaches to the newest open run of that repo with
+///   no exit yet and flags it "runner_crashed".
+/// - A started run with an exit but no run_finished flags
+///   "exited_not_recorded"; a started run with neither exit nor finish is
+///   in-flight.
+/// - `ledger_runs` (state/ledger.json rows) merge finish truth + models.
+/// Returns all records (chronological, oldest first).
+pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> Vec<Value> {
+    let ledger_runs: Vec<&Value> = ledger_runs.iter().filter(|r| r.is_object()).collect();
+    // by_run_id: LAST row per id wins (ledger keeps newest); Python-dict
+    // insertion order preserved (run_id serialized as the Rust key).
+    let mut by_run_id_keys: Vec<String> = Vec::new();
+    let mut by_run_id: HashMap<String, &Value> = HashMap::new();
+    for row in &ledger_runs {
+        if let Some(rid) = row.get("run_id") {
+            if rid.is_null() {
+                continue; // Python: `if rid is not None`
+            }
+            let key = rid.to_string();
+            if !by_run_id_keys.contains(&key) {
+                by_run_id_keys.push(key.clone());
+            }
+            by_run_id.insert(key, row);
+        }
+    }
+    let last_started_ts: Option<f64> = entries
+        .iter()
+        .filter(|e| e.get("kind").and_then(|k| k.as_str()) == Some("started"))
+        .filter_map(entry_ts)
+        .fold(None, |acc: Option<f64>, t| Some(acc.map_or(t, |a| a.max(t))));
+
+    // Owned clones so `_pair` can be attached like Python's `entry["_pair"]`.
+    let mut owned: Vec<Value> = entries.to_vec();
+    let mut runs: Vec<Value> = Vec::new();
+    let mut claimed_by_row: HashSet<usize> = HashSet::new();
+    let mut pending_seen: Vec<Value> = Vec::new(); // event_seen entries
+
+    // ---- first pass: pair event_seen -> queued; open runs from run_started
+    for (i, entry) in owned.iter_mut().enumerate() {
+        if entry.get("kind").and_then(|k| k.as_str()) == Some("event_seen") {
+            pending_seen.push(entry.clone());
+            continue;
+        }
+        if entry.get("kind").and_then(|k| k.as_str()) == Some("queued") {
+            let deliver = entry.get("delivery").cloned().unwrap_or(Value::Null);
+            let mut pair: Map<String, Value> = Map::new();
+            if !deliver.is_null() {
+                for j in (0..pending_seen.len()).rev() {
+                    let cand = &pending_seen[j];
+                    if cand.get("delivery") == Some(&deliver) {
+                        pair.insert(
+                            "seen_ts".into(),
+                            num_or_null(entry_ts(cand)),
+                        );
+                        pair.insert(
+                            "seen_iso".into(),
+                            cand.get("ts").cloned().unwrap_or(Value::Null),
+                        );
+                        pending_seen.remove(j);
+                        break;
+                    }
+                }
+            }
+            entry.as_object_mut().unwrap().insert("_pair".into(), Value::Object(pair));
+        }
+        let _ = i;
+    }
+
+    for entry in owned.iter() {
+        if entry.get("kind").and_then(|k| k.as_str()) != Some("run_started") {
+            continue;
+        }
+        let ts = entry_ts(entry);
+        let mut run = new_run(entry);
+        // queued phase: the latest queued (repo+issue) at/before this start
+        for i in (0..owned.len()).rev() {
+            let cand = &owned[i];
+            if cand.get("kind").and_then(|k| k.as_str()) != Some("queued")
+                || claimed_by_row.contains(&i)
+            {
+                continue;
+            }
+            let cand_ts = entry_ts(cand);
+            if cand_ts.is_none() || ts.is_none() || cand_ts.unwrap() > ts.unwrap() {
+                continue;
+            }
+            if !veq(cand.get("repo"), run.get("repo")) || !veq(cand.get("issue"), run.get("issue"))
+            {
+                continue;
+            }
+            let pair = cand.get("_pair").cloned().unwrap_or(Value::Object(Map::new()));
+            {
+                let o = run.as_object_mut().unwrap();
+                o.insert("queued_ts".into(), num_or_null(cand_ts));
+                o.insert("queued_iso".into(), cand.get("ts").cloned().unwrap_or(Value::Null));
+                o.insert(
+                    "queue_position".into(),
+                    cand.get("queue_size").cloned().unwrap_or(Value::Null),
+                );
+                o.insert("delivery".into(), cand.get("delivery").cloned().unwrap_or(Value::Null));
+                let seen_ts = pair.get("seen_ts");
+                if seen_ts.map(|v| !v.is_null()).unwrap_or(false) {
+                    o.insert("seen_ts".into(), seen_ts.unwrap().clone());
+                    o.insert("seen_iso".into(), pair.get("seen_iso").cloned().unwrap_or(Value::Null));
+                }
+            }
+            claimed_by_row.insert(i);
+            break;
+        }
+        runs.push(run);
+    }
+
+    // ---- second pass: attach progress to opened runs
+    for entry in owned.iter() {
+        let kind = entry.get("kind").and_then(|k| k.as_str());
+        let ts = entry_ts(entry);
+
+        if kind == Some("model_retry") {
+            if let Some(ri) =
+                find_open_idx(&runs, ts, |r| veq(r.get("run_id"), entry.get("run_id")))
+            {
+                let o = runs[ri].as_object_mut().unwrap();
+                o.entry("model_retries".to_string())
+                    .or_insert_with(|| Value::Array(vec![]))
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::json!({
+                        "model": entry.get("model").cloned().unwrap_or(Value::Null),
+                        "exit_code": entry.get("exit_code").cloned().unwrap_or(Value::Null),
+                        "ts": entry.get("ts").cloned().unwrap_or(Value::Null),
+                    }));
+            }
+        } else if kind == Some("agent_exit") {
+            let want_repo = entry.get("repo").cloned().unwrap_or(Value::Null);
+            let want_issue = entry.get("issue").cloned().unwrap_or(Value::Null);
+            if let Some(ri) = find_open_idx(&runs, ts, |r| {
+                r.get("repo").cloned().unwrap_or(Value::Null) == want_repo
+                    && r.get("issue").cloned().unwrap_or(Value::Null) == want_issue
+                    && r.get("status").map(|v| v.is_null()).unwrap_or(true)
+            }) {
+                let exit_line = serde_json::json!({
+                    "model": entry.get("model").cloned().unwrap_or(Value::Null),
+                    "exit_code": entry.get("exit_code").cloned().unwrap_or(Value::Null),
+                    "duration_s": entry.get("duration_s").cloned().unwrap_or(Value::Null),
+                    "session": entry.get("session").cloned().unwrap_or(Value::Null),
+                    "ts": entry.get("ts").cloned().unwrap_or(Value::Null),
+                });
+                let o = runs[ri].as_object_mut().unwrap();
+                o.entry("exits".to_string())
+                    .or_insert_with(|| Value::Array(vec![]))
+                    .as_array_mut()
+                    .unwrap()
+                    .push(exit_line);
+                // keep the LATEST attempt's exit as the headline
+                o.insert("exit_code".into(), entry.get("exit_code").cloned().unwrap_or(Value::Null));
+                o.insert("exit_ts".into(), num_or_null(ts));
+                o.insert("exit_iso".into(), entry.get("ts").cloned().unwrap_or(Value::Null));
+                o.insert(
+                    "exit_duration_s".into(),
+                    entry.get("duration_s").cloned().unwrap_or(Value::Null),
+                );
+                if truthy(entry.get("session").unwrap_or(&Value::Null)) {
+                    o.insert("session".into(), entry.get("session").cloned().unwrap_or(Value::Null));
+                }
+            }
+        } else if kind == Some("runner_crash") {
+            let want_repo = entry.get("repo").cloned().unwrap_or(Value::Null);
+            if let Some(ri) = find_open_idx(&runs, ts, |r| {
+                r.get("repo").cloned().unwrap_or(Value::Null) == want_repo
+                    && r.get("exit_code").map(|v| v.is_null()).unwrap_or(true)
+                    && r.get("status").map(|v| v.is_null()).unwrap_or(true)
+            }) {
+                let o = runs[ri].as_object_mut().unwrap();
+                o.insert("crashed_ts".into(), num_or_null(ts));
+                o.insert("crash_detail".into(), entry.get("detail").cloned().unwrap_or(Value::Null));
+            }
+        } else if kind == Some("run_finished") {
+            let rid = entry.get("run_id").cloned().unwrap_or(Value::Null);
+            let close = find_open_idx(&runs, ts, |r| {
+                veq(r.get("run_id"), Some(&rid))
+                    && r.get("status").map(|v| v.is_null()).unwrap_or(true)
+                    && !r.get("exit_code").map(|v| v.is_null()).unwrap_or(true)
+            })
+            .or_else(|| {
+                find_open_idx(&runs, ts, |r| {
+                    veq(r.get("run_id"), Some(&rid))
+                        && r.get("status").map(|v| v.is_null()).unwrap_or(true)
+                })
+            });
+            match close {
+                Some(ri) => {
+                    let o = runs[ri].as_object_mut().unwrap();
+                    o.insert("status".into(), entry.get("status").cloned().unwrap_or(Value::Null));
+                    o.insert("finished_ts".into(), num_or_null(ts));
+                    o.insert("finished_iso".into(), entry.get("ts").cloned().unwrap_or(Value::Null));
+                    o.insert(
+                        "duration_s".into(),
+                        entry.get("duration_s").cloned().unwrap_or(Value::Null),
+                    );
+                    if truthy(entry.get("session").unwrap_or(&Value::Null)) {
+                        o.insert(
+                            "session".into(),
+                            entry.get("session").cloned().unwrap_or(Value::Null),
+                        );
+                    }
+                    if truthy(entry.get("model").unwrap_or(&Value::Null)) {
+                        o.insert("model".into(), entry.get("model").cloned().unwrap_or(Value::Null));
+                    }
+                }
+                None => runs.push(orphan_finish(entry, ts)),
+            }
+        }
+    }
+
+    let mut ledger_consumed: HashSet<String> = HashSet::new();
+    classify_runs(&mut runs, &by_run_id, &mut ledger_consumed, now, last_started_ts);
+    merge_ledger_only_runs(&mut runs, &ledger_runs, &by_run_id, &ledger_consumed);
+    runs.sort_by(|a, b| run_sort_ts(a).partial_cmp(&run_sort_ts(b)).unwrap_or(std::cmp::Ordering::Equal)); // stable, oldest first
+    runs
+}
+
+/// Classify unclosed runs + merge ledger finish truth. Mutates runs.
+///
+/// Ledger-row targeting is exit-aware: with reused run_ids the row belongs
+/// to the run whose agent_exit sits within a few seconds of the row's finish
+/// ts; fallback = newest still-open run with that id.
+fn classify_runs(
+    runs: &mut Vec<Value>,
+    by_run_id: &HashMap<String, &Value>,
+    ledger_consumed: &mut HashSet<String>,
+    now: Option<f64>,
+    last_started_ts: Option<f64>,
+) {
+    // Python iterates by_run_id.items() — insertion order, so mirror it by
+    // keeping that order in by_run_id_keys at the call site... by_run_id is a
+    // plain HashMap; iterate a sorted key snapshot? Order only matters if a
+    // row merge could affect another row's target; targets are filtered by
+    // the row's own rid, so order is irrelevant. Iterate however.
+    for (key, row) in by_run_id.iter() {
+        if ledger_consumed.contains(key) {
+            continue;
+        }
+        if let Some(t) = pick_ledger_target_idx(runs, row) {
+            merge_ledger_row(&mut runs[t], row);
+            ledger_consumed.insert(key.clone());
+        } else {
+            let _ = row;
+        }
+    }
+
+    for run in runs.iter_mut() {
+        let o = run.as_object_mut().unwrap();
+        if !o.get("status").map(|v| v.is_null()).unwrap_or(true) {
+            o.insert("in_flight".into(), Value::Bool(false));
+        } else if !o.get("exit_code").map(|v| v.is_null()).unwrap_or(true) {
+            // exit recorded but never followed by run_finished
+            o.insert("flagged".into(), Value::String("exited_not_recorded".into()));
+            o.insert("in_flight".into(), Value::Bool(false));
+        } else if !o.get("crash_detail").map(|v| v.is_null()).unwrap_or(true) {
+            // the runner loop crashed before spawning — the run never ran
+            o.insert("flagged".into(), Value::String("runner_crashed".into()));
+            o.insert("in_flight".into(), Value::Bool(false));
+        } else {
+            let started = to_epoch_scalar(o.get("started_ts"));
+            if let (Some(st), Some(lst)) = (started, last_started_ts) {
+                if st < lst {
+                    // predates the newest daemon start: the process died with
+                    // this run in flight — never finish; do not fake in-flight
+                    o.insert("flagged".into(), Value::String("stale_restart".into()));
+                    o.insert("in_flight".into(), Value::Bool(false));
+                    continue;
+                }
+            }
+            o.insert("in_flight".into(), Value::Bool(true));
+            if let (Some(st), Some(n)) = (started, now) {
+                o.insert("elapsed_s".into(), serde_json::json!(round1((n - st).max(0.0))));
+            }
+        }
+    }
+}
+
+/// The run whose exit timestamp matches the ledger row's finish time.
+fn pick_ledger_target_idx(runs: &[Value], row: &Value) -> Option<usize> {
+    if row.get("status").map(|v| v.is_null()).unwrap_or(true) {
+        return None; // partial row: carry no finish truth
+    }
+    let rid = row.get("run_id");
+    let row_ts = ledger_row_ts(row);
+    let exited: Vec<usize> = runs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.get("exit_ts").map(|v| v.is_null()).unwrap_or(true) && veq(r.get("run_id"), rid))
+        .map(|(i, _)| i)
+        .collect();
+    if let Some(rts) = row_ts {
+        let near: Vec<usize> = exited
+            .iter()
+            .copied()
+            .filter(|i| (to_epoch_scalar(runs[*i].get("exit_ts")).unwrap_or(0.0) - rts).abs() <= 5.0)
+            .collect();
+        if near.len() == 1 {
+            return Some(near[0]);
+        }
+    }
+    let open_runs: Vec<usize> = runs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| veq(r.get("run_id"), rid) && r.get("status").map(|v| v.is_null()).unwrap_or(true))
+        .map(|(i, _)| i)
+        .collect();
+    if !open_runs.is_empty() {
+        // Python max(key=...) -> the FIRST maximal element
+        return max_first(open_runs.into_iter(), |i| {
+            to_epoch_scalar(runs[i].get("started_ts")).unwrap_or(0.0)
+        });
+    }
+    if !exited.is_empty() {
+        return max_first(exited.into_iter(), |i| {
+            to_epoch_scalar(runs[i].get("exit_ts")).unwrap_or(0.0)
+        });
+    }
+    None
+}
+
+/// Python `max(iterable, key=...)` parity: the FIRST maximal element wins.
+fn max_first<I: Iterator<Item = usize>>(it: I, key: impl Fn(usize) -> f64) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    for x in it {
+        let k = key(x);
+        match best {
+            None => best = Some((x, k)),
+            Some((_bx, bk)) if k > bk => best = Some((x, k)),
+            _ => {}
+        }
+    }
+    best.map(|(x, _)| x)
+}
+
+/// Ledger rows with no `run_started` in the visible log window become
+/// ledger-only records (post-rotation history) — never in-flight.
+fn merge_ledger_only_runs(
+    runs: &mut Vec<Value>,
+    ledger_runs: &[&Value],
+    by_run_id: &HashMap<String, &Value>,
+    ledger_consumed: &HashSet<String>,
+) {
+    for row in ledger_runs {
+        let rid = match row.get("run_id") {
+            Some(v) if !v.is_null() => v,
+            _ => continue,
+        };
+        let key = rid.to_string();
+        if ledger_consumed.contains(&key) || !by_run_id.contains_key(&key) {
+            continue;
+        }
+        if row.get("status").map(|v| v.is_null()).unwrap_or(true) {
+            continue; // partial row: nothing truthful to show
+        }
+        let mut run = ledger_only_run(row);
+        merge_ledger_row(&mut run, row);
+        if run.get("status").map(|v| v.is_null()).unwrap_or(true) {
+            continue;
+        }
+        runs.push(run);
+        let _ = &key; // (borrow note: key consumed per-iteration)
+    }
+}
+
+fn ledger_only_run(row: &Value) -> Value {
+    let ts = ledger_row_ts(row);
+    let iso_ts = |t: Option<f64>| iso(t).map(Value::String).unwrap_or(Value::Null);
+    let started_iso = match ts {
+        Some(t) if t != 0.0 => iso_ts(Some(t)),
+        _ => Value::Null,
+    };
+    let models_tried: Vec<Value> = match row.get("models_tried").cloned().unwrap_or(Value::Null) {
+        Value::Array(items) => items.into_iter().filter(|t| t.is_object()).collect(),
+        _ => vec![],
+    };
+    let nul = Value::Null;
+    let mut r = Map::new();
+    r.insert("run_id".into(), row.get("run_id").cloned().unwrap_or(nul.clone()));
+    r.insert("repo".into(), row.get("repo").cloned().unwrap_or(nul.clone()));
+    r.insert("issue".into(), row.get("issue").cloned().unwrap_or(nul.clone()));
+    r.insert("event".into(), row.get("event").cloned().unwrap_or(nul.clone()));
+    r.insert("action".into(), row.get("action").cloned().unwrap_or(nul.clone()));
+    r.insert("models".into(), Value::Array(vec![]));
+    r.insert("models_tried".into(), Value::Array(models_tried));
+    r.insert("model_retries".into(), Value::Array(vec![]));
+    r.insert("exits".into(), Value::Array(vec![]));
+    r.insert("queued_ts".into(), nul.clone());
+    r.insert("queued_iso".into(), nul.clone());
+    r.insert("queue_position".into(), nul.clone());
+    r.insert("delivery".into(), nul.clone());
+    r.insert("seen_ts".into(), nul.clone());
+    r.insert("seen_iso".into(), nul.clone());
+    r.insert("started_ts".into(), num_or_null(ts));
+    r.insert("started_iso".into(), started_iso);
+    r.insert("log".into(), row.get("log").cloned().unwrap_or(nul.clone()));
+    r.insert("session".into(), row.get("session").cloned().unwrap_or(nul.clone()));
+    r.insert("model".into(), row.get("model").cloned().unwrap_or(nul.clone()));
+    r.insert("exit_code".into(), nul.clone());
+    r.insert("exit_ts".into(), nul.clone());
+    r.insert("exit_iso".into(), nul.clone());
+    r.insert("exit_duration_s".into(), nul.clone());
+    r.insert("status".into(), nul.clone());
+    r.insert("finished_ts".into(), num_or_null(ts));
+    r.insert("finished_iso".into(), match ts {
+        Some(t) if t != 0.0 => iso_ts(Some(t)),
+        _ => Value::Null,
+    });
+    r.insert("duration_s".into(), row.get("duration_s").cloned().unwrap_or(nul.clone()));
+    r.insert("in_flight".into(), Value::Bool(false));
+    r.insert("flagged".into(), Value::String("ledger_only".into()));
+    r.insert("elapsed_s".into(), nul);
+    Value::Object(r)
+}
+
+// --------------------------------------------------------------------------
+// Snapshots
+// --------------------------------------------------------------------------
+
+/// Pending queue from `queued` lines.
+///
+/// - FIFO order (oldest first); the newest `limit` events are kept.
+/// - position = the daemon's queue_size (honored verbatim).
+/// - dedupe by delivery: the latest occurrence per delivery wins.
+/// - dispatched events (consumed by a paired run_started with the same
+///   repo+issue after the queued line) drop OUT of the pending list.
+/// - entries older than the newest `started` line are marked stale=True.
+pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<Value> {
+    let now = now.unwrap_or_else(system_now_f64);
+    let queued_all: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e.get("kind").and_then(|k| k.as_str()) == Some("queued"))
+        .collect();
+    let queued: Vec<&&Value> = if limit > 0 && queued_all.len() > limit {
+        queued_all[queued_all.len() - limit..].iter().collect()
+    } else {
+        queued_all.iter().collect()
+    };
+
+    // dedupe by delivery (keep the latest occurrence per delivery id)
+    let delivery_key = |e: &Value, pos: usize| -> String {
+        match truthy_get(e, "delivery") {
+            Some(d) => py_str(d),
+            None => format!("nodelivery@{}", pos),
+        }
+    };
+    let mut by_delivery: HashMap<String, usize> = HashMap::new();
+    for (pos, e) in queued.iter().enumerate() {
+        by_delivery.insert(delivery_key(e, pos), pos);
+    }
+    let deduped: Vec<&&Value> = (0..queued.len())
+        .filter(|pos| by_delivery.get(&delivery_key(queued[*pos], *pos)).copied() == Some(*pos))
+        .map(|pos| queued[pos])
+        .collect();
+
+    // dispatched: a run_started with same repo+issue at/after the queued ts
+    let starts: Vec<(Value, Value, Option<f64>)> = entries
+        .iter()
+        .filter(|e| e.get("kind").and_then(|k| k.as_str()) == Some("run_started"))
+        .map(|e| {
+            (
+                e.get("repo").cloned().unwrap_or(Value::Null),
+                e.get("issue").cloned().unwrap_or(Value::Null),
+                entry_ts(e),
+            )
+        })
+        .collect();
+    let last_started: Option<f64> = entries
+        .iter()
+        .filter(|e| e.get("kind").and_then(|k| k.as_str()) == Some("started"))
+        .filter_map(|e| Some(entry_ts(e).unwrap_or(0.0)))
+        .fold(None, |acc: Option<f64>, t| {
+            Some(acc.map_or(t, |a| if t > a { t } else { a }))
+        });
+
+    let mut out: Vec<Value> = Vec::new();
+    for e in deduped {
+        let ts = entry_ts(e);
+        let dispatched = starts.iter().any(|(rk, ri, rt)| {
+            matches!((rt, ts), (Some(rt), Some(qts)) if *rt >= qts)
+                && rk == &e.get("repo").cloned().unwrap_or(Value::Null)
+                && ri == &e.get("issue").cloned().unwrap_or(Value::Null)
+        });
+        if dispatched {
+            continue;
+        }
+        out.push(serde_json::json!({
+            "ts": e.get("ts").cloned().unwrap_or(Value::Null),
+            "ts_epoch": num_or_null(ts),
+            "event": e.get("event").cloned().unwrap_or(Value::Null),
+            "repo": e.get("repo").cloned().unwrap_or(Value::Null),
+            "issue": e.get("issue").cloned().unwrap_or(Value::Null),
+            "action": e.get("action").cloned().unwrap_or(Value::Null),
+            "delivery": e.get("delivery").cloned().unwrap_or(Value::Null),
+            "position": e.get("queue_size").cloned().unwrap_or(Value::Null),
+            "elapsed_s": match (ts, Some(now)) {
+                (Some(t), Some(n)) => serde_json::json!(round1((n - t).max(0.0))),
+                _ => Value::Null,
+            },
+            "stale": Value::Bool(match last_started {
+                Some(lst) => matches!(ts, Some(t) if t < lst),
+                None => false,
+            }),
+        }));
+    }
+    out.sort_by(|a, b| {
+        let ka = (a.get("ts_epoch").map(|v| v.is_null()).unwrap_or(true),
+                  to_epoch_scalar(a.get("ts_epoch")).unwrap_or(0.0));
+        let kb = (b.get("ts_epoch").map(|v| v.is_null()).unwrap_or(true),
+                  to_epoch_scalar(b.get("ts_epoch")).unwrap_or(0.0));
+        ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out
+}
+
+/// Recent queue_full_drop events (enqueue declined), newest first.
+pub fn queue_drops(entries: &[Value], limit: usize) -> Vec<Value> {
+    let mut out: Vec<Value> = entries
+        .iter()
+        .filter(|e| e.get("kind").and_then(|k| k.as_str()) == Some("queue_full_drop"))
+        .map(|e| {
+            serde_json::json!({
+                "ts": e.get("ts").cloned().unwrap_or(Value::Null),
+                "repo": e.get("repo").cloned().unwrap_or(Value::Null),
+                "issue": e.get("issue").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    if limit > 0 && out.len() > limit {
+        out = out.split_off(out.len() - limit);
+    }
+    out.reverse();
+    out
+}
+
+/// Smee stream health from open/error timestamps only.
+///
+/// - health: "down" if the newest bad (error/closed/reconnect) line is newer
+///   than the newest good (open/ready/recovered) line; "up" if a good line
+///   exists; "no-data" if no smee lines at all.
+/// - gap_s: after an open→error→open recovery, `gap_s = last_open -
+///   last_error` (the down stretch that just ended); while down, `gap_s =
+///   now - last_error` (ongoing). `missed_window`: human string for the span.
+pub fn stream_health(entries: &[Value], now: Option<f64>) -> Value {
+    let now = now.unwrap_or_else(system_now_f64);
+    let mut last_open: Option<f64> = None;
+    let mut last_ready: Option<f64> = None;
+    let mut last_error: Option<f64> = None;
+    let mut last_error_detail: Option<Value> = None;
+    let mut last_recovered: Option<Value> = None;
+    let (mut reconnects, mut errors_n) = (0i64, 0i64);
+
+    for entry in entries {
+        let kind = entry.get("kind").and_then(|k| k.as_str());
+        let ts = entry_ts(entry);
+        if kind == Some(SMEE_OPEN_KIND) {
+            last_open = ts;
+        } else if kind == Some(SMEE_READY_KIND) {
+            last_ready = ts;
+        } else if STREAM_ERROR_KINDS.iter().any(|k| kind == Some(*k)) && ts.is_some() {
+            errors_n += 1;
+            if kind == Some("smee_reconnect") {
+                reconnects += 1;
+            }
+            if last_error.is_none() || ts.unwrap() >= last_error.unwrap() {
+                last_error = ts;
+                last_error_detail = Some(serde_json::json!({
+                    "kind": entry.get("kind").cloned().unwrap_or(Value::Null),
+                    "error": entry.get("error").cloned().unwrap_or(Value::Null),
+                    "retry_in": entry.get("retry_in").cloned().unwrap_or(Value::Null),
+                }));
+            }
+        } else if kind == Some(SMEE_RECOVERED_KIND) && ts.is_some() {
+            last_recovered = Some(serde_json::json!({
+                "ts": entry.get("ts").cloned().unwrap_or(Value::Null),
+                "ts_epoch": num_or_null(ts),
+                "gap_s": entry.get("gap_s").cloned().unwrap_or(Value::Null),
+                "missed_window": entry.get("missed_window").cloned().unwrap_or(Value::Null),
+            }));
+        }
+    }
+    let mut goods: Vec<f64> = Vec::new();
+    if let Some(t) = last_open {
+        goods.push(t);
+    }
+    if let Some(t) = last_ready {
+        goods.push(t);
+    }
+    if let Some(lr) = &last_recovered {
+        if let Some(t) = to_epoch_scalar(lr.get("ts_epoch")) {
+            goods.push(t);
+        }
+    }
+    let last_good: Option<f64> = goods.iter().copied().fold(None, |a: Option<f64>, t| {
+        Some(a.map_or(t, |x| x.max(t)))
+    });
+
+    let health = if last_good.is_none() && last_error.is_none() {
+        "no-data"
+    } else if last_error.is_some() && (last_good.is_none() || last_error.unwrap() > last_good.unwrap())
+    {
+        "down"
+    } else {
+        "up"
+    };
+
+    let (gap_s, missed_window) = if health == "down" && last_error.is_some() {
+        let le = last_error.unwrap();
+        let gap = round1((now - le).max(0.0));
+        let err = last_error_detail
+            .as_ref()
+            .and_then(|d| truthy_get(d, "error"))
+            .map(py_str)
+            .unwrap_or_else(|| "unknown error".into());
+        (
+            Some(gap),
+            Some(format!(
+                "ongoing {} (down since {})",
+                fmt_duration(Some(now - le)).unwrap_or_default(),
+                err
+            )),
+        )
+    } else if health == "up"
+        && last_open.is_some()
+        && last_error.is_some()
+        && last_open.unwrap() >= last_error.unwrap()
+    {
+        // contract: gap_s = last_open - last_error (the just-ended down stretch)
+        let (lo, le) = (last_open.unwrap(), last_error.unwrap());
+        let gap = round1((lo - le).max(0.0));
+        (
+            Some(gap),
+            Some(format!(
+                "{} ({} → {})",
+                fmt_duration(Some(gap)).unwrap_or_default(),
+                iso(Some(le)).unwrap_or_default(),
+                iso(Some(lo)).unwrap_or_default()
+            )),
+        )
+    } else {
+        (None, None)
+    };
+
+    serde_json::json!({
+        "health": health,
+        "last_open": iso(last_open).map(Value::String).unwrap_or(Value::Null),
+        "last_error": iso(last_error).map(Value::String).unwrap_or(Value::Null),
+        "gap_s": num_or_null(gap_s),
+        "missed_window": missed_window.map(Value::String).unwrap_or(Value::Null),
+        "last_ready": iso(last_ready).map(Value::String).unwrap_or(Value::Null),
+        "last_error_detail": last_error_detail.unwrap_or(Value::Null),
+        "last_recovered": last_recovered.unwrap_or(Value::Null),
+        "errors": errors_n,
+        "reconnects": reconnects,
+    })
+}
+
+/// PID/version/model_chain/uptime from the newest `started` line.
+pub fn daemon_info(entries: &[Value], now: Option<f64>) -> Option<Value> {
+    let now = now.unwrap_or_else(system_now_f64);
+    let mut started: Option<&Value> = None;
+    let mut startup_env: Option<&Value> = None;
+    for entry in entries {
+        if entry.get("kind").and_then(|k| k.as_str()) == Some("started") {
+            started = Some(entry);
+        } else if entry.get("kind").and_then(|k| k.as_str()) == Some("startup_env") {
+            startup_env = Some(entry);
+        }
+    }
+    let started = started?;
+    let chain_raw = started.get("model_chain").cloned().unwrap_or(Value::Null);
+    let chain = match &chain_raw {
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|m| {
+                    if m.is_null() {
+                        Value::String("opencode-default".into())
+                    } else {
+                        m.clone()
+                    }
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    };
+    let repos = match started.get("repos").cloned().unwrap_or(Value::Null) {
+        // Python: repos if isinstance(repos, int) else None (bool IS an int)
+        v @ (Value::Number(_) | Value::Bool(_)) => {
+            match &v {
+                Value::Number(n) if !n.is_i64() && !n.is_u64() => Value::Null,
+                _ => v,
+            }
+        }
+        _ => Value::Null,
+    };
+    let ts = entry_ts(started);
+    let uptime_s = match ts {
+        Some(t) if now != 0.0 => Some(round1(now - t)),
+        _ => None,
+    };
+    Some(serde_json::json!({
+        "pid": started.get("pid").cloned().unwrap_or(Value::Null),
+        "version": started.get("version").cloned().unwrap_or(Value::Null),
+        "model_chain": if chain_raw.is_null() { Value::Array(vec![]) } else { chain },
+        "repos": repos,
+        "started_iso": started.get("ts").cloned().unwrap_or(Value::Null),
+        "uptime_s": num_or_null(uptime_s),
+        "path_env": startup_env.and_then(|se| se.get("path")).cloned().unwrap_or(Value::Null),
+    }))
+}
+
+/// `repo#issue` -> in-flight run (pure run-state derivation).
+pub fn assignment_map(runs: &[Value], _now: Option<f64>) -> Value {
+    let mut out = Map::new();
+    for run in runs {
+        let in_flight = run.get("in_flight").map(truthy).unwrap_or(false);
+        if in_flight
+            && truthy_get(run, "repo").is_some()
+            && truthy_get(run, "issue").is_some()
+        {
+            let key = format!(
+                "{}#{}",
+                py_str(run.get("repo").unwrap()),
+                py_str(run.get("issue").unwrap())
+            );
+            out.insert(
+                key,
+                serde_json::json!({
+                    "run_id": run.get("run_id").cloned().unwrap_or(Value::Null),
+                    "issue": run.get("issue").cloned().unwrap_or(Value::Null),
+                    "repo": run.get("repo").cloned().unwrap_or(Value::Null),
+                    "event": run.get("event").cloned().unwrap_or(Value::Null),
+                    "action": run.get("action").cloned().unwrap_or(Value::Null),
+                    "started_iso": run.get("started_iso").cloned().unwrap_or(Value::Null),
+                    "elapsed_s": run.get("elapsed_s").cloned().unwrap_or(Value::Null),
+                }),
+            );
+        }
+    }
+    Value::Object(out)
+}
+
+pub fn system_now_f64() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+// --------------------------------------------------------------------------
+// Payload assembly (the /api/lifecycle contract)
+// --------------------------------------------------------------------------
+
+/// The Python `except`-payload (bad outer shapes degrade, never crash).
+fn error_payload(now_raw: Option<f64>, msg: &str) -> Value {
+    serde_json::json!({
+        "generated_ts": iso(now_raw).map(Value::String).unwrap_or(Value::Null),
+        "in_flight": [],
+        "assignments": {},
+        "queue": [],
+        "queue_drops": [],
+        "recent_runs": [],
+        "stream": {
+            "health": "no-data", "last_open": null, "last_error": null,
+            "gap_s": null, "missed_window": null,
+        },
+        "daemon": null,
+        "ledger_stats": {},
+        "ledger_sources": [],
+        "log_sources": [],
+        "parse_errors": -1,
+        "error": msg.chars().take(200).collect::<String>(),
+    })
+}
+
+/// Python `len(ledger.get(key) or {})` on a JSON value: falsy values count
+/// 0; dicts/strings/arrays have len(); truthy numbers/bools raise
+/// `TypeError: object of type '<type>' has no len()` (returned as Err).
+fn py_len_stat(v: Option<&Value>) -> Result<usize, String> {
+    match v {
+        None => Ok(0),
+        Some(x) if !truthy(x) => Ok(0), // None/0/""/[]/{} -> `or {}` -> len 0
+        Some(Value::Object(o)) => Ok(o.len()),
+        Some(Value::Array(a)) => Ok(a.len()),
+        Some(Value::String(s)) => Ok(s.chars().count()),
+        Some(Value::Bool(_)) => Err("TypeError: object of type 'bool' has no len()".into()),
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => {
+            Err("TypeError: object of type 'int' has no len()".into())
+        }
+        Some(Value::Number(_)) => Err("TypeError: object of type 'float' has no len()".into()),
+        Some(_) => Ok(0),
+    }
+}
+
+/// Python type() name for the TypeError messages.
+fn type_name_of(v: &Value) -> &'static str {
+    match v {
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_i64() || n.is_u64() => "int",
+        Value::Number(_) => "float",
+        _ => "int",
+    }
+}
+
+/// Assemble the /api/lifecycle payload. Takes data, never I/O.
+///
+/// Contract keys (plus informational extras): {in_flight, queue,
+/// recent_runs(25 newest first), stream:{health, last_open, last_error,
+/// gap_s}, daemon:{pid, version, model_chain, uptime_s}, parse_errors}.
+/// Missing/empty inputs produce empty sections and stream.health "no-data".
+pub fn build_lifecycle(
+    log_texts: &[String],
+    ledger_data: Option<&Value>,
+    now: Option<f64>,
+    ledger_sources: Option<Value>,
+    tail: usize,
+) -> Value {
+    // Python: now = to_epoch(now) if now is not None else time.time()
+    let now_resolved = Some(now.unwrap_or_else(system_now_f64));
+    // Python degrades to the exception payload inside the try; the `now`
+    // local is only unassigned if resolution itself raised — impossible
+    // here, so the raw arg suffices for the degraded branch.
+    let now_raw = now;
+
+    // Python: ledger = ledger_data if isinstance(ledger_data, dict) else {}
+    let coerced = Value::Object(Map::new());
+    let ledger = match ledger_data {
+        Some(v) if v.is_object() => v,
+        _ => &coerced,
+    };
+
+    // runs: [r for r in (ledger.get("runs") or []) if isinstance(r, dict)] —
+    // truthy non-iterable (numbers/bools) raise TypeError in Python and land
+    // in the degraded payload; strings/dicts merely iterate to non-dicts.
+    let ledger_runs: Vec<Value> = match truthy_get(ledger, "runs") {
+        Some(Value::Array(items)) => items.iter().filter(|r| r.is_object()).cloned().collect(),
+        Some(Value::Object(_)) | Some(Value::String(_)) => vec![],
+        Some(other) if truthy(other) => {
+            return error_payload(now_raw, &format!("TypeError: '{}' object is not iterable", type_name_of(other)));
+        }
+        _ => vec![],
+    };
+
+    // Python: len(ledger.get("deliveries") or {}) — truthy numbers/bools have
+    // no len() and raise into the degraded payload (strings/arrays do have).
+    let deliveries_len = match py_len_stat(truthy_get(ledger, "deliveries")) {
+        Ok(n) => n,
+        Err(msg) => return error_payload(now_raw, &msg),
+    };
+    let issue_last_run_len = match py_len_stat(truthy_get(ledger, "issue_last_run")) {
+        Ok(n) => n,
+        Err(msg) => return error_payload(now_raw, &msg),
+    };
+
+    let (entries, parse_errors, per_source) = parse_logs(log_texts, tail);
+
+    let runs = pair_runs(&entries, &ledger_runs, now_resolved);
+    let in_flight: Vec<Value> = runs
+        .iter()
+        .filter(|r| r.get("in_flight").map(truthy).unwrap_or(false))
+        .cloned()
+        .collect();
+    let mut ranked: Vec<Value> = runs.clone();
+    ranked.sort_by(|a, b| {
+        run_sort_ts(a).partial_cmp(&run_sort_ts(b)).unwrap_or(std::cmp::Ordering::Equal)
+    }); // stable, oldest first (Python parity)
+    ranked.reverse();
+    let recent: Vec<Value> = ranked.into_iter().take(RECENT_RUNS).collect();
+    let queue = queue_snapshot(&entries, QUEUE_LIMIT, now_resolved);
+    let drops = queue_drops(&entries, QUEUE_DROPS_LIMIT);
+
+    let mut p = Map::new();
+    p.insert("generated_ts".into(), iso(now_resolved).map(Value::String).unwrap_or(Value::Null));
+    p.insert("in_flight".into(), Value::Array(in_flight));
+    p.insert("assignments".into(), assignment_map(&runs, now_resolved));
+    p.insert("queue".into(), Value::Array(queue));
+    p.insert("queue_drops".into(), Value::Array(drops));
+    p.insert("recent_runs".into(), Value::Array(recent));
+    p.insert("stream".into(), stream_health(&entries, now_resolved));
+    p.insert("daemon".into(), daemon_info(&entries, now_resolved).unwrap_or(Value::Null));
+    p.insert(
+        "ledger_stats".into(),
+        serde_json::json!({
+            "deliveries_tracked": deliveries_len,
+            "issue_last_run": issue_last_run_len,
+            "runs_recorded": ledger_runs.len(),
+        }),
+    );
+    p.insert("ledger_sources".into(), ledger_sources.unwrap_or_else(|| Value::Array(vec![])));
+    p.insert("log_sources".into(), Value::Array(per_source));
+    p.insert("parse_errors".into(), serde_json::json!(parse_errors));
+    Value::Object(p)
+}

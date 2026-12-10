@@ -1,0 +1,20 @@
+[package]
+name = "spiral-dashboard"
+version = "1.0.0"
+edition = "2021"
+description = "Rust port of the issue-agent lifecycle dashboard (agent_dashboard.py + agent_dashboard_core.py)"
+license = "MIT"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[lib]
+name = "spiral_dashboard"
+path = "src/lib.rs"
+
+[[bin]]
+name = "spiral-dashboard"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
