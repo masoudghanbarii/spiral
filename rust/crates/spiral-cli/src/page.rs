@@ -36,6 +36,7 @@ timeline{font-size:11px}
 <div id="warnbar"></div>
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
+<h2>Work items</h2><div class="panel" id="workitems"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
 <h2>Stream health</h2><div class="panel" id="stream"></div>
 <h2>Daemon</h2><div class="panel" id="daemon"></div>
@@ -116,6 +117,21 @@ document.getElementById('sources').innerHTML='ledger: '+(ls||'<span class="dim">
 'daemon log: '+(lgs||'<span class="dim">none discovered</span>')+
 ' <span class="dim">| loopback-only local tool; no deployment target</span>';
 document.title='issue-agent · '+(d.in_flight.length?d.in_flight.length+' in flight':'idle');}
+function itemStatePill(s){if(!s)return pill('dim','—');
+const cls=(s==='failed'||s==='rolled_back')?'bad':((s==='building'||s==='verifying'||s==='released'||s==='live'||s==='answered')?'ok':'warn');
+return pill(cls,esc(String(s).replace('_',' ')));}
+function renderItems(d){const el=document.getElementById('workitems');
+const items=d.items||[];
+if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
+rows='';items.forEach(it=>{rows+='<tr><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+
+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td>'+shortIso(it.last_ts)+'</td></tr>';});
+el.innerHTML='<table><tr><th>item</th><th>state</th><th>runs</th><th>retries</th><th>last activity</th></tr>'+rows+'</table>'+
+'<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';}
+async function pollItems(){try{const res=await fetch('/api/workitems',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+renderItems(await res.json());}catch(e){document.getElementById('workitems').innerHTML=
+'<span class="dim">work items fetch failed: '+esc(String(e))+'</span>';}}
 poll();setInterval(poll,5000);
+pollItems();setInterval(pollItems,5000);
 </script></body></html>
 """#;

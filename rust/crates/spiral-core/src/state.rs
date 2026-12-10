@@ -1,0 +1,206 @@
+//! spiral_core::state — the work-item state fold (ADR-0001 D5, F4,
+//! issue #14). A work item's state is never stored; it is computed from
+//! the item's spans by a pure function. Every decision the factory makes
+//! later starts from this view.
+//!
+//! [`fold`] takes one item's spans in `ts` order and returns an
+//! [`ItemView`]: the [`ItemState`], the distinct run numbers, the failed
+//! verifier-verdict count, the pull request and head SHA, and the
+//! merge/release bookkeeping. Kinds the fold does not know (the
+//! GitHub-derived kinds arrive with F6) leave the state unchanged, so a
+//! future span dialect never errors here (ADR-0001 D4: `kind` is open).
+//!
+//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! (ADR-0001 D2).
+
+use crate::span::{ItemRef, Span};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// The lifecycle state of a work item (ADR-0001 D5), serialised in
+/// snake_case. `Answered` is the side exit for a successful run that needs
+/// no implementation; `Failed`, `Parked` and `RolledBack` are the other
+/// side exits. `A Merged item with no release span is called unreleased`
+/// — that moment is the [`ItemView::unreleased`] flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemState {
+    Seen,
+    Queued,
+    Building,
+    Verifying,
+    Merged,
+    Released,
+    Live,
+    Closed,
+    Answered,
+    Failed,
+    Parked,
+    RolledBack,
+}
+
+/// The computed view of one work item (ADR-0001 D5): everything a decision
+/// (`decide`) later reads, and nothing of it is stored.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ItemView {
+    /// `owner/repo#issue`, the latest item reference in the spans.
+    pub item: Option<ItemRef>,
+    /// The folded state; `None` until a state-setting kind arrives —
+    /// `event_seen` only sets [`ItemState::Seen`] "when there is no state
+    /// yet", so the no-state moment must stay representable.
+    pub state: Option<ItemState>,
+    /// Distinct run numbers, in first-appearance order.
+    pub runs: Vec<u64>,
+    /// The timestamp of the newest span (the item's last activity).
+    pub last_ts: Option<String>,
+    /// Count of `verdict` spans with `attrs.overall == "fail"`.
+    pub retries: usize,
+    /// The pull request of the latest `pr_opened` (`attrs.pr`).
+    pub pr: Option<u64>,
+    /// The latest `attrs.sha` on a `pr_opened` or `ci_completed` span.
+    pub head_sha: Option<String>,
+    /// The state is `Merged` and no `release_published` span followed the
+    /// merge.
+    pub unreleased: bool,
+    /// An `issue_reopened` span exists.
+    pub reopened: bool,
+}
+
+/// Chronological sort key of a span timestamp (the tuple [`Span::ts_key`]
+/// returns); an alias for the fold's bookkeeping.
+type TsKey = (u64, u64, u64, u64, u64, u64, u64);
+
+/// Fold one item's spans (in `ts` order) into its [`ItemView`]. Spans are
+/// applied in order: each kind sets the state per the ADR-0001 F4 table,
+/// kinds not listed leave it unchanged. An empty slice folds to the
+/// default view (`state: None`, nothing seen).
+pub fn fold(spans: &[Span]) -> ItemView {
+    let mut view = ItemView::default();
+    let mut state: Option<ItemState> = None;
+    // A `pr_merged` has been folded, and whether a `release_published`
+    // came after the latest such merge (the "unreleased" bookkeeping).
+    let mut released_after_merge = false;
+    // Any `pr_opened` span has been folded ("no pr_opened span so far").
+    let mut pr_seen = false;
+    let mut last_ts_key: Option<TsKey> = None;
+
+    for span in spans {
+        // last_ts: the newest span's ts. Ties (same key) pick the later
+        // span, so the last span read wins; a ts without a usable sort
+        // key only fills an empty slot.
+        match span.ts_key() {
+            Some(key) => {
+                if last_ts_key.is_none_or(|prev| key >= prev) {
+                    view.last_ts = Some(span.ts.clone());
+                    last_ts_key = Some(key);
+                }
+            }
+            None if view.last_ts.is_none() => view.last_ts = Some(span.ts.clone()),
+            None => {}
+        }
+        // Distinct run numbers, first-appearance order.
+        if let Some(run) = span.run {
+            if !view.runs.contains(&run) {
+                view.runs.push(run);
+            }
+        }
+        // The item reference of the folds' spans.
+        if let Some(item) = &span.item {
+            view.item = Some(item.clone());
+        }
+
+        let overall_fail = span.attrs.get("overall").and_then(Value::as_str) == Some("fail");
+        let status_success = span.attrs.get("status").and_then(Value::as_str) == Some("success");
+
+        match span.kind.as_str() {
+            "event_seen" => {
+                if state.is_none() {
+                    state = Some(ItemState::Seen);
+                }
+            }
+            "queued" => {
+                if !matches!(
+                    state,
+                    Some(ItemState::Building) | Some(ItemState::Verifying)
+                ) {
+                    state = Some(ItemState::Queued);
+                }
+            }
+            "run_started" => state = Some(ItemState::Building),
+            "ci_completed" => {
+                if let Some(sha) = attr_sha(span) {
+                    view.head_sha = Some(sha);
+                }
+            }
+            "pr_opened" => {
+                pr_seen = true;
+                if let Some(pr) = attr_u64(&span.attrs, "pr") {
+                    view.pr = Some(pr);
+                }
+                if let Some(sha) = attr_sha(span) {
+                    view.head_sha = Some(sha);
+                }
+                state = Some(ItemState::Verifying);
+            }
+            "verdict" => {
+                if overall_fail {
+                    view.retries += 1;
+                    state = Some(ItemState::Building);
+                }
+            }
+            "run_finished" => {
+                if status_success && !pr_seen {
+                    state = Some(ItemState::Answered);
+                } else if !status_success && state == Some(ItemState::Building) {
+                    state = Some(ItemState::Failed);
+                }
+                // A success with a pull request so far leaves the state
+                // (verifying, …) unchanged; any other status off
+                // `Building` leaves it unchanged too.
+            }
+            "pr_merged" => {
+                state = Some(ItemState::Merged);
+                released_after_merge = false;
+            }
+            "release_published" => {
+                if state == Some(ItemState::Merged) {
+                    state = Some(ItemState::Released);
+                    released_after_merge = true;
+                }
+            }
+            "deploy_healthy" => state = Some(ItemState::Live),
+            "rolled_back" => state = Some(ItemState::RolledBack),
+            "parked" => state = Some(ItemState::Parked),
+            "issue_closed" => state = Some(ItemState::Closed),
+            "issue_reopened" => {
+                view.reopened = true;
+                state = Some(ItemState::Seen);
+            }
+            // Kinds not listed (the GitHub-derived kinds arrive with F6,
+            // and any future dialect) leave the state unchanged.
+            _ => {}
+        }
+    }
+
+    view.unreleased = state == Some(ItemState::Merged) && !released_after_merge;
+    view.state = state;
+    view
+}
+
+/// An attribute as a run/pr number: a JSON number, or a numeric string.
+fn attr_u64(attrs: &Map<String, Value>, key: &str) -> Option<u64> {
+    match attrs.get(key) {
+        Some(Value::Number(number)) => number.as_u64(),
+        Some(Value::String(text)) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+/// A span's `attrs.sha` as a non-empty string.
+fn attr_sha(span: &Span) -> Option<String> {
+    span.attrs
+        .get("sha")
+        .and_then(Value::as_str)
+        .filter(|sha| !sha.is_empty())
+        .map(|sha| sha.to_string())
+}

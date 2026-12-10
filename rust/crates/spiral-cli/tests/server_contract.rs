@@ -41,6 +41,7 @@ fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
         daemon_log: daemon_log.unwrap_or("").to_string(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        home: String::new(),
     }
 }
 
@@ -319,4 +320,200 @@ fn test_missing_sources_no_data_never_a_crash() {
     assert!(payload["daemon"].is_null());
     assert_eq!(payload["parse_errors"], serde_json::json!(0));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+// ----------------------------------------------------------- work items API
+
+use spiral_core::span::{span_id, Span, Stage};
+use spiral_store::trace::TraceStore;
+
+/// One span with the fields the state fold reads; `attrs` merged in.
+fn work_span(item: &str, run: Option<u64>, ts: &str, kind: &str, attrs: serde_json::Value) -> Span {
+    Span::new(
+        span_id("daemon", &format!("{item}{ts}{kind}")),
+        ts.into(),
+        Some(item.parse().unwrap()),
+        run,
+        Stage::Intake,
+        kind,
+        "daemon",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+/// An empty store answers `{"items": [], "parse_errors": 0}` with 200.
+#[test]
+fn test_workitems_empty_store_is_empty_list_with_200() {
+    let home = tmp_path("workitems-empty");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, headers) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert!(payload["items"].as_array().unwrap().is_empty());
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Two items fold to their views, newest `last_ts` first, snake_case
+/// states, and malformed lines are counted in `parse_errors`.
+#[test]
+fn test_workitems_lists_items_newest_first_with_counts() {
+    let home = tmp_path("workitems-list");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let older = "masoudghanbarii/spiral#41";
+        let newer = "masoudghanbarii/spiral#42";
+        // #41: queued → run_started → pr_opened → failed verdict → merged
+        // (unreleased), one run, one failed verdict, a pr and a head sha.
+        for span in [
+            work_span(
+                older,
+                Some(51),
+                "2026-12-09T20:00:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ),
+            work_span(
+                older,
+                Some(51),
+                "2026-12-09T20:01:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ),
+            work_span(
+                older,
+                Some(51),
+                "2026-12-09T20:02:00Z",
+                "pr_opened",
+                serde_json::json!({"pr": 77, "sha": "abc123"}),
+            ),
+            work_span(
+                older,
+                Some(51),
+                "2026-12-09T20:03:00Z",
+                "verdict",
+                serde_json::json!({"overall": "fail"}),
+            ),
+            work_span(
+                older,
+                Some(51),
+                "2026-12-09T20:04:00Z",
+                "verdict",
+                serde_json::json!({"overall": "pass"}),
+            ),
+            work_span(
+                older,
+                None,
+                "2026-12-09T20:05:00Z",
+                "pr_merged",
+                serde_json::json!({}),
+            ),
+        ] {
+            store.append(&span).unwrap();
+        }
+        // #42: a newer item, closed after a successful no-PR run.
+        for span in [
+            work_span(
+                newer,
+                Some(52),
+                "2026-12-10T21:00:00Z",
+                "queued",
+                serde_json::json!({}),
+            ),
+            work_span(
+                newer,
+                Some(52),
+                "2026-12-10T21:01:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ),
+            work_span(
+                newer,
+                Some(52),
+                "2026-12-10T21:02:00Z",
+                "run_finished",
+                serde_json::json!({"status": "success"}),
+            ),
+            work_span(
+                newer,
+                None,
+                "2026-12-10T21:03:00Z",
+                "issue_closed",
+                serde_json::json!({}),
+            ),
+        ] {
+            store.append(&span).unwrap();
+        }
+        // A malformed line lands in the store too: skipped and counted.
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(format!("{home}/traces/masoudghanbarii__spiral/42.jsonl"))
+            .unwrap();
+        writeln!(file, "not json on purpose").unwrap();
+    }
+
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["parse_errors"], serde_json::json!(1));
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    // Newest first: #42 (2026-12-10) before #41 (2026-12-09).
+    assert_eq!(
+        items[0]["item"],
+        serde_json::json!("masoudghanbarii/spiral#42")
+    );
+    assert_eq!(items[0]["state"], serde_json::json!("closed"));
+    assert_eq!(items[0]["runs"], serde_json::json!([52]));
+    assert_eq!(items[0]["retries"], serde_json::json!(0));
+    assert_eq!(
+        items[0]["last_ts"],
+        serde_json::json!("2026-12-10T21:03:00Z")
+    );
+    assert_eq!(
+        items[1]["item"],
+        serde_json::json!("masoudghanbarii/spiral#41")
+    );
+    assert_eq!(items[1]["state"], serde_json::json!("merged"));
+    assert_eq!(items[1]["unreleased"], serde_json::json!(true));
+    assert_eq!(items[1]["pr"], serde_json::json!(77));
+    assert_eq!(items[1]["head_sha"], serde_json::json!("abc123"));
+    assert_eq!(items[1]["retries"], serde_json::json!(1)); // only the fail verdict
+    assert_eq!(items[0]["reopened"], serde_json::json!(false));
+    for key in [
+        "item",
+        "state",
+        "runs",
+        "last_ts",
+        "retries",
+        "pr",
+        "head_sha",
+        "unreleased",
+        "reopened",
+    ] {
+        assert!(items[0].get(key).is_some(), "missing key {key}");
+    }
+    assert!(items[1]["reopened"].is_boolean());
+
+    // The page lists the work items section.
+    let (status, page, _) = get(port, "/");
+    assert_eq!(status, 200);
+    let text = String::from_utf8_lossy(&page).to_string();
+    assert!(text.contains("Work items"));
+    assert!(text.contains("/api/workitems"));
+    let _ = std::fs::remove_dir_all(&home);
 }

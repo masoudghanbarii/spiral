@@ -252,35 +252,41 @@ impl Span {
         Ok(())
     }
 
-    /// Chronological sort key of the span's `ts` — (y, m, d, h, min, s,
-    /// nanoseconds of the fractional part). Lexicographic comparing of the
-    /// strings is not chronological once fractional seconds mix in
-    /// (`…06.5Z` sorts before `…06Z`), so trace readers sort on this key,
-    /// then on `id`. `None` only for a ts that failed `validate_ts`.
+    /// Chronological sort key of the span's `ts` — see [`ts_key`], the
+    /// free function this delegates to.
     pub fn ts_key(&self) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
-        let year: u64 = self.ts.get(0..4)?.parse().ok()?;
-        let month: u64 = self.ts.get(5..7)?.parse().ok()?;
-        let day: u64 = self.ts.get(8..10)?.parse().ok()?;
-        let hour: u64 = self.ts.get(11..13)?.parse().ok()?;
-        let minute: u64 = self.ts.get(14..16)?.parse().ok()?;
-        let second: u64 = self.ts.get(17..19)?.parse().ok()?;
-        let rest = self.ts.get(19..)?;
-        let without_utc = rest
-            .strip_suffix('Z')
-            .or_else(|| rest.strip_suffix("+00:00"))
-            .or_else(|| rest.strip_suffix("-00:00"))?;
-        let nanos = if without_utc.is_empty() {
-            0
-        } else {
-            let digits = without_utc.strip_prefix('.')?;
-            if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit())
-            {
-                return None;
-            }
-            format!("{digits:0<9}").parse().ok()?
-        };
-        Some((year, month, day, hour, minute, second, nanos))
+        ts_key(&self.ts)
     }
+}
+
+/// Chronological sort key of an RFC 3339 UTC timestamp — (y, m, d, h,
+/// min, s, nanoseconds of the fractional part). Lexicographic comparing of
+/// the strings is not chronological once fractional seconds mix in
+/// (`…06.5Z` sorts before `…06Z`), so trace readers and the work-item API
+/// sort on this key, then on `id`. `None` for a ts without a usable sort
+/// key.
+pub fn ts_key(ts: &str) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
+    let year: u64 = ts.get(0..4)?.parse().ok()?;
+    let month: u64 = ts.get(5..7)?.parse().ok()?;
+    let day: u64 = ts.get(8..10)?.parse().ok()?;
+    let hour: u64 = ts.get(11..13)?.parse().ok()?;
+    let minute: u64 = ts.get(14..16)?.parse().ok()?;
+    let second: u64 = ts.get(17..19)?.parse().ok()?;
+    let rest = ts.get(19..)?;
+    let without_utc = rest
+        .strip_suffix('Z')
+        .or_else(|| rest.strip_suffix("+00:00"))
+        .or_else(|| rest.strip_suffix("-00:00"))?;
+    let nanos = if without_utc.is_empty() {
+        0
+    } else {
+        let digits = without_utc.strip_prefix('.')?;
+        if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        format!("{digits:0<9}").parse().ok()?
+    };
+    Some((year, month, day, hour, minute, second, nanos))
 }
 
 /// True when `id` is 16 lowercase hex characters.

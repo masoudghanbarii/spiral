@@ -3,13 +3,18 @@
 //! Rust port of the I/O half of `scripts/agent_dashboard.py`: CLI/env
 //! options plumbing, loopback-only binding (foreign binds refuse with exit
 //! 2), source discovery + tail reads, and the GET routes
-//! (`/`, `/favicon.png`, `/api/lifecycle`). The pure logic lives in
-//! `spiral-core::lifecycle` (ADR-0001 D2).
+//! (`/`, `/favicon.png`, `/api/lifecycle`, `/api/workitems`). The pure
+//! logic lives in `spiral-core::lifecycle` and `spiral-core::state`
+//! (ADR-0001 D2).
 
 use serde_json::Value;
 use spiral_core::lifecycle;
+use spiral_core::span::ts_key;
+use spiral_core::state::{self, ItemView};
+use spiral_store::trace::{spiral_home, TraceStore};
 use std::io::{Read, Seek, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const DEFAULT_PORT: i64 = 8321;
@@ -42,6 +47,10 @@ pub struct Options {
     pub daemon_log: String,
     pub daemon_dir: String,
     pub daemon_dir_hint: String,
+    /// The trace-store home for `/api/workitems` (ADR-0001 F4): env
+    /// `SPIRAL_HOME`, or the `$HOME/.spiral` default. An explicit value
+    /// (tests) wins over the default.
+    pub home: String,
 }
 
 impl Options {
@@ -55,6 +64,7 @@ impl Options {
             daemon_log: String::new(),
             daemon_dir: String::new(),
             daemon_dir_hint: String::new(),
+            home: String::new(),
         }
     }
 }
@@ -87,6 +97,7 @@ pub fn load_options(
             .or_else(|| env_get(env, "ISSUE_AGENT_DIR"))
             .unwrap_or_default(),
         daemon_dir_hint: String::new(),
+        home: env_get(env, "SPIRAL_HOME").unwrap_or_default(),
     };
     opts.daemon_dir_hint = opts.daemon_dir.clone(); // Python: hint = args.daemon_dir
 
@@ -750,6 +761,81 @@ fn api_lifecycle(options: &Options) -> Vec<u8> {
     )
 }
 
+/// GET /api/workitems (ADR-0001 F4) — never crash the server on bad data.
+fn api_workitems(options: &Options) -> Vec<u8> {
+    let home = options.home.clone();
+    let payload = match std::panic::catch_unwind(|| workitems_payload(&home)) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({
+            "items": [],
+            "parse_errors": 0,
+            "error": "RuntimeError: workitems build panicked",
+        }),
+    };
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// Read every work item out of the trace store and fold its spans into an
+/// [`ItemView`] (ADR-0001 F4). Server layer: all I/O here; the fold is the
+/// pure `spiral-core::state::fold`. Response:
+/// `{"items": [...], "parse_errors": N}` — newer `last_ts` first, items
+/// without a `last_ts` last, ties by `item` for a stable order.
+pub fn workitems_payload(home: &str) -> Value {
+    let home = if home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(home)
+    };
+    let on_error = |message: String| {
+        serde_json::json!({
+            "items": [],
+            "parse_errors": 0,
+            "error": message.chars().take(200).collect::<String>(),
+        })
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => return on_error(format!("trace store: {e}")),
+    };
+    let list = match store.list_items() {
+        Ok(list) => list,
+        Err(e) => return on_error(format!("trace store listing: {e}")),
+    };
+    /// Chronological sort key of a span timestamp — the tuple
+    /// [`spiral_core::span::ts_key`] returns (an alias for bookkeeping).
+    type TsKey = (u64, u64, u64, u64, u64, u64, u64);
+    let mut parse_errors: usize = 0;
+    let mut rows: Vec<(Option<TsKey>, String, Value)> = Vec::new();
+    for item in list {
+        let trace = store.read_item(&item);
+        parse_errors += trace.parse_errors;
+        let mut view: ItemView = state::fold(&trace.spans);
+        if view.item.is_none() {
+            view.item = Some(item); // the store file's item ref is authoritative
+        }
+        let label = view
+            .item
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        rows.push((
+            view.last_ts.as_deref().and_then(ts_key),
+            label,
+            serde_json::to_value(&view).unwrap_or_default(),
+        ));
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let items: Vec<Value> = rows.into_iter().map(|(_, _, view)| view).collect();
+    serde_json::json!({
+        "items": items,
+        "parse_errors": parse_errors,
+    })
+}
+
 fn handle_conn(mut stream: TcpStream, options: &Options) {
     let (method, path) = match parse_request(&mut stream) {
         Some(x) => x,
@@ -777,6 +863,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options) {
         }
     } else if path == "/api/lifecycle" {
         api_lifecycle(options)
+    } else if path == "/api/workitems" {
+        api_workitems(options)
     } else {
         send(
             404,
