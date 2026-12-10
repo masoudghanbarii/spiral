@@ -9,4 +9,4 @@ runs_per_hour = 10
 improve_max_open = 5
 
 [frozen]
-paths = [".github/workflows/**", "factory/invariants.toml", "scripts/ci.sh", "scripts/release_gate.sh"]
+paths = [".github/workflows/**", "factory/invariants.toml", "scripts/ci.sh", "scripts/release_gate.sh", "scripts/release.sh"]

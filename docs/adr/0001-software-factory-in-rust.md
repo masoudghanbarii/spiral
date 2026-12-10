@@ -222,7 +222,7 @@ A capability in `shadow` is promoted to `on` automatically after `promotion.afte
 
 The factory must not be able to weaken its own checks. These are frozen for agents:
 
-- `.github/workflows/**`, `scripts/ci.sh`, `scripts/release_gate.sh`, and required CI checks,
+- `.github/workflows/**`, `scripts/ci.sh`, `scripts/release_gate.sh`, `scripts/release.sh`, and required CI checks,
 - `factory/invariants.toml` (the frozen list itself, budget ceilings, held-out regression cases),
 - release gates and rollback mechanisms in target repos,
 - secrets and credentials.
@@ -323,7 +323,7 @@ On the self-hosted runner the build cache persists in `~/.cache/spiral-ci/target
 1. it is the merge commit of a pull request whose final head commit has a green `ci` run with a successful `ci ok` job, and that head already contained `master`'s tip when it was merged, so the tested tree is the tree that landed, or
 2. a manually dispatched (full) `ci` run is green on the commit itself.
 
-A fast run on `master` is never accepted as proof.
+A fast run on `master` is never accepted as proof. Agent pull requests are often merged slightly behind `master`, so the usual route to a release is `scripts/release.sh <tag>`: it dispatches the full CI on `master`'s tip, waits for green, runs the gate, and creates the release.
 
 **`release.yml`**, on a published GitHub Release. Pre-releases never build. Releases run one at a time.
 

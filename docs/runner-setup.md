@@ -51,8 +51,16 @@ While `CI_RUNNER` is unset, CI and the release build run on GitHub-hosted runner
 | `release.yml` | `release gate`, `build and publish` | builds the release binaries and uploads them to the GitHub Release. |
 | `release.yml` | `deliver to this machine` | runs `scripts/install.sh`, checks `spiral --version`, moves the `deployed` tag, and runs `scripts/rollback.sh` if the check fails. |
 
+## Releasing
+
+```bash
+scripts/release.sh v0.2.0
+```
+
+This runs the full CI on master's tip (unless a green dispatched run already exists for it), checks the release gate, and creates the GitHub Release. `release.yml` then builds the macOS archives, attaches them with `SHA256SUMS`, and delivers to this machine once `scripts/install.sh` exists.
+
 ## Safety notes
 
 - A self-hosted runner executes the code of every pull request in this repository as your user. Keep the repository private, and do not accept pull requests from forks.
-- `scripts/ci.sh`, `scripts/release_gate.sh`, the workflows and `factory/invariants.toml` are frozen for agents. `guard.yml` fails any pull request from an `agent/*` branch that touches them.
+- `scripts/ci.sh`, `scripts/release_gate.sh`, `scripts/release.sh`, the workflows and `factory/invariants.toml` are frozen for agents. `guard.yml` fails any pull request from an `agent/*` branch that touches them.
 - If the runner is offline, jobs wait in the queue for up to 24 hours and then fail. Agent pull requests do not merge during that time.

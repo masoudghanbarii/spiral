@@ -32,7 +32,7 @@ max_open = 3
 trial_items = 10
 
 [frozen]
-paths = [".github/workflows/**", "factory/invariants.toml", "scripts/ci.sh", "scripts/release_gate.sh"]
+paths = [".github/workflows/**", "factory/invariants.toml", "scripts/ci.sh", "scripts/release_gate.sh", "scripts/release.sh"]
 
 [[target]]
 repo = "masoudghanbarii/spiral"

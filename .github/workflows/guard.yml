@@ -40,7 +40,7 @@ jobs:
           $py - <<'PY'
           import fnmatch, os, sys, tomllib
 
-          frozen = [".github/workflows/**", "factory/invariants.toml", "scripts/ci.sh", "scripts/release_gate.sh"]
+          frozen = [".github/workflows/**", "factory/invariants.toml", "scripts/ci.sh", "scripts/release_gate.sh", "scripts/release.sh"]
           path = "factory/invariants.toml"
           if os.path.exists(path):
               with open(path, "rb") as fh:
