@@ -28,7 +28,7 @@ A fourth gap is the product shape. Spiral today is a web page served on loopback
 
 - **Autonomy is the goal.** No human approval is required to ship a change or to apply a factory improvement. Humans can comment, steer, or pause at any time, and that input is never a blocker.
 - **Rust is the implementation language** for all new code, including the desktop UI.
-- **No Rust toolchain on the development machine.** `cargo` is not installed there and tests do not run locally (existing hardware rule). **CI is the only compiler and the only test runner.**
+- **CI runs locally.** CI is one script, `scripts/ci.sh`. A self-hosted runner on the owner's machine runs it for every pull request and every merge, as in NyxProtocol. GitHub schedules the job and shows the result. Until the runner and a Rust toolchain are set up on that machine, the same script runs on a GitHub-hosted runner.
 - **The implementing agents cannot edit CI.** The daemon's prompt forbids changes to `.github/workflows/**`, secrets, and CI configuration.
 - **The daemon is what builds Spiral.** Replacing it early would remove the tool doing the work.
 - **Local-first and private.** Traces contain repository content. Everything binds to loopback and stays on the machine.
@@ -222,7 +222,7 @@ A capability in `shadow` is promoted to `on` automatically after `promotion.afte
 
 The factory must not be able to weaken its own checks. These are frozen for agents:
 
-- `.github/workflows/**` and required CI checks,
+- `.github/workflows/**`, `scripts/ci.sh`, `scripts/release_gate.sh`, and required CI checks,
 - `factory/invariants.toml` (the frozen list itself, budget ceilings, held-out regression cases),
 - release gates and rollback mechanisms in target repos,
 - secrets and credentials.
@@ -249,14 +249,19 @@ Changes to frozen files are made by the owner, outside the factory.
 | `spiral-core`, `spiral-store`, `spiral-exec`, `spiral-cli` | `serde`, `serde_json`, `toml`. Phase 5 adds `sha2` and `hmac` for webhook signature verification. |
 | `spiral-app` | the above, plus `eframe` and `egui`, and `egui_kittest` as a dev-dependency. All three are pinned to one exact version. |
 
-Any other crate needs an amendment to this ADR. The HTTP server stays on `std::net`. The reason is supply-chain hygiene, and build failures are expensive when CI is the only compiler. Keeping the UI stack in one crate means the engine builds fast and stays small.
+Any other crate needs an amendment to this ADR. The HTTP server stays on `std::net`. The reason is supply-chain hygiene and build time on a machine that also runs the models. Keeping the UI stack in one crate means the engine builds fast and stays small.
 
-### D14. CI is the only compiler
+### D14. One CI script, run locally
 
+- **`scripts/ci.sh` is the whole of CI.** The workflow calls it and does nothing else of substance, so a run on a laptop and a run for a pull request execute the same checks.
+  - `scripts/ci.sh fast`: factory files parse, shell syntax, `cargo fmt --check`, `cargo check`.
+  - `scripts/ci.sh full`: `fast`, plus `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`, the lockfile check, `spiral factory check`, every `scripts/tests/*_test.sh`, and `pytest` while Python tests exist.
+  - `scripts/ci.sh fix`: applies `rustfmt`. Never run by a workflow.
+- Every step runs even after a failure, so one run reports every problem.
 - `rust-toolchain.toml` pins the toolchain.
-- CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --workspace` in `rust/`.
-- The CI workflow is owner-maintained (D11). Agents read CI logs and iterate on their PR.
-- **Lockfile.** `Cargo.lock` cannot be generated locally. CI uploads it as the artifact `cargo-lock` on every run. A builder downloads that artifact and commits it as `rust/Cargo.lock`. Once it is committed, CI fails when it is out of date and names the artifact to commit.
+- The script and the workflows are owner-maintained (D11). Agents run the script and read its output.
+- **Builders without a toolchain.** A failed run uploads the artifact `ci-artifacts`, containing `rustfmt.patch` (apply with `git apply`) and the regenerated `Cargo.lock`. Once a toolchain is installed where the builders run, they call `scripts/ci.sh full` before pushing.
+- **Lockfile.** `rust/Cargo.lock` is committed. CI fails when it is missing or out of date.
 
 ### D15. Spiral is a desktop app, built with egui
 
@@ -271,7 +276,7 @@ Any other crate needs an amendment to this ADR. The HTTP server stays on `std::n
 
 **Why egui for this project**
 
-1. The builders are agents with no local compiler and no eyes on the window. Immediate mode has the fewest type-level puzzles, and `egui_kittest` lets CI assert on what is on screen by label.
+1. The builders are agents with no eyes on the window. Immediate mode has the fewest type-level puzzles, and `egui_kittest` lets CI assert on what is on screen by label.
 2. It is widely used and well documented, so the models know it.
 3. Immediate mode matches the engine: each frame paints the current state, and the state is a fold over spans.
 4. One language and one build for the engine and the app.
@@ -290,38 +295,51 @@ Any other crate needs an amendment to this ADR. The HTTP server stays on `std::n
 
 ### D16. CI/CD
 
-Three workflows, all owner-maintained (D11).
+The design follows NyxProtocol's pipeline: full checks once on the pull request, fast checks on `master`, a release gate that proves the released tree was tested, and delivery by the runner on the owner's machine. Three workflows and two scripts, all owner-maintained (D11).
 
-**`ci.yml`**, on every pull request and every push to `master`. A newer push cancels the older run.
+**Where jobs run.** Every job uses `runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}`. The owner sets the repository variable `CI_RUNNER` to `["self-hosted","hmac"]` once a runner is registered for this repository (`docs/runner-setup.md`). From then on CI, the release build and delivery all run on the owner's machine. Without the variable they run on GitHub-hosted runners, so the pipeline works before the runner exists and a missing runner never leaves pull requests queued.
 
-| Job | What it does | Runs when |
+**`ci.yml`**, on pull requests to `master`, pushes to `master`, and manual dispatch.
+
+| Event | Mode | Notes |
 |---|---|---|
-| `pytest` | the Python test suite | Python tests exist |
-| `rust` | toolchain from `rust-toolchain.toml`, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`, `spiral factory check`, lockfile upload and check | `rust/Cargo.toml` exists |
-| `scripts and factory files` | every `factory/**/*.toml` parses, `bash -n` on every script, every `scripts/tests/*_test.sh` | always |
-| `desktop app (macOS build)` | `cargo build --release -p spiral-app` on a macOS runner | a pull request touches the app crate, `spiral-core::app`, or the workspace manifests |
-| `ci ok` | fails unless every job above passed or was skipped | always |
+| pull request | `scripts/ci.sh full` | a newer push cancels the older run of the same branch |
+| push to `master` | `scripts/ci.sh fast` | never cancelled, one run per commit. The full checks already ran on the pull request. |
+| manual dispatch | `scripts/ci.sh full` | the direct proof for a commit that did not come through a pull request |
 
-`ci ok` is the single check that stands for CI. The release gate and the reactor both look at it.
+| Job | What it does |
+|---|---|
+| `checks (full)` or `checks (fast)` | prepares the toolchain, runs `scripts/ci.sh`, uploads `ci-artifacts` |
+| `ci ok` | fails unless `checks` passed. This is the single check that stands for CI. The release gate and the reactor look at it. |
+
+On the self-hosted runner the build cache persists in `~/.cache/spiral-ci/target`, and Python comes from `uv`, because `setup-python` assumes a hosted runner layout.
 
 **`guard.yml`**, on `pull_request_target`. It fails a pull request from an `agent/*` branch that changes a frozen path. The workflow definition and the frozen list come from the base branch, and the pull request's code is never checked out, so a pull request cannot change its own guard.
 
-**`release.yml`**, on a published GitHub Release. Pre-releases never build.
+**`scripts/release_gate.sh <sha> <repo>`**, adapted from NyxProtocol's deploy gate. A commit passes when one of these holds:
 
-1. **Gate:** the tag has the form `vMAJOR.MINOR.PATCH`, its commit is on `master`, and `ci ok` passed on that commit (waiting up to 20 minutes for a CI run still in progress).
-2. **Build:** universal macOS binaries for the CLI and, once it exists, the desktop app bundle, plus a Linux CLI. The tag is injected at build time as `SPIRAL_VERSION`, so no version file has to be edited to release.
-3. **Publish:** the archives and `SHA256SUMS` are attached to the release.
+1. it is the merge commit of a pull request whose final head commit has a green `ci` run with a successful `ci ok` job, and that head already contained `master`'s tip when it was merged, so the tested tree is the tree that landed, or
+2. a manually dispatched (full) `ci` run is green on the commit itself.
+
+A fast run on `master` is never accepted as proof.
+
+**`release.yml`**, on a published GitHub Release. Pre-releases never build. Releases run one at a time.
+
+1. **Gate:** the tag has the form `vMAJOR.MINOR.PATCH`, its commit is on `master`, and `release_gate.sh` passes. The gate script is read from `master`, not from the tag.
+2. **Build and publish:** universal macOS binaries for the CLI and, once it exists, the desktop app bundle. The tag is injected at build time as `SPIRAL_VERSION`, so no version file has to be edited to release. The archives and `SHA256SUMS` are attached to the release.
+3. **Deliver** (self-hosted runner only, once `scripts/install.sh` exists): install the release, check that `spiral --version` matches the tag, and move the `deployed` marker tag to the released commit. If the check fails, `scripts/rollback.sh` runs and the job fails. `git log deployed..origin/master` lists what is merged and not yet delivered.
 
 | Asset | Content |
 |---|---|
 | `spiral-<tag>-macos-universal.tar.gz` | `bin/spiral` |
 | `Spiral-<tag>-macos-universal.zip` | `Spiral.app` |
-| `spiral-<tag>-linux-x86_64.tar.gz` | `bin/spiral` |
 | `SHA256SUMS` | checksums of the above |
 
-**Delivery to the machine is pull-based.** `scripts/install.sh` downloads a release, verifies the checksums, unpacks it into `$SPIRAL_HOME/versions/<tag>/`, runs a health check (`spiral --version` must match the tag), and then switches the `current` symlink atomically. `scripts/rollback.sh` switches it back. Once the release loop exists (Phase 3), the reactor runs the same scripts after a release of its own repo and rolls back when its health check fails. No workflow runs on the owner's machine, so code from a pull request never executes there through CI.
+**Install layout.** `scripts/install.sh` downloads a release, verifies the checksums, unpacks it into `$SPIRAL_HOME/versions/<tag>/`, runs a health check, and switches the `current` symlink atomically. `scripts/rollback.sh` switches it back. The delivery job and the reactor (Phase 3) use the same two scripts.
 
-End to end, for one change: issue, builder run, pull request, `ci.yml` and `guard.yml`, verifier status, merge, release policy, GitHub Release, `release.yml`, `install.sh`, health check, symlink switch or rollback.
+**What this accepts.** A self-hosted runner executes pull-request code on the owner's machine as the owner's user. That is already true of the builder agents, which run there with the same access. The repository stays private, pull requests from forks are not accepted, and agents cannot change the workflows, `scripts/ci.sh` or the release gate.
+
+End to end, for one change: issue, builder run, pull request, `ci.yml` (full) and `guard.yml`, verifier status, merge, `ci.yml` (fast), release policy, GitHub Release, `release.yml` gate, build, publish, deliver, health check, `deployed` marker or rollback.
 
 ## 3. Architecture
 
@@ -406,7 +424,8 @@ Suggested waves: (1) F1 to F7. (2) C1, A1 to A3, V1 to V3. (3) A4, A5, A7, R1 to
 
 Owner tasks that agents cannot do (D11):
 
-- maintain `.github/workflows/` (`ci.yml`, `guard.yml` and `release.yml` are committed with this ADR),
+- maintain `.github/workflows/`, `scripts/ci.sh` and `scripts/release_gate.sh` (all committed with this ADR),
+- install the Rust toolchain, register a self-hosted runner for this repository, and set the repository variable `CI_RUNNER` (`docs/runner-setup.md`),
 - create the labels `factory-improvement` and `hold`,
 - provide the daemon reference snapshot under `docs/adr/0001/assets/daemon-snapshot/` before Phase 5,
 - the Phase 5 cutover from the Python daemon to `spiral intake`.
@@ -417,17 +436,20 @@ Owner tasks that agents cannot do (D11):
 
 - Shipping needs no human step. The risk is carried by independent verification, staged capability modes, and rollback.
 - One trace store answers what happened to an issue, and it is the input for automated improvement.
-- A pure core makes the decision logic fully testable in CI without network or processes.
+- A pure core makes the decision logic fully testable without network or processes.
+- CI is one script. The same checks run by hand, for a pull request and for a merge, and no hosted minutes are needed once the runner is registered.
 - The factory changes itself through the same gated path as any other change, so every improvement has a diff, a verdict, and a revert.
 
 **Costs and risks**
 
-- **CI is a single point of truth and of delay.** Every compile error costs a CI round trip. Issues must be small.
+- **The owner's machine is the CI.** When it is off or busy, pull requests wait. CI, the builder agents and the local models share its CPU and memory.
+- **Pull-request code runs on the owner's machine** as the owner's user, as the builder agents already do. The repository must stay private.
+- **Until a toolchain is installed where the builders run, every compile error costs a CI round trip.** Issues must be small.
 - **Verifier quality is a new dependency.** A weak verifier passes bad work or parks good work. Escaped-defect linking (R3) is the check on it.
 - **Rollback does not undo side effects.** `soak_paths` must be kept accurate per target.
 - **Metrics at low volume are noisy.** Experiment decisions use trial windows counted in shipped items, and a small effect will not be detectable.
 - **Two runtimes until Phase 5** (Python daemon and Rust Spiral), joined only by files and GitHub.
-- **macOS CI minutes.** The desktop app is built on hosted macOS runners, which are billed at a higher rate on private repositories. The pull-request build is limited to changes that touch the app.
+- **macOS only.** Release assets are built for macOS. There is no Linux build.
 - **Unsigned app.** The bundle is signed ad hoc. A downloaded copy is quarantined by macOS until the attribute is cleared. Developer ID signing and notarisation are not in the plan.
 - **The UI framework changes between versions.** It is pinned to an exact version, and upgrades are their own issue.
 - **Bounded polling of GitHub until Phase 5.**
@@ -439,14 +461,15 @@ Owner tasks that agents cannot do (D11):
 | Rewrite the daemon in Rust first | It is the tool building everything else, and it works. A failed cutover would stop the factory. It goes last. |
 | Keep building in Python | The owner chose Rust. Issue #7 is already porting the dashboard. |
 | A single crate with modules | The pure-core rule would be a convention only. Crate boundaries make the compiler enforce it. |
-| SQLite as the trace store | Adds a native dependency and a build risk with no local compiler. JSONL is enough at this volume and readable by agents. Revisit when a full scan becomes slow. |
+| SQLite as the trace store | Adds a native dependency and a build risk. JSONL is enough at this volume and readable by agents. Revisit when a full scan becomes slow. |
 | An async runtime and an HTTP framework | Large dependency surface for a loopback tool with one reactor loop. `std` threads and `std::net` are enough. |
 | Verifier as a GitHub Actions job | Hosted runners have no access to the local models. A commit status posted by Spiral gives the same merge gate. |
 | Tauri (Rust backend, web UI in a webview) | The most mature option for polish and for an embedded terminal, but it adds a JavaScript toolchain and a second language. The owner wants Rust for the UI as well. |
-| Iced (Elm-style, pure Rust) | A good architectural match, but its API changes a lot between releases, which costs CI round trips for builders with no local compiler. |
+| Iced (Elm-style, pure Rust) | A good architectural match, but its API changes a lot between releases, which costs build round trips for the builders. |
 | GPUI (Zed's framework) | Closest to Warp's feel, but pre-1.0, thinly documented, and the hardest for the current models to write blind. |
 | Dioxus desktop, Slint | A webview underneath (Dioxus), or a separate UI language and licence terms to manage (Slint). |
-| A deploy workflow on a self-hosted runner on the owner's machine | Code merged by agents would execute on that machine through CI. Pull-based install with checksum verification has no inbound path. |
+| CI on GitHub-hosted runners only | The owner wants CI to run locally, as in NyxProtocol: no hosted minutes, a warm build cache, and delivery to the same machine. Hosted runners stay as the fallback while `CI_RUNNER` is unset. |
+| A container-based local CI script outside GitHub Actions (NyxProtocol's older `local-ci.sh`) | Its result is not attached to the pull request, so the builder's wait for green checks and the release gate would have nothing to read. The self-hosted runner gives local execution with the result on the pull request. |
 | Human approval gates for plan, release, or improvements | Rejected by the autonomy goal. Replaced by verification, shadow modes, budgets, and rollback. |
 | Adopt a hosted factory product | Local models, private repos, and loopback-only operation are requirements. |
 

@@ -17,7 +17,7 @@ permissions:
 jobs:
   frozen-paths:
     name: frozen paths
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -32,11 +32,15 @@ jobs:
             agent/*) ;;
             *) echo "Branch '$HEAD_REF' is not an agent branch. Nothing to check."; exit 0 ;;
           esac
+          export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+          # Python 3.11+ is needed for tomllib. A self-hosted macOS runner gets it from uv.
+          py=python3
+          if command -v uv >/dev/null 2>&1; then py="uv run --quiet --no-project --python 3.12 python3"; fi
           gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename' > changed.txt
-          python3 - <<'PY'
+          $py - <<'PY'
           import fnmatch, os, sys, tomllib
 
-          frozen = [".github/workflows/**", "factory/invariants.toml"]
+          frozen = [".github/workflows/**", "factory/invariants.toml", "scripts/ci.sh", "scripts/release_gate.sh"]
           path = "factory/invariants.toml"
           if os.path.exists(path):
               with open(path, "rb") as fh:

@@ -26,7 +26,7 @@ If this is not met, post one summary saying "blocked on [A1]" and stop. Do no pa
 
 The script uses `set -euo pipefail`, quotes every expansion, and works from any working directory.
 
-Add `scripts/tests/bundle_macos_test.sh`: runs the script with a dummy executable in a temporary directory and checks the layout, the executable bit and the version strings in `Info.plist`. It must pass on Linux, where the icon and signing steps are skipped. CI runs every `scripts/tests/*_test.sh`.
+Add `scripts/tests/bundle_macos_test.sh`: runs the script with a dummy executable in a temporary directory and checks the layout, the executable bit and the version strings in `Info.plist`. It must pass on both macOS and Linux; where `sips`, `iconutil` or `codesign` are missing, the icon and signing steps are skipped. CI runs every `scripts/tests/*_test.sh`.
 
 Add a "Install the desktop app" section to the README: download the application archive from the release, unpack it, move `Spiral.app` to `~/Applications`, and how to clear the quarantine attribute for an app that is signed ad hoc.
 
@@ -48,5 +48,5 @@ Add a "Install the desktop app" section to the README: download the application 
 
 ## Rules for the implementing agent
 
-- Do not edit `.github/workflows/**` or `factory/invariants.toml`.
+- Do not edit `.github/workflows/**`, `factory/invariants.toml`, `scripts/ci.sh` or `scripts/release_gate.sh`.
 - Shell scripts must pass `bash -n` and the script tests in CI.

@@ -8,3 +8,4 @@ __pycache__/
 
 # dashboard scratch fixtures
 /tmp/
+.ci-artifacts/

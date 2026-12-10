@@ -54,7 +54,7 @@ If this is not met, post one summary saying "blocked on [F7]" and stop. Do no pa
 
 ## Rules for the implementing agent
 
-- There is no Rust toolchain on this machine. CI is the only compiler. Push early, read the CI log, fix, push again.
-- Do not edit `.github/workflows/**` or `factory/invariants.toml`.
+- CI is `scripts/ci.sh`, and the workflow runs exactly that script. If `cargo` is on your PATH, run `scripts/ci.sh full` before you push and `scripts/ci.sh fix` to format. If it is not, push early and read the CI log; a failed run uploads `ci-artifacts` with `rustfmt.patch` (apply with `git apply`) and the regenerated `Cargo.lock`.
+- Do not edit `.github/workflows/**`, `factory/invariants.toml`, `scripts/ci.sh` or `scripts/release_gate.sh`.
 - Third-party crates are limited to those allowed by ADR D13.
 - `spiral-core` stays free of I/O, clocks and process spawning (ADR D2).

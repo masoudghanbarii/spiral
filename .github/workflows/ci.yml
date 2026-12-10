@@ -1,91 +1,76 @@
-# CI for Spiral (ADR-0001, D14 and D16).
+# CI for Spiral (ADR-0001, D14 and D16). Modelled on NyxProtocol's ci.yml.
 # Owner-maintained: agents must not edit workflows (ADR-0001, D11).
-# CI is the only compiler and test runner. Every job guards on the files it needs,
-# so the workflow stays green while parts of the repo do not exist yet.
+#
+# All checks live in scripts/ci.sh, which also runs on any machine by hand.
+# The FULL checks run once, on the pull request. Pushes to master run only the fast checks.
+# The release gate (scripts/release_gate.sh) proves that a released commit came from a
+# pull request whose full checks passed on its final commit, up to date with master.
+#
+# Runner: the repository variable CI_RUNNER selects where jobs run, as a JSON list,
+# for example ["self-hosted","hmac"]. Without it, jobs run on GitHub-hosted runners.
 name: ci
 
 on:
+  pull_request:
+    branches: [master]
   push:
     branches: [master]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# master pushes get a unique group so a fast run is never cancelled (the release gate needs
+# a green ci run per commit). Pull requests cancel superseded runs of the same branch.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  pytest:
-    name: pytest
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  checks:
+    name: checks (${{ github.event_name == 'push' && 'fast' || 'full' }})
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
+    timeout-minutes: 45
+    env:
+      CI_ARTIFACTS: ${{ github.workspace }}/.ci-artifacts
     steps:
       - uses: actions/checkout@v4
-      - name: Detect Python tests
-        id: detect
-        run: |
-          if ls tests/test_*.py >/dev/null 2>&1; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No Python tests in this tree. Skipping."
-          fi
+      # setup-python assumes a hosted runner layout. On a self-hosted macOS runner
+      # scripts/ci.sh uses uv's managed Python instead.
       - uses: actions/setup-python@v5
-        if: steps.detect.outputs.present == 'true'
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.12"
-      - name: pytest
-        if: steps.detect.outputs.present == 'true'
-        run: |
-          python -m pip install --quiet pytest
-          python -m pytest tests -x -q
-
-  rust:
-    name: rust
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Detect Rust workspace
-        id: detect
-        run: |
-          if [ -f rust/Cargo.toml ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No rust/Cargo.toml in this tree. Skipping."
-          fi
-          if [ -d rust/crates/spiral-app ]; then
-            echo "app=true" >> "$GITHUB_OUTPUT"
-          fi
-          if [ -f rust/crates/spiral-core/src/factory.rs ]; then
-            echo "factory=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install toolchain
-        if: steps.detect.outputs.present == 'true'
-        working-directory: rust
-        run: |
-          if [ -f rust-toolchain.toml ]; then
-            rustup toolchain install
-          else
-            rustup default stable
-          fi
-          rustup component add rustfmt clippy
-          rustc --version
-          cargo --version
-      - name: Install Linux libraries for the desktop app
-        if: steps.detect.outputs.app == 'true'
+      - name: Linux libraries for the desktop app
+        if: runner.os == 'Linux' && hashFiles('rust/crates/spiral-app/Cargo.toml') != ''
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             mesa-vulkan-drivers
+      - name: Rust toolchain
+        if: hashFiles('rust/Cargo.toml') != ''
+        working-directory: rust
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            echo "::error::rustup is not installed on this runner. See docs/runner-setup.md."
+            exit 1
+          fi
+          if [ -f rust-toolchain.toml ]; then
+            rustup toolchain install
+          fi
+          rustup component add rustfmt clippy
+      # A self-hosted runner keeps its build cache on disk between runs.
+      - name: Persistent build cache (self-hosted)
+        if: runner.environment != 'github-hosted'
+        run: echo "CARGO_TARGET_DIR=$HOME/.cache/spiral-ci/target" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
-        if: steps.detect.outputs.present == 'true'
+        if: runner.environment == 'github-hosted' && hashFiles('rust/Cargo.toml') != ''
         with:
           path: |
             ~/.cargo/registry
@@ -94,145 +79,30 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/**/Cargo.toml', 'rust/Cargo.lock') }}
           restore-keys: |
             cargo-${{ runner.os }}-
-      - name: cargo fmt
-        if: steps.detect.outputs.present == 'true'
-        working-directory: rust
-        run: cargo fmt --all --check
-      - name: cargo clippy
-        if: steps.detect.outputs.present == 'true'
-        working-directory: rust
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: cargo test
-        if: steps.detect.outputs.present == 'true'
-        working-directory: rust
-        run: cargo test --workspace
-      - name: Factory definition check
-        if: steps.detect.outputs.factory == 'true'
-        working-directory: rust
-        run: cargo run --quiet -p spiral-cli -- factory check --root ..
-      # There is no local Rust toolchain, so CI is where Cargo.lock is produced.
-      # The lockfile is always uploaded. When a committed lockfile is out of date,
-      # the job fails and names the artifact to download and commit.
-      - name: Upload Cargo.lock
-        if: always() && steps.detect.outputs.present == 'true' && hashFiles('rust/Cargo.lock') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: cargo-lock
-          path: rust/Cargo.lock
-          retention-days: 7
-      - name: Lockfile is committed and current
-        if: steps.detect.outputs.present == 'true'
-        run: |
-          if ! git ls-files --error-unmatch rust/Cargo.lock >/dev/null 2>&1; then
-            echo "::warning::rust/Cargo.lock is not committed. Download the 'cargo-lock' artifact of this run and commit it as rust/Cargo.lock."
-            exit 0
-          fi
-          if ! git diff --exit-code -- rust/Cargo.lock; then
-            echo "::error::rust/Cargo.lock is out of date. Download the 'cargo-lock' artifact of this run and commit it as rust/Cargo.lock."
-            exit 1
-          fi
-
-  scripts:
-    name: scripts and factory files
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - name: Factory files parse as TOML
-        run: |
-          python3 - <<'PY'
-          import glob, sys, tomllib
-          bad = 0
-          for path in sorted(glob.glob("factory/**/*.toml", recursive=True)):
-              try:
-                  with open(path, "rb") as fh:
-                      tomllib.load(fh)
-                  print("ok   ", path)
-              except Exception as exc:
-                  bad += 1
-                  print("ERROR", path, exc)
-          sys.exit(1 if bad else 0)
-          PY
-      - name: Shell syntax
-        run: |
-          shopt -s nullglob
-          for f in scripts/*.sh scripts/tests/*.sh; do
-            echo "bash -n $f"
-            bash -n "$f"
-          done
-      - name: Script tests
-        run: |
-          shopt -s nullglob
-          for t in scripts/tests/*_test.sh; do
-            echo "::group::$t"
-            bash "$t"
-            echo "::endgroup::"
-          done
-
-  app-macos:
-    name: desktop app (macOS build)
-    runs-on: macos-latest
-    timeout-minutes: 45
-    # macOS minutes are expensive. Build only on pull requests that touch the app or its inputs.
-    if: github.event_name == 'pull_request'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Decide whether to build
-        id: detect
+      - name: scripts/ci.sh
         env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          if [ ! -d rust/crates/spiral-app ]; then
-            echo "No desktop app crate in this tree. Skipping."
-            exit 0
-          fi
-          if git diff --name-only "origin/${BASE_REF}...HEAD" | grep -Eq '^rust/(crates/spiral-app/|crates/spiral-core/src/app|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)'; then
-            echo "build=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "This pull request does not touch the desktop app. Skipping."
-          fi
-      - name: Install toolchain
-        if: steps.detect.outputs.build == 'true'
-        working-directory: rust
-        run: |
-          if [ -f rust-toolchain.toml ]; then
-            rustup toolchain install
-          else
-            rustup default stable
-          fi
-          rustc --version
-      - uses: actions/cache@v4
-        if: steps.detect.outputs.build == 'true'
+          MODE: ${{ github.event_name == 'push' && 'fast' || 'full' }}
+        run: bash scripts/ci.sh "$MODE"
+      # rustfmt.patch and the regenerated Cargo.lock, for fixing without a local toolchain.
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: cargo-${{ runner.os }}-app-${{ hashFiles('rust/rust-toolchain.toml', 'rust/**/Cargo.toml', 'rust/Cargo.lock') }}
-          restore-keys: |
-            cargo-${{ runner.os }}-app-
-      - name: Build the desktop app
-        if: steps.detect.outputs.build == 'true'
-        working-directory: rust
-        run: cargo build --release -p spiral-app
+          name: ci-artifacts
+          path: .ci-artifacts/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
 
   ok:
     name: ci ok
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 5
-    needs: [pytest, rust, scripts, app-macos]
+    needs: [checks]
     if: always()
     steps:
-      - name: All required jobs passed
+      - name: All checks passed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RESULT: ${{ needs.checks.result }}
         run: |
-          echo "job results: $RESULTS"
-          for r in $RESULTS; do
-            case "$r" in
-              success|skipped) ;;
-              *) echo "::error::a required job ended with: $r"; exit 1 ;;
-            esac
-          done
+          echo "checks: $RESULT"
+          [ "$RESULT" = "success" ]
