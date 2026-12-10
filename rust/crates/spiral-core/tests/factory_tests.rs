@@ -1,0 +1,377 @@
+//! spiral_core::factory — parse, validate and the factory version
+//! (issue #15, ADR-0001 D9–D11). Pure tests over inline TOML; the
+//! committed `factory/` files are read from the repo root (reading files
+//! in tests is fine — the D2 purity gate covers `src/` only).
+
+use spiral_core::factory::{factory_version, validate, Factory, Invariants, Mode, SCHEMA_VERSION};
+use std::fs;
+use std::path::PathBuf;
+
+/// The checkout root: three levels above this crate.
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+fn committed_factory() -> Factory {
+    let text = fs::read_to_string(repo_root().join("factory/factory.toml"))
+        .expect("factory/factory.toml exists on the default branch");
+    Factory::parse(&text).expect("the committed factory.toml parses")
+}
+
+fn committed_invariants() -> Invariants {
+    let text = fs::read_to_string(repo_root().join("factory/invariants.toml"))
+        .expect("factory/invariants.toml exists on the default branch");
+    Invariants::parse(&text).expect("the committed invariants.toml parses")
+}
+
+#[test]
+fn the_committed_factory_files_parse_and_validate() {
+    let factory = committed_factory();
+    let invariants = committed_invariants();
+    assert_eq!(factory.schema, SCHEMA_VERSION);
+    assert_eq!(invariants.schema, SCHEMA_VERSION);
+    assert!(
+        validate(&factory, &invariants).is_ok(),
+        "the committed pair validates"
+    );
+
+    // Spot checks against the committed values (ADR-0001 D10 modes).
+    assert_eq!(factory.modes.verify, Mode::On);
+    assert_eq!(factory.modes.release, Mode::Shadow);
+    assert_eq!(factory.modes.intake, Mode::Off);
+    assert_eq!(factory.modes.improve, Mode::Shadow);
+    assert_eq!(factory.modes.rollback, Mode::Shadow);
+    assert!(
+        factory.target("masoudghanbarii/spiral").is_some(),
+        "the committed target is found"
+    );
+    assert!(factory.target("someone/else").is_none());
+}
+
+#[test]
+fn an_unknown_key_in_either_file_is_rejected() {
+    // A key the struct does not know, at top level and in a table.
+    assert!(
+        Factory::parse("schema = 1\ntrusted_authors = [\"a\"]\nsurprise = true\n").is_err(),
+        "an unknown top-level key is rejected"
+    );
+    assert!(
+        Factory::parse(
+            "schema = 1\ntrusted_authors = [\"a\"]\n[modes]\nverify = \"on\"\nsurprise = 1\n"
+        )
+        .is_err(),
+        "an unknown key inside a table is rejected"
+    );
+    assert!(
+        Invariants::parse("schema = 1\n[ceilings]\nsurprise = 1\n").is_err(),
+        "an unknown key in invariants.toml is rejected"
+    );
+
+    // And a missing one, too — serde knows exactly what the file needs.
+    assert!(
+        Factory::parse("schema = 1\n").is_err(),
+        "a missing table is rejected"
+    );
+    // `[[target]]` is optional at parse time (validate judges the rest).
+    let no_target = factory_text("[\"a\"]", GOOD_BUDGETS, "");
+    assert!(
+        Factory::parse(&no_target).is_ok(),
+        "a factory without targets parses: {:?}",
+        Factory::parse(&no_target)
+    );
+}
+
+#[test]
+fn an_invalid_mode_string_is_rejected() {
+    let err = Factory::parse(
+        "schema = 1\ntrusted_authors = [\"a\"]\n[modes]\nverify = \"sideways\"\nrelease = \"shadow\"\nrollback = \"off\"\nimprove = \"on\"\nintake = \"off\"\n",
+    )
+    .expect_err("only off/shadow/on are modes");
+    assert!(
+        err.contains("sideways") || err.contains("unknown variant"),
+        "the error names the bad mode: {err}"
+    );
+    // Every valid spelling passes.
+    for mode in ["off", "shadow", "on"] {
+        let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+            .replace("verify = \"on\"", &format!("verify = \"{mode}\""));
+        let factory = Factory::parse(&text).expect("a valid mode string parses");
+        let parsed = match mode {
+            "off" => Mode::Off,
+            "shadow" => Mode::Shadow,
+            _ => Mode::On,
+        };
+        assert_eq!(factory.modes.verify, parsed);
+    }
+}
+
+/// A valid factory body with the given overrides, as TOML text.
+fn factory_text(trusted_authors: &str, budgets: &str, targets: &str) -> String {
+    format!(
+        "schema = 1\ntrusted_authors = {trusted_authors}\n[modes]\nverify = \"on\"\nrelease = \"shadow\"\nrollback = \"shadow\"\nimprove = \"shadow\"\nintake = \"off\"\n[promotion]\nafter = 5\n[budgets]\n{budgets}[models]\nchain = [\"m1\", \"m2\"]\n[release]\nquiet_minutes = 60\n[watch]\nminutes = 10\n[improve]\nmax_open = 3\ntrial_items = 10\n[frozen]\npaths = [\".github/workflows/**\", \"factory/invariants.toml\"]\n{targets}"
+    )
+}
+
+const GOOD_BUDGETS: &str = "retries_per_item = 3\nrun_minutes = 60\nruns_per_hour = 10\n";
+const ONE_TARGET: &str =
+    "[[target]]\nrepo = \"owner/name\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n";
+const INVARIANTS_OK: &str = "schema = 1\n[ceilings]\nretries_per_item = 5\nrun_minutes = 60\nruns_per_hour = 10\nimprove_max_open = 5\n[frozen]\npaths = [\".github/workflows/**\", \"factory/invariants.toml\"]\n";
+
+#[test]
+fn validate_collects_every_problem_at_once() {
+    let text = factory_text(
+        "[]",
+        "retries_per_item = 9\nrun_minutes = 60\nruns_per_hour = 10\n",
+        ONE_TARGET,
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    let invariants = Invariants::parse(INVARIANTS_OK).expect("parses");
+    let errors = validate(&factory, &invariants).expect_err("problems are collected");
+    assert_eq!(
+        errors.len(),
+        2,
+        "empty trusted_authors and a too-big budget, together: {errors:?}"
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("trusted_authors")),
+        "{errors:?}"
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("retries_per_item")),
+        "{errors:?}"
+    );
+
+    // A duplicate target on top of the same two problems: three at once.
+    let text = format!("{text}[[target]]\nrepo = \"owner/name\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n");
+    let factory = Factory::parse(&text).expect("parses");
+    let errors = validate(&factory, &invariants).expect_err("problems are collected");
+    assert_eq!(
+        errors.len(),
+        3,
+        "all three problems in one report: {errors:?}"
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("more than once")),
+        "the duplicate is named: {errors:?}"
+    );
+}
+
+#[test]
+fn validate_rejects_a_wrong_schema_in_either_file() {
+    let bad_factory = Factory {
+        schema: 2,
+        ..committed_factory()
+    };
+    let bad_invariants = Invariants {
+        schema: 3,
+        ..committed_invariants()
+    };
+    let errors =
+        validate(&bad_factory, &bad_invariants).expect_err("both schema problems are collected");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors.iter().any(|e| e.contains("factory.toml")),
+        "{errors:?}"
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("invariants.toml")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn every_budget_is_checked_against_its_ceiling_and_zero() {
+    let invariants = Invariants::parse(INVARIANTS_OK).expect("parses");
+
+    // Each of the four ceilings trips alone.
+    for (budgets, name) in [
+        (
+            "retries_per_item = 6\nrun_minutes = 60\nruns_per_hour = 10\n",
+            "retries_per_item",
+        ),
+        (
+            "retries_per_item = 3\nrun_minutes = 61\nruns_per_hour = 10\n",
+            "run_minutes",
+        ),
+        (
+            "retries_per_item = 3\nrun_minutes = 60\nruns_per_hour = 11\n",
+            "runs_per_hour",
+        ),
+    ] {
+        let text = factory_text("[\"a\"]", budgets, ONE_TARGET);
+        let factory = Factory::parse(&text).expect("parses");
+        let errors = validate(&factory, &invariants).expect_err("at the ceiling");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains(name) && e.contains("above the invariants.toml ceiling")),
+            "{name} above its ceiling is named: {errors:?}"
+        );
+        assert_eq!(errors.len(), 1, "exactly that problem: {errors:?}");
+    }
+
+    // improve.max_open against improve_max_open.
+    let text =
+        factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace("max_open = 3", "max_open = 6");
+    let factory = Factory::parse(&text).expect("parses");
+    let errors = validate(&factory, &invariants).expect_err("above the ceiling");
+    assert!(
+        errors.iter().any(|e| e.contains("improve.max_open")),
+        "max_open above improve_max_open is named: {errors:?}"
+    );
+
+    // A zero budget is named too.
+    let text = factory_text(
+        "[\"a\"]",
+        "retries_per_item = 0\nrun_minutes = 60\nruns_per_hour = 10\n",
+        ONE_TARGET,
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    let errors = validate(&factory, &invariants).expect_err("a zero budget");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("retries_per_item") && e.contains("greater than 0")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn every_target_repo_must_be_owner_slash_name_and_unique() {
+    let invariants = Invariants::parse(INVARIANTS_OK).expect("parses");
+    for bad in ["foo", "a/b/c", "a/", "/name", ""] {
+        let target = format!(
+            "[[target]]\nrepo = \"{bad}\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n"
+        );
+        let text = factory_text("[\"a\"]", GOOD_BUDGETS, &target);
+        let factory = Factory::parse(&text).expect("parses");
+        let errors = validate(&factory, &invariants).expect_err("a bad repo shape");
+        assert!(
+            errors.iter().any(|e| e.contains("is not owner/name")),
+            "{bad:?} is named: {errors:?}"
+        );
+    }
+
+    // Two different repos are fine; the same repo twice is not.
+    let two = format!("{ONE_TARGET}[[target]]\nrepo = \"owner/other\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n");
+    let factory = Factory::parse(&factory_text("[\"a\"]", GOOD_BUDGETS, &two)).expect("parses");
+    assert!(
+        validate(&factory, &invariants).is_ok(),
+        "two distinct targets pass"
+    );
+
+    let twice = format!("{ONE_TARGET}{ONE_TARGET}");
+    let factory = Factory::parse(&factory_text("[\"a\"]", GOOD_BUDGETS, &twice)).expect("parses");
+    let errors = validate(&factory, &invariants).expect_err("a duplicate target");
+    assert!(
+        errors.iter().any(|e| e.contains("more than once")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn invariants_frozen_paths_must_be_covered_by_the_factory() {
+    let factory = committed_factory();
+    let mut invariants = committed_invariants();
+    invariants.frozen.paths.push("scripts/extra.sh".to_string());
+    let errors = validate(&factory, &invariants).expect_err("one uncovered path");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("scripts/extra.sh") && errors[0].contains("frozen"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn the_factory_version_is_12_lowercase_hex_characters() {
+    let files = [
+        ("factory.toml".to_string(), "schema = 1\n".to_string()),
+        ("prompts/readme.md".to_string(), "hello\n".to_string()),
+    ];
+    let version = factory_version(&files);
+    assert_eq!(version.len(), 12, "{version}");
+    assert!(
+        version
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "{version}"
+    );
+}
+
+#[test]
+fn the_factory_version_is_independent_of_input_order() {
+    let files = vec![
+        ("b.toml".to_string(), "two".to_string()),
+        ("a.toml".to_string(), "one".to_string()),
+        ("sub/c.md".to_string(), "three\n".to_string()),
+    ];
+    let mut reversed = files.clone();
+    reversed.reverse();
+    assert_eq!(factory_version(&files), factory_version(&reversed));
+}
+
+#[test]
+fn the_factory_version_changes_when_any_path_or_content_changes() {
+    let files = vec![("a.toml".to_string(), "one".to_string())];
+    let changed_path = vec![("b.toml".to_string(), "one".to_string())];
+    let changed_content = vec![("a.toml".to_string(), "one!".to_string())];
+    let extra_file = vec![
+        ("a.toml".to_string(), "one".to_string()),
+        ("b.toml".to_string(), "two".to_string()),
+    ];
+    let base = factory_version(&files);
+    assert_ne!(
+        base,
+        factory_version(&changed_path),
+        "a path change changes the version"
+    );
+    assert_ne!(
+        base,
+        factory_version(&changed_content),
+        "a content change changes the version"
+    );
+    assert_ne!(
+        base,
+        factory_version(&extra_file),
+        "an added file changes the version"
+    );
+}
+
+#[test]
+fn the_factory_version_matches_the_fnv1a_reference() {
+    // The reference algorithm, straight from ADR-0001 D9: sort by path,
+    // feed path, 0x00, content, 0x00 into FNV-1a 64-bit; first 12 hex.
+    fn reference(files: &[(String, String)]) -> String {
+        let mut sorted: Vec<&(String, String)> = files.iter().collect();
+        sorted.sort();
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for (path, content) in sorted {
+            for byte in path.as_bytes() {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            hash ^= 0;
+            hash = hash.wrapping_mul(0x100000001b3);
+            for byte in content.as_bytes() {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            hash ^= 0;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        format!("{hash:016x}")[..12].to_string()
+    }
+
+    // An empty input hashes the offset basis alone.
+    assert_eq!(factory_version(&[]), "cbf29ce48422");
+
+    let files = vec![
+        ("invariants.toml".to_string(), "schema = 1\n".to_string()),
+        (
+            "factory.toml".to_string(),
+            "schema = 1\ntrusted_authors = [\"a\"]\n".to_string(),
+        ),
+        ("prompts/p.md".to_string(), "\u{e9}non-ascii\n".to_string()),
+    ];
+    assert_eq!(factory_version(&files), reference(&files));
+}

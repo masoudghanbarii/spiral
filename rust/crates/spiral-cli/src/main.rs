@@ -1,9 +1,11 @@
 //! `spiral` — the CLI binary of the spiral cargo workspace (ADR-0001 D2).
 //!
 //! `spiral serve` runs the loopback lifecycle dashboard (same flags and
-//! env overrides as the former `spiral-dashboard` binary). `spiral` with
-//! no subcommand prints usage and exits 2.
+//! env overrides as the former `spiral-dashboard` binary). `spiral
+//! factory check` validates the factory definition of a checkout. `spiral`
+//! with no subcommand prints usage and exits 2.
 
+use spiral_cli::factory;
 use spiral_cli::ingest;
 use spiral_cli::serve::{self, Options, StartError};
 
@@ -12,6 +14,7 @@ fn main() {
     match argv.first().map(String::as_str) {
         Some("serve") => serve_cmd(&argv[1..]),
         Some("ingest") => std::process::exit(ingest::run(&argv[1..])),
+        Some("factory") => std::process::exit(factory::run(&argv[1..])),
         Some("-h") | Some("--help") | Some("help") => print!("{}", serve::USAGE),
         Some(other) => {
             eprint!(

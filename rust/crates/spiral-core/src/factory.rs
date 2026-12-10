@@ -1,0 +1,326 @@
+//! spiral_core::factory — the factory definition as data (ADR-0001 D9–D11,
+//! issue #15, F5).
+//!
+//! [`Factory`] mirrors `factory/factory.toml`, [`Invariants`] mirrors
+//! `factory/invariants.toml`; both deserialise with `serde` + `toml`,
+//! rejecting unknown keys, and [`validate`] collects every problem between
+//! the two in one report. [`factory_version`] is the FNV-1a 64-bit hash
+//! over the sorted `(path, content)` pairs of every file under `factory/`
+//! (ADR-0001 D9) — the version stamped on every span.
+//!
+//! Pure: takes data and returns data. No file is read here; the file side
+//! lives in `spiral_store::factory_files` (ADR-0001 D2).
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// The FNV-1a 64-bit offset basis (the empty hash).
+const FNV1A_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+/// The FNV-1a 64-bit prime.
+const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
+
+/// The schema version both TOML files carry (ADR-0001 D9/D11). A reader
+/// built for this schema refuses the files when they claim a different one.
+pub const SCHEMA_VERSION: u64 = 1;
+
+/// One acting capability's mode (ADR-0001 D10), parsed from the lowercase
+/// strings of `factory.toml`: `"off"`, `"shadow"`, `"on"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Does nothing.
+    Off,
+    /// Decides and records the decision as a span, with no effect.
+    Shadow,
+    /// Decides and acts.
+    On,
+}
+
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Mode::Off => "off",
+            Mode::Shadow => "shadow",
+            Mode::On => "on",
+        };
+        f.write_str(name)
+    }
+}
+
+/// The `[modes]` table of `factory.toml` (ADR-0001 D10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Modes {
+    pub verify: Mode,
+    pub release: Mode,
+    pub rollback: Mode,
+    pub improve: Mode,
+    pub intake: Mode,
+}
+
+/// The `[promotion]` table of `factory.toml` (ADR-0001 D10): how many
+/// consecutive shadow decisions promote a mode to `on`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Promotion {
+    pub after: u64,
+}
+
+/// The `[budgets]` table of `factory.toml` (ADR-0001 D9): the spend limits
+/// that may not exceed their `invariants.toml` ceilings (D11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budgets {
+    pub retries_per_item: u64,
+    pub run_minutes: u64,
+    pub runs_per_hour: u64,
+}
+
+/// The `[models]` table of `factory.toml`: the model chain, first usable
+/// first (ADR-0001 D9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Models {
+    pub chain: Vec<String>,
+}
+
+/// The `[release]` table of `factory.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    pub quiet_minutes: u64,
+}
+
+/// The `[watch]` table of `factory.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Watch {
+    pub minutes: u64,
+}
+
+/// The `[improve]` table of `factory.toml` (ADR-0001 D9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Improve {
+    pub max_open: u64,
+    pub trial_items: u64,
+}
+
+/// The frozen paths of one file (ADR-0001 D11). `factory.toml` declares
+/// which paths the factory treats as frozen; `invariants.toml` holds the
+/// frozen list itself, and every path there must also be declared in
+/// `factory.toml` — the factory may not drop a frozen path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Frozen {
+    pub paths: Vec<String>,
+}
+
+/// One `[[target]]` of `factory.toml` (ADR-0001 D9): a repository the
+/// factory works on, `repo` in `owner/name` form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub repo: String,
+    pub default_branch: String,
+    /// How releases are cut (`tag` today) — an open string.
+    pub release: String,
+    pub cd: bool,
+}
+
+/// The factory definition, `factory/factory.toml` (ADR-0001 D9). Unknown
+/// keys are an error, so the file cannot grow a field the code does not
+/// know about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Factory {
+    pub schema: u64,
+    pub trusted_authors: Vec<String>,
+    pub modes: Modes,
+    pub promotion: Promotion,
+    pub budgets: Budgets,
+    pub models: Models,
+    pub release: Release,
+    pub watch: Watch,
+    pub improve: Improve,
+    pub frozen: Frozen,
+    /// The `[[target]]` tables, in file order; absent means no target.
+    #[serde(default)]
+    pub target: Vec<Target>,
+}
+
+impl Factory {
+    /// `factory.toml` text as a [`Factory`]. Unknown keys are an error, as
+    /// is any mode string other than `off` / `shadow` / `on` (ADR-0001
+    /// D10). The message text is the toml error, which names the key.
+    pub fn parse(text: &str) -> Result<Factory, String> {
+        toml::from_str(text).map_err(|e| format!("factory.toml: {e}"))
+    }
+
+    /// The target for `repo` (`owner/name`), in file order — first match
+    /// wins, though [`validate`] already rejects duplicates.
+    pub fn target(&self, repo: &str) -> Option<&Target> {
+        self.target.iter().find(|t| t.repo == repo)
+    }
+}
+
+/// The `[ceilings]` table of `invariants.toml` (ADR-0001 D11): the upper
+/// bounds the factory's own budgets may not exceed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ceilings {
+    pub retries_per_item: u64,
+    pub run_minutes: u64,
+    pub runs_per_hour: u64,
+    pub improve_max_open: u64,
+}
+
+/// The frozen invariants, `factory/invariants.toml` (ADR-0001 D11).
+/// Owner-maintained; agents must not edit it, and `validate` refuses a
+/// factory whose frozen paths do not cover it. Unknown keys are an error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invariants {
+    pub schema: u64,
+    pub ceilings: Ceilings,
+    pub frozen: Frozen,
+}
+
+impl Invariants {
+    /// `invariants.toml` text as an [`Invariants`]. Unknown keys are an
+    /// error. The message text is the toml error, which names the key.
+    pub fn parse(text: &str) -> Result<Invariants, String> {
+        toml::from_str(text).map_err(|e| format!("invariants.toml: {e}"))
+    }
+}
+
+/// Every problem between the two files, collected (ADR-0001 D9/D11):
+/// schema versions, budgets against their ceilings, the trusted-author and
+/// model-chain sets, the `owner/name` shape and uniqueness of every
+/// target, and the frozen paths of `invariants.toml` being covered by
+/// `factory.toml`. `Ok(())` when nothing is wrong.
+pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+
+    if factory.schema != SCHEMA_VERSION {
+        errors.push(format!(
+            "factory.toml: schema is {}, must be {SCHEMA_VERSION}",
+            factory.schema
+        ));
+    }
+    if invariants.schema != SCHEMA_VERSION {
+        errors.push(format!(
+            "invariants.toml: schema is {}, must be {SCHEMA_VERSION}",
+            invariants.schema
+        ));
+    }
+
+    if factory.trusted_authors.is_empty() {
+        errors.push("factory.toml: trusted_authors must not be empty".into());
+    }
+
+    let budgets = [
+        (
+            "budgets.retries_per_item",
+            factory.budgets.retries_per_item,
+            invariants.ceilings.retries_per_item,
+        ),
+        (
+            "budgets.run_minutes",
+            factory.budgets.run_minutes,
+            invariants.ceilings.run_minutes,
+        ),
+        (
+            "budgets.runs_per_hour",
+            factory.budgets.runs_per_hour,
+            invariants.ceilings.runs_per_hour,
+        ),
+        (
+            "improve.max_open",
+            factory.improve.max_open,
+            invariants.ceilings.improve_max_open,
+        ),
+    ];
+    for (name, value, ceiling) in budgets {
+        if value == 0 {
+            errors.push(format!("factory.toml: {name} must be greater than 0"));
+        }
+        if value > ceiling {
+            errors.push(format!(
+                "factory.toml: {name} is {value}, above the invariants.toml ceiling {ceiling}"
+            ));
+        }
+    }
+
+    if factory.models.chain.is_empty() {
+        errors.push("factory.toml: models.chain must not be empty".into());
+    }
+
+    let mut seen = Vec::new();
+    for (i, target) in factory.target.iter().enumerate() {
+        if !is_owner_slash_name(&target.repo) {
+            errors.push(format!(
+                "factory.toml: target[{}].repo {:?} is not owner/name",
+                i, target.repo
+            ));
+        }
+        if seen.contains(&target.repo) {
+            errors.push(format!(
+                "factory.toml: target[{}].repo {:?} appears more than once",
+                i, target.repo
+            ));
+        }
+        seen.push(target.repo.clone());
+    }
+
+    for path in &invariants.frozen.paths {
+        if !factory.frozen.paths.contains(path) {
+            errors.push(format!(
+                "invariants.toml: frozen path {path:?} is not listed in factory.toml's frozen.paths"
+            ));
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// `owner/name`: exactly one `/`, both halves non-empty.
+fn is_owner_slash_name(repo: &str) -> bool {
+    match repo.split_once('/') {
+        Some((owner, name)) => !owner.is_empty() && !name.is_empty() && !name.contains('/'),
+        None => false,
+    }
+}
+
+/// The factory version (ADR-0001 D9): FNV-1a 64-bit over the `(path,
+/// content)` pairs sorted by path, hashing every path, one `0x00` byte,
+/// its content, one `0x00` byte. Output is the first 12 lowercase hex
+/// characters of the 16-hex digest. It identifies a configuration, not a
+/// security property: any change to any path or content changes it, and so
+/// does order of the input pairs (they are sorted here first).
+pub fn factory_version(files: &[(String, String)]) -> String {
+    let mut sorted: Vec<&(String, String)> = files.iter().collect();
+    sorted.sort();
+    let mut hash = FNV1A_OFFSET;
+    let mut step = |byte: u8| {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    };
+    for (path, content) in sorted {
+        for byte in path.bytes() {
+            step(byte);
+        }
+        step(0x00);
+        for byte in content.bytes() {
+            step(byte);
+        }
+        step(0x00);
+    }
+    // First 12 of the 16 lowercase hex characters (ADR-0001 D9).
+    let full = format!("{hash:016x}");
+    full[..12].to_string()
+}

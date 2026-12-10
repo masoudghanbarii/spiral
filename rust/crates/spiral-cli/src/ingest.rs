@@ -4,16 +4,23 @@
 //! `parse_errors`. The daemon directory is resolved the same way
 //! `spiral serve` resolves it; a missing directory is a healthy, all-zero
 //! pass (exit 0), not an error.
+//!
+//! Spans are stamped with the factory version of the checkout the command
+//! runs in (ADR-0001 D9, issue #15): `factory/` under the current
+//! directory. When those files cannot be loaded, spans are stamped
+//! "unversioned" and a warning goes to stderr; the pass itself still runs.
 
 use serde_json::json;
+use spiral_store::factory_files::load_factory;
 use spiral_store::ingest::ingest_daemon;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::path::PathBuf;
 
 use crate::serve;
 
-/// Factory version until [F5] lands (ADR-0001 F3).
-pub const UNTIL_F5_FACTORY_VERSION: &str = "unversioned";
+/// The factory version stamped when `factory/` cannot be loaded
+/// (issue #15, ADR-0001 D9: every span carries a factory version).
+pub const UNVERSIONED: &str = "unversioned";
 
 /// Run one ingest pass; returns the process exit code.
 pub fn run(flags: &[String]) -> i32 {
@@ -61,7 +68,22 @@ pub fn run(flags: &[String]) -> i32 {
         }
     };
 
-    match ingest_daemon(&store, &dir, UNTIL_F5_FACTORY_VERSION) {
+    // The factory version of the checkout the command runs in. A checkout
+    // without a loadable factory still ingests — the spans are stamped
+    // "unversioned" instead (issue #15, ADR-0001 D9).
+    let factory_version = match load_factory(std::path::Path::new(".")) {
+        Ok((_, _, version)) => version,
+        Err(e) => {
+            eprintln!(
+                "spiral ingest: warning: factory files could not be loaded ({}); \
+                 stamping spans as {UNVERSIONED:?}",
+                e
+            );
+            UNVERSIONED.to_string()
+        }
+    };
+
+    match ingest_daemon(&store, &dir, &factory_version) {
         Ok(report) => {
             println!(
                 "{}",
