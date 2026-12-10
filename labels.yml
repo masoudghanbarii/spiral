@@ -53,11 +53,6 @@
   color: 0e8a16
   description: Nice to have
 
-# --- Source ---
-- name: upstream
-  color: 5319e7
-  description: Mined from other software factories
-
 # --- Resolution: how it was closed ---
 - name: duplicate
   color: cfd3d7
