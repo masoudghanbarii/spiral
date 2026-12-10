@@ -3,12 +3,13 @@
 //! Rust port of the I/O half of `scripts/agent_dashboard.py`: CLI/env
 //! options plumbing, loopback-only binding (foreign binds refuse with exit
 //! 2), source discovery + tail reads, and the GET routes
-//! (`/`, `/favicon.png`, `/api/lifecycle`, `/api/workitems`). The pure
-//! logic lives in `spiral-core::lifecycle` and `spiral-core::state`
-//! (ADR-0001 D2).
+//! (`/`, `/favicon.png`, `/api/lifecycle`, `/api/workitems`,
+//! `/api/scorecards`). The pure logic lives in `spiral-core::lifecycle`,
+//! `spiral-core::state` and `spiral-core::scorecard` (ADR-0001 D2).
 
 use serde_json::Value;
 use spiral_core::lifecycle;
+use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
 use spiral_core::span::ts_key;
 use spiral_core::state::{self, ItemView};
 use spiral_store::trace::{spiral_home, TraceStore};
@@ -22,7 +23,7 @@ pub const LOOPBACK_HOSTS: [&str; 4] = ["", "127.0.0.1", "localhost", "::ffff:127
 pub const READ_TAIL_BYTES: u64 = 2 * 1024 * 1024; // per-source read cap (logs rotate at 5 MiB)
 pub const SERVER_VERSION: &str = "agent-dashboard/1.0";
 
-pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n\nusage: spiral factory check [--root <dir>]\n\nvalidate factory/factory.toml against factory/invariants.toml under <dir>\n(default: the current directory) and print one JSON line: {\"ok\": true,\n\"version\"} with exit 0, or {\"ok\": false, \"errors\"} with exit 2\n";
+pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n\nusage: spiral factory check [--root <dir>]\n\nvalidate factory/factory.toml against factory/invariants.toml under <dir>\n(default: the current directory) and print one JSON line: {\"ok\": true,\n\"version\"} with exit 0, or {\"ok\": false, \"errors\"} with exit 2\n\nusage: spiral score [--item owner/repo#n]\n\nprint one JSON line per run scorecard (ADR-0001 F7) — for one item with\n--item, or for every item of the trace store; finished scorecards are\nalso recorded as scorecard spans, and running the command again appends\nnothing\n";
 
 /// Wall-clock seconds since the epoch — the edge-only clock: ADR-0001 D2
 /// (the pure core takes time as a parameter; `spiral-cli` owns all I/O,
@@ -836,6 +837,90 @@ pub fn workitems_payload(home: &str) -> Value {
     })
 }
 
+/// GET /api/scorecards (ADR-0001 F7, issue #17) — never crash the server
+/// on bad data.
+fn api_scorecards(options: &Options) -> Vec<u8> {
+    let home = options.home.clone();
+    let payload = match std::panic::catch_unwind(|| scorecards_payload(&home)) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({
+            "scorecards": [],
+            "error": "RuntimeError: scorecards build panicked",
+        }),
+    };
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// Read every work item out of the trace store, score it and return the
+/// finished runs' scorecards (ADR-0001 F7): `{"scorecards": [...]}`,
+/// newest `finished_ts` first (ties by item, then run), at most 100 —
+/// exactly the spec shape, no extra keys.
+pub fn scorecards_payload(home: &str) -> Value {
+    let home = if home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(home)
+    };
+    let on_error = |message: String| {
+        serde_json::json!({
+            "scorecards": [],
+            "error": message.chars().take(200).collect::<String>(),
+        })
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => return on_error(format!("trace store: {e}")),
+    };
+    let list = match store.list_items() {
+        Ok(list) => list,
+        Err(e) => return on_error(format!("trace store listing: {e}")),
+    };
+    /// Chronological sort key of a span timestamp (an alias for
+    /// bookkeeping here).
+    type TsKey = (u64, u64, u64, u64, u64, u64, u64);
+    let mut rows: Vec<(Option<TsKey>, String, u64, Scorecard)> = Vec::new();
+    for item in list {
+        let trace = store.read_item(&item);
+        for mut card in scorecards(&trace.spans) {
+            if card.outcome == Outcome::InFlight {
+                continue; // finished runs only (ADR-0001 F7)
+            }
+            if card.item.is_none() {
+                card.item = Some(item.clone());
+            }
+            let label = card
+                .item
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            rows.push((
+                card.finished_ts.as_deref().and_then(ts_key),
+                label,
+                card.run,
+                card,
+            ));
+        }
+    }
+    // Newest finish first; ties by item, then run, for a stable order.
+    rows.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then(a.2.cmp(&b.2))
+    });
+    let scorecard_list: Vec<Value> = rows
+        .into_iter()
+        .take(100)
+        .map(|(_, _, _, card)| serde_json::to_value(&card).unwrap_or_default())
+        .collect();
+    serde_json::json!({
+        "scorecards": scorecard_list,
+    })
+}
+
 fn handle_conn(mut stream: TcpStream, options: &Options) {
     let (method, path) = match parse_request(&mut stream) {
         Some(x) => x,
@@ -865,6 +950,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options) {
         api_lifecycle(options)
     } else if path == "/api/workitems" {
         api_workitems(options)
+    } else if path == "/api/scorecards" {
+        api_scorecards(options)
     } else {
         send(
             404,

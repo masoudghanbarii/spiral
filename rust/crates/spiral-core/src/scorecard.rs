@@ -1,0 +1,279 @@
+//! spiral_core::scorecard — the deterministic summary of one run (ADR-0001
+//! D8/F7, issue #17). A scorecard is the unit the fleet metrics, the engine
+//! analysis and the experiments are built from, so it is computed by a pure
+//! function from one item's spans and never stored as a source of truth.
+//!
+//! [`scorecards`] takes one item's spans (in any order) and returns one
+//! [`Scorecard`] per run number that has a `run_started` span. A run's
+//! spans are those carrying its run number, plus spans without a run
+//! number whose `ts` lies between this run's `run_started` and the next
+//! run's `run_started` (the GitHub-derived facts are stamped with no run
+//! number, so the time window is what ties them to a run, ADR-0001 F6).
+//!
+//! Timestamps go through [`rfc3339_utc_to_epoch`], the small pure helper
+//! that converts an RFC 3339 UTC string to seconds since the epoch.
+//!
+//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! (ADR-0001 D2).
+
+use crate::span::{ts_key, ItemRef, Span};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Chronological sort key of a span timestamp — the tuple [`ts_key`]
+/// returns (an alias for the bookkeeping here).
+type TsKey = (u64, u64, u64, u64, u64, u64, u64);
+
+/// The outcome of one run (ADR-0001 D8/F7), serialised in snake_case.
+/// `InFlight` is the "no `run_finished` yet" state; the others need the
+/// finish: `Shipped` on a merged pull request, `Parked` on a park span,
+/// `Answered` for a successful run that needed no implementation (no
+/// pull request), `Failed` everything else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    InFlight,
+    Shipped,
+    Parked,
+    Answered,
+    Failed,
+}
+
+/// The deterministic summary of one run (ADR-0001 D8/F7, issue #17). Field
+/// order here is the serialisation order — one JSON object per scorecard,
+/// on the CLI and on `/api/scorecards` alike.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Scorecard {
+    /// The work item; `None` when no span of the run carries an item ref
+    /// (the caller that knows the item fills it in).
+    pub item: Option<ItemRef>,
+    /// The run number — the other half of the identity.
+    pub run: u64,
+    /// The `factory` value of the run's `run_started` span (ADR-0001 D9).
+    pub factory: String,
+    /// `attrs.model` of the last `run_started` or `model_retry` span of
+    /// the run — the model the run ended up on.
+    pub model: Option<String>,
+    /// Number of `model_retry` spans (fallbacks used).
+    pub fallbacks: usize,
+    /// Number of `ci_completed` spans.
+    pub ci_runs: usize,
+    /// Number of `ci_completed` spans with `conclusion == "failure"` (CI red).
+    pub ci_red: usize,
+    /// The first `ci_completed` of the run concluded `success`; `false`
+    /// when it did not; `null` when the run has no `ci_completed`.
+    pub first_pass_ci: Option<bool>,
+    /// Number of `verdict` spans with `overall == "fail"`.
+    pub verdicts_failed: usize,
+    /// Seconds from the `run_started` to the `run_finished`; `null` while
+    /// the run is in flight.
+    pub duration_s: Option<f64>,
+    /// Seconds from the `run_started` to the first successful
+    /// `ci_completed`; `null` when the run never went green.
+    pub time_to_green_s: Option<f64>,
+    /// The run's outcome — see [`Outcome`].
+    pub outcome: Outcome,
+    /// `ts` of the `run_finished` span, or `null` while in flight.
+    pub finished_ts: Option<String>,
+}
+
+/// RFC 3339 UTC → seconds since the epoch. The small pure helper every
+/// scorecard duration is built on: `1970-01-01T00:00:00Z` is 0, fractional
+/// seconds survive as the fraction, and the `+00:00` / `-00:00` UTC
+/// spellings are accepted alongside `Z`. `None` for anything else
+/// (including timestamps that do not parse to a sort key).
+///
+/// A leap second (`…:60Z`) adds a sixtieth second — it maps past the
+/// minute boundary rather than being rejected, matching the schema's
+/// tolerance for `second 60` (ADR-0001 D4).
+pub fn rfc3339_utc_to_epoch(ts: &str) -> Option<f64> {
+    let (year, month, day, hour, minute, second, nanos) = ts_key(ts)?;
+    // The calendar ranges the schema's `validate_ts` accepts (ADR-0001
+    // D4): a sort-key-shaped but impossible date is not an RFC 3339 UTC
+    // timestamp, and a duration built on it would be fiction.
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    if hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let days = days_from_civil(year as i64, month as i64, day as i64);
+    let secs = days * 86_400 + hour as i64 * 3600 + minute as i64 * 60 + second as i64;
+    Some(secs as f64 + nanos as f64 / 1_000_000_000.0)
+}
+
+/// `days_from_civil` (proleptic Gregorian): a civil date to days since
+/// 1970-01-01 — the inverse of `lifecycle::civil_from_days`.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400; // [0, 399]
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1; // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    era * 146_097 + doe - 719_468
+}
+
+/// One [`Scorecard`] per run number that has a `run_started` span, in
+/// `run_started` order. Spans are taken in any order; each run's spans are
+/// folded chronologically (by `ts`, then `id` — the store's order).
+pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
+    // The runs to score: the run numbers with a `run_started` span, each
+    // starting at its earliest `run_started`, ordered by that start.
+    let mut starts: Vec<(Option<TsKey>, &str, u64)> = spans
+        .iter()
+        .filter(|span| span.kind == "run_started")
+        .filter_map(|span| span.run.map(|run| (span.ts_key(), span.id.as_str(), run)))
+        .collect();
+    starts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    let mut windows: Vec<(u64, Option<TsKey>)> = Vec::new();
+    for (key, _, run) in starts {
+        match windows.last_mut() {
+            // A later `run_started` of a run already seen does not move
+            // that run's window: the earliest start opens it.
+            Some((seen, start)) if *seen == run => {}
+            _ => windows.push((run, key)),
+        }
+    }
+    windows
+        .iter()
+        .enumerate()
+        .map(|(i, (run, start))| score_run(spans, *run, *start, windows.get(i + 1).map(|w| w.1)))
+        .collect()
+}
+
+/// Fold the spans of one run into its [`Scorecard`]. A run's spans are the
+/// ones carrying its run number, plus runless spans whose `ts` lies in the
+/// window `[start, next_start)`; `next_start` `None` means the end of the
+/// trace. A runless span without a usable sort key belongs to no run.
+fn score_run(
+    spans: &[Span],
+    run: u64,
+    start: Option<TsKey>,
+    next_start: Option<Option<TsKey>>,
+) -> Scorecard {
+    // The end of the window: the next run's start, or the end of the trace.
+    let end = next_start.unwrap_or(None);
+    let mut run_spans: Vec<&Span> = spans
+        .iter()
+        .filter(|span| match span.run {
+            Some(span_run) => span_run == run,
+            None => match (start, span.ts_key(), end) {
+                (Some(start), Some(key), Some(end)) => key >= start && key < end,
+                (Some(start), Some(key), None) => key >= start,
+                _ => false,
+            },
+        })
+        .collect();
+    run_spans.sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
+
+    let mut card = Scorecard {
+        item: None,
+        run,
+        factory: String::new(),
+        model: None,
+        fallbacks: 0,
+        ci_runs: 0,
+        ci_red: 0,
+        first_pass_ci: None,
+        verdicts_failed: 0,
+        duration_s: None,
+        time_to_green_s: None,
+        outcome: Outcome::InFlight,
+        finished_ts: None,
+    };
+    let mut started: Option<(String, f64)> = None; // the earliest run_started
+    let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
+    let mut first_conclusion_success: Option<bool> = None;
+    let mut time_to_green: Option<f64> = None;
+    let mut pr_merged = false;
+    let mut parked = false;
+    let mut pr_opened = false;
+
+    for span in run_spans {
+        if card.item.is_none() {
+            card.item = span.item.clone();
+        }
+        let epoch = rfc3339_utc_to_epoch(&span.ts);
+        match span.kind.as_str() {
+            "run_started" => {
+                if started.is_none() {
+                    started = Some((span.ts.clone(), epoch.unwrap_or(f64::NAN)));
+                    card.factory = span.factory.clone();
+                }
+                card.model = attr_str(&span.attrs, "model");
+            }
+            "model_retry" => {
+                card.fallbacks += 1;
+                card.model = attr_str(&span.attrs, "model");
+            }
+            "ci_completed" => {
+                card.ci_runs += 1;
+                let success = attr_str(&span.attrs, "conclusion").as_deref() == Some("success");
+                if attr_str(&span.attrs, "conclusion").as_deref() == Some("failure") {
+                    card.ci_red += 1;
+                }
+                if first_conclusion_success.is_none() {
+                    first_conclusion_success = Some(success);
+                }
+                if success && time_to_green.is_none() {
+                    if let (Some((_, start_epoch)), Some(epoch)) = (started.as_ref(), epoch) {
+                        time_to_green = Some(epoch - *start_epoch);
+                    }
+                }
+            }
+            "verdict" => {
+                if attr_str(&span.attrs, "overall").as_deref() == Some("fail") {
+                    card.verdicts_failed += 1;
+                }
+            }
+            "pr_opened" => pr_opened = true,
+            "pr_merged" => pr_merged = true,
+            "parked" => parked = true,
+            "run_finished" => {
+                let status_success = attr_str(&span.attrs, "status").as_deref() == Some("success");
+                // The last `run_finished` of the run is its finish.
+                if let Some(epoch) = epoch {
+                    finished = Some((span.ts.clone(), epoch, status_success));
+                } else {
+                    finished = Some((span.ts.clone(), f64::NAN, status_success));
+                }
+            }
+            // Kinds not listed (any future dialect) touch no field.
+            _ => {}
+        }
+    }
+
+    card.first_pass_ci = first_conclusion_success;
+    card.time_to_green_s = time_to_green.filter(|seconds| seconds.is_finite());
+    if let Some((ts, epoch, _)) = &finished {
+        card.finished_ts = Some(ts.clone());
+        if let Some((_, start_epoch)) = &started {
+            let duration = epoch - start_epoch;
+            if duration.is_finite() {
+                card.duration_s = Some(duration);
+            }
+        }
+    }
+    card.outcome = if finished.is_none() {
+        Outcome::InFlight
+    } else if pr_merged {
+        Outcome::Shipped
+    } else if parked {
+        Outcome::Parked
+    } else {
+        match &finished {
+            Some((_, _, true)) if !pr_opened => Outcome::Answered,
+            _ => Outcome::Failed,
+        }
+    };
+    card
+}
+
+/// An attribute as a non-empty string.
+fn attr_str(attrs: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
+    attrs
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(|text| text.to_string())
+}

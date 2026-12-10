@@ -6,5 +6,6 @@
 pub mod factory;
 pub mod ingest_daemon;
 pub mod lifecycle;
+pub mod scorecard;
 pub mod span;
 pub mod state;

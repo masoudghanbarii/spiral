@@ -37,6 +37,7 @@ timeline{font-size:11px}
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
 <h2>Work items</h2><div class="panel" id="workitems"></div>
+<h2>Run scorecards</h2><div class="panel" id="scorecards"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
 <h2>Stream health</h2><div class="panel" id="stream"></div>
 <h2>Daemon</h2><div class="panel" id="daemon"></div>
@@ -131,7 +132,22 @@ async function pollItems(){try{const res=await fetch('/api/workitems',{cache:'no
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderItems(await res.json());}catch(e){document.getElementById('workitems').innerHTML=
 '<span class="dim">work items fetch failed: '+esc(String(e))+'</span>';}}
+function cardOutcomePill(o){const cls=(o==='shipped'||o==='answered')?'ok':((o==='failed')?'bad':'warn');
+return pill(cls,esc(String(o||'—').replace('_',' ')));}
+function renderScorecards(d){const el=document.getElementById('scorecards');
+const cards=d.scorecards||[];
+if(!cards.length){el.innerHTML='<span class="dim">no finished runs in the trace store yet (run `spiral score`)</span>';return;}
+rows='';cards.forEach(c=>{rows+='<tr><td><code>'+esc(c.item)+'</code></td><td>'+esc(c.run)+'</td>'+
+'<td>'+cardOutcomePill(c.outcome)+'</td><td>'+esc(c.ci_red||0)+'</td><td>'+esc(c.fallbacks||0)+'</td>'+
+'<td>'+fmtS(c.duration_s)+'</td><td>'+esc(c.ci_runs||0)+'</td><td>'+shortIso(c.finished_ts)+'</td></tr>';});
+el.innerHTML='<table><tr><th>item</th><th>run</th><th>outcome</th><th>ci red</th><th>fallbacks</th><th>duration</th><th>ci runs</th><th>finished</th></tr>'+rows+'</table>'+
+'<div class="dim" style="padding:6px 8px 0">'+esc(cards.length)+' finished runs, newest first · in-flight runs score without a span until they finish</div>';}
+async function pollScorecards(){try{const res=await fetch('/api/scorecards',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+renderScorecards(await res.json());}catch(e){document.getElementById('scorecards').innerHTML=
+'<span class="dim">scorecards fetch failed: '+esc(String(e))+'</span>';}}
 poll();setInterval(poll,5000);
 pollItems();setInterval(pollItems,5000);
+pollScorecards();setInterval(pollScorecards,5000);
 </script></body></html>
 """#;

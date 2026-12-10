@@ -1,0 +1,710 @@
+//! Acceptance tests for the run scorecard (issue #17, ADR-0001 F7/D8):
+//! one test per field of the spec table, the outcome rows
+//! (`shipped`/`parked`/`answered`/`failed`/`in_flight`), the time-window
+//! attribution of runless spans, and the RFC 3339 → epoch helper. The
+//! purity of `scorecards` needs no test here — `tests/purity.rs` scans
+//! the whole crate.
+
+use serde_json::{json, Value};
+use spiral_core::scorecard::{rfc3339_utc_to_epoch, scorecards, Outcome};
+use spiral_core::span::{span_id, ItemRef, Span, Stage};
+
+const ITEM: &str = "masoudghanbarii/spiral#17";
+
+/// One span of the test item, with a run number and arbitrary attrs.
+fn sp(ts: &str, kind: &str, run: Option<u64>, attrs: serde_json::Value) -> Span {
+    Span::new(
+        span_id("daemon", &format!("{ts}:{kind}")),
+        ts.into(),
+        Some(ITEM.parse::<ItemRef>().unwrap()),
+        run,
+        Stage::Run,
+        kind,
+        "daemon",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+/// One runless span (the GitHub-derived facts carry no run number,
+/// ADR-0001 F6) — attributed to a run by its time window.
+fn fact(ts: &str, kind: &str, attrs: serde_json::Value) -> Span {
+    Span::new(
+        span_id("github", &format!("{ts}:{kind}")),
+        ts.into(),
+        Some(ITEM.parse::<ItemRef>().unwrap()),
+        None,
+        Stage::Verify,
+        kind,
+        "github",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+/// A successful one-span run, the base most outcome tests extend.
+fn answered_run(run: u64) -> Vec<Span> {
+    vec![
+        sp("2026-12-10T09:00:00Z", "run_started", Some(run), json!({})),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(run),
+            json!({"status": "success"}),
+        ),
+    ]
+}
+
+// ------------------------------------------------------------ the table
+
+/// `item` and `run` are the scorecard's identity.
+#[test]
+fn identity_item_and_run() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp("2026-12-10T10:00:00Z", "run_finished", Some(5), json!({})),
+    ]);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].item, Some(ITEM.parse::<ItemRef>().unwrap()));
+    assert_eq!(cards[0].run, 5);
+}
+
+/// `factory` is the `factory` value of the `run_started` span.
+#[test]
+fn factory_is_the_run_started_span_factory() {
+    let mut started = sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({}));
+    started.factory = "abc123def456".into();
+    let mut other = sp("2026-12-10T12:00:00Z", "run_started", Some(6), json!({}));
+    other.factory = "777000777000".into();
+    let cards = scorecards(&[started.clone(), other.clone()]);
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0].factory, "abc123def456");
+    assert_eq!(cards[1].factory, "777000777000");
+    assert_ne!(cards[0].factory, other.factory, "per-run, not per-trace");
+}
+
+/// `model` is `attrs.model` of the last `run_started` or `model_retry`
+/// span of the run.
+#[test]
+fn model_is_the_last_run_started_or_model_retry_model() {
+    let cards = scorecards(&[
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(5),
+            json!({"model": "ollama-cloud/glm"}),
+        ),
+        sp(
+            "2026-12-10T09:30:00Z",
+            "run_started",
+            Some(5),
+            json!({"model": "llamacpp/qwen"}),
+        ),
+        sp("2026-12-10T10:00:00Z", "run_finished", Some(5), json!({})),
+    ]);
+    assert_eq!(cards[0].model.as_deref(), Some("llamacpp/qwen"));
+
+    let retry = scorecards(&[
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(5),
+            json!({"model": "ollama-cloud/glm"}),
+        ),
+        sp(
+            "2026-12-10T09:10:00Z",
+            "model_retry",
+            Some(5),
+            json!({"model": "llamacpp/qwen"}),
+        ),
+        sp("2026-12-10T10:00:00Z", "run_finished", Some(5), json!({})),
+    ]);
+    assert_eq!(retry[0].model.as_deref(), Some("llamacpp/qwen"));
+}
+
+/// A run without `model` attrs anywhere scores `model: None`.
+#[test]
+fn model_is_none_without_a_model_attr() {
+    let cards = scorecards(&answered_run(5));
+    assert_eq!(cards[0].model, None);
+}
+
+/// `fallbacks` counts the `model_retry` spans.
+#[test]
+fn fallbacks_counts_model_retry_spans() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp("2026-12-10T09:10:00Z", "model_retry", Some(5), json!({})),
+        sp("2026-12-10T09:20:00Z", "model_retry", Some(5), json!({})),
+        sp("2026-12-10T10:00:00Z", "run_finished", Some(5), json!({})),
+    ]);
+    assert_eq!(cards[0].fallbacks, 2);
+    assert_eq!(scorecards(&answered_run(5))[0].fallbacks, 0);
+}
+
+/// `ci_runs` counts the `ci_completed` spans.
+#[test]
+fn ci_runs_counts_ci_completed_spans() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        fact(
+            "2026-12-10T09:40:00Z",
+            "ci_completed",
+            json!({"conclusion": "success"}),
+        ),
+        sp("2026-12-10T10:00:00Z", "run_finished", Some(5), json!({})),
+    ]);
+    assert_eq!(cards[0].ci_runs, 2);
+    assert_eq!(scorecards(&answered_run(5))[0].ci_runs, 0);
+}
+
+/// `ci_red` counts the failed `ci_completed` spans only.
+#[test]
+fn ci_red_counts_failed_conclusions() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        fact(
+            "2026-12-10T09:40:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        fact(
+            "2026-12-10T09:50:00Z",
+            "ci_completed",
+            json!({"conclusion": "success"}),
+        ),
+    ]);
+    assert_eq!(cards[0].ci_red, 2);
+    assert_eq!(scorecards(&answered_run(5))[0].ci_red, 0);
+}
+
+/// `first_pass_ci` is true when the first `ci_completed` succeeded, and
+/// `null` when the run has none.
+#[test]
+fn first_pass_ci_true_then_false_then_null() {
+    let green_first = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "success"}),
+        ),
+    ]);
+    assert_eq!(green_first[0].first_pass_ci, Some(true));
+
+    let red_first = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        fact(
+            "2026-12-10T09:40:00Z",
+            "ci_completed",
+            json!({"conclusion": "success"}),
+        ),
+    ]);
+    assert_eq!(red_first[0].first_pass_ci, Some(false));
+
+    assert_eq!(scorecards(&answered_run(5))[0].first_pass_ci, None);
+}
+
+/// `verdicts_failed` counts `verdict` spans with `overall == "fail"`.
+#[test]
+fn verdicts_failed_counts_fail_verdicts() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp(
+            "2026-12-10T09:10:00Z",
+            "verdict",
+            Some(5),
+            json!({"overall": "fail"}),
+        ),
+        sp(
+            "2026-12-10T09:20:00Z",
+            "verdict",
+            Some(5),
+            json!({"overall": "fail"}),
+        ),
+        sp(
+            "2026-12-10T09:30:00Z",
+            "verdict",
+            Some(5),
+            json!({"overall": "pass"}),
+        ),
+    ]);
+    assert_eq!(cards[0].verdicts_failed, 2);
+    assert_eq!(scorecards(&answered_run(5))[0].verdicts_failed, 0);
+}
+
+/// `duration_s` is run_started → run_finished in seconds; `null` while
+/// the run is in flight (the acceptance pair).
+#[test]
+fn duration_s_is_start_to_finish_and_null_in_flight() {
+    let finished = scorecards(&answered_run(5));
+    assert_eq!(finished[0].duration_s, Some(3600.0));
+    assert_eq!(finished[0].outcome, Outcome::Answered);
+
+    let flying = scorecards(&[sp(
+        "2026-12-10T09:00:00Z",
+        "run_started",
+        Some(5),
+        json!({}),
+    )]);
+    assert_eq!(flying[0].duration_s, None);
+    assert_eq!(flying[0].outcome, Outcome::InFlight);
+}
+
+/// `time_to_green_s` is run_started → the first successful
+/// `ci_completed`; `null` when the run never went green.
+#[test]
+fn time_to_green_s_is_the_first_success_or_null() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        fact(
+            "2026-12-10T09:45:00Z",
+            "ci_completed",
+            json!({"conclusion": "success"}),
+        ),
+        fact(
+            "2026-12-10T09:50:00Z",
+            "ci_completed",
+            json!({"conclusion": "success"}),
+        ),
+    ]);
+    assert_eq!(cards[0].time_to_green_s, Some(2700.0), "first success wins");
+
+    let never = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+    ]);
+    assert_eq!(never[0].time_to_green_s, None);
+}
+
+/// `finished_ts` is the `run_finished` ts, or `null` in flight.
+#[test]
+fn finished_ts_is_the_run_finished_ts_or_null() {
+    let finished = scorecards(&answered_run(5));
+    assert_eq!(finished[0].finished_ts, Some("2026-12-10T10:00:00Z".into()));
+    let flying = scorecards(&[sp(
+        "2026-12-10T09:00:00Z",
+        "run_started",
+        Some(5),
+        json!({}),
+    )]);
+    assert_eq!(flying[0].finished_ts, None);
+}
+
+// ------------------------------------------------------- the outcomes
+
+/// A run with `run_started` and no `run_finished`: outcome `in_flight`,
+/// `duration_s` null — the acceptance pair, asserted once more here.
+#[test]
+fn in_flight_run_has_no_duration() {
+    let cards = scorecards(&[sp(
+        "2026-12-10T09:00:00Z",
+        "run_started",
+        Some(5),
+        json!({}),
+    )]);
+    assert_eq!(cards[0].outcome, Outcome::InFlight);
+    assert_eq!(cards[0].duration_s, None);
+}
+
+/// The acceptance shape: two `ci_completed` spans, failure then success —
+/// `ci_runs` 2, `ci_red` 1, `first_pass_ci` false.
+#[test]
+fn failure_then_success_scores_two_runs_one_red_no_first_pass() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        fact(
+            "2026-12-10T09:40:00Z",
+            "ci_completed",
+            json!({"conclusion": "success"}),
+        ),
+    ]);
+    assert_eq!(cards[0].ci_runs, 2);
+    assert_eq!(cards[0].ci_red, 1);
+    assert_eq!(cards[0].first_pass_ci, Some(false));
+}
+
+/// `shipped`: a finished run with a `pr_merged` span in it.
+#[test]
+fn outcome_shipped_on_pr_merged() {
+    let mut spans = answered_run(5);
+    spans.push(fact("2026-12-10T10:30:00Z", "pr_merged", json!({})));
+    let cards = scorecards(&spans);
+    assert_eq!(cards[0].outcome, Outcome::Shipped);
+}
+
+/// `parked`: a finished run with a `parked` span.
+#[test]
+fn outcome_parked_on_park_span() {
+    let mut spans = answered_run(5);
+    spans.push(sp(
+        "2026-12-10T09:45:00Z",
+        "parked",
+        Some(5),
+        serde_json::json!({}),
+    ));
+    let cards = scorecards(&spans);
+    assert_eq!(cards[0].outcome, Outcome::Parked);
+}
+
+/// `answered`: the run succeeded (finished `success`) with no pull
+/// request.
+#[test]
+fn outcome_answered_on_success_without_a_pr() {
+    let cards = scorecards(&answered_run(5));
+    assert_eq!(cards[0].outcome, Outcome::Answered);
+}
+
+/// `failed`: a finished run in every other case — a failed finish, a
+/// success with an opened-but-merged-nowhere PR, or a finish with no
+/// usable status.
+#[test]
+fn outcome_failed_in_every_other_case() {
+    let failed_finish = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "failed"}),
+        ),
+    ]);
+    assert_eq!(failed_finish[0].outcome, Outcome::Failed);
+
+    let mut success_with_pr = answered_run(5);
+    success_with_pr.push(fact("2026-12-10T09:50:00Z", "pr_opened", json!({"pr": 9})));
+    assert_eq!(scorecards(&success_with_pr)[0].outcome, Outcome::Failed);
+
+    let finish_without_status = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp("2026-12-10T10:00:00Z", "run_finished", Some(5), json!({})),
+    ]);
+    assert_eq!(finish_without_status[0].outcome, Outcome::Failed);
+}
+
+/// A `pr_merged` run without a `run_finished` is still in flight — the
+/// finish gates every other outcome.
+#[test]
+fn in_flight_wins_over_a_merge() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact("2026-12-10T09:30:00Z", "pr_merged", json!({})),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::InFlight);
+}
+
+// ----------------------------------------------------- run windows
+
+/// Spans without a run number are attributed to the run whose time
+/// window contains them (the acceptance item).
+#[test]
+fn runless_spans_attend_the_window_they_fall_in() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(1), json!({})),
+        sp("2026-12-10T10:00:00Z", "run_finished", Some(1), json!({})),
+        // Run 2 opens at 12:00, so everything up to here is run 1's.
+        sp("2026-12-10T12:00:00Z", "run_started", Some(2), json!({})),
+        sp("2026-12-10T13:00:00Z", "run_finished", Some(2), json!({})),
+        // Runless facts inside the windows:
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        fact("2026-12-10T09:45:00Z", "pr_merged", json!({})),
+        fact(
+            "2026-12-10T12:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "success"}),
+        ),
+        fact("2026-12-10T12:59:00Z", "parked", json!({})),
+    ]);
+    assert_eq!(cards.len(), 2);
+    // Run 1: the red CI and the merge fell in its window → shipped, 1 red.
+    assert_eq!(cards[0].run, 1);
+    assert_eq!(cards[0].outcome, Outcome::Shipped);
+    assert_eq!(cards[0].ci_runs, 1);
+    assert_eq!(cards[0].ci_red, 1);
+    // Run 2: the green CI and the park fell in its window → parked.
+    assert_eq!(cards[1].run, 2);
+    assert_eq!(cards[1].outcome, Outcome::Parked);
+    assert_eq!(cards[1].ci_runs, 1);
+    assert_eq!(cards[1].ci_red, 0);
+    assert_eq!(cards[1].first_pass_ci, Some(true));
+}
+
+/// Runless spans before the first `run_started` belong to no run.
+#[test]
+fn runless_spans_before_the_first_start_belong_to_no_run() {
+    let cards = scorecards(&[
+        fact(
+            "2026-12-10T08:00:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        sp("2026-12-10T09:00:00Z", "run_started", Some(1), json!({})),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(1),
+            json!({"status": "success"}),
+        ),
+    ]);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].ci_runs, 0);
+    assert_eq!(cards[0].outcome, Outcome::Answered);
+}
+
+/// The window ends with the trace: after the last run's
+/// `run_started`, runless spans are still that run's.
+#[test]
+fn the_last_run_window_reaches_the_end_of_the_trace() {
+    let spans = [
+        sp("2026-12-10T09:00:00Z", "run_started", Some(1), json!({})),
+        sp("2026-12-10T10:00:00Z", "run_finished", Some(1), json!({})),
+        fact("2026-12-10T10:00:05Z", "pr_merged", json!({})),
+        fact("2026-12-11T09:00:00Z", "issue_closed", json!({})),
+    ];
+    let cards = scorecards(&spans);
+    assert_eq!(cards[0].outcome, Outcome::Shipped);
+}
+
+/// One scorecard per run number that has a `run_started` span; spans of
+/// a scored run keep their run number across the window boundary, and a
+/// run without a `run_started` span is not scored.
+#[test]
+fn one_scorecard_per_run_number_with_a_run_started() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(1), json!({})),
+        sp("2026-12-10T09:30:00Z", "run_finished", Some(1), json!({})),
+        // Run 2 has spans but no run_started: not scored.
+        sp("2026-12-10T10:00:00Z", "run_finished", Some(2), json!({})),
+        // Run 3 opens before run 1's window ends — runs are ordered by
+        // their own starts, and run 3's spans stay its own.
+        sp("2026-12-10T09:10:00Z", "run_started", Some(3), json!({})),
+        sp("2026-12-10T09:15:00Z", "run_finished", Some(3), json!({})),
+        sp(
+            "2026-12-10T09:16:00Z",
+            "verdict",
+            Some(3),
+            json!({"overall": "fail"}),
+        ),
+    ]);
+    assert_eq!(cards.len(), 2);
+    assert_eq!(
+        cards.iter().map(|c| c.run).collect::<Vec<_>>(),
+        vec![1, 3],
+        "run_started order, not run-number order"
+    );
+    let run3 = &cards[1];
+    assert_eq!(run3.verdicts_failed, 1, "runs do not bleed into each other");
+    assert_eq!(run3.duration_s, Some(300.0));
+    // Run 1's finish lies outside its own window (run 3 opened at
+    // 09:10), yet the run-numbered span is still run 1's.
+    assert_eq!(cards[0].duration_s, Some(1800.0));
+}
+
+/// Scorecards takes the spans in any order — the same set folded twice
+/// in different orders gives the same scorecards.
+#[test]
+fn scorecards_is_order_independent() {
+    let spans = vec![
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(5),
+            json!({"model": "m1"}),
+        ),
+        sp(
+            "2026-12-10T09:10:00Z",
+            "model_retry",
+            Some(5),
+            json!({"model": "m2"}),
+        ),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        fact(
+            "2026-12-10T09:40:00Z",
+            "ci_completed",
+            json!({"conclusion": "success"}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "success"}),
+        ),
+        fact("2026-12-10T10:30:00Z", "pr_merged", json!({})),
+    ];
+    let mut reversed = spans.clone();
+    reversed.reverse();
+    assert_eq!(scorecards(&spans), scorecards(&reversed));
+}
+
+/// A recorded `scorecard` span (kind `scorecard`, attrs = card, id from
+/// `span_id`) does not change a re-computation.
+#[test]
+fn a_recorded_scorecard_span_does_not_change_the_fold() {
+    let mut spans = answered_run(5);
+    spans.push(fact("2026-12-10T10:30:00Z", "pr_merged", json!({})));
+    let first = scorecards(&spans);
+    // The span `spiral score` appends: kind `scorecard`, attrs = card.
+    let mut card_span = sp(
+        "2026-12-10T10:30:00Z",
+        "scorecard",
+        Some(5),
+        serde_json::to_value(&first[0]).unwrap(),
+    );
+    card_span.stage = Stage::Improve;
+    card_span.source = "spiral".into();
+    card_span.id = span_id("spiral", "scorecard:x:5:ts");
+    let mut again = spans.clone();
+    again.push(card_span);
+    let second = scorecards(&again);
+    assert_eq!(first, second);
+}
+
+/// The serialisation: snake_case outcome, all fields present, in spec
+/// order (the shape of the CLI lines and the API entries).
+#[test]
+fn scorecard_serialises_snake_case_with_every_field() {
+    // In flight: a started run, two CI facts (failure, then success).
+    let flying = vec![
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact(
+            "2026-12-10T09:40:00Z",
+            "ci_completed",
+            json!({"conclusion": "success"}),
+        ),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+    ];
+    let value: Value = serde_json::to_value(&scorecards(&flying)[0]).unwrap();
+    assert_eq!(value["outcome"], json!("in_flight"));
+    assert_eq!(value["first_pass_ci"], json!(false));
+    for key in [
+        "item",
+        "run",
+        "factory",
+        "model",
+        "fallbacks",
+        "ci_runs",
+        "ci_red",
+        "first_pass_ci",
+        "verdicts_failed",
+        "duration_s",
+        "time_to_green_s",
+        "outcome",
+        "finished_ts",
+    ] {
+        assert!(value.get(key).is_some(), "missing key {key}");
+    }
+    let shipped = scorecards(&{
+        let mut spans = answered_run(5);
+        spans.push(fact("2026-12-10T10:30:00Z", "pr_merged", json!({})));
+        spans
+    });
+    assert_eq!(
+        serde_json::to_value(&shipped[0]).unwrap()["outcome"],
+        json!("shipped")
+    );
+}
+
+/// An empty trace scores to nothing.
+#[test]
+fn an_empty_trace_has_no_scorecards() {
+    assert!(scorecards(&[]).is_empty());
+}
+
+// --------------------------------------------------- the epoch helper
+
+/// `rfc3339_utc_to_epoch`: the epoch itself, a known date, fractional
+/// seconds, the `+00:00` spelling, and `None` for the rest.
+#[test]
+fn rfc3339_utc_to_epoch_converts_the_schema_timestamps() {
+    assert_eq!(rfc3339_utc_to_epoch("1970-01-01T00:00:00Z"), Some(0.0));
+    let noon = rfc3339_utc_to_epoch("2026-12-10T09:00:00Z");
+    assert_eq!(noon, Some(1_796_893_200.0));
+    assert_eq!(
+        rfc3339_utc_to_epoch("2026-12-10T09:00:00.25Z"),
+        Some(1_796_893_200.25)
+    );
+    assert_eq!(
+        rfc3339_utc_to_epoch("2026-12-10T09:00:00+00:00"),
+        rfc3339_utc_to_epoch("2026-12-10T09:00:00Z")
+    );
+    // Round-trip with lifecycle::iso (whole seconds).
+    let epoch = rfc3339_utc_to_epoch("2026-12-10T09:00:00Z").unwrap();
+    assert_eq!(
+        spiral_core::lifecycle::iso(Some(epoch)).as_deref(),
+        Some("2026-12-10T09:00:00+00:00")
+    );
+    // Leap second: tolerated, sixty seconds past the minute boundary.
+    assert_eq!(
+        rfc3339_utc_to_epoch("2026-12-10T09:01:60Z"),
+        rfc3339_utc_to_epoch("2026-12-10T09:02:00Z")
+    );
+    assert_eq!(rfc3339_utc_to_epoch("not-a-timestamp"), None);
+    assert_eq!(rfc3339_utc_to_epoch("2026-13-40T99:99:99Z"), None);
+}
+
+/// Durations across a month boundary and a leap year stay exact — the
+/// civil-date conversion the helper hides.
+#[test]
+fn epoch_durations_survive_month_boundaries() {
+    let spans = vec![
+        sp("2026-11-30T23:00:00Z", "run_started", Some(5), json!({})),
+        sp(
+            "2026-12-01T01:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "success"}),
+        ),
+    ];
+    assert_eq!(scorecards(&spans)[0].duration_s, Some(7200.0));
+    let leap = vec![
+        sp("2024-02-28T23:00:00Z", "run_started", Some(6), json!({})),
+        sp(
+            "2024-02-29T01:00:00Z",
+            "run_finished",
+            Some(6),
+            json!({"status": "success"}),
+        ),
+    ];
+    assert_eq!(scorecards(&leap)[0].duration_s, Some(7200.0));
+}

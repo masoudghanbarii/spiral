@@ -2,11 +2,13 @@
 //!
 //! `spiral serve` runs the loopback lifecycle dashboard (same flags and
 //! env overrides as the former `spiral-dashboard` binary). `spiral
-//! factory check` validates the factory definition of a checkout. `spiral`
-//! with no subcommand prints usage and exits 2.
+//! factory check` validates the factory definition of a checkout. `spiral
+//! score` prints the run scorecards (ADR-0001 F7). `spiral` with no
+//! subcommand prints usage and exits 2.
 
 use spiral_cli::factory;
 use spiral_cli::ingest;
+use spiral_cli::score;
 use spiral_cli::serve::{self, Options, StartError};
 
 fn main() {
@@ -15,6 +17,7 @@ fn main() {
         Some("serve") => serve_cmd(&argv[1..]),
         Some("ingest") => std::process::exit(ingest::run(&argv[1..])),
         Some("factory") => std::process::exit(factory::run(&argv[1..])),
+        Some("score") => std::process::exit(score::run(&argv[1..])),
         Some("-h") | Some("--help") | Some("help") => print!("{}", serve::USAGE),
         Some(other) => {
             eprint!(
