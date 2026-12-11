@@ -15,6 +15,9 @@
 //! The look is the design system's ([`theme`], issue #47): the theme is
 //! applied once, at startup, and no screen sets colors by hand.
 
+/// The design-system component kit (issue #48): every reusable control
+/// over [`theme`], dumb paint code the screens lean on.
+pub mod components;
 pub mod theme;
 pub mod ui;
 
