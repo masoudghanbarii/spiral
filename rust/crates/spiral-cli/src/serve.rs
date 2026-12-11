@@ -1,12 +1,13 @@
 //! spiral_cli::serve — thin loopback HTTP server (all I/O lives here).
 //!
-//! Rust port of the I/O half of `scripts/agent_dashboard.py`: CLI/env
-//! options plumbing, loopback-only binding (foreign binds refuse with exit
-//! 2), source discovery + tail reads, and the GET routes
+//! CLI/env options plumbing, loopback-only binding (foreign binds refuse
+//! with exit 2), source discovery + tail reads, and the GET routes
 //! (`/`, `/favicon.png`, `/api/lifecycle`, `/api/workitems`,
 //! `/api/scorecards`, `/api/metrics`, `/api/experiments`). The pure logic lives in
 //! `spiral-core::lifecycle`, `spiral-core::state`,
 //! `spiral-core::scorecard` and `spiral-core::metrics` (ADR-0001 D2).
+//! Written for issue #7 as the port of the original Python dashboard that
+//! issue #56 removed once this server took over.
 
 use crate::metrics::metrics_payload;
 use serde_json::Value;
@@ -78,7 +79,7 @@ fn env_get(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
 
 /// CLI flags beat env overrides; missing env falls back to defaults.
 /// Env: AGENT_DASHBOARD_PORT|BIND|LEDGER|LOGS_DIR|DAEMON_LOG|DAEMON_DIR
-/// (also accepts ISSUE_AGENT_DIR for the daemon home), matching Python.
+/// (also accepts ISSUE_AGENT_DIR for the daemon home).
 pub fn load_options(
     argv: &[String],
     env: &dyn Fn(&str) -> Option<String>,
@@ -87,7 +88,7 @@ pub fn load_options(
     let port: i64 = match env_port {
         Some(v) => v
             .parse()
-            .map_err(|_| format!("agent_dashboard: invalid AGENT_DASHBOARD_PORT {:?}\n", v))?,
+            .map_err(|_| format!("spiral serve: invalid AGENT_DASHBOARD_PORT {:?}\n", v))?,
         None => DEFAULT_PORT,
     };
     let mut opts = Options {
@@ -119,7 +120,7 @@ pub fn load_options(
                 | "-h"
         ) {
             return Err(format!(
-                "agent_dashboard: error: unrecognized arguments: {}\n",
+                "spiral serve: error: unrecognized arguments: {}\n",
                 flag
             ));
         }
@@ -129,16 +130,16 @@ pub fn load_options(
         i += 1;
         if i >= argv.len() {
             return Err(format!(
-                "agent_dashboard: error: argument {} requires a value\n",
+                "spiral serve: error: argument {} requires a value\n",
                 flag
             ));
         }
         let val = &argv[i];
         match flag {
             "--port" => {
-                opts.port = val.parse().map_err(|_| {
-                    format!("agent_dashboard: error: invalid int value: {:?}\n", val)
-                })?
+                opts.port = val
+                    .parse()
+                    .map_err(|_| format!("spiral serve: error: invalid int value: {:?}\n", val))?
             }
             "--bind" => opts.bind = val.clone(),
             "--ledger" => opts.ledger = val.clone(),
@@ -170,7 +171,7 @@ pub fn load_options_from_env(argv: &[String]) -> Result<Options, String> {
 /// reports it as `StartError::ForeignBind` for the binary to exit 2 on.
 pub fn refusal_message(host: &str) -> String {
     format!(
-        "agent_dashboard: refusing non-loopback bind {:?} — this dashboard is \
+        "spiral serve: refusing non-loopback bind {:?} — this dashboard is \
          local-only (use 127.0.0.1 / localhost)\n",
         host
     )

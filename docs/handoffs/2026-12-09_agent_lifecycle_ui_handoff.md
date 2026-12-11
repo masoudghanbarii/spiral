@@ -13,7 +13,9 @@ The visibility UI was originally prototyped inside the issue-agent visibility wo
 
 ## NO-DEPLOY clarification (contract of record for this repo)
 
-**No CD target exists for this repo and none is created.** In `software_factory`, "release" = a **tagged artifact** (`v0.1.0` on `master` after a green CI gate). "Deployment" = **running the dashboard locally on hmac** (`python3 scripts/agent_dashboard.py`, loopback-only). Deployment gate report line: `n/a — local tool, no deploy target; live verification = orchestrator post-restart probes`. Nobody should ever say "deployed"; the correct phrasing is "released + locally runnable".
+**2026-12-11 (issue #56):** the Python dashboard files this handoff first shipped were removed once the Rust port took over; the dashboard now runs as **`spiral serve`** (pure logic in `spiral-core::lifecycle`), and the Rust suites (`spiral-core/tests/core_tests.rs`, `spiral-cli/tests/server_contract.rs`) are the single copy of every test named below. The commands and seams in this handoff are shown at their current Rust entry points.
+
+**No CD target exists for this repo and none is created.** In `software_factory`, "release" = a **tagged artifact** (`v0.1.0` on `master` after a green CI gate). "Deployment" = **running the dashboard locally on hmac** (`spiral serve`, loopback-only). Deployment gate report line: `n/a — local tool, no deploy target; live verification = orchestrator post-restart probes`. Nobody should ever say "deployed"; the correct phrasing is "released + locally runnable".
 
 ## Incident (#38 silent-queue case)
 
@@ -33,7 +35,7 @@ Every hop is recorded in `issue-agent/logs/daemon.jsonl`, but **nothing renders 
 
 | # | Item | Code seam | Test | Runtime assertion |
 |---|------|-----------|------|-------------------|
-| A1 | HTTP server binds loopback **only**; `--bind` with anything else refuses with exit 2 | `agent_dashboard.resolve_bind` / `AgentDashboard` | `tests/test_server_contract.py::test_bound_host_is_loopback`, `::test_refuses_foreign_bind` | run `python3 scripts/agent_dashboard.py --bind 0.0.0.0` → exit 2, no socket opened; `--bind localhost`/absent → `srv.server_address[0] == 127.0.0.1` |
+| A1 | HTTP server binds loopback **only**; `--bind` with anything else refuses with exit 2 | `serve::resolve_bind` / `AgentDashboard` (`spiral-cli`) | `server_contract.rs::test_bound_host_is_loopback`, `::test_refuses_foreign_bind` | run `spiral serve --bind 0.0.0.0` → exit 2, no socket opened; `--bind localhost`/absent → bound to `127.0.0.1` |
 | A2 | Per-line defense: malformed JSONL lines are skipped + counted, never crash the server | `core.build_lifecycle` per-line `try/except` -> `parse_errors` | `test_malformed_lines_count_and_skip` | live dashboard shows `parse_errors=N` warnbar, server stays 200 |
 | A3 | Lifecycle pairing by `run_id`: started w/o finished = in-flight; `agent_exit` w/o `run_finished` = `exited_not_recorded`; model-retry chain on the run record; **run_id collisions tolerated** (attach by repo+issue recency, close exact-lifecycle match) | `core.pair_runs` | `test_pair_in_flight`, `::test_pair_finished`, `::test_pair_exited_not_recorded`, `::test_model_retry_chain`, `::test_pair_run_id_collisions` | run 6 for #38 appears in-flight at snapshot time; reused run_id=1 history pairs without double-close |
 | A4 | Queue snapshot: FIFO-ordered, `queue_size` honored as position, **dedupe by delivery**, dispatched items drop out, `queue_full_drop` recorded | `core.queue_snapshot` | `test_queue_ordered_position_dedupe` | Queue section: ordered oldest-first with positions; #38's 21:49:28 queued line leaves the list once its run starts |
@@ -42,7 +44,7 @@ Every hop is recorded in `issue-agent/logs/daemon.jsonl`, but **nothing renders 
 | A7 | Daemon info: `pid`, `version`, `model_chain`, `uptime_s` from the newest `started` line | `core.daemon_info` | `test_daemon_info_uptime` | Daemon section shows live PID/uptime after a daemon restart |
 | A8 | Ledger truth: daemon builds `Ledger(os.path.join(SCRIPT_DIR, "state", "ledger.json"))` → default `issue-agent/state/ledger.json`; `--ledger` flag; auto-discovery of `ledger*.json` under the daemon dir; candidates listed as `ledger_sources` | `server.discover_sources` / `core.build_lifecycle(..., ledger_sources=...)` | `test_discover_sources_ledger_candidates` (in server contract), pairing merges ledger finish truth | `ledger_stats.runs_recorded` matches the ledger row count; `ledger_sources` shows `used` flag |
 | A9 | Robustness: missing files on a fresh machine → empty payload + `health: "no-data"`, never a crash; huge logs → **last 5000 lines** tail; non-JSON skipped + counted | `core.parse_logs(tail=5000)`, build never raises | `test_missing_sources_no_data`, `::test_huge_log_tailed`, `::test_malformed_lines_count_and_skip` | start the dashboard with bogus paths → 200 + empty sections |
-| A10 | CLI + env: `--port 8321 --ledger --logs-dir --daemon-log`; env overrides | `agent_dashboard.load_options` | `test_load_options_env_overrides` (server contract) | `AGENT_DASHBOARD_PORT=9000 python3 scripts/agent_dashboard.py` binds 9000 |
+| A10 | CLI + env: `--port 8321 --ledger --logs-dir --daemon-log`; env overrides | `serve::load_options` (`spiral-cli`) | `test_load_options_env_overrides_won_by_cli` (server contract) | `AGENT_DASHBOARD_PORT=9000 spiral serve` binds 9000 |
 
 ## NO-DEPLOY gate (repeat of contract, for the report)
 
@@ -54,13 +56,13 @@ Every hop is recorded in `issue-agent/logs/daemon.jsonl`, but **nothing renders 
 - **Never bind anything but 127.0.0.1** — the daemon log contains repo contents and HMAC delivery ids; the dashboard must be loopback-only.
 - **Do not trust `run_id` uniqueness** — `next_run_id()` = `len(runs)+1`, ids repeat after ledger pruning/restarts; pairing must key collisions by recency + repo/issue, and `agent_exit` has no run_id at all.
 - **Do not invent a `smee_recovered` kind** — the daemon emits none (verified in source). Derive health purely from open/error timestamps; *tolerate* the kind if it appears later.
-- **Pure core, I/O only in the server layer** — every function in `agent_dashboard_core.py` takes data, never paths (except the explicitly-allowed discovery helpers in the server).
+- **Pure core, I/O only in the server layer** — every function in `spiral-core::lifecycle` takes data, never paths (except the explicitly-allowed discovery helpers in the server).
 - **No pytest on this Mac** (hardware rule) — tests run in CI only; local gates = `py_compile` + stdlib smoke fixtures.
 - **Do not say "deployed"** — see NO-DEPLOY contract above.
 
 ## Runtime verification checklist (post-ship, local run)
 
-1. `python3 scripts/agent_dashboard.py` (no flags) → auto-discovers `issue-agent/logs/daemon.jsonl` + `state/ledger.json`; In-flight/Queue/Recent/Stream/Daemon all render with the real 2026-12-09 data.
+1. `spiral serve` (no flags) → auto-discovers `issue-agent/logs/daemon.jsonl` + `state/ledger.json`; In-flight/Queue/Recent/Stream/Daemon all render with the real 2026-12-09 data.
 2. `--bind 0.0.0.0` refuses with exit 2.
 3. `parse_errors` stays 0 on the real log (it is all valid JSON); feeding a truncated/corrupt line bumps the counter without a 5xx.
 4. After the next daemon restart, uptime resets and the stream opens a fresh `smee_stream_open` → Stream section turns `up`/fresh.

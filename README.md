@@ -23,8 +23,8 @@ implement the UI there"* / *"push this new repo to remote"*.
 ## Run (local, loopback only)
 
 ```bash
-python3 scripts/agent_dashboard.py --port 8321
-# or the Rust port (same flags and env overrides): spiral serve --port 8321
+spiral serve --port 8321
+# from a checkout of this repo: cargo run -p spiral-cli -- serve --port 8321
 # open http://127.0.0.1:8321
 ```
 
@@ -108,17 +108,15 @@ below; the app bundle rides on the same release.
 
 ## Layout
 
-- `scripts/agent_dashboard.py` — thin stdlib HTTP server (binds 127.0.0.1 only)
-- `scripts/agent_dashboard_core.py` — pure lifecycle logic (pairing, queue
-  snapshot, assignment map, smee gap math) — the testable seam
 - `rust/` — the spiral cargo workspace (issue #11, ADR-0001 D2): five crates
   — `crates/spiral-core` (pure lifecycle logic), `crates/spiral-store` and
   `crates/spiral-exec` (phase-2 adapter shells, documented from their ADR
-  roles), `crates/spiral-cli` (the `spiral` binary +
-  the loopback dashboard), and `crates/spiral-app` (the desktop app, issue
+  roles), `crates/spiral-cli` (the `spiral` binary: `spiral serve` is the
+  loopback dashboard), and `crates/spiral-app` (the desktop app, issue
   #24) — tested by `cargo test` in `rust/` (see the Rust
   implementation section below)
-- `tests/` — pytest suite (CI-only; hardware rule keeps pytest off this Mac)
+- `tests/test_design_tokens.py` — pytest wires the design-token validator
+  into CI (CI-only; hardware rule keeps pytest off this Mac)
 - `.github/workflows/ci.yml` — CI on GitHub-hosted runners
 - `docs/handoffs/` — driving handoffs in the NyxProtocol house style
 
@@ -129,8 +127,9 @@ Spiral is becoming a Rust desktop app and an autonomous software factory. The de
 ## Status
 
 Implemented (pairing, queue, stream health, CLI + config paths) and
-CI-gated (`pytest` on ubuntu-latest — `master` pushes + PRs). Driving
-handoff: `docs/handoffs/2026-12-09_agent_lifecycle_ui_handoff.md`. Release =
+CI-gated (`scripts/ci.sh full` on GitHub-hosted runners — `master` pushes +
+PRs). Driving handoff:
+`docs/handoffs/2026-12-09_agent_lifecycle_ui_handoff.md`. Release =
 this repo's tagged artifact (no CD target; run locally per the section
 above).
 
@@ -141,42 +140,44 @@ cargo workspace (`rust/Cargo.toml`) implementing ADR-0001 D2's four-crate
 layout: pure core, I/O only at the edge, third-party dependencies limited
 to serde / serde_json / toml (ADR-0001 D13). The dashboard originally
 operates on JSON values directly (serde_json only, no derive) to preserve
-the Python dict semantics exactly:
+the Python-reference dict semantics exactly. Issue #56 removed the Python
+reference (`scripts/agent_dashboard.py` with its pure core
+`scripts/agent_dashboard_core.py`, plus the pytest suites and the
+`conftest.py` import bridge) once the Rust crates and the two suite files
+named below were the single, complete copy of all of it:
 
 - `rust/crates/spiral-core/` — `lifecycle` (issue #7's `core.rs`, moved
-  here): port of `agent_dashboard_core.py` (pure logic: log parsing, run
+  here): the pure lifecycle builders (log parsing, run
   pairing/queue/stream/daemon builders, the `/api/lifecycle` assembly;
   identical contract keys, limits and flags, including
   `exited_not_recorded` / `stale_restart` / `runner_crashed` /
   `finished_without_started` handling, first-max tie-breaking and
   per-source log dedupe). No I/O, no clocks — time is a parameter, and the
   clock fallback lives in `spiral-cli`
-- `rust/crates/spiral-cli/` — `serve` (issue #7's `server.rs`, moved here):
-  port of the `agent_dashboard.py` server layer (CLI/env options with the
+- `rust/crates/spiral-cli/` — `serve`: the server layer (CLI/env options with the
   same flags and `AGENT_DASHBOARD_*` env names, loopback-only bind that
   refuses foreign binds with exit 2, the same source-discovery rules,
   2 MiB tail reads, one-thread-per-connection HTTP server with the same
   routes: `/`, `/index.html`, `/favicon.png`, `/favicon.ico`,
   `/api/lifecycle`, 404 JSON elsewhere, 501 for non-GET) — plus `page`,
-  the dashboard page, byte-identical to the Python constant. The binary is
-  `spiral` (`spiral serve` runs the dashboard)
+  the dashboard page. The binary is `spiral` (`spiral serve` runs the
+  dashboard)
 - `rust/crates/spiral-store/` and `rust/crates/spiral-exec/` — library
   shells for the phase-2 adapters (ADR-0001 D2 roles in their crate doc
   comments), one smoke test each
 - tests: `spiral-core/tests/core_tests.rs` and
-  `spiral-cli/tests/server_contract.rs` — 1:1 mirrors of the Python suites
-  (`tests/test_agent_dashboard_core.py`, `tests/test_server_contract.py`,
-  including live HTTP round-trips on an ephemeral port), plus
+  `spiral-cli/tests/server_contract.rs` — the lifecycle suites
+  (20 + 8 tests, including live HTTP round-trips on an ephemeral port;
+  originally 1:1 mirrors of the Python suites removed in #56), plus
   `spiral-core/tests/purity.rs` which fails when `spiral-core/src` stops
-  being free of `std::fs` / `std::net` / `std::process` / clock use;
-  `tests/test_rust_port.py` still runs the two mirror suites from pytest
-  when a toolchain is present
+  being free of `std::fs` / `std::net` / `std::process` / clock use; CI
+  runs both suites via `cargo test` in `scripts/ci.sh`
 
 Run it:
 
 ```bash
 cargo run -p spiral-cli -- serve --port 8321   # = `spiral serve`; binds 127.0.0.1 only
-cargo test --workspace                          # the mirrored suites
+cargo test --workspace                          # the lifecycle suites
 ```
 
 `spiral` with no subcommand prints usage and exits 2.
@@ -222,8 +223,8 @@ directory is removed. `scripts/tests/install_test.sh` covers all of this
 with a fake `gh` and fixture archives — no network.
 
 Documented deviations (strictly safer, unobservable with real daemon logs):
-`to_epoch` accepts 1–9 fractional-second digits (Python ≥3.11 shape; Python
-3.9 only allowed 3 or 6) and treats naive timestamps as UTC; non-finite
-epochs resolve to null instead of poisoning sorts. The Python scripts remain
-the CI-facing entry point (CI runs pytest); removing them is a follow-up
-that needs a CI change (out of scope for the repo's workflow rules).
+`to_epoch` accepts 1–9 fractional-second digits (a Python ≥3.11 shape) and
+treats naive timestamps as UTC; non-finite epochs resolve to null instead of
+poisoning sorts. The Rust implementation is the CI-facing one: issue #56
+removed the Python reference once these Rust crates and suites carried every
+behaviour and test of the original dashboard.

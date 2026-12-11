@@ -1,7 +1,9 @@
-//! Rust mirror of `tests/test_server_contract.py` — loopback-only binding
-//! (foreign bind refused with exit-2 parity), CLI/env options plumbing,
-//! discovery helpers, and live HTTP round-trips on ephemeral ports
-//! (issue #7: rewrite Spiral in Rust; issue #11: moved into `spiral-cli`).
+//! Server contract tests — loopback-only binding (foreign bind refused,
+//! mapped to process exit 2 by the binary), CLI/env options plumbing,
+//! discovery helpers, and live HTTP round-trips on ephemeral ports.
+//! Originally the 1:1 mirror of the Python server-contract suite
+//! (issue #7: rewrite Spiral in Rust; issue #11: moved into `spiral-cli`;
+//! issue #56: removed that Python suite once these were the only ones).
 //!
 //! Python raises a catchable SystemExit for foreign binds; the Rust port's
 //! testable equivalent is `resolve_bind_result(..) == Err(())` plus the

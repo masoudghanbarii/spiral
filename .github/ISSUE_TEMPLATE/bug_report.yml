@@ -33,8 +33,8 @@ body:
       label: Component (select all that apply)
       description: Which surface(s) does the bug touch?
       options:
-        - label: "lifecycle dashboard (agent_dashboard.py)"
-        - label: "lifecycle core (agent_dashboard_core.py)"
+        - label: "lifecycle dashboard (spiral serve)"
+        - label: "lifecycle core (spiral-core::lifecycle)"
         - label: "issue-agent daemon (external)"
         - label: "CI/CD & runners"
         - label: "Docs"

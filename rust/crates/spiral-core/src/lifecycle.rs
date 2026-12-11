@@ -1,7 +1,8 @@
 //! spiral_core::lifecycle — PURE lifecycle builders for the dashboard.
 //!
-//! Rust port of `scripts/agent_dashboard_core.py` (issue #7: rewrite in Rust;
-//! issue #11: moved into the pure core of the spiral workspace). Derives a
+//! Written for issue #7 as the port of the original Python dashboard core
+//! (issue #11: moved into the pure core of the spiral workspace; the
+//! Python reference was removed in issue #56). Derives a
 //! lifecycle snapshot from data that the edge layer (`spiral-cli::serve`)
 //! already read — every function here takes data and never touches the
 //! filesystem:

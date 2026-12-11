@@ -76,16 +76,13 @@ fn serve_cmd(flags: &[String]) {
             std::process::exit(2);
         }
         Err(StartError::OSError(msg)) => {
-            eprintln!("agent_dashboard: OSError: {}", msg);
+            eprintln!("spiral serve: OSError: {}", msg);
             std::process::exit(1);
         }
     };
 
     let port = httpd.local_port();
-    println!(
-        "agent_dashboard: http://127.0.0.1:{}/  (loopback only)",
-        port
-    );
+    println!("spiral serve: http://127.0.0.1:{}/  (loopback only)", port);
     // SIGINT terminates the process (Python caught KeyboardInterrupt to close
     // the socket politely); the ephemeral listener needs no cleanup here.
     httpd.serve_forever();
