@@ -12,9 +12,9 @@
 //! page.
 
 use crate::components::{
-    checkbox, danger_button, dialog, ghost_button, icon_button, keycap, list_row, paint_button,
-    primary_button, progress_bar, secondary_button, segmented, status_chip, toast, toggle,
-    ButtonTint, Force,
+    checkbox, danger_button, dialog, ghost_button, icon_button, keycap, list_row, loading,
+    paint_button, primary_button, progress_bar, secondary_button, segmented, status_chip, toast,
+    toggle, ButtonTint, Force,
 };
 use crate::theme::{self, tokens as t};
 use eframe::NativeOptions;
@@ -45,6 +45,9 @@ pub struct GalleryState {
     /// The two overlays.
     pub dialog_open: bool,
     pub toast_open: bool,
+    /// The loading section's reduced-motion toggle: the loaders paint their
+    /// static mark and stop asking for repaints.
+    pub reduced_motion: bool,
 }
 
 impl Default for GalleryState {
@@ -63,6 +66,7 @@ impl Default for GalleryState {
             archive_runs: false,
             dialog_open: false,
             toast_open: false,
+            reduced_motion: false,
         }
     }
 }
@@ -222,6 +226,34 @@ pub fn gallery_ui(ui: &mut Ui, state: &mut GalleryState) {
         caption(ui, &format!("Progress {word}"));
         progress_bar(ui, fraction);
     }
+
+    // ----------------------------------------------------------- loading
+    ui.heading("Loading");
+    caption(
+        ui,
+        "The motion set: the mark busy, arriving, breathing, riding, unfolding.",
+    );
+    // The toggle feeds the loaders each frame, before they paint.
+    loading::set_reduced_motion(ui.ctx(), state.reduced_motion);
+    toggle(ui, &mut state.reduced_motion, "Reduced motion");
+    caption(
+        ui,
+        &format!("Reduced motion: {}", on_off(state.reduced_motion)),
+    );
+    caption(ui, "Spinner — one turn in 1600 ms, 16 to 96 px");
+    ui.horizontal(|row| {
+        loading::spiral_spinner(row, 16.0);
+        loading::spiral_spinner(row, 48.0);
+        loading::spiral_spinner(row, 96.0);
+    });
+    caption(ui, "Reveal — 1800 ms sweep, fading out at 2800 ms");
+    loading::spiral_reveal(ui, 96.0);
+    caption(ui, "Glow — idle, 2400 ms breath with the gold halo");
+    loading::spiral_glow(ui, 96.0);
+    caption(ui, "Progress — the kit bar with its 24 px rider");
+    loading::spiral_progress_bar(ui, 0.37);
+    caption(ui, "Helix — 9 s: spin, tilt, ride, fade");
+    loading::helix_loader(ui);
 
     // ----------------------------------------------------------- toggles
     ui.heading("Toggles");

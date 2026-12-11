@@ -20,7 +20,7 @@ use spiral_core::state::ItemState;
 /// must fit — anything below the fold would be culled from the tree).
 fn gallery(state: GalleryState) -> Harness<'static, GalleryState> {
     Harness::builder()
-        .with_size(egui::vec2(1100.0, 1300.0))
+        .with_size(egui::vec2(1100.0, 2400.0))
         .allow_missing_glyphs()
         .build_ui_state(|ui, state: &mut GalleryState| gallery_ui(ui, state), state)
 }
@@ -252,10 +252,11 @@ fn every_component_is_reachable_by_label() {
     }
 }
 
-/// The progress bars paint exactly four gradient meshes (three
-/// determinate, one indeterminate shuttle); the determinate bars hold
-/// still and the shuttle sweeps as `ctx.input(time)` moves, with not a
-/// clock in the kit (ADR-0001 D15).
+/// The progress bars paint exactly five gradient meshes: the kit's three
+/// determinate bars and the indeterminate shuttle (issue #48), plus the
+/// loading section's ridden determinate bar (issue #49); the determinate
+/// bars hold still and the shuttle sweeps as `ctx.input(time)` moves,
+/// with not a clock in the kit (ADR-0001 D15).
 #[test]
 fn progress_paints_four_meshes_and_the_shuttle_sweeps() {
     let mut harness = gallery(GalleryState::default());
@@ -268,12 +269,17 @@ fn progress_paints_four_meshes_and_the_shuttle_sweeps() {
         }
         (
             *lefts.first().expect("the determinate bars paint first"),
-            *lefts.last().expect("the indeterminate bar paints last"),
+            *lefts
+                .get(3)
+                .expect("the indeterminate shuttle paints fourth"),
             lefts.len(),
         )
     };
     let (determinate, shuttle, count) = edges(&harness);
-    assert_eq!(count, 4, "one gradient mesh per bar, gradient or shuttle");
+    assert_eq!(
+        count, 5,
+        "one gradient mesh per bar: 25/50/75, the shuttle, then the loading rider"
+    );
     let mut shuttles = vec![shuttle];
     for _ in 0..20 {
         harness.run();

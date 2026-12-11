@@ -17,6 +17,11 @@
 //! accessible label in its signature: an icon button without one does not
 //! compile.
 //!
+//! [`loading`] is the motion set (issue #49, design system D4): the Spiral
+//! mark itself as the loading imagery — spinner, reveal, glow, the
+//! determinate bar and the helix loader, time from `ctx.input(|i| i.time)`
+//! and static under reduced motion.
+//!
 //! [`--gallery`] opens [`gallery::run_gallery`], which shows every
 //! component in every state and doubles as the canvas the component tests
 //! paint.
@@ -31,6 +36,7 @@ pub mod ghost_button;
 pub mod icon_button;
 pub mod keycap;
 pub mod list_row;
+pub mod loading;
 pub mod primary_button;
 pub mod progress_bar;
 pub mod secondary_button;
@@ -47,6 +53,7 @@ pub use ghost_button::ghost_button;
 pub use icon_button::icon_button;
 pub use keycap::keycap;
 pub use list_row::list_row;
+pub use loading::{helix_loader, spiral_glow, spiral_progress_bar, spiral_reveal, spiral_spinner};
 pub use primary_button::primary_button;
 pub use progress_bar::progress_bar;
 pub use secondary_button::secondary_button;
