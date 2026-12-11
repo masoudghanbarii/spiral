@@ -16,11 +16,12 @@
 use egui::{Align, Area, CentralPanel, Id, OpenUrl, Order, Panel, ScrollArea, Ui};
 
 use spiral_core::app::{
-    block_body_view, block_header, commands, criterion_line, fleet, github_url, glyph,
+    block_body_view, block_header, commands, criterion_line, fleet, format_rate, github_url, glyph,
     group_header, omitted_lines_note, palette_matches, relative_time, row_line, run_heading,
     scorecard_line, verdict_line, visible, AppState, FleetRow, InspectorTab, ItemDetail, Msg,
-    StateGroup,
+    Screen, StateGroup,
 };
+use spiral_core::experiment::ExperimentStatus;
 use spiral_core::state::ItemView;
 use spiral_core::transcript::Block;
 
@@ -56,7 +57,10 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     CentralPanel::default().show(ui, |ui| {
-        msgs.extend(work_items(state, ui));
+        msgs.extend(match state.screen {
+            Screen::WorkItems => work_items(state, ui),
+            Screen::Factory => factory_screen(state, ui),
+        });
     });
 
     // The command palette sits over everything ([A5], issue #31), so it
@@ -246,6 +250,18 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     if rows.is_empty() {
         ui.label("No repos loaded yet.");
+    }
+
+    // The screens ([A6], issue #39): the Factory entry sits at the
+    // bottom of the Fleet sidebar and switches the central panel; the
+    // lit one names the panel that shows. Returning to the work items
+    // is the palette's `show_work_items` command.
+    ui.add_space(8.0);
+    if ui
+        .selectable_label(state.screen == Screen::Factory, "Factory")
+        .clicked()
+    {
+        msgs.push(Msg::ShowScreen(Screen::Factory));
     }
 
     msgs
@@ -569,5 +585,180 @@ fn plural(count: usize, one: &'static str, many: &'static str) -> &'static str {
         one
     } else {
         many
+    }
+}
+
+/// The central factory view (ADR-0001 A6, issue #39): the factory
+/// version, the capability modes with their configured and effective
+/// modes and shadow streaks, the budgets, the metrics of the last 30
+/// items, the metrics per factory version, the improvement experiments
+/// and the top failure signatures — every word straight from the core's
+/// [`spiral_core::app::FactoryView`]; nothing here counts. When the
+/// factory files could not be read or parsed, the screen shows the
+/// validation errors instead. Painting only.
+fn factory_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    ui.heading("Factory view");
+
+    if let Some(errors) = &state.factory_errors {
+        ui.label("The factory files failed to load:");
+        ui.label(errors);
+        return Vec::new();
+    }
+    let Some(view) = &state.factory else {
+        ui.label("No factory view yet.");
+        return Vec::new();
+    };
+
+    ScrollArea::vertical().show(ui, |ui| {
+        // The factory version: the one the fleet last acted under.
+        ui.add_space(4.0);
+        ui.heading("Factory version");
+        ui.label(format!("Version: {}", view.version));
+
+        // One row per capability, in `[modes]` order: configured and
+        // effective, with the streak the promotion counts.
+        ui.add_space(8.0);
+        ui.heading("Capability modes");
+        egui::Grid::new("factory_modes")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("capability");
+                ui.strong("configured");
+                ui.strong("effective");
+                ui.strong("shadow streak");
+                ui.end_row();
+                for row in &view.modes {
+                    ui.label(row.capability);
+                    ui.label(row.configured.to_string());
+                    ui.label(row.effective.to_string());
+                    ui.label(row.shadow_streak.to_string());
+                    ui.end_row();
+                }
+            });
+
+        // The budgets as `factory.toml` configured them.
+        ui.add_space(8.0);
+        ui.heading("Budgets");
+        ui.label(format!(
+            "retries per item: {}",
+            view.budgets.retries_per_item
+        ));
+        ui.label(format!("run minutes: {}", view.budgets.run_minutes));
+        ui.label(format!("runs per hour: {}", view.budgets.runs_per_hour));
+
+        // The fleet metrics over the last 30 items' scorecards, rates
+        // in `format_rate`'s words (n/a without a rate).
+        ui.add_space(8.0);
+        ui.heading("Metrics (last 30 items)");
+        let metrics = &view.metrics;
+        ui.label(format!(
+            "{} {} · {} {} · {} {}",
+            metrics.runs,
+            plural(metrics.runs, "run", "runs"),
+            metrics.items,
+            plural(metrics.items, "item", "items"),
+            metrics.items_shipped,
+            plural(metrics.items_shipped, "shipped", "shipped")
+        ));
+        ui.label(format!(
+            "first-pass CI: {}",
+            format_rate(metrics.first_pass_ci_rate)
+        ));
+        ui.label(format!(
+            "verifier pass: {}",
+            format_rate(metrics.verifier_pass_rate)
+        ));
+        ui.label(format!("parked: {}", format_rate(metrics.park_rate)));
+        ui.label(format!("failed: {}", format_rate(metrics.fail_rate)));
+        ui.label(format!(
+            "escaped defects: {}",
+            format_rate(metrics.escaped_defect_rate)
+        ));
+        ui.label(format!(
+            "runs per shipped item: {}",
+            format_rate(metrics.runs_per_shipped_item)
+        ));
+        ui.label(format!(
+            "median duration: {}",
+            duration(metrics.median_duration_s)
+        ));
+
+        // The metrics per factory version, one row per version.
+        ui.add_space(8.0);
+        ui.heading("Metrics by factory version");
+        if view.by_factory.is_empty() {
+            ui.label("No finished runs yet.");
+        } else {
+            egui::Grid::new("metrics_by_factory")
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("version");
+                    ui.strong("runs");
+                    ui.strong("shipped");
+                    ui.strong("first-pass CI");
+                    ui.strong("failed");
+                    ui.end_row();
+                    for (version, metrics) in &view.by_factory {
+                        ui.label(version);
+                        ui.label(metrics.runs.to_string());
+                        ui.label(metrics.items_shipped.to_string());
+                        ui.label(format_rate(metrics.first_pass_ci_rate));
+                        ui.label(format_rate(metrics.fail_rate));
+                        ui.end_row();
+                    }
+                });
+        }
+
+        // The improvement experiments (issue #38) and their verdicts.
+        ui.add_space(8.0);
+        ui.heading("Experiments");
+        if view.experiments.is_empty() {
+            ui.label("No experiments yet.");
+        }
+        for experiment in &view.experiments {
+            ui.label(format!(
+                "{} — issue {} — {} — started {}",
+                experiment.id,
+                experiment.issue,
+                status_word(experiment.status),
+                experiment.started_ts
+            ));
+        }
+
+        // The most common failure signatures with their counts.
+        ui.add_space(8.0);
+        ui.heading("Top failure signatures");
+        if view.signatures.is_empty() {
+            ui.label("No failure signatures yet.");
+        }
+        for signature in &view.signatures {
+            ui.label(format!(
+                "{} — ×{} — {} {}",
+                signature.signature,
+                signature.count,
+                signature.items.len(),
+                plural(signature.items.len(), "item", "items")
+            ));
+        }
+    });
+
+    Vec::new()
+}
+
+/// One duration as the metrics paint it ([A6], issue #39): seconds with
+/// one decimal, `n/a` while there is none.
+fn duration(seconds: Option<f64>) -> String {
+    match seconds {
+        Some(seconds) => format!("{seconds:.1}s"),
+        None => "n/a".to_string(),
+    }
+}
+
+/// One experiment status's word ([A6], issue #39).
+fn status_word(status: ExperimentStatus) -> &'static str {
+    match status {
+        ExperimentStatus::Trial => "on trial",
+        ExperimentStatus::Kept => "kept",
+        ExperimentStatus::Reverted => "reverted",
     }
 }

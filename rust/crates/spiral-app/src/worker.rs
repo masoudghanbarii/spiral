@@ -17,11 +17,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 use spiral_core::app::{
-    detail, Effect, ItemDetail, Msg, ReactorHealth, RunTail, StreamHealth, TAIL_MAX_BYTES,
+    detail, factory_view, Effect, ItemDetail, Msg, ReactorHealth, RunTail, StreamHealth,
+    TAIL_MAX_BYTES,
 };
-use spiral_core::span::{ts_key, ItemRef};
+use spiral_core::scorecard::{scorecards, Scorecard};
+use spiral_core::span::{ts_key, ItemRef, Span};
 use spiral_core::state::fold;
 use spiral_exec::github::{GhCli, GhError, GitHub};
+use spiral_store::factory_files::load_factory;
 use spiral_store::run_logs::{daemon_home, find_run_log, tail_lines};
 use spiral_store::trace::TraceStore;
 
@@ -41,6 +44,12 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             }
             Effect::LoadDetail(item) => {
                 let _ = out.send(Msg::DetailLoaded(load_detail(&home, &item)));
+            }
+            // The factory view ([A6], issue #39): the factory files
+            // under the repo root (the checkout the app runs in), the
+            // whole trace store beside them.
+            Effect::LoadFactory => {
+                let _ = out.send(load_factory_view(&home, Path::new(".")));
             }
             Effect::TailRunLog { item, run, offset } => {
                 let _ = out.send(Msg::RunTailLoaded(tail_run_log(&item, run, offset)));
@@ -124,6 +133,43 @@ fn load_detail(home: &Path, item: &ItemRef) -> ItemDetail {
         Some(store) => detail(item, store.read_item(item).spans.as_slice()),
         None => detail(item, &[]),
     }
+}
+
+/// The factory view ([A6], issue #39): read `factory/` under the repo
+/// checkout, then fold the whole trace store through the pure
+/// `factory_view`, answering [`Msg::FactoryLoaded`] both ways — the
+/// view, or the validation errors (as one text, the errors joined) the
+/// screen shows when the files are missing or do not parse. Every
+/// failure stays an answer, never a panic.
+pub fn load_factory_view(home: &Path, repo_root: &Path) -> Msg {
+    let factory = match load_factory(repo_root) {
+        Ok((factory, _invariants, _version)) => factory,
+        Err(errors) => return Msg::FactoryLoaded(Err(errors.to_string())),
+    };
+    let (spans, cards) = read_all_spans(home);
+    Msg::FactoryLoaded(Ok(factory_view(&factory, &spans, &cards)))
+}
+
+/// The whole fleet's spans, in the store's item order, with the
+/// scorecards folded one item at a time — run numbers restart per item,
+/// so the runs of different items must not share a window. Every
+/// failure — a missing store, an unreadable directory — reads as an
+/// empty fleet, never a panic.
+fn read_all_spans(home: &Path) -> (Vec<Span>, Vec<Scorecard>) {
+    let Some(store) = open_if_present(home) else {
+        return (Vec::new(), Vec::new());
+    };
+    let Ok(items) = store.list_items() else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut spans: Vec<Span> = Vec::new();
+    let mut folded: Vec<Scorecard> = Vec::new();
+    for item in &items {
+        let item_spans = store.read_item(item).spans;
+        folded.extend(scorecards(&item_spans));
+        spans.extend(item_spans);
+    }
+    (spans, folded)
 }
 
 /// One tail read of the selected item's latest run log (ADR-0001 A4,

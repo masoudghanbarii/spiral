@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::{fs, process};
 
 use egui::accesskit::Role;
 use egui_kittest::kittest::{By, Queryable};
@@ -20,9 +21,11 @@ use spiral_core::state::{ItemState, ItemView};
 use spiral_core::transcript::parse_transcript_line;
 use spiral_core::{
     app::{
-        detail, glyph, update, AppState, Filter, InspectorTab, Msg, PaletteState, ReactorHealth,
-        RunTail, RunView, StateGroup, StreamHealth, Toast,
+        detail, factory_view, glyph, update, AppState, FactoryView, Filter, InspectorTab, Msg,
+        PaletteState, ReactorHealth, RunTail, RunView, Screen, StateGroup, StreamHealth, Toast,
     },
+    factory::Factory,
+    scorecard::{Outcome, Scorecard},
     serde_json::json,
 };
 use spiral_exec::github::{CommentCall, FakeGitHub, LabelCall};
@@ -38,8 +41,15 @@ const NOW: u64 = 1_796_119_200 + 300;
 /// the paint releases through the pure `update`, so clicks, typing and
 /// key presses move state the way they would in the shell.
 fn harness(state: AppState) -> Harness<'static, AppState> {
+    sized_harness(state, egui::vec2(1024.0, 768.0))
+}
+
+/// The same paint in a taller window: the factory view (ADR-0001 A6,
+/// issue #39) stacks eight sections and the default window would cull
+/// everything below the fold from the accessibility tree.
+fn sized_harness(state: AppState, size: egui::Vec2) -> Harness<'static, AppState> {
     Harness::builder()
-        .with_size(egui::vec2(1024.0, 768.0))
+        .with_size(size)
         // The house glyphs (● ○ ✓ ⚡) come from the operating system's
         // fonts in the real app (eframe's system_fonts); this headless
         // harness has only egui's bundled Ubuntu-Light, which draws none
@@ -114,6 +124,9 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         tab: InspectorTab::Detail,
         run: RunView::default(),
         palette: PaletteState::default(),
+        screen: Screen::WorkItems,
+        factory: None,
+        factory_errors: None,
         toast: None,
     }
 }
@@ -1132,4 +1145,219 @@ fn a_failed_action_shows_its_error_text_in_the_toast() {
             .count(),
         1
     );
+}
+
+// ----------------------------------------------------------------------
+// The factory screen (ADR-0001 A6, issue #39). The core's `factory_view`
+// fold is tested in spiral-core; these tests paint what it folds.
+
+/// The `factory.toml` the app reads from the checkout, written inline
+/// with the committed shape: verify `on`, the other acting capabilities
+/// `shadow`, intake `off`, promotion after five shadow decisions.
+fn factory() -> Factory {
+    Factory::parse(&indoc(&[
+        "schema = 1",
+        "trusted_authors = [\"a\"]",
+        "[modes]",
+        "verify = \"on\"",
+        "release = \"shadow\"",
+        "rollback = \"shadow\"",
+        "improve = \"shadow\"",
+        "intake = \"off\"",
+        "[promotion]",
+        "after = 5",
+        "[budgets]",
+        "retries_per_item = 3",
+        "run_minutes = 60",
+        "runs_per_hour = 10",
+        "[models]",
+        "chain = [\"m\"]",
+        "[release]",
+        "quiet_minutes = 60",
+        "[watch]",
+        "minutes = 10",
+        "[improve]",
+        "max_open = 3",
+        "trial_items = 10",
+        "[frozen]",
+        "paths = [\"x\"]",
+    ]))
+    .expect("the test factory.toml parses")
+}
+
+/// Lines joined with newlines — the readable way to write one TOML.
+fn indoc(lines: &[&str]) -> String {
+    lines.join("\n") + "\n"
+}
+
+/// The factory screen's state: the factory view the worker would have
+/// answered `Msg::FactoryLoaded` with, on the Factory screen.
+fn factory_state(view: FactoryView) -> AppState {
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Factory;
+    state.factory = Some(view);
+    state
+}
+
+/// One shipped-run scorecard, as the metrics tests build theirs.
+fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
+    Scorecard {
+        item: Some(item(item_ref)),
+        run: 1,
+        factory: factory_version.to_string(),
+        model: None,
+        fallbacks: 0,
+        ci_runs: 0,
+        ci_red: 0,
+        first_pass_ci: None,
+        verdicts_failed: 0,
+        duration_s: None,
+        time_to_green_s: None,
+        outcome: Outcome::Shipped,
+        finished_ts: Some(finished_ts.to_string()),
+        escaped: false,
+    }
+}
+
+#[test]
+fn the_factory_screen_lists_one_row_per_capability() {
+    let view = sized_harness(
+        factory_state(factory_view(&factory(), &[], &[])),
+        egui::vec2(1024.0, 2400.0),
+    );
+
+    view.get_by_label("Factory view");
+    // One mode row per capability ([modes] order): each name painted
+    // exactly once.
+    for capability in ["verify", "release", "rollback", "improve", "intake"] {
+        assert_eq!(
+            view.query_all(By::new().label(capability)).count(),
+            1,
+            "exactly one mode row for {capability}"
+        );
+    }
+    // The columns: configured and effective (empty store: nothing
+    // promotes, so both read the configured mode) and the shadow
+    // streak. verify acts `on` in both columns, the other three actors
+    // `shadow` in both, intake `off` in both — and five zero streaks.
+    for (word, times) in [("on", 2), ("shadow", 6), ("off", 2), ("0", 5)] {
+        assert_eq!(
+            view.query_all(By::new().label(word)).count(),
+            times,
+            "`{word}` painted {times} times"
+        );
+    }
+    // The budgets, as configured.
+    view.get_by_label("retries per item: 3");
+    // The sidebar entry sits at the bottom of the Fleet sidebar.
+    view.get_by_label("Factory");
+}
+
+#[test]
+fn clicking_factory_in_the_sidebar_switches_the_screen() {
+    let mut view = harness(state_with(three_items(), None));
+    view.get_by_label("Work items");
+
+    // The sidebar entry switches the central panel to the factory.
+    view.get_by_label("Factory").click();
+    view.run();
+
+    assert_eq!(view.state().screen, Screen::Factory);
+    // The view arrives with the worker's load; until then the screen
+    // says so.
+    view.get_by_label("No factory view yet.");
+}
+
+#[test]
+fn the_metrics_table_lists_one_row_per_factory_version() {
+    // Three shipped items across two factory versions: one table row
+    // per version, none of the empty-store placeholders.
+    let cards = vec![
+        card(
+            "masoudghanbarii/spiral#24",
+            "3fa9c1e2b7d0",
+            "2026-12-01T10:00:00Z",
+        ),
+        card(
+            "masoudghanbarii/spiral#11",
+            "3fa9c1e2b7d0",
+            "2026-12-02T10:00:00Z",
+        ),
+        card(
+            "masoudghanbarii/acme#5",
+            "9aaaaaaaaaaa",
+            "2026-12-03T10:00:00Z",
+        ),
+    ];
+    let view = sized_harness(
+        factory_state(factory_view(&factory(), &[], &cards)),
+        egui::vec2(1024.0, 2400.0),
+    );
+
+    view.get_by_label("Metrics by factory version");
+    assert_eq!(view.query_all(By::new().label("3fa9c1e2b7d0")).count(), 1);
+    assert_eq!(view.query_all(By::new().label("9aaaaaaaaaaa")).count(), 1);
+    assert_eq!(
+        view.query_all(By::new().label("No finished runs yet."))
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn the_factory_screen_renders_with_an_empty_trace_store() {
+    let view = sized_harness(
+        factory_state(factory_view(&factory(), &[], &[])),
+        egui::vec2(1024.0, 2400.0),
+    );
+
+    // No spans, no version, no rates: the `format_rate` fold's n/a and
+    // the empty-store placeholders, exactly.
+    view.get_by_label("Factory version");
+    view.get_by_label("Version: ");
+    view.get_by_label("Metrics (last 30 items)");
+    view.get_by_label("first-pass CI: n/a");
+    view.get_by_label("median duration: n/a");
+    view.get_by_label("No finished runs yet.");
+    view.get_by_label("No experiments yet.");
+    view.get_by_label("No failure signatures yet.");
+}
+
+#[test]
+fn a_broken_factory_shows_its_validation_errors() {
+    // The worker reads `factory/` from the checkout root; here the
+    // factory.toml does not parse, so the answer is the errors text —
+    // which the screen paints instead of any view.
+    let root = std::env::temp_dir().join(format!("spiral-a6-broken-{}", process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("factory")).expect("the temp factory dir builds");
+    fs::write(
+        root.join("factory/factory.toml"),
+        "[modes]\nverify = \"wat\"\n",
+    )
+    .expect("the broken factory.toml writes");
+
+    let msg = worker::load_factory_view(&root, &root);
+    let errors = match msg {
+        Msg::FactoryLoaded(Err(errors)) => errors,
+        Msg::FactoryLoaded(Ok(_)) => panic!("a broken factory.toml must not load"),
+        _ => panic!("the worker answers FactoryLoaded"),
+    };
+    assert!(!errors.is_empty(), "the load answers at least one error");
+
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Factory;
+    state.factory_errors = Some(errors.clone());
+    let view = sized_harness(state, egui::vec2(1024.0, 2400.0));
+
+    view.get_by_label("The factory files failed to load:");
+    assert_eq!(view.query_all(By::new().label(errors.as_str())).count(), 1);
+    // No view sections while the files are broken: no budgets line.
+    assert_eq!(
+        view.query_all(By::new().label("retries per item: 3"))
+            .count(),
+        0
+    );
+
+    fs::remove_dir_all(&root).ok();
 }

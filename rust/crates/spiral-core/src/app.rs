@@ -20,16 +20,26 @@
 //! retrigger ([`Command`], [`Effect::Comment`], [`Effect::AddLabel`],
 //! [`Effect::RemoveLabel`], [`Effect::OpenUrl`]) — whose outcome the
 //! worker reports back as [`Msg::ActionFinished`] and the fold shows as
-//! a [`Toast`]. The
-//! `spiral-app` crate only paints and forwards input; it never decides.
+//! a [`Toast`]. With [A6] (issue #39) the app also shows the factory
+//! itself: the factory screen ([`Screen::Factory`]) paints the
+//! [`FactoryView`] [`factory_view`] folds from the loaded factory
+//! definition and the whole trace store — capability modes with their
+//! shadow streaks, budgets, the fleet and per-factory-version metrics,
+//! the improvement experiments and the top failure signatures.
+//! The `spiral-app` crate only paints and forwards input; it never decides.
 //!
 //! Pure: takes data and returns data — no I/O, no clock, no process
 //! spawning (ADR-0001 D2). Time enters through `Msg::Tick` (unix
 //! seconds), never from a clock read here.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
+use crate::decide::{base_mode, effective_mode, Capability, ACTION_SHADOW, CONTRADICTION};
+use crate::experiment::{experiments_from_spans, Experiment};
+use crate::factory::{Budgets, Factory, Mode};
+use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
 use crate::scorecard::{attr_str, scorecards, Outcome, Scorecard};
+use crate::signatures::{top_signatures, SignatureCount};
 use crate::span::{ts_key, ItemRef, Span, Stage};
 use crate::state::{fold, ItemState, ItemView};
 use crate::verify::CriterionResult;
@@ -1061,6 +1071,18 @@ pub fn commands() -> Vec<Command> {
             needs_item: false,
             needs_text: false,
         },
+        Command {
+            id: "show_factory",
+            title: "Show: factory view",
+            needs_item: false,
+            needs_text: false,
+        },
+        Command {
+            id: "show_work_items",
+            title: "Show: work items",
+            needs_item: false,
+            needs_text: false,
+        },
     ]
 }
 
@@ -1143,6 +1165,18 @@ pub struct Toast {
 /// then the next `Msg::Tick` clears it.
 pub const TOAST_SECONDS: u64 = 5;
 
+/// Which central panel the window shows (ADR-0001 A6, issue #39).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Screen {
+    /// The work items — the default view: the fleet sidebar, the list
+    /// and the inspector.
+    #[default]
+    WorkItems,
+    /// The factory view: modes, budgets, metrics, experiments and the
+    /// top failure signatures.
+    Factory,
+}
+
 /// Everything the app window shows (ADR-0001 A1 → A2). The pure fold of
 /// all messages this session received; the fold [`update`] owns.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1184,6 +1218,17 @@ pub struct AppState {
     /// The last human action's outcome ([A5], issue #31), held on screen
     /// [`TOAST_SECONDS`] seconds; `None` when nothing to say.
     pub toast: Option<Toast>,
+    /// Which central panel the window shows ([A6], issue #39). The
+    /// default is the work items.
+    pub screen: Screen,
+    /// The factory view ([A6], issue #39), once `Msg::FactoryLoaded`
+    /// delivered it; `None` until the first load — the factory screen
+    /// says so.
+    pub factory: Option<FactoryView>,
+    /// The validation errors the factory screen shows ([A6], issue #39)
+    /// when the factory files could not be read or parsed; `None` when
+    /// the last load succeeded.
+    pub factory_errors: Option<String>,
 }
 
 /// One message from the world to the app (ADR-0001 A1, A2). The window
@@ -1260,6 +1305,14 @@ pub enum Msg {
     /// The background thread answered a human action ([A5], issue #31):
     /// its outcome becomes the toast.
     ActionFinished(Result<String, String>),
+    /// The operator asked for one screen ([A6], issue #39): work items
+    /// or the factory view. Entering the factory asks for its load
+    /// ([`Effect::LoadFactory`]).
+    ShowScreen(Screen),
+    /// `Effect::LoadFactory` finished ([A6], issue #39): the factory
+    /// view, or the validation errors when the factory files could not
+    /// be read or parsed.
+    FactoryLoaded(Result<FactoryView, String>),
     /// Time passed: `now` is unix seconds. Tick carries the only time the
     /// app ever sees (ADR-0001 D2).
     Tick(u64),
@@ -1278,6 +1331,12 @@ pub enum Effect {
     /// [`ItemDetail`], answered with `Msg::DetailLoaded` ([A3], issue
     /// #28). Carrying the item is why an effect stopped being `Copy`.
     LoadDetail(ItemRef),
+    /// Read the factory definition files and the whole trace store
+    /// ([A6], issue #39): `load_factory` in spiral-store for the
+    /// factory, then [`factory_view`] over every item's spans and
+    /// scorecards, answered with `Msg::FactoryLoaded` — the view, or the
+    /// validation errors when the files do not read or parse.
+    LoadFactory,
     /// Read the latest run's log from `offset`: `find_run_log` and
     /// `tail_lines` in spiral-store ([A4], issue #30), answered with
     /// `Msg::RunTailLoaded`. At most [`TAIL_MAX_BYTES`] per read.
@@ -1333,9 +1392,13 @@ pub enum Effect {
 /// messages ([A5], issue #31) open, query and run the command palette —
 /// item commands emit the matching GitHub action effect, steer stages
 /// its comment and `Msg::SubmitText` posts it — and their answers
-/// (`Msg::ActionFinished`) become toasts; `Tick` records `now` and
+/// (`Msg::ActionFinished`) become toasts; `ShowScreen` switches the
+/// central panel and asks for the factory view when it enters it
+/// ([A6], issue #39), with `Msg::FactoryLoaded` installing the view or
+/// the validation errors ([A6]); `Tick` records `now` and
 /// returns `LoadItems` then `LoadHealth` when at least
-/// [`LOAD_INTERVAL_SECONDS`] passed since the last load, plus the
+/// [`LOAD_INTERVAL_SECONDS`] passed since the last load (plus
+/// [`Effect::LoadFactory`] while the factory screen shows), plus the
 /// one-second tail read ([`TAIL_INTERVAL_SECONDS`]) while the Run tab
 /// follows a live run, and ages out a toast past [`TOAST_SECONDS`].
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
@@ -1545,6 +1608,21 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             });
             Vec::new()
         }
+        Msg::ShowScreen(screen) => show_screen(state, screen),
+        Msg::FactoryLoaded(Ok(view)) => {
+            // A fresh view replaces everything the screen holds; last
+            // time's validation errors, if any, go with it.
+            state.factory = Some(view);
+            state.factory_errors = None;
+            Vec::new()
+        }
+        Msg::FactoryLoaded(Err(errors)) => {
+            // The factory files do not read or parse: the screen shows
+            // the validation errors instead of a view.
+            state.factory = None;
+            state.factory_errors = Some(errors);
+            Vec::new()
+        }
         Msg::Tick(now) => {
             state.now = now;
             let mut effects = Vec::new();
@@ -1560,6 +1638,12 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             if now >= state.last_load + LOAD_INTERVAL_SECONDS {
                 state.last_load = now;
                 effects.extend([Effect::LoadItems, Effect::LoadHealth]);
+                // The factory screen refreshes with the rest ([A6],
+                // issue #39): its view folds the whole trace store, so
+                // it re-reads on the same cadence.
+                if state.screen == Screen::Factory {
+                    effects.push(Effect::LoadFactory);
+                }
             }
             // Tailing the run (ADR-0001 A4): once a second, while the
             // Run tab is open and the item builds or verifies.
@@ -1669,6 +1753,11 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
                 }
                 effects
             }
+            // The screens ([A6], issue #39): switching to the factory
+            // asks for its view; going back to the work items needs
+            // nothing — their load keeps ticking.
+            "show_factory" => show_screen(state, Screen::Factory),
+            "show_work_items" => show_screen(state, Screen::WorkItems),
             _ => Vec::new(),
         }
     }
@@ -1681,6 +1770,20 @@ fn close_palette(state: &mut AppState) {
         open: false,
         ..PaletteState::default()
     };
+}
+
+/// Switch the central panel ([A6], issue #39): what [`Msg::ShowScreen`]
+/// and the two `show_*` commands both fold. Entering the factory asks
+/// for a fresh [`FactoryView`] — the screen paints only what a load
+/// told it; leaving needs nothing, the work items keep loading on their
+/// own cadence.
+fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
+    state.screen = screen;
+    if screen == Screen::Factory {
+        vec![Effect::LoadFactory]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Fold one tail answer into the run view ([A4], issue #30): answers of
@@ -1767,9 +1870,176 @@ pub fn glyph(state: ItemState) -> &'static str {
     }
 }
 
+// ----------------------------------------------------------------------
+// A6 (issue #39): the factory view.
+
+/// How many of the most recently finished items the factory view's
+/// metrics fold ([A6], issue #39).
+pub const FACTORY_METRICS_ITEMS: usize = 30;
+
+/// How many failure signatures the factory view names, at most ([A6],
+/// issue #39).
+pub const FACTORY_SIGNATURES: usize = 10;
+
+/// One capability's row of the factory view's mode table ([A6], issue
+/// #39): the `factory.toml` mode the owner configured, the mode the
+/// evidence promotes it to ([`effective_mode`]), and the shadow streak
+/// those promotions count — the [`decide::ACTION_SHADOW`] decisions
+/// after the last [`decide::CONTRADICTION`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeRow {
+    /// The capability's lowercase name: the `factory.toml` mode key.
+    pub capability: &'static str,
+    /// The mode `factory.toml` configured.
+    pub configured: Mode,
+    /// The mode the caps act under: the configured one, promoted to `on
+    /// after promotion.after` consecutive shadow decisions.
+    pub effective: Mode,
+    /// The consecutive shadow decisions the promotion counts.
+    pub shadow_streak: u64,
+}
+
+/// The factory view ([ADR-0001 A6], issue #39): how the factory itself
+/// is doing — which capabilities act under which mode, what the budgets
+/// are, the fleet metrics of the last [`FACTORY_METRICS_ITEMS`] items,
+/// the metrics per factory version, the improvement experiments and the
+/// top failure signatures. Pure; [`factory_view`] folds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FactoryView {
+    /// The factory version the fleet last acted under (ADR-0001 D9):
+    /// every span carries the version that produced it, so the newest
+    /// trace fact names it. Empty when the trace store holds nothing.
+    pub version: String,
+    /// One row per capability, in `factory.toml`'s `[modes]` order:
+    /// verify, release, rollback, improve, intake.
+    pub modes: Vec<ModeRow>,
+    /// The configured spend limits ([ADR-0001 D9]).
+    pub budgets: Budgets,
+    /// The fleet metrics over the last [`FACTORY_METRICS_ITEMS`] items'
+    /// scorecards.
+    pub metrics: FleetMetrics,
+    /// The metrics per factory version, in the order the versions first
+    /// finished a run (`by_factory`'s order).
+    pub by_factory: Vec<(String, FleetMetrics)>,
+    /// The improvement experiments (issue #38's trial ledger), empty
+    /// when the traces hold none.
+    pub experiments: Vec<Experiment>,
+    /// The most common failure signatures ([A6], issue #39), at most
+    /// [`FACTORY_SIGNATURES`], empty when the traces hold none.
+    pub signatures: Vec<SignatureCount>,
+}
+
+/// The factory view (ADR-0001 A6, issue #39), folded pure from the
+/// loaded factory definition and the whole trace store: the mode rows
+/// ([`effective_mode`] over every span), the budgets as configured, the
+/// fleet and per-factory-version metrics (`by_factory`'s order), the
+/// experiments (`experiments_from_spans` needs the spans grouped by
+/// item, which this does in passing) and the top [`FACTORY_SIGNATURES`]
+/// failure signatures. The metrics fold the last
+/// [`FACTORY_METRICS_ITEMS`] items' runs — which is why the caller
+/// hands in the whole fleet's scorecards, one per run over every item.
+/// The version is the newest span's factory version (ADR-0001 D9:
+/// every span carries it), empty when there are no spans. Pure.
+pub fn factory_view(factory: &Factory, spans: &[Span], scorecards: &[Scorecard]) -> FactoryView {
+    // The mode rows, in `factory.toml` order: the four acting
+    // capabilities reconcile their evidence (ADR-0001 D10); intake does
+    // not act, so nothing promotes it — its effective mode is the
+    // configured one.
+    let mut modes: Vec<ModeRow> = [
+        Capability::Verify,
+        Capability::Release,
+        Capability::Rollback,
+        Capability::Improve,
+    ]
+    .iter()
+    .map(|capability| ModeRow {
+        capability: capability.name(),
+        configured: base_mode(factory, *capability),
+        effective: effective_mode(
+            base_mode(factory, *capability),
+            *capability,
+            spans,
+            factory.promotion.after,
+        ),
+        shadow_streak: shadow_streak(spans, capability.name()),
+    })
+    .collect();
+    modes.push(ModeRow {
+        capability: "intake",
+        configured: factory.modes.intake,
+        effective: factory.modes.intake,
+        shadow_streak: shadow_streak(spans, "intake"),
+    });
+
+    // The experiments' fold walks the spans item by item; gather them.
+    let mut grouped: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    for span in spans {
+        if let Some(item) = &span.item {
+            grouped.entry(item.clone()).or_default().push(span.clone());
+        }
+    }
+
+    // The version the fleet last acted under: the newest span's factory
+    // version (ADR-0001 D9). Ties on `ts` break on the span id, the
+    // store reader's order.
+    let version = spans
+        .iter()
+        .max_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)))
+        .map(|span| span.factory.clone())
+        .unwrap_or_default();
+
+    FactoryView {
+        version,
+        modes,
+        budgets: factory.budgets,
+        metrics: fleet_metrics(&last_n_items(scorecards, FACTORY_METRICS_ITEMS)),
+        by_factory: by_factory(scorecards),
+        experiments: experiments_from_spans(&grouped),
+        signatures: top_signatures(spans, FACTORY_SIGNATURES),
+    }
+}
+
+/// The shadow streak of one capability (ADR-0001 D10): the
+/// [`ACTION_SHADOW`] spans whose `attrs.capability` names it, counted
+/// after the last [`CONTRADICTION`] — every one of them when none
+/// contradicted. `ts` order, ties on span id; exactly
+/// [`effective_mode`]'s count, computed here because `intake`
+/// reconciles no [`Capability`]. Pure.
+fn shadow_streak(spans: &[Span], capability: &str) -> u64 {
+    let mut evidence: Vec<&Span> = spans
+        .iter()
+        .filter(|span| {
+            (span.kind == ACTION_SHADOW || span.kind == CONTRADICTION)
+                && span.attrs.get("capability").and_then(Value::as_str) == Some(capability)
+        })
+        .collect();
+    evidence.sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
+    match evidence.iter().rposition(|span| span.kind == CONTRADICTION) {
+        Some(pos) => evidence[pos + 1..]
+            .iter()
+            .filter(|span| span.kind == ACTION_SHADOW)
+            .count() as u64,
+        None => evidence
+            .iter()
+            .filter(|span| span.kind == ACTION_SHADOW)
+            .count() as u64,
+    }
+}
+
+/// One rate as the factory view paints it ([A6], issue #39): a
+/// percentage with one decimal — `50.0%` — or `n/a` when there is no
+/// rate (an empty window, a zero denominator). Pure.
+pub fn format_rate(rate: Option<f64>) -> String {
+    match rate {
+        Some(rate) => format!("{:.1}%", rate * 100.0),
+        None => "n/a".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::experiment::ExperimentStatus;
     use crate::span::span_id;
     use serde_json::json;
 
@@ -3370,6 +3640,8 @@ mod tests {
                 "filter_running",
                 "clear_filters",
                 "refresh",
+                "show_factory",
+                "show_work_items",
             ]
         );
         // Without one, only the view and upkeep commands show.
@@ -3379,7 +3651,9 @@ mod tests {
                 "filter_attention",
                 "filter_running",
                 "clear_filters",
-                "refresh"
+                "refresh",
+                "show_factory",
+                "show_work_items"
             ]
         );
     }
@@ -3399,22 +3673,32 @@ mod tests {
 
         // A command needing an item hides while nothing is selected, even
         // when its title matches. With `re`: the three titles that match
-        // tightly first (span 1, command order), then the wider ones.
+        // tightly first (span 1, command order), then the wider ones —
+        // the two `show` screens between the tight and the wide few.
         assert_eq!(
             matched_ids("re", true),
             vec![
                 "release_hold",
                 "retrigger",
                 "refresh",
+                "show_work_items",
+                "show_factory",
                 "clear_filters",
                 "filter_attention",
                 "steer",
             ]
         );
-        // Without a selection the item commands drop out, ranks kept.
+        // Without a selection the item commands drop out, ranks kept —
+        // the two `show` screens' wider matches trail the tight `refresh`.
         assert_eq!(
             matched_ids("re", false),
-            vec!["refresh", "clear_filters", "filter_attention"]
+            vec![
+                "refresh",
+                "show_work_items",
+                "show_factory",
+                "clear_filters",
+                "filter_attention"
+            ]
         );
     }
 
@@ -3703,5 +3987,388 @@ mod tests {
         );
         update(&mut state, Msg::Tick(110));
         assert_eq!(state.toast, None);
+    }
+
+    // ------------------------------------------------------------------
+    // A6 (issue #39): the factory view.
+
+    /// One factory as `factory.toml` writes it, with the `[modes]` table
+    /// the test names and `promotion.after = 5` (ADR-0001 D10).
+    fn factory(modes: &str) -> Factory {
+        Factory::parse(&format!(
+            "schema = 1\ntrusted_authors = [\"a\"]\n[modes]\n{modes}\
+            [promotion]\nafter = 5\n[budgets]\nretries_per_item = 3\
+            \nrun_minutes = 60\nruns_per_hour = 10\n[models]\nchain = [\"m\"]\
+            \n[release]\nquiet_minutes = 60\n[watch]\nminutes = 10\
+            \n[improve]\nmax_open = 3\ntrial_items = 10\n[frozen]\npaths = [\"x\"]\n"
+        ))
+        .expect("the test factory.toml parses")
+    }
+
+    /// The factory_view tests' `factory.toml`: verify on, everything
+    /// else shadow but intake off.
+    fn test_factory() -> Factory {
+        factory(
+            "verify = \"on\"\nrelease = \"shadow\"\nrollback = \"shadow\"\nimprove = \"shadow\"\nintake = \"off\"\n",
+        )
+    }
+
+    /// One span of the factory-view tests, any item, run, factory
+    /// version and attrs, named by `(kind, ts)` so ids stay distinct.
+    fn fv_span(
+        ts: &str,
+        kind: &str,
+        item_text: Option<&str>,
+        run: Option<u64>,
+        factory: &str,
+        attrs: serde_json::Value,
+    ) -> Span {
+        Span::new(
+            span_id(kind, ts),
+            ts.into(),
+            item_text.map(item),
+            run,
+            Stage::Run,
+            kind,
+            "daemon",
+            factory,
+            attrs.as_object().cloned().unwrap_or_default(),
+        )
+    }
+
+    /// One synthetic scorecard, as the metrics tests build theirs.
+    fn fv_card(item: &str, factory: &str, finished_ts: &str, shipped: bool) -> Scorecard {
+        Scorecard {
+            item: Some(item.parse().expect("a valid item ref")),
+            run: 1,
+            factory: factory.to_string(),
+            model: None,
+            fallbacks: 0,
+            ci_runs: 0,
+            ci_red: 0,
+            first_pass_ci: None,
+            verdicts_failed: 0,
+            duration_s: None,
+            time_to_green_s: None,
+            outcome: if shipped {
+                Outcome::Shipped
+            } else {
+                Outcome::InFlight
+            },
+            finished_ts: Some(finished_ts.to_string()),
+            escaped: false,
+        }
+    }
+
+    #[test]
+    fn factory_view_lists_a_mode_row_per_capability() {
+        // An empty trace store: nothing promotes, nothing to count.
+        let view = factory_view(&test_factory(), &[], &[]);
+
+        let names: Vec<&str> = view.modes.iter().map(|row| row.capability).collect();
+        assert_eq!(
+            names,
+            ["verify", "release", "rollback", "improve", "intake"]
+        );
+        let configured: Vec<Mode> = view.modes.iter().map(|row| row.configured).collect();
+        assert_eq!(
+            configured,
+            [
+                Mode::On,
+                Mode::Shadow,
+                Mode::Shadow,
+                Mode::Shadow,
+                Mode::Off
+            ]
+        );
+        let effective: Vec<Mode> = view.modes.iter().map(|row| row.effective).collect();
+        assert_eq!(effective, configured, "no evidence, no promotion");
+        assert!(view.modes.iter().all(|row| row.shadow_streak == 0));
+
+        // The empty store folds empty everywhere else, too: the
+        // acceptance's empty experiment and signature lists, and the
+        // budgets as configured.
+        assert_eq!(view.version, "", "no spans, no factory version");
+        assert_eq!(view.experiments, Vec::new());
+        assert_eq!(view.signatures, Vec::new());
+        assert_eq!(view.budgets, test_factory().budgets);
+        assert_eq!(view.metrics, fleet_metrics(&[]));
+        assert!(view.by_factory.is_empty());
+    }
+
+    #[test]
+    fn a_shadow_capability_promotes_once_enough_shadow_actions_pile_up() {
+        // Five shadow decisions on release, none contradicting (ADR-0001
+        // D10, `after = 5`): the row's effective mode is `on`, with the
+        // streak counted.
+        let shadows: Vec<Span> = (0..5)
+            .map(|i| {
+                fv_span(
+                    &format!("2026-12-01T10:0{i}:00Z"),
+                    "action_shadow",
+                    Some("r/x#1"),
+                    None,
+                    "3fa9c1e2b7d0",
+                    json!({ "capability": "release" }),
+                )
+            })
+            .collect();
+        let view = factory_view(&test_factory(), &shadows, &[]);
+        let release = &view.modes[1];
+        assert_eq!(release.capability, "release");
+        assert_eq!(release.configured, Mode::Shadow);
+        assert_eq!(release.effective, Mode::On);
+        assert_eq!(release.shadow_streak, 5);
+    }
+
+    #[test]
+    fn a_contradiction_resets_the_shadow_streak() {
+        // Three shadows, one contradicting outcome, then two more: the
+        // streak counts only the shadows after the contradiction, and
+        // two of five promote nothing.
+        let spans = vec![
+            fv_span(
+                "2026-12-01T10:00:00Z",
+                "action_shadow",
+                Some("r/x#1"),
+                None,
+                "3fa9c1e2b7d0",
+                json!({ "capability": "release" }),
+            ),
+            fv_span(
+                "2026-12-01T10:01:00Z",
+                "action_shadow",
+                Some("r/x#1"),
+                None,
+                "3fa9c1e2b7d0",
+                json!({ "capability": "release" }),
+            ),
+            fv_span(
+                "2026-12-01T10:02:00Z",
+                "action_shadow",
+                Some("r/x#1"),
+                None,
+                "3fa9c1e2b7d0",
+                json!({ "capability": "release" }),
+            ),
+            fv_span(
+                "2026-12-01T10:03:00Z",
+                "contradiction",
+                Some("r/x#1"),
+                None,
+                "3fa9c1e2b7d0",
+                json!({ "capability": "release" }),
+            ),
+            fv_span(
+                "2026-12-01T10:04:00Z",
+                "action_shadow",
+                Some("r/x#1"),
+                None,
+                "3fa9c1e2b7d0",
+                json!({ "capability": "release" }),
+            ),
+            fv_span(
+                "2026-12-01T10:05:00Z",
+                "action_shadow",
+                Some("r/x#1"),
+                None,
+                "3fa9c1e2b7d0",
+                json!({ "capability": "release" }),
+            ),
+        ];
+        let view = factory_view(&test_factory(), &spans, &[]);
+        let release = &view.modes[1];
+        assert_eq!(
+            release.effective,
+            Mode::Shadow,
+            "two of five promote nothing"
+        );
+        assert_eq!(release.shadow_streak, 2);
+    }
+
+    #[test]
+    fn the_factory_view_wires_the_metrics_and_the_per_version_table() {
+        // Two items finished and shipped, one still building, on two
+        // factory versions: in-flight counts for nothing, the table
+        // orders the versions by their earliest finished run.
+        let cards = vec![
+            fv_card("r/x#1", "3fa9c1e2b7d0", "2026-12-01T10:00:00Z", true),
+            fv_card("r/y#2", "9aaaaaaaaaaa", "2026-12-02T10:00:00Z", true),
+            fv_card("r/z#3", "3fa9c1e2b7d0", "2026-12-03T10:00:00Z", false),
+        ];
+        let view = factory_view(&test_factory(), &[], &cards);
+        assert_eq!(view.metrics.runs, 2, "in-flight counts for nothing");
+        assert_eq!(view.metrics.items, 2);
+        assert_eq!(view.metrics.items_shipped, 2);
+        // The wiring, said exactly: the view folds the same window the
+        // helpers name — the last 30 items' scorecards.
+        assert_eq!(
+            view.metrics,
+            fleet_metrics(&last_n_items(&cards, FACTORY_METRICS_ITEMS))
+        );
+        let versions: Vec<&str> = view
+            .by_factory
+            .iter()
+            .map(|(version, _)| version.as_str())
+            .collect();
+        assert_eq!(versions, ["3fa9c1e2b7d0", "9aaaaaaaaaaa"]);
+        // The table's rows are `by_factory`'s answer, unchanged.
+        assert_eq!(view.by_factory, by_factory(&cards));
+    }
+
+    #[test]
+    fn the_factory_view_names_the_version_the_fleet_last_acted_under() {
+        // Every span carries its factory version (ADR-0001 D9); the
+        // newest trace fact names the view's version.
+        let spans = vec![
+            fv_span(
+                "2026-12-01T10:00:00Z",
+                "issue_opened",
+                Some("r/x#1"),
+                None,
+                "3fa9c1e2b7d0",
+                json!({}),
+            ),
+            fv_span(
+                "2026-12-02T10:00:00Z",
+                "run_started",
+                Some("r/x#1"),
+                Some(3),
+                "9aaaaaaaaaaa",
+                json!({ "model": "m" }),
+            ),
+        ];
+        let view = factory_view(&test_factory(), &spans, &[]);
+        assert_eq!(view.version, "9aaaaaaaaaaa");
+    }
+
+    #[test]
+    fn the_factory_view_folds_experiments_and_signatures_from_the_traces() {
+        let baseline = json!({
+            "runs": 2,
+            "items": 2,
+            "items_shipped": 2,
+            "first_pass_ci_rate": 1.0,
+            "verifier_pass_rate": 1.0,
+            "park_rate": 0.0,
+            "fail_rate": 0.0,
+            "escaped_defect_rate": 0.0,
+            "runs_per_shipped_item": 1.0,
+            "median_duration_s": 10.0
+        });
+        let spans = vec![
+            // One improvement on trial, then kept (issue #38): the fold
+            // needs the spans grouped by item, which the view does.
+            fv_span(
+                "2026-12-01T10:00:00Z",
+                "experiment_started",
+                Some("r/x#1"),
+                None,
+                "3fa9c1e2b7d0",
+                json!({ "issue": 7, "baseline": baseline }),
+            ),
+            fv_span(
+                "2026-12-02T10:00:00Z",
+                "experiment_kept",
+                Some("r/x#1"),
+                None,
+                "3fa9c1e2b7d0",
+                json!({}),
+            ),
+            // One red CI result to sign.
+            fv_span(
+                "2026-12-03T10:00:00Z",
+                "ci_completed",
+                Some("r/y#2"),
+                Some(4),
+                "3fa9c1e2b7d0",
+                json!({ "conclusion": "failure", "error": "build broke (exit 3)" }),
+            ),
+        ];
+        let view = factory_view(&test_factory(), &spans, &[]);
+        assert_eq!(view.experiments.len(), 1);
+        let experiment = &view.experiments[0];
+        assert_eq!(experiment.id.to_string(), "r/x#1");
+        assert_eq!(experiment.issue, 7);
+        assert_eq!(experiment.status, ExperimentStatus::Kept);
+        assert_eq!(view.signatures.len(), 1, "one failure, one signature");
+        assert_eq!(view.signatures[0].count, 1);
+        assert_eq!(view.signatures[0].items, ["r/y#2"]);
+    }
+
+    #[test]
+    fn the_factory_screen_loads_refreshes_and_returns() {
+        let mut state = AppState::default();
+        assert_eq!(state.screen, Screen::WorkItems);
+
+        // Entering the factory asks for its view…
+        assert_eq!(
+            update(&mut state, Msg::ShowScreen(Screen::Factory)),
+            vec![Effect::LoadFactory]
+        );
+        assert_eq!(state.screen, Screen::Factory);
+
+        // … a load with a view installs it …
+        let view = factory_view(&test_factory(), &[], &[]);
+        assert_eq!(
+            update(&mut state, Msg::FactoryLoaded(Ok(view.clone()))),
+            Vec::<Effect>::new()
+        );
+        assert_eq!(state.factory, Some(view));
+
+        // … or the validation errors, which take the view away.
+        update(
+            &mut state,
+            Msg::FactoryLoaded(Err("factory.toml: unknown key `surprise`".into())),
+        );
+        assert_eq!(state.factory, None);
+        assert_eq!(
+            state.factory_errors.as_deref(),
+            Some("factory.toml: unknown key `surprise`")
+        );
+
+        // The ticks refresh the factory with the rest.
+        let effects = update(&mut state, Msg::Tick(2));
+        assert_eq!(
+            effects,
+            [Effect::LoadItems, Effect::LoadHealth, Effect::LoadFactory]
+        );
+
+        // Back to the work items: no factory load on the ticks any more.
+        assert_eq!(
+            update(&mut state, Msg::ShowScreen(Screen::WorkItems)),
+            Vec::<Effect>::new()
+        );
+        assert_eq!(state.screen, Screen::WorkItems);
+        assert_eq!(
+            update(&mut state, Msg::Tick(4)),
+            [Effect::LoadItems, Effect::LoadHealth]
+        );
+    }
+
+    #[test]
+    fn the_palette_commands_switch_the_screens() {
+        let mut state = AppState::default();
+
+        // `show_factory` switches the screen and asks for the view, and
+        // takes the palette with it.
+        let effects = run_first(&mut state, "factory");
+        assert_eq!(state.screen, Screen::Factory);
+        assert!(!state.palette.open);
+        assert_eq!(effects, vec![Effect::LoadFactory]);
+
+        // `show_work_items` switches back and asks for nothing.
+        let effects = run_first(&mut state, "work items");
+        assert_eq!(state.screen, Screen::WorkItems);
+        assert_eq!(effects, Vec::<Effect>::new());
+    }
+
+    #[test]
+    fn format_rate_says_n_a_without_a_rate_and_one_decimal_with() {
+        assert_eq!(format_rate(None), "n/a");
+        assert_eq!(format_rate(Some(0.5)), "50.0%");
+        assert_eq!(format_rate(Some(0.0)), "0.0%");
+        assert_eq!(format_rate(Some(1.0)), "100.0%");
+        assert_eq!(format_rate(Some(1.0 / 3.0)), "33.3%");
     }
 }
