@@ -5,4 +5,5 @@
 
 pub mod factory_files;
 pub mod ingest;
+pub mod run_logs;
 pub mod trace;

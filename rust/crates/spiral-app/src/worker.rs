@@ -9,12 +9,16 @@
 //! vanished item file — becomes an empty answer, never a panic: the app
 //! shows "No traces yet. Run `spiral ingest`." and nothing fails.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
-use spiral_core::app::{detail, Effect, ItemDetail, Msg, ReactorHealth, StreamHealth};
+use spiral_core::app::{
+    detail, Effect, ItemDetail, Msg, ReactorHealth, RunTail, StreamHealth, TAIL_MAX_BYTES,
+};
 use spiral_core::span::{ts_key, ItemRef};
 use spiral_core::state::fold;
+use spiral_store::run_logs::{daemon_home, find_run_log, tail_lines};
 use spiral_store::trace::TraceStore;
 
 /// The reader thread's whole life: one effect per message, one answer per
@@ -30,6 +34,9 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             }
             Effect::LoadDetail(item) => {
                 let _ = out.send(Msg::DetailLoaded(load_detail(&home, &item)));
+            }
+            Effect::TailRunLog { item, run, offset } => {
+                let _ = out.send(Msg::RunTailLoaded(tail_run_log(&item, run, offset)));
             }
         }
     }
@@ -61,6 +68,81 @@ fn load_detail(home: &Path, item: &ItemRef) -> ItemDetail {
     match open_if_present(home) {
         Some(store) => detail(item, store.read_item(item).spans.as_slice()),
         None => detail(item, &[]),
+    }
+}
+
+/// One tail read of the selected item's latest run log (ADR-0001 A4,
+/// issue #30): find the log under the daemon home the same way `spiral
+/// serve` resolves its directory, then read at most
+/// [`TAIL_MAX_BYTES`] of complete lines from `offset`. Every failure —
+/// no daemon home, no log yet, an unreadable file — becomes the honest
+/// answer (`found: false` for a missing log; an empty read with the
+/// offset held, never a move backwards, for an unreadable one), never a
+/// panic.
+fn tail_run_log(item: &ItemRef, run: u64, offset: u64) -> RunTail {
+    let mut answer = RunTail {
+        item: item.clone(),
+        run,
+        found: false,
+        lines: Vec::new(),
+        offset,
+    };
+    let Some(daemon) = daemon_home() else {
+        return answer;
+    };
+    let Some(log) = find_run_log(&daemon, run, item.issue) else {
+        return answer;
+    };
+    answer.found = true;
+    match tail_lines(&log, offset, TAIL_MAX_BYTES) {
+        Ok((lines, offset)) => {
+            answer.lines = lines;
+            answer.offset = offset;
+        }
+        Err(_) => {
+            answer.lines = Vec::new();
+            answer.offset = offset;
+        }
+    }
+    // A single line longer than one read's budget can never surface in
+    // the bounded read: skip past it whole, so the tail keeps up with
+    // the log rather than stalling on it.
+    if answer.lines.is_empty() && answer.offset == offset {
+        answer.offset = skip_oversized_line(&log, offset, TAIL_MAX_BYTES);
+    }
+    answer
+}
+
+/// The offset of the first line break past `offset + max_bytes`
+/// ([`TAIL_MAX_BYTES`]), so an over-long single line is skipped whole;
+/// an incomplete *tail* line (the writer is mid-line) and a line with no
+/// break inside the scan horizon leave the offset where it was. The
+/// scan is bounded at 16 MiB per call.
+fn skip_oversized_line(log: &Path, offset: u64, max_bytes: u64) -> u64 {
+    const SCAN_LIMIT: u64 = 16 * 1024 * 1024;
+    let start = offset.saturating_add(max_bytes);
+    let Ok(mut file) = std::fs::File::open(log) else {
+        return offset;
+    };
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return offset;
+    }
+    let mut buffer = [0u8; 8192];
+    let mut scanned = 0u64;
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return offset,
+            Err(_) => return offset,
+            Ok(bytes) => {
+                if let Some(break_at) = buffer[..bytes].iter().position(|&byte| byte == b'\n') {
+                    return start + scanned + break_at as u64 + 1;
+                }
+                scanned += bytes as u64;
+                if scanned >= SCAN_LIMIT {
+                    return offset;
+                }
+            }
+        }
     }
 }
 

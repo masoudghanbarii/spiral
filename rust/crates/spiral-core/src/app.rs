@@ -10,7 +10,11 @@
 //! and the inspector's content — the trace timeline ([`timeline`]), one
 //! row's words ([`summary`], [`row_line`]) and the verdict and scorecard
 //! lines ([`verdict_line`], [`criterion_line`], [`scorecard_line`],
-//! [`group_header`]). The
+//! [`group_header`]). With [A4] (issue #30) the inspector also carries
+//! the latest run's transcript ([`InspectorTab::Run`]): its tab
+//! ([`InspectorTab`]), its view state ([`RunView`]) and the tail
+//! messages ([`Msg::RunTailLoaded`]) the worker answers from the run
+//! log. The
 //! `spiral-app` crate only paints and forwards input; it never decides.
 //!
 //! Pure: takes data and returns data — no I/O, no clock, no process
@@ -739,6 +743,209 @@ pub fn github_url(item: &ItemRef) -> String {
     )
 }
 
+// ----------------------------------------------------------------------------
+// The live run view (ADR-0001 A4, issue #30)
+
+/// How far apart the Run tab's tail reads are (ADR-0001 A4, issue #30):
+/// once a second while the selected item builds or verifies. The store
+/// reload stays on [`LOAD_INTERVAL_SECONDS`]; a run log grows faster
+/// than a trace.
+pub const TAIL_INTERVAL_SECONDS: u64 = 1;
+
+/// The whole run log per tail call is too much: the worker reads at most
+/// this many bytes of new lines per read (ADR-0001 A4's `tail_lines`
+/// `max_bytes`), so a burst cannot stall the reader thread. A backlog
+/// catches up over later reads.
+pub const TAIL_MAX_BYTES: u64 = 65_536;
+
+/// How many transcript blocks the app keeps in memory (ADR-0001 A4):
+/// at most the *last* 2000, so following an unbounded log bounds also
+/// the viewer.
+pub const MAX_TRANSCRIPT_BLOCKS: usize = 2000;
+
+/// How many body lines of a long block paint while the block is
+/// collapsed (ADR-0001 A4): six, per the issue.
+pub const PREVIEW_LINES: usize = 6;
+
+/// Which half of the inspector the right panel shows (ADR-0001 A4): the
+/// trace detail of [A3] or the latest run's transcript. The Detail tab
+/// is where the inspector starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InspectorTab {
+    /// The item's trace detail (ADR-0001 A3).
+    #[default]
+    Detail,
+    /// The latest run's transcript ([A4], issue #30).
+    Run,
+}
+
+/// The Run tab's state (ADR-0001 A4, issue #30): the transcript blocks
+/// of the run it shows plus the tail bookkeeping the fold keeps. The
+/// worker tail-reads the run log and answers [`Msg::RunTailLoaded`];
+/// everything about what stays on screen (the 2000-block cap, the
+/// follow preference, the body fold state) is decided here, not in the
+/// app crate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunView {
+    /// Which run's transcript this view holds — the latest run of the
+    /// selected item ([A4]: the tab is "for the latest run"), or `None`
+    /// while nothing selected (or a trace without runs). Tails of other
+    /// runs are dropped as stale.
+    pub run: Option<u64>,
+    /// The transcript so far: at most the last [`MAX_TRANSCRIPT_BLOCKS`]
+    /// blocks ([A4]), oldest first, once [`run_block_id`] names them.
+    pub blocks: Vec<crate::transcript::Block>,
+    /// Follow the run's end (ADR-0001 A4): the view reads new lines
+    /// every second and stays scrolled to the end unless the operator
+    /// scrolled away or toggled. On by default; [`Msg::ToggleFollow`]
+    /// controls it.
+    pub follow: bool,
+    /// A run log was found this session for [`RunView::run`]. Its
+    /// default `false` is exactly the "no transcript" answer the tab
+    /// paints while no log has been seen.
+    pub found: bool,
+    /// The byte offset the next tail resumes from —
+    /// `spiral-store`'s `tail_lines` contract. Reset with the run view.
+    pub tail_offset: u64,
+    /// The `now` of the last tail request (`Msg::Tick` time), so
+    /// tailing stays at one read per [`TAIL_INTERVAL_SECONDS`].
+    pub last_tail: u64,
+    /// Blocks the 2000 cap dropped from the front, total. Every
+    /// [`run_block_id`] stays stable across the drops, so the "Show
+    /// more" folds do not swap blocks underneath the viewer.
+    pub dropped: u64,
+    /// The blocks folded open past [`PREVIEW_LINES`], by
+    /// [`run_block_id`] (ADR-0001 A4's "Show more").
+    pub expanded: std::collections::HashSet<u64>,
+}
+
+impl Default for RunView {
+    /// A new run view follows (`follow: true`): a run the operator
+    /// opens is the run they are watching, until they unhook.
+    fn default() -> RunView {
+        RunView {
+            run: None,
+            blocks: Vec::new(),
+            follow: true,
+            found: false,
+            tail_offset: 0,
+            last_tail: 0,
+            dropped: 0,
+            expanded: Default::default(),
+        }
+    }
+}
+
+impl RunView {
+    /// The stable identity of the block at `index` (ADR-0001 A4): the
+    /// index into every block the run ever had, front drops included.
+    /// The paint looks blocks up by this id, so a cap drop or an append
+    /// cannot move a fold under the viewer's hand.
+    pub fn run_block_id(&self, index: usize) -> u64 {
+        self.dropped + index as u64
+    }
+}
+
+/// One answer from the worker to a [`Effect::TailRunLog`]: what the
+/// latest run's log held past the requested offset. The core parses the
+/// lines; the worker only reads bytes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunTail {
+    /// The item the tail was for — the fold drops the answers of any
+    /// other subject.
+    pub item: ItemRef,
+    /// The run the tail was for.
+    pub run: u64,
+    /// A run log was found (and read). `false` means the tab has no
+    /// transcript for this run.
+    pub found: bool,
+    /// The complete lines read, oldest first. Empty when nothing new
+    /// arrived since the last tail.
+    pub lines: Vec<String>,
+    /// The new byte offset the next tail resumes from (`tail_lines`).
+    pub offset: u64,
+}
+
+/// The Run tab's heading (ADR-0001 A4): which run's transcript this is.
+/// An unknown run is still a transcript (just not a run's, yet).
+pub fn run_heading(run: Option<u64>) -> String {
+    match run {
+        Some(run) => format!("Run {run} transcript"),
+        None => "Transcript".to_string(),
+    }
+}
+
+/// How one block's body paints under its header (ADR-0001 A4,
+/// issue #30): `(the words to paint, the fold button or `None`)` — the
+/// button named by its label and by how many lines folding hides.
+/// A body within [`PREVIEW_LINES`] lines paints whole with no button; a
+/// longer folded body paints its first [`PREVIEW_LINES`] lines and
+/// "Show more"; a longer unfolded one paints whole and "Show less".
+/// Pure.
+pub fn block_body_view(body: &str, unfolded: bool) -> (String, Option<(&'static str, usize)>) {
+    let lines: Vec<&str> = body.lines().collect();
+    let total = lines.len();
+    if total <= PREVIEW_LINES {
+        return (body.to_string(), None);
+    }
+    if unfolded {
+        return (body.to_string(), Some(("Show less", total - PREVIEW_LINES)));
+    }
+    let preview = lines[..PREVIEW_LINES].join("\n");
+    (preview, Some(("Show more", total - PREVIEW_LINES)))
+}
+
+/// One long body's fold note (ADR-0001 A4): how many lines the preview
+/// left out.
+pub fn omitted_lines_note(hidden: usize) -> String {
+    format!("… {hidden} more lines.")
+}
+
+/// A block's header line (ADR-0001 A4): kind and title, when it has one.
+/// A `text` block has nothing to name — its body speaks for itself.
+pub fn block_header(block: &crate::transcript::Block) -> Option<String> {
+    match (block.kind.as_str(), block.title.as_str()) {
+        ("text", _) => None,
+        (_, "") => Some(block.kind.clone()),
+        (_, title) => Some(format!("{} · {}", block.kind, title)),
+    }
+}
+
+/// The Run tab's one catch-up request (ADR-0001 A4): read the shown run
+/// from its current offset, when the tab is open, something is selected
+/// and the shown run is known. The one effect the fold asks for, per
+/// [`Msg::SetTab`] and after a detail refresh.
+fn run_effect(state: &AppState) -> Vec<Effect> {
+    if state.tab != InspectorTab::Run {
+        return Vec::new();
+    }
+    match (&state.selected, state.run.run) {
+        (Some(item), Some(run)) => vec![Effect::TailRunLog {
+            item: item.clone(),
+            run,
+            offset: state.run.tail_offset,
+        }],
+        _ => Vec::new(),
+    }
+}
+
+/// Is the selected item live (ADR-0001 A4: it builds or verifies)? The
+/// fold's own view of the item is what decides — the same one the
+/// sidebar and the list paint, refreshed every [`LOAD_INTERVAL_SECONDS`].
+/// An item missing from the fold is not live.
+fn selected_live(state: &AppState) -> bool {
+    state
+        .selected
+        .as_ref()
+        .and_then(|item| {
+            state
+                .items
+                .iter()
+                .find(|view| view.item.as_ref() == Some(item))
+        })
+        .is_some_and(|view| matches!(view.state, Some(ItemState::Building | ItemState::Verifying)))
+}
+
 /// Everything the app window shows (ADR-0001 A1 → A2). The pure fold of
 /// all messages this session received; the fold [`update`] owns.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -768,6 +975,12 @@ pub struct AppState {
     /// span id (ADR-0001 A3's row click). A new detail or a cleared
     /// selection collapses them all again.
     pub expanded: HashSet<String>,
+    /// The inspector's active tab (ADR-0001 A4, issue #30): the trace
+    /// detail of [A3] or the latest run's transcript.
+    pub tab: InspectorTab,
+    /// The Run tab's view ([A4]): latest run, transcript blocks,
+    /// follow preference and tail bookkeeping.
+    pub run: RunView,
 }
 
 /// One message from the world to the app (ADR-0001 A1, A2). The window
@@ -804,6 +1017,21 @@ pub enum Msg {
     /// The operator clicked a timeline row ([A3], issue #28): fold or
     /// unfold the row's `attrs` JSON. `String` is the row's span id.
     ToggleRowExpanded(String),
+    /// The operator opened one inspector tab ([A4], issue #30): the
+    /// trace detail or the latest run's transcript. Entering the Run
+    /// tab asks for one catch-up tail ([`Effect::TailRunLog`]).
+    SetTab(InspectorTab),
+    /// The operator clicked the Follow toggle ([A4]): follow the run's
+    /// end, or let it run ahead.
+    ToggleFollow,
+    /// The operator clicked a block's "Show more"/"Show less" toggle
+    /// ([A4]): fold or unfold the long body's remaining lines. `u64` is
+    /// the block's `RunView::run_block_id`.
+    ToggleRunBlockExpanded(u64),
+    /// `Effect::TailRunLog` finished ([A4], issue #30): the run log's
+    /// new lines for the run it was asked for. The fold parses the
+    /// lines, appends the blocks and records the new offset.
+    RunTailLoaded(RunTail),
     /// Time passed: `now` is unix seconds. Tick carries the only time the
     /// app ever sees (ADR-0001 D2).
     Tick(u64),
@@ -822,22 +1050,52 @@ pub enum Effect {
     /// [`ItemDetail`], answered with `Msg::DetailLoaded` ([A3], issue
     /// #28). Carrying the item is why an effect stopped being `Copy`.
     LoadDetail(ItemRef),
+    /// Read the latest run's log from `offset`: `find_run_log` and
+    /// `tail_lines` in spiral-store ([A4], issue #30), answered with
+    /// `Msg::RunTailLoaded`. At most [`TAIL_MAX_BYTES`] per read.
+    TailRunLog {
+        /// The item whose run log to read.
+        item: ItemRef,
+        /// The run whose log to read.
+        run: u64,
+        /// The byte offset to resume from.
+        offset: u64,
+    },
 }
 
-/// Fold one message into the app state (ADR-0001 A1, A2, A3) and return
-/// the effects to run. Load messages replace their slice of state and ask
-/// for no effect; the filter messages set what [`visible`] will show; the
-/// selection messages move the inspector's subject and ask for the
-/// subject's detail (`Effect::LoadDetail`) whenever — and only whenever —
-/// the selection moved; `Msg::DetailLoaded` installs the detail and
-/// collapses the expanded rows; `Tick` records `now` and returns
-/// `LoadItems` then `LoadHealth` when at least [`LOAD_INTERVAL_SECONDS`]
-/// passed since the last load.
+/// Fold one message into the app state (ADR-0001 A1, A2, A3, A4) and
+/// return the effects to run. Load messages replace their slice of state
+/// and ask for no effect (a refreshed detail with the Run tab already
+/// open asks for one catch-up tail); the filter messages set what
+/// [`visible`] will show; the selection messages move the inspector's
+/// subject and ask for the subject's detail (`Effect::LoadDetail`)
+/// whenever — and only whenever — the selection moved, restarting the
+/// run view with it; `Msg::DetailLoaded` installs the detail, collapses
+/// the expanded rows and names the run the Run tab shows;
+/// `Msg::RunTailLoaded` grows the transcript ([A4]); `Tick` records
+/// `now` and returns `LoadItems` then `LoadHealth` when at least
+/// [`LOAD_INTERVAL_SECONDS`] passed since the last load, plus the
+/// one-second tail read ([`TAIL_INTERVAL_SECONDS`]) while the Run tab
+/// follows a live run.
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::ItemsLoaded(items) => {
+            // The fold may have seen a newer run for the inspected item
+            // since its detail loaded ([A4]: the Run tab shows the
+            // *latest* run): re-read the so the tab can move on. A trace
+            // that lost a run (an emptied file) also re-reads.
+            let mut effects = Vec::new();
+            if let (Some(selected), Some(detail)) = (&state.selected, &state.detail) {
+                let newer = items
+                    .iter()
+                    .find(|view| view.item.as_ref() == Some(selected))
+                    .is_some_and(|view| view.runs.last() != detail.view.runs.last());
+                if newer {
+                    effects.push(Effect::LoadDetail(selected.clone()));
+                }
+            }
             state.items = items;
-            Vec::new()
+            effects
         }
         Msg::HealthLoaded(health) => {
             state.health = health;
@@ -849,6 +1107,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // on the already-selected row — asks for nothing.
             if state.selected.as_ref() != Some(&item) {
                 state.selected = Some(item.clone());
+                // A new subject starts its own run view (ADR-0001 A4).
+                state.run = RunView::default();
                 vec![Effect::LoadDetail(item)]
             } else {
                 Vec::new()
@@ -858,6 +1118,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.selected = None;
             state.detail = None;
             state.expanded.clear();
+            state.run = RunView::default();
             Vec::new()
         }
         Msg::SetRepo(repo) => {
@@ -877,19 +1138,40 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::SelectNext => {
             let before = state.selected.clone();
             step_selection(state, 1);
-            selection_effect(state, &before)
+            let effects = selection_effect(state, &before);
+            moved_selection(state, &before);
+            effects
         }
         Msg::SelectPrevious => {
             let before = state.selected.clone();
             step_selection(state, -1);
-            selection_effect(state, &before)
+            let effects = selection_effect(state, &before);
+            moved_selection(state, &before);
+            effects
         }
         Msg::DetailLoaded(detail) => {
+            // The shown run is the (new) subject's latest run; a refreshed
+            // detail that moved the run starts the transcript over, a same
+            // run's keeps its blocks and tail offset (ADR-0001 A4).
+            let latest = detail.view.runs.last().copied();
+            if state.run.run != latest {
+                state.run = RunView {
+                    run: latest,
+                    follow: state.run.follow,
+                    ..RunView::default()
+                };
+            }
             state.detail = Some(detail);
             // A different item's rows must not surface another item's
             // unfolded `attrs`; the new detail starts collapsed.
             state.expanded.clear();
-            Vec::new()
+            // An open Run tab catches up right away: the detail's first
+            // answer after selecting (or a run that just changed).
+            if state.tab == InspectorTab::Run {
+                run_effect(state)
+            } else {
+                Vec::new()
+            }
         }
         Msg::ToggleRowExpanded(id) => {
             if !state.expanded.remove(&id) {
@@ -897,16 +1179,83 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             Vec::new()
         }
+        Msg::SetTab(tab) => {
+            state.tab = tab;
+            // Entering the Run tab asks for one catch-up tail; leaving it
+            // asks for nothing ([A4]).
+            run_effect(state)
+        }
+        Msg::ToggleFollow => {
+            state.run.follow = !state.run.follow;
+            Vec::new()
+        }
+        Msg::ToggleRunBlockExpanded(id) => {
+            if !state.run.expanded.remove(&id) {
+                state.run.expanded.insert(id);
+            }
+            Vec::new()
+        }
+        Msg::RunTailLoaded(tail) => fold_run_tail(state, tail),
         Msg::Tick(now) => {
             state.now = now;
+            let mut effects = Vec::new();
             if now >= state.last_load + LOAD_INTERVAL_SECONDS {
                 state.last_load = now;
-                vec![Effect::LoadItems, Effect::LoadHealth]
-            } else {
-                Vec::new()
+                effects.extend([Effect::LoadItems, Effect::LoadHealth]);
             }
+            // Tailing the run (ADR-0001 A4): once a second, while the
+            // Run tab is open and the item builds or verifies.
+            if now >= state.run.last_tail + TAIL_INTERVAL_SECONDS
+                && state.tab == InspectorTab::Run
+                && selected_live(state)
+            {
+                if let Some(item) = state.selected.clone() {
+                    if let Some(run) = state.run.run {
+                        state.run.last_tail = now;
+                        effects.push(Effect::TailRunLog {
+                            item,
+                            run,
+                            offset: state.run.tail_offset,
+                        });
+                    }
+                }
+            }
+            effects
         }
     }
+}
+
+/// What a selection that moved owes to the run view ([A4]): the old
+/// subject's transcript must not survive a subject change.
+fn moved_selection(state: &mut AppState, before: &Option<ItemRef>) {
+    if &state.selected != before {
+        state.run = RunView::default();
+    }
+}
+
+/// Fold one tail answer into the run view ([A4], issue #30): answers of
+/// other subjects or other runs are stale and dropped; a found log
+/// marks the view, appends its parsed blocks — capped to the last
+/// [`MAX_TRANSCRIPT_BLOCKS`] — and records where the next tail resumes.
+/// A "no log" answer changes nothing that was already found: what the
+/// viewer holds stays.
+fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
+    if state.selected.as_ref() != Some(&tail.item) || Some(tail.run) != state.run.run {
+        return Vec::new();
+    }
+    if !tail.found {
+        return Vec::new();
+    }
+    state.run.found = true;
+    let mut blocks = crate::transcript::blocks(&tail.lines);
+    state.run.blocks.append(&mut blocks);
+    if state.run.blocks.len() > MAX_TRANSCRIPT_BLOCKS {
+        let drop = state.run.blocks.len() - MAX_TRANSCRIPT_BLOCKS;
+        state.run.blocks.drain(..drop);
+        state.run.dropped += drop as u64;
+    }
+    state.run.tail_offset = tail.offset;
+    Vec::new()
 }
 
 /// The effect a selection step owes ([A3]): when the step moved the
@@ -2098,5 +2447,425 @@ mod tests {
             github_url(&item("acme/widget#12")),
             "https://github.com/acme/widget/issues/12"
         );
+    }
+
+    // -----------------------------------------------------------------
+    // The live run view (ADR-0001 A4, issue #30)
+
+    /// The run-view words of the tests below.
+    fn run_tail(item: &ItemRef, run: u64, found: bool, lines: &[&str], offset: u64) -> RunTail {
+        RunTail {
+            item: item.clone(),
+            run,
+            found,
+            lines: lines.iter().map(|line| line.to_string()).collect(),
+            offset,
+        }
+    }
+
+    /// A state selected on `item`, its detail naming run 11's fold and
+    /// nothing else, with the Run tab open — the shape a live tail test
+    /// needs.
+    fn run_state() -> (AppState, ItemRef) {
+        let subject = item("masoudghanbarii/spiral#11");
+        let started = sp_run("2026-12-01T09:00:00Z", Some(11), json!({ "model": "m" }));
+        let mut state = AppState {
+            items: vec![ItemView {
+                item: Some(subject.clone()),
+                state: Some(ItemState::Building),
+                runs: vec![11],
+                ..Default::default()
+            }],
+            selected: Some(subject.clone()),
+            ..AppState::default()
+        };
+        state.detail = Some(detail(&subject, &[started]));
+        state.run = RunView {
+            run: Some(11),
+            ..RunView::default()
+        };
+        (state, subject)
+    }
+
+    /// One `run_started` span, the only span a run-view detail needs.
+    fn sp_run(ts: &str, run: Option<u64>, attrs: serde_json::Value) -> Span {
+        Span::new(
+            span_id("run_started", ts),
+            ts.into(),
+            None,
+            run,
+            Stage::Run,
+            "run_started",
+            "daemon",
+            "3fa9c1e2b7d0",
+            attrs.as_object().cloned().unwrap_or_default(),
+        )
+    }
+
+    #[test]
+    fn selecting_an_item_restarts_the_run_view() {
+        let mut state = run_state().0;
+        // The run view had a subject's transcript ...
+        state.run.blocks = vec![crate::transcript::parse_transcript_line("old run words")];
+        state.run.tail_offset = 500;
+        state.run.follow = false;
+
+        let other = item("masoudghanbarii/spiral#12");
+        let effects = update(&mut state, Msg::Select(other.clone()));
+
+        // ... and the new subject starts over, following, without blocks.
+        assert_eq!(effects, vec![Effect::LoadDetail(other.clone())]);
+        assert_eq!(state.run, RunView::default());
+        assert_eq!(state.tab, InspectorTab::Detail, "the tab survives the move");
+    }
+
+    #[test]
+    fn a_detail_names_the_latest_run_and_keeps_follow() {
+        let mut state = run_state().0;
+        let other = item("masoudghanbarii/spiral#12");
+
+        // A fresh subject: its detail names its own run …
+        update(&mut state, Msg::Select(other.clone()));
+        // … the operator untoggles Follow, and a refreshed detail keeps
+        // that preference.
+        update(&mut state, Msg::ToggleFollow);
+        state.run.run = None; // the detail will name it again
+        let detail = detail(
+            &other,
+            &[sp_run("2026-12-02T09:00:00Z", Some(12), json!({}))],
+        );
+        let effects = update(&mut state, Msg::DetailLoaded(detail));
+        assert_eq!(state.run.run, Some(12));
+        assert!(state.run.blocks.is_empty());
+        assert!(!state.run.follow, "the operator's follow stays");
+        assert!(
+            effects.is_empty(),
+            "the Run tab is closed: no catch-up tail"
+        );
+
+        // … and with the tab open, that same path asks for the tail.
+        assert_eq!(
+            update(&mut state, Msg::SetTab(InspectorTab::Run)),
+            vec![Effect::TailRunLog {
+                item: other.clone(),
+                run: 12,
+                offset: 0
+            }]
+        );
+    }
+
+    #[test]
+    fn entering_the_run_tab_asks_for_one_catch_up_tail() {
+        let (mut state, subject) = run_state();
+
+        assert_eq!(
+            update(&mut state, Msg::SetTab(InspectorTab::Run)),
+            vec![Effect::TailRunLog {
+                item: subject.clone(),
+                run: 11,
+                offset: 0
+            }]
+        );
+
+        // Leaving again asks for nothing.
+        assert!(update(&mut state, Msg::SetTab(InspectorTab::Detail)).is_empty());
+    }
+
+    #[test]
+    fn tick_tails_a_live_run_once_a_second() {
+        let (mut state, subject) = run_state();
+        state.tab = InspectorTab::Run;
+        state.last_load = 0;
+        state.run.last_tail = 0;
+
+        // Load ticks and tail ticks ride the same Tick: the store's two
+        // seconds and the transcript's one.
+        let effects = update(&mut state, Msg::Tick(2));
+        assert_eq!(
+            effects,
+            [
+                Effect::LoadItems,
+                Effect::LoadHealth,
+                Effect::TailRunLog {
+                    item: subject.clone(),
+                    run: 11,
+                    offset: 0
+                }
+            ]
+        );
+        assert_eq!(state.run.last_tail, 2, "the cadence starts at the read");
+
+        // Within the store interval but past the tail one: the tail
+        // rides alone.
+        assert_eq!(
+            update(&mut state, Msg::Tick(3)),
+            vec![Effect::TailRunLog {
+                item: subject.clone(),
+                run: 11,
+                offset: 0
+            }]
+        );
+
+        // Two seconds later: both load effects, tail resuming the run.
+        state.run.tail_offset = 4096;
+        let effects = update(&mut state, Msg::Tick(5));
+        assert_eq!(
+            effects,
+            [
+                Effect::LoadItems,
+                Effect::LoadHealth,
+                Effect::TailRunLog {
+                    item: subject.clone(),
+                    run: 11,
+                    offset: 4096
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn the_run_tab_tails_nothing_when_item_or_tab_or_run_is_missing() {
+        let (mut state, _subject) = run_state();
+
+        // The tab is closed: no tail effect.
+        state.run.last_tail = 0;
+        assert_eq!(
+            update(&mut state, Msg::Tick(10)).len(),
+            2,
+            "the store loads only"
+        );
+
+        // The item left its live states: no tail either.
+        state.tab = InspectorTab::Run;
+        state.items[0].state = Some(ItemState::Merged);
+        let effects = update(&mut state, Msg::Tick(20));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::LoadItems, Effect::LoadHealth]
+        ));
+
+        // No known run (a trace without runs): nothing to tail.
+        state.items[0].state = Some(ItemState::Verifying);
+        state.run.run = None;
+        let effects = update(&mut state, Msg::Tick(30));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::LoadItems, Effect::LoadHealth]
+        ));
+    }
+
+    #[test]
+    fn a_loaded_tail_appends_blocks_and_records_the_offset() {
+        let (mut state, subject) = run_state();
+        state.tab = InspectorTab::Run;
+
+        // The worker found the log and read two lines.
+        assert!(update(
+            &mut state,
+            Msg::RunTailLoaded(run_tail(
+                &subject,
+                11,
+                true,
+                &[
+                    r#"{"type":"tool_use","tool":"bash","text":"ls"}"#,
+                    "plain line"
+                ],
+                4321
+            ))
+        )
+        .is_empty());
+        assert!(state.run.found);
+        assert_eq!(state.run.blocks.len(), 2, "the tool line and the text line");
+        assert_eq!(state.run.blocks[0].title, "bash");
+        assert_eq!(state.run.blocks[1].kind, "text");
+        assert_eq!(state.run.tail_offset, 4321);
+
+        // The next tail answers only for the latest run; another run's
+        // answer is stale and touches nothing.
+        let stale = update(
+            &mut state,
+            Msg::RunTailLoaded(run_tail(&subject, 9, true, &["old run"], 999)),
+        );
+        assert!(stale.is_empty());
+        assert_eq!(state.run.tail_offset, 4321);
+        assert_eq!(state.run.blocks.len(), 2);
+
+        // A "no log" answer after a found one keeps what the viewer has.
+        update(
+            &mut state,
+            Msg::RunTailLoaded(run_tail(&subject, 11, false, &[], 4321)),
+        );
+        assert!(state.run.found);
+        assert_eq!(state.run.blocks.len(), 2);
+    }
+
+    #[test]
+    fn a_tail_for_another_subject_is_dropped() {
+        let (mut state, _subject) = run_state();
+        let other = item("masoudghanbarii/spiral#99");
+        update(
+            &mut state,
+            Msg::RunTailLoaded(run_tail(&other, 11, true, &["not mine"], 7)),
+        );
+        assert!(!state.run.found);
+        assert!(state.run.blocks.is_empty());
+    }
+
+    #[test]
+    fn the_transcript_keeps_at_most_the_last_two_thousand_blocks() {
+        let (mut state, subject) = run_state();
+
+        // One burst of 2005 typed lines (each its own block, since only
+        // *text* lines merge): 2000 blocks remain, the first 5
+        // identified as dropped so no later block reuses their ids.
+        let lines: Vec<String> = (0..2005)
+            .map(|i| format!(r#"{{"type":"step","text":"line {i}"}}"#))
+            .collect();
+        let effects = update(
+            &mut state,
+            Msg::RunTailLoaded(run_tail(
+                &subject,
+                11,
+                true,
+                &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+                8080,
+            )),
+        );
+        assert!(effects.is_empty());
+        assert_eq!(state.run.blocks.len(), MAX_TRANSCRIPT_BLOCKS);
+        assert_eq!(state.run.blocks[0].body, "line 5");
+        assert_eq!(state.run.blocks[1999].body, "line 2004");
+        assert_eq!(state.run.dropped, 5);
+        assert_eq!(state.run.run_block_id(0), 5);
+        assert_eq!(state.run.run_block_id(1999), 2004);
+        assert_eq!(state.run.tail_offset, 8080);
+
+        // A second catch-up read extends the cap with stable identities.
+        update(
+            &mut state,
+            Msg::RunTailLoaded(run_tail(&subject, 11, true, &["one more"], 9000)),
+        );
+        assert_eq!(state.run.blocks.len(), MAX_TRANSCRIPT_BLOCKS);
+        assert_eq!(state.run.dropped, 6);
+        assert_eq!(
+            state.run.run_block_id(1999),
+            2005,
+            "the last block's id moved on"
+        );
+        assert_eq!(state.run.blocks[1999].body, "one more");
+    }
+
+    #[test]
+    fn the_fold_refreshes_a_moved_latest_run() {
+        let (mut state, subject) = run_state();
+
+        // The store's fold now names a newer run: the detail re-reads so
+        // the Run tab can follow it.
+        let mut fresh = state.items[0].clone();
+        fresh.runs = vec![11, 12];
+        let effects = update(&mut state, Msg::ItemsLoaded(vec![fresh]));
+        assert_eq!(
+            effects,
+            vec![Effect::LoadDetail(subject.clone())],
+            "the run list grew, the detail reloads"
+        );
+
+        // And when the newest run stays: the detail holds its place.
+        let unchanged = vec![ItemView {
+            item: Some(subject.clone()),
+            state: Some(ItemState::Building),
+            runs: vec![11],
+            ..Default::default()
+        }];
+        let same = update(&mut state, Msg::ItemsLoaded(unchanged));
+        assert!(same.is_empty(), "no reload while the run list is unchanged");
+    }
+
+    #[test]
+    fn a_detail_that_moves_the_run_resets_the_transcript() {
+        let (mut state, subject) = run_state();
+        state.run.blocks = vec![crate::transcript::parse_transcript_line("run 11 words")];
+        state.run.tail_offset = 999;
+        state.run.found = true;
+
+        // The refreshed detail now names run 12: blocks and offsets are
+        // run 11's and start over.
+        let detail = detail(
+            &subject,
+            &[
+                sp_run("2026-12-01T09:00:00Z", Some(11), json!({})),
+                sp_run("2026-12-01T10:00:00Z", Some(12), json!({})),
+            ],
+        );
+        update(&mut state, Msg::DetailLoaded(detail));
+        assert_eq!(state.run.run, Some(12));
+        assert!(state.run.blocks.is_empty());
+        assert_eq!(state.run.tail_offset, 0);
+        assert!(!state.run.found, "run 12's log is unknown yet");
+    }
+
+    #[test]
+    fn the_follow_toggle_flips() {
+        let mut state = run_state().0;
+        assert!(state.run.follow, "a new run view follows");
+        update(&mut state, Msg::ToggleFollow);
+        assert!(!state.run.follow);
+        update(&mut state, Msg::ToggleFollow);
+        assert!(state.run.follow);
+    }
+
+    #[test]
+    fn a_block_fold_toggles_by_its_stable_id() {
+        let mut state = run_state().0;
+        let id = state.run.run_block_id(3);
+        update(&mut state, Msg::ToggleRunBlockExpanded(id));
+        assert!(state.run.expanded.contains(&3));
+        update(&mut state, Msg::ToggleRunBlockExpanded(3));
+        assert!(state.run.expanded.is_empty());
+    }
+
+    #[test]
+    fn the_run_view_words() {
+        assert_eq!(run_heading(Some(11)), "Run 11 transcript");
+        assert_eq!(run_heading(None), "Transcript");
+
+        let tool_block = crate::transcript::parse_transcript_line(
+            r#"{"type":"tool_use","tool":"bash","text":"ls"}"#,
+        );
+        assert_eq!(
+            block_header(&tool_block).as_deref(),
+            Some("tool_use · bash")
+        );
+
+        // A kind without a title (possible for future dialects) is still
+        // named by its kind; a text block says nothing.
+        let untitled = crate::transcript::Block {
+            kind: "note".into(),
+            title: String::new(),
+            body: "words".into(),
+            raw: "words".into(),
+        };
+        assert_eq!(block_header(&untitled).as_deref(), Some("note"));
+        let text = crate::transcript::parse_transcript_line("chatter");
+        assert_eq!(block_header(&text), None);
+
+        // A long folded body paints six lines under a "Show more" that
+        // names the hidden count; unfolded it paints everything under a
+        // "Show less"; a short one paints whole with no button.
+        let body: Vec<String> = (0..8).map(|i| format!("line {i}")).collect();
+        let body = body.join("\n");
+        assert_eq!(
+            block_body_view(&body, false),
+            (
+                "line 0\nline 1\nline 2\nline 3\nline 4\nline 5".to_string(),
+                Some(("Show more", 2))
+            )
+        );
+        assert_eq!(omitted_lines_note(2), "… 2 more lines.");
+        assert_eq!(
+            block_body_view(&body, true),
+            (body.clone(), Some(("Show less", 2)))
+        );
+        assert_eq!(block_body_view("short", false), ("short".to_string(), None));
     }
 }

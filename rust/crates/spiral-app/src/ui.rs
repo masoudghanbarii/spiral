@@ -13,13 +13,15 @@
 //! `egui_kittest` harness, where panels attach with `show` on whatever
 //! `Ui` they receive.
 
-use egui::{CentralPanel, OpenUrl, Panel, ScrollArea, Ui};
+use egui::{Align, CentralPanel, OpenUrl, Panel, ScrollArea, Ui};
 
 use spiral_core::app::{
-    criterion_line, fleet, github_url, glyph, group_header, relative_time, row_line,
-    scorecard_line, verdict_line, visible, AppState, FleetRow, ItemDetail, Msg, StateGroup,
+    block_body_view, block_header, criterion_line, fleet, github_url, glyph, group_header,
+    omitted_lines_note, relative_time, row_line, run_heading, scorecard_line, verdict_line,
+    visible, AppState, FleetRow, InspectorTab, ItemDetail, Msg, StateGroup,
 };
 use spiral_core::state::ItemView;
+use spiral_core::transcript::Block;
 
 /// The four group toggles, in the ADR-0001 A2 order.
 const GROUPS: [StateGroup; 4] = [
@@ -139,15 +141,13 @@ fn row_label(row: &FleetRow) -> String {
     )
 }
 
-/// The right inspector (ADR-0001 A3, issue #28): the selected item's
-/// header, its latest verdict, its run scorecards, its trace timeline
-/// and two ways out — the `Msg::ClearSelection` button and the
-/// "Open on GitHub" one, which the window (via `egui`) opens in the
-/// operator's browser. Painting only: every word and every grouping
-/// comes from `spiral_core::app` (`group_header`, `row_line`,
-/// `criterion_line`, …); before this item's detail arrived the inspector
-/// says so. The timeline rows fold open to their `attrs` JSON on click
-/// (`Msg::ToggleRowExpanded`); the inspector owns nothing of that state.
+/// The right inspector (ADR-0001 A3, issue #28 — and its two tabs from
+/// [A4], issue #30): the tab row (`Msg::SetTab`), then whichever half is
+/// active — the selected item's trace detail (header, verdicts,
+/// scorecards, timeline, two ways out) or the latest run's transcript
+/// ([`run_tab`]). Painting only: every word and every grouping comes
+/// from `spiral_core::app`; which tab is open, what a click means and
+/// what the transcript folds all live in the core.
 fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     let mut msgs = Vec::new();
 
@@ -156,14 +156,33 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         return msgs;
     };
     ui.label(format!("{item}"));
-    if ui.button("Close").clicked() {
-        msgs.push(Msg::ClearSelection);
-    }
+    ui.horizontal(|ui| {
+        if ui.button("Close").clicked() {
+            msgs.push(Msg::ClearSelection);
+        }
+        if ui
+            .selectable_label(state.tab == InspectorTab::Detail, "Detail")
+            .clicked()
+        {
+            msgs.push(Msg::SetTab(InspectorTab::Detail));
+        }
+        if ui
+            .selectable_label(state.tab == InspectorTab::Run, "Run")
+            .clicked()
+        {
+            msgs.push(Msg::SetTab(InspectorTab::Run));
+        }
+    });
 
     let Some(detail) = &state.detail else {
         ui.label("The detail arrives from the store.");
         return msgs;
     };
+
+    if state.tab == InspectorTab::Run {
+        run_tab(state, ui, &mut msgs);
+        return msgs;
+    }
 
     ui.add_space(6.0);
     header(detail, ui);
@@ -180,6 +199,76 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     msgs
+}
+
+/// The Run tab (ADR-0001 A4, issue #30): the latest run's transcript.
+/// The heading names the run and the Follow toggle decides whether the
+/// view stays pinned to the end; before a log is found the tab says
+/// "No transcript for this run.", after, one block per step — each
+/// block's header and its body in `block_body_view`'s words, long
+/// bodies folded to six lines behind a "Show more". Scrolling up while
+/// following pauses the follow (`Msg::ToggleFollow` resumes it).
+fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
+    let run = &state.run;
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.heading(run_heading(run.run));
+        // The Follow toggle: the checkbox mirrors the fold's state, so
+        // a click only forwards what changed.
+        let mut follow = run.follow;
+        if ui.checkbox(&mut follow, "Follow").changed() && follow != run.follow {
+            msgs.push(Msg::ToggleFollow);
+        }
+    });
+
+    if !run.found {
+        ui.label("No transcript for this run.");
+        return;
+    }
+    if run.blocks.is_empty() {
+        ui.label("The transcript arrives with the log's first lines.");
+        return;
+    }
+
+    ScrollArea::vertical().show(ui, |ui| {
+        for (index, block) in run.blocks.iter().enumerate() {
+            run_block(state, run.run_block_id(index), block, ui, msgs);
+        }
+        // Following stays pinned at the end of the run (ADR-0001 A4);
+        // an upward wheel scroll over the transcript pauses it. The pin
+        // only engages once the transcript actually overflows the tab:
+        // while it fits, every line is already visible and there is
+        // nothing to scroll.
+        if run.follow {
+            if ui.ui_contains_pointer() && ui.input(|input| input.smooth_scroll_delta.y > 0.0) {
+                msgs.push(Msg::ToggleFollow);
+            }
+            if ui.min_rect().height() > ui.max_rect().height() {
+                ui.scroll_to_cursor(Some(Align::BOTTOM));
+            }
+        }
+    });
+}
+
+/// One transcript block (ADR-0001 A4): the header `block_header` chose
+/// (none for a `text` block — its body speaks), then the body and its
+/// fold button as `block_body_view` decided, forwarding
+/// `Msg::ToggleRunBlockExpanded`.
+fn run_block(state: &AppState, id: u64, block: &Block, ui: &mut Ui, msgs: &mut Vec<Msg>) {
+    ui.add_space(2.0);
+    if let Some(header) = block_header(block) {
+        ui.strong(header);
+    }
+    let (body, fold) = block_body_view(&block.body, state.run.expanded.contains(&id));
+    if !body.is_empty() {
+        ui.monospace(&body);
+    }
+    if let Some((label, hidden)) = fold {
+        ui.label(omitted_lines_note(hidden));
+        if ui.button(label).clicked() {
+            msgs.push(Msg::ToggleRunBlockExpanded(id));
+        }
+    }
 }
 
 /// The item's header line (ADR-0001 A3): the item's house glyph and

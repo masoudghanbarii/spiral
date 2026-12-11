@@ -11,6 +11,7 @@ pub mod lifecycle;
 pub mod scorecard;
 pub mod span;
 pub mod state;
+pub mod transcript;
 pub mod verify;
 
 /// The JSON vocabulary `span.attrs` is spelt in, re-exported so tests and

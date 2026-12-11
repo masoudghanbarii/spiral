@@ -13,8 +13,12 @@ use egui_kittest::Harness;
 use spiral_app::ui;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::{ItemState, ItemView};
+use spiral_core::transcript::parse_transcript_line;
 use spiral_core::{
-    app::{detail, glyph, update, AppState, Filter, ReactorHealth, StateGroup, StreamHealth},
+    app::{
+        detail, glyph, update, AppState, Filter, InspectorTab, Msg, ReactorHealth, RunTail,
+        RunView, StateGroup, StreamHealth,
+    },
     serde_json::json,
 };
 
@@ -102,6 +106,8 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         last_load: 0,
         detail: None,
         expanded: Default::default(),
+        tab: InspectorTab::Detail,
+        run: RunView::default(),
     }
 }
 
@@ -691,4 +697,198 @@ fn clicking_a_timeline_row_folds_its_attrs_open() {
         "the row folds shut on the second click"
     );
     assert!(harness.state().expanded.is_empty());
+}
+
+// ---------------------------------------------------------------------
+// A4 (issue #30): the live run view.
+
+/// The selected item's state with its Run tab prepared the way the real
+/// window holds it while following run 11: the tab open, the run log
+/// found, the transcript holding the three blocks the reader tail-read
+/// (a tool step, a named note, a tool result) and the operator's follow
+/// preference. The reader thread never runs here.
+fn state_with_run(blocks: Vec<spiral_core::transcript::Block>, follow: bool) -> AppState {
+    let mut state = state_with_detail(&[sp(
+        "2026-12-01T09:00:00Z",
+        "run_started",
+        Some(11),
+        json!({ "model": "claude-3" }),
+    )]);
+    state.tab = InspectorTab::Run;
+    state.run = RunView {
+        run: Some(11),
+        found: true,
+        follow,
+        blocks,
+        ..RunView::default()
+    };
+    state
+}
+
+/// The run's three first blocks, exactly as `spiral_core::transcript`
+/// folds three log lines: two named steps around a note.
+fn three_blocks() -> Vec<spiral_core::transcript::Block> {
+    vec![
+        parse_transcript_line(r#"{"type":"tool_use","tool":"bash","text":"ls -la"}"#),
+        parse_transcript_line(r#"{"type":"note","title":"plan"}"#),
+        parse_transcript_line(r#"{"type":"result","name":"spiral","output":"words"}"#),
+    ]
+}
+
+#[test]
+fn the_run_tab_renders_three_blocks_with_their_titles() {
+    let harness = harness(state_with_run(three_blocks(), true));
+
+    // The heading names the run the tab follows …
+    harness.get_by_label("Run 11 transcript");
+    // … the Follow toggle is on screen …
+    harness.get_by_label("Follow");
+
+    // … and every block carries its title — the `tool`, the `title`
+    // fallback of a typeless-named note, then the `name` key.
+    harness.get_by_label("tool_use · bash");
+    harness.get_by_label("note · plan");
+    harness.get_by_label("result · spiral");
+
+    // The step words are on screen too.
+    harness.get_by_label_contains("ls -la");
+    harness.get_by_label_contains("words");
+}
+
+#[test]
+fn a_run_with_no_log_says_no_transcript() {
+    // The tab is open, the detail named run 11, but the reader's first
+    // tail found no log: the honest nothing, not an empty list.
+    let mut state = state_with_detail(&[sp(
+        "2026-12-01T09:00:00Z",
+        "run_started",
+        Some(11),
+        json!({ "model": "claude-3" }),
+    )]);
+    state.tab = InspectorTab::Run;
+    state.run = RunView {
+        run: Some(11),
+        ..RunView::default()
+    };
+    let harness = harness(state);
+
+    harness.get_by_label("Run 11 transcript");
+    harness.get_by_label("No transcript for this run.");
+}
+
+#[test]
+fn clicking_the_run_tab_opens_the_transcript() {
+    // The inspector starts on the Detail tab (ADR-0001 A3) …
+    let mut harness = harness(state_with_detail(&[sp(
+        "2026-12-01T09:00:00Z",
+        "run_started",
+        Some(11),
+        json!({ "model": "claude-3" }),
+    )]));
+
+    harness.get_by_label("Verdict");
+
+    // … and the Run tab button opens the run view.
+    harness.get_by_label("Run").click();
+    harness.run();
+
+    assert_eq!(harness.state().tab, InspectorTab::Run);
+    // Nothing known about run 11's log yet (no reader here): the
+    // transcript's empty state.
+    harness.get_by_label("No transcript for this run.");
+
+    // The Detail tab returns.
+    harness.get_by_label("Detail").click();
+    harness.run();
+    assert_eq!(harness.state().tab, InspectorTab::Detail);
+    assert!(harness.state().detail.is_some());
+}
+
+#[test]
+fn a_long_block_folds_to_six_lines_behind_show_more() {
+    // A tool step whose body is eight lines: folded, the tab paints the
+    // first six, an honest omitted count and the fold button.
+    let lines: Vec<String> = (0..8).map(|i| format!("line {i}")).collect();
+    let blocks = vec![parse_transcript_line(&format!(
+        r#"{{"type":"tool_use","tool":"bash","text":"{}"}}"#,
+        lines.join("\\n")
+    ))];
+    let mut harness = harness(state_with_run(blocks, true));
+
+    harness.get_by_label("tool_use · bash");
+    // The preview is one six-line label; the seventh stays folded.
+    harness.get_by_label_contains("line 5");
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("line 6"))
+            .count(),
+        0,
+        "the seventh line stays folded"
+    );
+    harness.get_by_label("… 2 more lines.");
+
+    // The click unfolds the body, all eight lines under a "Show less".
+    harness.get_by_label("Show more").click();
+    harness.run();
+    harness.get_by_label_contains("line 6");
+    harness.get_by_label_contains("line 7");
+    harness.get_by_label("Show less");
+
+    // And the fold closes again.
+    harness.get_by_label("Show less").click();
+    harness.run();
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("line 7"))
+            .count(),
+        0,
+        "the body folds to its six-line preview again"
+    );
+    assert!(harness.state().run.expanded.is_empty());
+}
+
+#[test]
+fn the_follow_toggle_moves_the_core_state() {
+    let mut harness = harness(state_with_run(three_blocks(), true));
+
+    assert!(harness.state().run.follow, "a run view follows by default");
+    harness.get_by_label("Follow").click();
+    harness.run();
+    assert!(!harness.state().run.follow, "the click unhooks the follow");
+
+    harness.get_by_label("Follow").click();
+    harness.run();
+    assert!(harness.state().run.follow);
+}
+
+#[test]
+fn the_run_view_stays_under_the_two_thousand_block_cap() {
+    // 2005 typed lines through the pure tail answer: the fold keeps the
+    // last 2000 and never more (the same guarantee the window's memory
+    // carries on a long-running build).
+    let lines: Vec<String> = (0..2005)
+        .map(|i| format!(r#"{{"type":"step","text":"line {i}"}}"#))
+        .collect();
+    let mut state = state_with_run(Vec::new(), true);
+    let effects = update(
+        &mut state,
+        Msg::RunTailLoaded(RunTail {
+            item: item(REF),
+            run: 11,
+            found: true,
+            lines,
+            offset: 90_000,
+        }),
+    );
+    assert!(effects.is_empty());
+    assert_eq!(
+        state.run.blocks.len(),
+        2000,
+        "the transcript keeps at most the last 2000 blocks"
+    );
+    assert_eq!(state.run.blocks[0].body, "line 5");
+    assert_eq!(
+        state.run.blocks.last().expect("a last block").body,
+        "line 2004"
+    );
 }
