@@ -11,9 +11,12 @@ use egui_kittest::kittest::{By, Queryable};
 use egui_kittest::Harness;
 
 use spiral_app::ui;
-use spiral_core::app::{glyph, update, AppState, Filter, ReactorHealth, StateGroup, StreamHealth};
-use spiral_core::span::ItemRef;
+use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::{ItemState, ItemView};
+use spiral_core::{
+    app::{detail, glyph, update, AppState, Filter, ReactorHealth, StateGroup, StreamHealth},
+    serde_json::json,
+};
 
 /// The fixed `last_ts` the default test rows carry.
 const TS: &str = "2026-12-01T10:00:00Z";
@@ -97,6 +100,8 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         },
         now: NOW,
         last_load: 0,
+        detail: None,
+        expanded: Default::default(),
     }
 }
 
@@ -448,4 +453,242 @@ fn an_item_row_click_selects_the_visible_order_survives_the_group_view() {
         Some(item("r/wait#4")),
         "the step stops at the list's end, which here is the only row"
     );
+}
+
+// ---------------------------------------------------------------------
+// A3 (issue #28): the inspector's work-item detail.
+
+/// The item the detail tests select and build the detail of.
+const REF: &str = "masoudghanbarii/spiral#24";
+
+/// One span of [`REF`], with a run number and attrs, named by `(kind,
+/// ts)` so the id stays stable and distinct per entry.
+fn sp(ts: &str, kind: &str, run: Option<u64>, attrs: spiral_core::serde_json::Value) -> Span {
+    Span::new(
+        span_id(kind, ts),
+        ts.into(),
+        Some(item(REF)),
+        run,
+        Stage::Run,
+        kind,
+        "daemon",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+/// The selected item's state with its detail injected — the way the real
+/// window holds it after the reader thread answered `Effect::LoadDetail`
+/// with `Msg::DetailLoaded` (the reader thread never runs here).
+fn state_with_detail(spans: &[Span]) -> AppState {
+    let mut state = state_with(three_items(), Some(item(REF)));
+    state.detail = Some(detail(&item(REF), spans));
+    state
+}
+
+#[test]
+fn selecting_an_item_shows_the_timeline_groups_and_summaries() {
+    let spans = vec![
+        sp(
+            "2026-12-01T09:00:00Z",
+            "run_started",
+            Some(11),
+            json!({ "model": "claude-3" }),
+        ),
+        // The runless CI result and verdict inside run 11's window …
+        sp(
+            "2026-12-01T09:10:00Z",
+            "ci_completed",
+            None,
+            json!({ "conclusion": "failure", "sha": "abc1234ef" }),
+        ),
+        sp(
+            "2026-12-01T09:15:00Z",
+            "verdict",
+            None,
+            json!({
+                "overall": "pass",
+                "results": [
+                    { "index": 1, "pass": true, "evidence": "the badge is green" },
+                ],
+            }),
+        ),
+        // … and run 12 taking the window over at 10:00.
+        sp(
+            "2026-12-01T10:00:00Z",
+            "run_started",
+            Some(12),
+            json!({ "model": "claude-4" }),
+        ),
+        sp(
+            "2026-12-01T10:05:00Z",
+            "action_done",
+            None,
+            json!({ "capability": "patch" }),
+        ),
+    ];
+    let mut harness = harness(state_with_detail(&spans));
+
+    // Each run is its group, headed by the run number and its outcome —
+    // both runs are unfinished here, so in flight.
+    harness.get_by_label("Run 11 · in flight");
+    harness.get_by_label("Run 12 · in flight");
+
+    // The group order follows the trace: run 11's window first …
+    assert_eq!(
+        harness
+            .state()
+            .detail
+            .as_ref()
+            .unwrap()
+            .groups
+            .iter()
+            .map(|group| group.run)
+            .collect::<Vec<_>>(),
+        vec![Some(11), Some(12)],
+        "the groups follow the first timestamps, run 11 before run 12"
+    );
+
+    // … the summaries name what happened: the run's start with its model,
+    // the red CI result, the verdict's count, the action's kind —
+    harness.get_by_label_contains("run 11 started with claude-3");
+    harness.get_by_label_contains("CI failure on abc1234");
+    harness.get_by_label_contains("run 12 started with claude-4");
+    harness.get_by_label_contains("patch done");
+    // … and the verdict section answers with the latest verdict.
+    harness.get_by_label("1/1 criteria passed");
+    harness.get_by_label_contains("✓ criterion 1 · the badge is green");
+
+    // Two ways out: close, and GitHub.
+    harness.get_by_label("Close");
+    harness.get_by_label("Open on GitHub");
+
+    let _ = &mut harness;
+}
+
+#[test]
+fn the_latest_verdict_lists_each_criterion_with_a_pass_or_fail_mark() {
+    let spans = vec![
+        sp(
+            "2026-12-01T09:15:00Z",
+            "verdict",
+            None,
+            json!({
+                "overall": "fail",
+                "results": [
+                    { "index": 3, "pass": true, "evidence": "the badge is green" },
+                    { "index": 4, "pass": false, "evidence": "no release yet" },
+                ],
+            }),
+        ),
+        // An earlier verdict of a previous verifier pass: not the one the
+        // inspector shows.
+        sp(
+            "2026-12-01T09:14:00Z",
+            "verdict",
+            None,
+            json!({
+                "overall": "pass",
+                "results": [
+                    { "index": 9, "pass": true, "evidence": "stale" },
+                ],
+            }),
+        ),
+    ];
+    let harness = harness(state_with_detail(&spans));
+
+    // The latest verdict's count …
+    harness.get_by_label("1/2 criteria passed");
+    // … and one line per criterion, the pass and the fail marked.
+    harness.get_by_label_contains("✓ criterion 3 · the badge is green");
+    harness.get_by_label_contains("✗ criterion 4 · no release yet");
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("criterion 9"))
+            .count(),
+        0,
+        "the older verdict's criteria stay out of the verdict section"
+    );
+
+    // No run in the trace: the one group is the runless lead …
+    harness.get_by_label("Before first run");
+    // … and the scorecard table says its honest nothing.
+    harness.get_by_label("No scorecards yet.");
+}
+
+#[test]
+fn an_item_without_a_verdict_or_scorecards_says_so() {
+    // A run without a verdict or a scorecard-worthy finish: the verdict
+    // section says so; the scorecard table still holds the run's card.
+    let started = vec![sp(
+        "2026-12-01T09:00:00Z",
+        "run_started",
+        Some(11),
+        json!({ "model": "claude-3" }),
+    )];
+    let with_run = harness(state_with_detail(&started));
+
+    with_run.get_by_label("No verdict yet.");
+    with_run.get_by_label("Run 11");
+
+    // And a trace with nothing in it at all: every honest nothing.
+    let empty: Vec<Span> = Vec::new();
+    let empty_state = harness(state_with_detail(&empty));
+    empty_state.get_by_label("No verdict yet.");
+    empty_state.get_by_label("No scorecards yet.");
+    empty_state.get_by_label("No timeline yet.");
+}
+
+#[test]
+fn clicking_a_timeline_row_folds_its_attrs_open() {
+    let spans = vec![
+        sp(
+            "2026-12-01T09:10:00Z",
+            "ci_completed",
+            None,
+            json!({ "conclusion": "failure", "sha": "abc1234ef" }),
+        ),
+        sp(
+            "2026-12-01T09:00:00Z",
+            "run_started",
+            Some(11),
+            json!({ "model": "claude-3" }),
+        ),
+    ];
+    let mut harness = harness(state_with_detail(&spans));
+
+    // The attrs are hidden until the row is clicked …
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("\"conclusion\""))
+            .count(),
+        0
+    );
+
+    // … the click on the red CI row folds its JSON open …
+    harness
+        .get_by_label_contains("CI failure on abc1234")
+        .click();
+    harness.run();
+    // … now visible as the pretty JSON the core laid out.
+    let opened = harness.query_all(By::new().label_contains("\"conclusion\""));
+    assert_eq!(opened.count(), 1, "the clicked row's attrs fold open");
+    assert!(
+        !harness.state().expanded.is_empty(),
+        "the fold is one expanded row id"
+    );
+
+    // A second click folds it away again.
+    harness
+        .get_by_label_contains("CI failure on abc1234")
+        .click();
+    harness.run();
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("\"conclusion\""))
+            .count(),
+        0,
+        "the row folds shut on the second click"
+    );
+    assert!(harness.state().expanded.is_empty());
 }

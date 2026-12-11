@@ -269,8 +269,9 @@ fn score_run(
     card
 }
 
-/// An attribute as a non-empty string.
-fn attr_str(attrs: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
+/// An attribute as a non-empty string. Shared with `crate::app`, whose
+/// `summary` and `failure` read the same span attrs.
+pub(crate) fn attr_str(attrs: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
     attrs
         .get(key)
         .and_then(Value::as_str)

@@ -12,8 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
-use spiral_core::app::{Effect, Msg, ReactorHealth, StreamHealth};
-use spiral_core::span::ts_key;
+use spiral_core::app::{detail, Effect, ItemDetail, Msg, ReactorHealth, StreamHealth};
+use spiral_core::span::{ts_key, ItemRef};
 use spiral_core::state::fold;
 use spiral_store::trace::TraceStore;
 
@@ -27,6 +27,9 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             }
             Effect::LoadHealth => {
                 let _ = out.send(Msg::HealthLoaded(load_health(&home)));
+            }
+            Effect::LoadDetail(item) => {
+                let _ = out.send(Msg::DetailLoaded(load_detail(&home, &item)));
             }
         }
     }
@@ -47,6 +50,18 @@ fn load_items(home: &Path) -> Vec<spiral_core::state::ItemView> {
         .map(|item| fold(&store.read_item(item).spans))
         .filter(|view| view.item.is_some())
         .collect()
+}
+
+/// One item's detail (ADR-0001 A3, issue #28): the item's spans read
+/// from the store, handed to `spiral_core::app::detail` — pure — which
+/// folds them into the [`ItemDetail`] the inspector paints. Every
+/// failure — a missing store, a vanished item file — becomes the empty
+/// detail (the item named, nothing else), never a panic.
+fn load_detail(home: &Path, item: &ItemRef) -> ItemDetail {
+    match open_if_present(home) {
+        Some(store) => detail(item, store.read_item(item).spans.as_slice()),
+        None => detail(item, &[]),
+    }
 }
 
 /// The reactor health (ADR-0001 A1): the newest span timestamp across the

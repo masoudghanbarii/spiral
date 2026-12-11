@@ -13,9 +13,12 @@
 //! `egui_kittest` harness, where panels attach with `show` on whatever
 //! `Ui` they receive.
 
-use egui::{CentralPanel, Panel, ScrollArea, Ui};
+use egui::{CentralPanel, OpenUrl, Panel, ScrollArea, Ui};
 
-use spiral_core::app::{fleet, glyph, relative_time, visible, AppState, FleetRow, Msg, StateGroup};
+use spiral_core::app::{
+    criterion_line, fleet, github_url, glyph, group_header, relative_time, row_line,
+    scorecard_line, verdict_line, visible, AppState, FleetRow, ItemDetail, Msg, StateGroup,
+};
 use spiral_core::state::ItemView;
 
 /// The four group toggles, in the ADR-0001 A2 order.
@@ -136,22 +139,125 @@ fn row_label(row: &FleetRow) -> String {
     )
 }
 
-/// The right inspector: placeholders around the selected item's identity;
-/// the real timeline arrives with [A3]. Also offers the only way to close
-/// the inspector — the `Msg::ClearSelection` button.
+/// The right inspector (ADR-0001 A3, issue #28): the selected item's
+/// header, its latest verdict, its run scorecards, its trace timeline
+/// and two ways out — the `Msg::ClearSelection` button and the
+/// "Open on GitHub" one, which the window (via `egui`) opens in the
+/// operator's browser. Painting only: every word and every grouping
+/// comes from `spiral_core::app` (`group_header`, `row_line`,
+/// `criterion_line`, …); before this item's detail arrived the inspector
+/// says so. The timeline rows fold open to their `attrs` JSON on click
+/// (`Msg::ToggleRowExpanded`); the inspector owns nothing of that state.
 fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     let mut msgs = Vec::new();
 
     ui.heading("Inspector");
-    if let Some(item) = &state.selected {
-        ui.label(format!("{item}"));
-    }
-    ui.label("The timeline and detail arrive with [A3].");
+    let Some(item) = &state.selected else {
+        return msgs;
+    };
+    ui.label(format!("{item}"));
     if ui.button("Close").clicked() {
         msgs.push(Msg::ClearSelection);
     }
 
+    let Some(detail) = &state.detail else {
+        ui.label("The detail arrives from the store.");
+        return msgs;
+    };
+
+    ui.add_space(6.0);
+    header(detail, ui);
+    ui.add_space(8.0);
+    verdict(detail, ui);
+    ui.add_space(8.0);
+    scorecards(detail, ui);
+    ui.add_space(8.0);
+    timeline(state, detail, ui, &mut msgs);
+
+    ui.add_space(8.0);
+    if ui.button("Open on GitHub").clicked() {
+        ui.ctx().open_url(OpenUrl::new_tab(github_url(item)));
+    }
+
     msgs
+}
+
+/// The item's header line (ADR-0001 A3): the item's house glyph and
+/// state, and its pull request number, straight from the detail's fold.
+fn header(detail: &ItemDetail, ui: &mut Ui) {
+    let view = &detail.view;
+    let state_word = view
+        .state
+        .map(|state| format!("{} {state:?}", glyph(state)))
+        .unwrap_or_else(|| "unknown".into());
+    let pr = view
+        .pr
+        .map(|pr| format!("PR #{pr}"))
+        .unwrap_or_else(|| "no PR".into());
+    ui.horizontal(|ui| {
+        ui.label(state_word);
+        ui.label(pr);
+    });
+}
+
+/// The verdict section (ADR-0001 A3): the latest verdict's passed/total
+/// and one line per criterion with its ✓/✗ mark and the verifier's
+/// evidence. A trace without a verdict says so.
+fn verdict(detail: &ItemDetail, ui: &mut Ui) {
+    ui.heading("Verdict");
+    if detail.criteria_results.is_empty() {
+        ui.label("No verdict yet.");
+        return;
+    }
+    ui.label(verdict_line(&detail.criteria_results));
+    for result in &detail.criteria_results {
+        ui.label(criterion_line(result));
+    }
+}
+
+/// The scorecard table (ADR-0001 A3, issue #17): one row per run, the
+/// run number next to the line `spiral_core::app::scorecard_line`
+/// decided. A runless trace says so.
+fn scorecards(detail: &ItemDetail, ui: &mut Ui) {
+    ui.heading("Scorecards");
+    if detail.scorecards.is_empty() {
+        ui.label("No scorecards yet.");
+        return;
+    }
+    egui::Grid::new("scorecards").striped(true).show(ui, |ui| {
+        for card in &detail.scorecards {
+            ui.label(format!("Run {}", card.run));
+            ui.label(scorecard_line(card));
+            ui.end_row();
+        }
+    });
+}
+
+/// The timeline section (ADR-0001 A3): one strong header per run group —
+/// `group_header` decided its words, the run and its outcome — then the
+/// group's rows in `row_line`'s words, the failures carrying their mark.
+/// Clicking a row folds open its `attrs` JSON, laid out by the core; a
+/// second click folds it away.
+fn timeline(state: &AppState, detail: &ItemDetail, ui: &mut Ui, msgs: &mut Vec<Msg>) {
+    ui.heading("Timeline");
+    if detail.groups.is_empty() {
+        ui.label("No timeline yet.");
+        return;
+    }
+    ScrollArea::vertical().show(ui, |ui| {
+        for group in &detail.groups {
+            ui.strong(group_header(group, &detail.scorecards));
+            for row in &group.rows {
+                let response = ui.selectable_label(false, row_line(row));
+                if response.clicked() {
+                    msgs.push(Msg::ToggleRowExpanded(row.id.clone()));
+                }
+                if state.expanded.contains(&row.id) {
+                    ui.monospace(&row.attrs_json);
+                }
+            }
+        }
+    });
 }
 
 /// The central panel (ADR-0001 A2): the search field, the four group

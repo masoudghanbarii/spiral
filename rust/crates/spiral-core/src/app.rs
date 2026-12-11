@@ -3,19 +3,28 @@
 //! [`AppState`]: it paints what this module holds and forwards every
 //! interaction as a [`Msg`], and [`update`] folds messages into state
 //! and returns the [`Effect`]s the app should run on its background
-//! thread — refreshing the work-item list and the reactor health from
-//! the trace store. Everything the windows show is decided here: the
-//! fleet rows ([`fleet`]), the filtered and sorted item list
-//! ([`visible`]) and the relative ages ([`relative_time`]). The
+//! thread — refreshing the work-item list, the reactor health and, with
+//! [A3] (issue #28), the selected item's detail. Everything the windows
+//! show is decided here: the fleet rows ([`fleet`]), the filtered and
+//! sorted item list ([`visible`]), the relative ages ([`relative_time`])
+//! and the inspector's content — the trace timeline ([`timeline`]), one
+//! row's words ([`summary`], [`row_line`]) and the verdict and scorecard
+//! lines ([`verdict_line`], [`criterion_line`], [`scorecard_line`],
+//! [`group_header`]). The
 //! `spiral-app` crate only paints and forwards input; it never decides.
 //!
 //! Pure: takes data and returns data — no I/O, no clock, no process
 //! spawning (ADR-0001 D2). Time enters through `Msg::Tick` (unix
 //! seconds), never from a clock read here.
 
-use crate::span::{ts_key, ItemRef};
-use crate::state::{ItemState, ItemView};
+use std::collections::HashSet;
+
+use crate::scorecard::{attr_str, scorecards, Outcome, Scorecard};
+use crate::span::{ts_key, ItemRef, Span, Stage};
+use crate::state::{fold, ItemState, ItemView};
+use crate::verify::CriterionResult;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// The load gate (ADR-0001 A1): a `Msg::Tick` returns the load effects
 /// only when at least this many seconds passed since the last one. The UI
@@ -297,6 +306,439 @@ fn epoch_seconds(year: u64, month: u64, day: u64, hour: u64, minute: u64, second
     seconds.max(0) as u64
 }
 
+// ----------------------------------------------------------------------------
+// The work-item detail (ADR-0001 A3, issue #28)
+
+/// Chronological sort key of a span timestamp — the tuple [`ts_key`]
+/// returns (an alias for the timeline's bookkeeping).
+type TsKey = (u64, u64, u64, u64, u64, u64, u64);
+
+/// One row of the item's timeline (ADR-0001 A3): one span with the words
+/// [`summary`] and [`failure`] already computed for it. The issue's row
+/// shape (`ts`, `stage`, `kind`, `source`, `summary`, `failure`) plus the
+/// two fields the inspector's paint needs and gets from here: the span
+/// `id`, the stable identity the row's expansion state is kept by, and
+/// the `attrs` already formatted as JSON — the expanded row's text, so
+/// the app crate never touches JSON or looks things up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineRow {
+    /// The span's id — the identity `Msg::ToggleRowExpanded` names.
+    pub id: String,
+    /// The span's `ts`.
+    pub ts: String,
+    /// The span's stage.
+    pub stage: Stage,
+    /// The span's kind.
+    pub kind: String,
+    /// The span's source.
+    pub source: String,
+    /// [`summary`]'s words for the span.
+    pub summary: String,
+    /// [`failure`]'s verdict for the span — a red CI result, a failing
+    /// verdict or a failed action.
+    pub failure: bool,
+    /// The span's `attrs`, pretty-printed: the row's expansion text.
+    pub attrs_json: String,
+}
+
+/// One run of the item's timeline (ADR-0001 A3): its number and its
+/// rows, oldest first. `run: None` is the activity that predates the
+/// first `run_started` of the trace.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineGroup {
+    /// The run number the group is named by; `None` for the group before
+    /// the first run (and for a runless span no time window fits).
+    pub run: Option<u64>,
+    /// The group's rows, in `ts` order (ties by span `id`, the store's
+    /// order).
+    pub rows: Vec<TimelineRow>,
+}
+
+/// Everything the inspector shows about one work item (ADR-0001 A3): its
+/// fold, its trace timeline, its run scorecards and its latest verdict's
+/// per-criterion results. [`detail`] builds one from the store's spans.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemDetail {
+    /// The item's fold ([`fold`]) — the header line's source.
+    pub view: ItemView,
+    /// The trace timeline ([`timeline`]) — the timeline section's
+    /// source.
+    pub groups: Vec<TimelineGroup>,
+    /// The run scorecards ([`scorecards`], issue #17) — the scorecard
+    /// rows' source.
+    pub scorecards: Vec<Scorecard>,
+    /// The latest `verdict` span's per-criterion results — the verdict
+    /// section's source. Empty when the trace holds no verdict; the
+    /// inspector paints "No verdict yet." for it.
+    pub criteria_results: Vec<CriterionResult>,
+}
+
+/// The item's trace timeline (ADR-0001 A3): one [`TimelineGroup`] per
+/// run, in first-timestamp order, each row one span, oldest first. The
+/// attribution is the scorecard's (issue #17): a run's group holds the
+/// spans carrying its run number plus the runless spans whose `ts` lies
+/// in the run's `[start, next_start)` window; runless spans that predate
+/// every `run_started` form the `run: None` group; a run number with
+/// spans but no `run_started` span has no window and keeps a group of
+/// its own; a runless span without a usable sort key cannot sit in a
+/// window, so it shows in the `run: None` group too. Pure: takes data
+/// and returns data.
+pub fn timeline(spans: &[Span]) -> Vec<TimelineGroup> {
+    // The run windows, drawn exactly as the scorecard draws them: one
+    // per run number with a `run_started` span, each opening at its
+    // earliest start, the next run's start closing it.
+    let mut starts: Vec<(Option<TsKey>, &str, u64)> = spans
+        .iter()
+        .filter(|span| span.kind == "run_started")
+        .filter_map(|span| span.run.map(|run| (span.ts_key(), span.id.as_str(), run)))
+        .collect();
+    starts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    let mut windows: Vec<(u64, Option<TsKey>)> = Vec::new();
+    for (key, _, run) in starts {
+        match windows.last_mut() {
+            // A later `run_started` of a run already seen does not move
+            // that run's window: the earliest start opens it.
+            Some((seen, _)) if *seen == run => {}
+            _ => windows.push((run, key)),
+        }
+    }
+
+    // One group per window, in window order; a window's rows are its
+    // run's spans and its window's runless spans, chronological.
+    let mut groups: Vec<(Option<TsKey>, TimelineGroup)> = windows
+        .iter()
+        .enumerate()
+        .map(|(index, (run, start))| {
+            let run = *run;
+            let start = *start;
+            let end = match windows.get(index + 1) {
+                Some((_, next_start)) => *next_start,
+                None => None, // the last window: the trace's end.
+            };
+            let mut rows: Vec<TimelineRow> = spans
+                .iter()
+                .filter(|span| match span.run {
+                    Some(span_run) => span_run == run,
+                    None => match (start, span.ts_key(), end) {
+                        (Some(start), Some(key), Some(end)) => key >= start && key < end,
+                        (Some(start), Some(key), None) => key >= start,
+                        _ => false,
+                    },
+                })
+                .map(row_of)
+                .collect();
+            rows.sort_by(|a, b| {
+                ts_key(&a.ts)
+                    .cmp(&ts_key(&b.ts))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            let key = rows.first().and_then(|row| ts_key(&row.ts));
+            (
+                key,
+                TimelineGroup {
+                    run: Some(run),
+                    rows,
+                },
+            )
+        })
+        .collect();
+
+    // The spans no window claimed, chronologically: run numbers without
+    // a `run_started` span (no window to join) keep their own groups;
+    // the runless spans form the `run: None` group in front of them.
+    let mut leftovers: Vec<&Span> = spans
+        .iter()
+        .filter(|span| !claimed(span, &windows))
+        .collect();
+    leftovers.sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
+    let mut before: Vec<TimelineRow> = Vec::new();
+    let mut orphans: Vec<(u64, Vec<TimelineRow>)> = Vec::new();
+    for span in leftovers {
+        match span.run {
+            Some(run) => match orphans.iter_mut().find(|(seen, _)| *seen == run) {
+                Some((_, rows)) => rows.push(row_of(span)),
+                None => orphans.push((run, vec![row_of(span)])),
+            },
+            None => before.push(row_of(span)),
+        }
+    }
+    if !before.is_empty() {
+        let key = before.first().and_then(|row| ts_key(&row.ts));
+        groups.push((
+            key,
+            TimelineGroup {
+                run: None,
+                rows: before,
+            },
+        ));
+    }
+    for (run, rows) in orphans {
+        let key = rows.first().and_then(|row| ts_key(&row.ts));
+        groups.push((
+            key,
+            TimelineGroup {
+                run: Some(run),
+                rows,
+            },
+        ));
+    }
+    // Every group at its first row's timestamp (a group of only
+    // keyless rows sorts last); ties keep the order the groups were
+    // built in.
+    groups.sort_by_key(|(key, _)| *key);
+    groups.into_iter().map(|(_, group)| group).collect()
+}
+
+/// Does the span belong to one of the run windows — by its run number,
+/// or, when it has none, by its `ts` inside `[start, next_start)` (see
+/// [`timeline`])? The window half of the scorecard's attribution.
+fn claimed(span: &Span, windows: &[(u64, Option<TsKey>)]) -> bool {
+    windows.iter().enumerate().any(|(index, (run, start))| {
+        let end = match windows.get(index + 1) {
+            Some((_, next_start)) => *next_start,
+            None => None, // the last window: the trace's end.
+        };
+        match span.run {
+            Some(span_run) => *run == span_run,
+            None => match (*start, span.ts_key(), end) {
+                (Some(start), Some(key), Some(end)) => key >= start && key < end,
+                (Some(start), Some(key), None) => key >= start,
+                _ => false,
+            },
+        }
+    })
+}
+
+/// One [`TimelineRow`] from one span: [`summary`] and [`failure`] say
+/// what happened, and the `attrs` are already laid out as the JSON the
+/// expanded row shows. Pure.
+fn row_of(span: &Span) -> TimelineRow {
+    TimelineRow {
+        id: span.id.clone(),
+        ts: span.ts.clone(),
+        stage: span.stage,
+        kind: span.kind.clone(),
+        source: span.source.clone(),
+        summary: summary(span),
+        failure: failure(span),
+        attrs_json: serde_json::to_string_pretty(&span.attrs).unwrap_or_else(|_| "{}".into()),
+    }
+}
+
+/// One timeline row's human words (ADR-0001 A3): exactly one string per
+/// span, no matter the kind. The four kinds this issue names get their
+/// words —
+///
+///   - `run_started` → `run 11 started with <model>` (the short start of
+///     a run),
+///   - `ci_completed` → `CI <conclusion> on <sha-7>` (the CI result),
+///   - `verdict` → `verdict <overall>: <passed>/<total> criteria` (the
+///     verifier's judgement),
+///   - `action_done` → `<capability> done` (the executor's action),
+///
+/// — and every other kind (the open future dialects, ADR-0001 D4) the
+/// kind itself followed by its `attrs` as compact JSON, cut at 80
+/// characters (an ellipsis marks the cut); empty attrs are just the
+/// kind. Missing attrs read as nothing, never as an error. Pure.
+pub fn summary(span: &Span) -> String {
+    match span.kind.as_str() {
+        "run_started" => match (span.run, attr_str(&span.attrs, "model")) {
+            (Some(run), Some(model)) => format!("run {run} started with {model}"),
+            (Some(run), None) => format!("run {run} started"),
+            (None, Some(model)) => format!("run started with {model}"),
+            (None, None) => "run started".to_string(),
+        },
+        "ci_completed" => {
+            let conclusion = attr_str(&span.attrs, "conclusion");
+            let sha = attr_str(&span.attrs, "sha").map(|mut sha| {
+                sha.truncate(7);
+                sha
+            });
+            match (conclusion, sha) {
+                (Some(conclusion), Some(sha)) => format!("CI {conclusion} on {sha}"),
+                (Some(conclusion), None) => format!("CI {conclusion}"),
+                (None, Some(sha)) => format!("CI completed on {sha}"),
+                (None, None) => "CI completed".to_string(),
+            }
+        }
+        "verdict" => match (attr_str(&span.attrs, "overall"), verdict_marks(&span.attrs)) {
+            (Some(overall), Some((passed, total))) => {
+                format!("verdict {overall}: {passed}/{total} criteria")
+            }
+            (Some(overall), None) => format!("verdict {overall}"),
+            (None, Some((passed, total))) => format!("verdict: {passed}/{total} criteria"),
+            (None, None) => "verdict".to_string(),
+        },
+        "action_done" => attr_str(&span.attrs, "capability")
+            .map(|capability| format!("{capability} done"))
+            .unwrap_or_else(|| "action done".to_string()),
+        other => {
+            let attrs = serde_json::to_string(&span.attrs).unwrap_or_default();
+            if attrs == "{}" {
+                other.to_string()
+            } else {
+                let full: Vec<char> = attrs.chars().collect();
+                if full.len() <= 80 {
+                    format!("{other} {attrs}")
+                } else {
+                    let digest: String = full[..80].iter().collect();
+                    format!("{other} {digest}…")
+                }
+            }
+        }
+    }
+}
+
+/// The passed and total the verdict span's `attrs.results` carries:
+/// `Some((passed, total))`; `None` when the verdict names no results.
+fn verdict_marks(attrs: &serde_json::Map<String, Value>) -> Option<(usize, usize)> {
+    let results = attrs.get("results")?.as_array()?;
+    let passed = results
+        .iter()
+        .filter(|result| result.get("pass").and_then(Value::as_bool) == Some(true))
+        .count();
+    Some((passed, results.len()))
+}
+
+/// Is the span one of the failure signatures worth shouting about
+/// (ADR-0001 D8, A3's `failure` flag): a red CI result, a failing
+/// verdict, or an executor action that failed. Everything else is not.
+/// Pure.
+pub fn failure(span: &Span) -> bool {
+    match span.kind.as_str() {
+        "ci_completed" => attr_str(&span.attrs, "conclusion").as_deref() == Some("failure"),
+        "verdict" => attr_str(&span.attrs, "overall").as_deref() == Some("fail"),
+        "action_failed" => true,
+        _ => false,
+    }
+}
+
+/// One item's [`ItemDetail`] (ADR-0001 A3), from the item's spans as the
+/// store holds them (any order): the fold, the timeline, the scorecards
+/// and the latest verdict's criteria. Pure; the reader thread calls this
+/// with the spans it read.
+pub fn detail(item: &ItemRef, spans: &[Span]) -> ItemDetail {
+    let mut view = fold(spans);
+    if view.item.is_none() {
+        view.item = Some(item.clone());
+    }
+    ItemDetail {
+        view,
+        groups: timeline(spans),
+        scorecards: scorecards(spans),
+        criteria_results: latest_criteria(spans),
+    }
+}
+
+/// The per-criterion results of the trace's latest `verdict` span (the
+/// newest by `ts`, ties by span `id`), read back from the span's
+/// `attrs.results`. A trace without a verdict, or with one whose results
+/// do not read back, has none. Pure.
+fn latest_criteria(spans: &[Span]) -> Vec<CriterionResult> {
+    let latest = spans
+        .iter()
+        .filter(|span| span.kind == "verdict")
+        .max_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
+    match latest {
+        Some(span) => {
+            serde_json::from_value(span.attrs.get("results").cloned().unwrap_or(Value::Null))
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
+    }
+}
+
+/// A timeline group's header words (ADR-0001 A3): the run number and the
+/// outcome [`scorecards`] computed for it. An unstarted run (no
+/// scorecard) shows its number alone; the group before the first run
+/// says so.
+pub fn group_header(group: &TimelineGroup, scorecards: &[Scorecard]) -> String {
+    let Some(run) = group.run else {
+        return "Before first run".to_string();
+    };
+    match scorecards.iter().find(|card| card.run == run) {
+        Some(card) => format!("Run {run} · {}", outcome_word(card.outcome)),
+        None => format!("Run {run}"),
+    }
+}
+
+/// One [`Outcome`]'s one word (issue #17's outcome vocabulary).
+fn outcome_word(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::InFlight => "in flight",
+        Outcome::Shipped => "shipped",
+        Outcome::Parked => "parked",
+        Outcome::Answered => "answered",
+        Outcome::Failed => "failed",
+    }
+}
+
+/// One timeline row's whole line (ADR-0001 A3): the failure mark (✗
+/// only for [`failure`] spans), the day's time, the stage, the source
+/// and the [`summary`]. The `ts` shows as `hh:mm:ss` — the timeline of
+/// one work item's recent hours — falling back to the whole timestamp
+/// when it cannot be shorn.
+pub fn row_line(row: &TimelineRow) -> String {
+    let stage = format!("{:?}", row.stage).to_lowercase();
+    format!(
+        "{}{} · {} · {} · {}",
+        if row.failure { "✗ " } else { "" },
+        row.ts.get(11..19).unwrap_or(&row.ts),
+        stage,
+        row.source,
+        row.summary,
+    )
+}
+
+/// One scorecard's line in the inspector's small table (ADR-0001 A3):
+/// the outcome, the model the run ended up on, its CI turns (the red
+/// ones counted), its failed verdicts and its duration. The run number
+/// is the table's other column.
+pub fn scorecard_line(card: &Scorecard) -> String {
+    let verdicts = match card.verdicts_failed {
+        0 => String::new(),
+        1 => " · 1 failed verdict".to_string(),
+        verdicts => format!(" · {verdicts} failed verdicts"),
+    };
+    let duration = card
+        .duration_s
+        .map(|seconds| format!(" · {seconds:.0}s"))
+        .unwrap_or_default();
+    format!(
+        "{} · {} · {} CI run{} · {} red{verdicts}{duration}",
+        outcome_word(card.outcome),
+        card.model.as_deref().unwrap_or("model unknown"),
+        card.ci_runs,
+        if card.ci_runs == 1 { "" } else { "s" },
+        card.ci_red,
+    )
+}
+
+/// The verdict section's header words (ADR-0001 A3): the passed and
+/// total of the latest verdict's criteria.
+pub fn verdict_line(results: &[CriterionResult]) -> String {
+    let passed = results.iter().filter(|result| result.pass).count();
+    format!("{passed}/{} criteria passed", results.len())
+}
+
+/// One criterion's line (ADR-0001 A3): its pass/fail mark (✓ or ✗), its
+/// index in the issue's acceptance-criteria list and the verifier's
+/// evidence.
+pub fn criterion_line(result: &CriterionResult) -> String {
+    let mark = if result.pass { "✓" } else { "✗" };
+    format!("{mark} criterion {} · {}", result.index, result.evidence)
+}
+
+/// A work item's GitHub URL (ADR-0001 A3): what the inspector's "Open on
+/// GitHub" opens. (GitHub redirects a pull request's number here to the
+/// pull request itself.)
+pub fn github_url(item: &ItemRef) -> String {
+    format!(
+        "https://github.com/{}/{}/issues/{}",
+        item.owner, item.repo, item.issue
+    )
+}
+
 /// Everything the app window shows (ADR-0001 A1 → A2). The pure fold of
 /// all messages this session received; the fold [`update`] owns.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -318,6 +760,14 @@ pub struct AppState {
     /// The `now` of the last load-triggering tick; starts at `0`, so the
     /// first tick of a session (at 2 real seconds or later) loads.
     pub last_load: u64,
+    /// The selected item's detail ([A3], issue #28), once
+    /// `Msg::DetailLoaded` delivered it; `None` until then — the
+    /// inspector says so — and again after `Msg::ClearSelection`.
+    pub detail: Option<ItemDetail>,
+    /// The timeline rows currently unfolded to their `attrs` JSON, by
+    /// span id (ADR-0001 A3's row click). A new detail or a cleared
+    /// selection collapses them all again.
+    pub expanded: HashSet<String>,
 }
 
 /// One message from the world to the app (ADR-0001 A1, A2). The window
@@ -347,6 +797,13 @@ pub enum Msg {
     /// selection to the previous visible item, stopping at the list's
     /// first.
     SelectPrevious,
+    /// `Effect::LoadDetail` finished ([A3], issue #28): the selected
+    /// item's `ItemDetail` — its fold, timeline, scorecards and latest
+    /// verdict's criteria.
+    DetailLoaded(ItemDetail),
+    /// The operator clicked a timeline row ([A3], issue #28): fold or
+    /// unfold the row's `attrs` JSON. `String` is the row's span id.
+    ToggleRowExpanded(String),
     /// Time passed: `now` is unix seconds. Tick carries the only time the
     /// app ever sees (ADR-0001 D2).
     Tick(u64),
@@ -355,20 +812,27 @@ pub enum Msg {
 /// One request from the core to the app's background reader thread
 /// (ADR-0001 A1). Effects are requests to re-read the trace store; their
 /// answers come back as messages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     /// Re-read the store: every item, folded.
     LoadItems,
     /// Re-read the store: the reactor health.
     LoadHealth,
+    /// Read the store: one work item's spans, folded into its
+    /// [`ItemDetail`], answered with `Msg::DetailLoaded` ([A3], issue
+    /// #28). Carrying the item is why an effect stopped being `Copy`.
+    LoadDetail(ItemRef),
 }
 
-/// Fold one message into the app state (ADR-0001 A1, A2) and return the
-/// effects to run. Load messages replace their slice of state and ask for
-/// no effect; the filter messages set what [`visible`] will show; the
-/// selection messages move the inspector's subject; `Tick` records `now`
-/// and returns `LoadItems` then `LoadHealth` when at least
-/// [`LOAD_INTERVAL_SECONDS`] passed since the last load.
+/// Fold one message into the app state (ADR-0001 A1, A2, A3) and return
+/// the effects to run. Load messages replace their slice of state and ask
+/// for no effect; the filter messages set what [`visible`] will show; the
+/// selection messages move the inspector's subject and ask for the
+/// subject's detail (`Effect::LoadDetail`) whenever — and only whenever —
+/// the selection moved; `Msg::DetailLoaded` installs the detail and
+/// collapses the expanded rows; `Tick` records `now` and returns
+/// `LoadItems` then `LoadHealth` when at least [`LOAD_INTERVAL_SECONDS`]
+/// passed since the last load.
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::ItemsLoaded(items) => {
@@ -380,11 +844,20 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::Select(item) => {
-            state.selected = Some(item);
-            Vec::new()
+            // The selection changed: the inspector's subject moves and its
+            // detail is asked for. Re-selecting the shown item — a click
+            // on the already-selected row — asks for nothing.
+            if state.selected.as_ref() != Some(&item) {
+                state.selected = Some(item.clone());
+                vec![Effect::LoadDetail(item)]
+            } else {
+                Vec::new()
+            }
         }
         Msg::ClearSelection => {
             state.selected = None;
+            state.detail = None;
+            state.expanded.clear();
             Vec::new()
         }
         Msg::SetRepo(repo) => {
@@ -402,11 +875,26 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::SelectNext => {
+            let before = state.selected.clone();
             step_selection(state, 1);
-            Vec::new()
+            selection_effect(state, &before)
         }
         Msg::SelectPrevious => {
+            let before = state.selected.clone();
             step_selection(state, -1);
+            selection_effect(state, &before)
+        }
+        Msg::DetailLoaded(detail) => {
+            state.detail = Some(detail);
+            // A different item's rows must not surface another item's
+            // unfolded `attrs`; the new detail starts collapsed.
+            state.expanded.clear();
+            Vec::new()
+        }
+        Msg::ToggleRowExpanded(id) => {
+            if !state.expanded.remove(&id) {
+                state.expanded.insert(id);
+            }
             Vec::new()
         }
         Msg::Tick(now) => {
@@ -417,6 +905,20 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             } else {
                 Vec::new()
             }
+        }
+    }
+}
+
+/// The effect a selection step owes ([A3]): when the step moved the
+/// selection, the new subject's detail; when it stopped at an end (or the
+/// step could not move at all), nothing.
+fn selection_effect(state: &AppState, before: &Option<ItemRef>) -> Vec<Effect> {
+    if &state.selected == before {
+        Vec::new()
+    } else {
+        match &state.selected {
+            Some(selected) => vec![Effect::LoadDetail(selected.clone())],
+            None => Vec::new(),
         }
     }
 }
@@ -469,6 +971,8 @@ pub fn glyph(state: ItemState) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::span::span_id;
+    use serde_json::json;
 
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
@@ -544,11 +1048,20 @@ mod tests {
         let mut state = AppState::default();
         let item = item("masoudghanbarii/spiral#11");
 
-        assert!(update(&mut state, Msg::Select(item.clone())).is_empty());
+        // Selecting an item asks for its detail …
+        assert_eq!(
+            update(&mut state, Msg::Select(item.clone())),
+            vec![Effect::LoadDetail(item.clone())]
+        );
         assert_eq!(state.selected, Some(item.clone()));
 
+        // … but re-selecting the shown item asks for nothing.
+        assert!(update(&mut state, Msg::Select(item.clone())).is_empty());
+
+        // Clearing lets go of the subject and its detail.
         assert!(update(&mut state, Msg::ClearSelection).is_empty());
         assert_eq!(state.selected, None);
+        assert_eq!(state.detail, None);
     }
 
     #[test]
@@ -1026,6 +1539,564 @@ mod tests {
         assert_eq!(
             relative_time(Some("2026-12-01T10:00:00Z"), EPOCH + 90_000),
             "1d"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // A3 (issue #28): the work-item detail.
+
+    /// One span of the test item, with a run number and attrs, named by
+    /// `(kind, ts)` so the id stays stable and distinct per entry.
+    fn sp(ts: &str, kind: &str, run: Option<u64>, attrs: serde_json::Value) -> Span {
+        Span::new(
+            span_id(kind, ts),
+            ts.into(),
+            Some(item("r/x#1")),
+            run,
+            Stage::Run,
+            kind,
+            "daemon",
+            "3fa9c1e2b7d0",
+            attrs.as_object().cloned().unwrap_or_default(),
+        )
+    }
+
+    #[test]
+    fn timeline_groups_every_run_with_its_window() {
+        let spans = vec![
+            // Before any run started: the runless activity forms the
+            // `run: None` group that leads the timeline.
+            sp("2026-12-01T08:00:00Z", "issue_opened", None, json!({})),
+            // Run 11, with two runless spans inside its `[start, next)`
+            // window: the CI result and the verdict.
+            sp(
+                "2026-12-01T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({ "model": "claude-3" }),
+            ),
+            sp(
+                "2026-12-01T09:10:00Z",
+                "ci_completed",
+                None,
+                json!({ "conclusion": "failure", "sha": "abc1234ef" }),
+            ),
+            sp(
+                "2026-12-01T09:15:00Z",
+                "verdict",
+                None,
+                json!({ "overall": "fail" }),
+            ),
+            // Run 12 takes the window over at its start.
+            sp(
+                "2026-12-01T10:00:00Z",
+                "run_started",
+                Some(12),
+                json!({ "model": "claude-4" }),
+            ),
+            sp(
+                "2026-12-01T10:05:00Z",
+                "action_done",
+                None,
+                json!({ "capability": "patch" }),
+            ),
+        ];
+
+        let groups = timeline(&spans);
+        assert_eq!(
+            groups.iter().map(|group| group.run).collect::<Vec<_>>(),
+            vec![None, Some(11), Some(12)],
+            "the groups lead with the runless activity, then run by run, \
+             in first-timestamp order"
+        );
+        fn kinds(group: &TimelineGroup) -> Vec<&str> {
+            group.rows.iter().map(|row| row.kind.as_str()).collect()
+        }
+        assert_eq!(kinds(&groups[0]), vec!["issue_opened"]);
+        assert_eq!(
+            kinds(&groups[1]),
+            vec!["run_started", "ci_completed", "verdict"],
+            "run 11's group holds its run spans and the runless ones inside \
+             its window"
+        );
+        assert_eq!(kinds(&groups[2]), vec!["run_started", "action_done"]);
+    }
+
+    #[test]
+    fn timeline_keeps_a_run_without_a_start_in_its_own_group() {
+        // Run 13 has spans but no `run_started` of its own: no window to
+        // join, so it keeps a group of its own, after run 11's (whose
+        // window starts earlier).
+        let spans = vec![
+            sp("2026-12-01T09:00:00Z", "action_done", Some(13), json!({})),
+            sp("2026-12-01T08:00:00Z", "run_started", Some(11), json!({})),
+        ];
+        let groups = timeline(&spans);
+        assert_eq!(
+            groups.iter().map(|group| group.run).collect::<Vec<_>>(),
+            vec![Some(11), Some(13)]
+        );
+    }
+
+    #[test]
+    fn timeline_rows_carry_their_words_and_flags() {
+        let spans = vec![
+            sp(
+                "2026-12-01T09:10:00Z",
+                "ci_completed",
+                Some(11),
+                json!({ "conclusion": "failure", "sha": "abc1234ef" }),
+            ),
+            sp(
+                "2026-12-01T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({ "model": "claude-3" }),
+            ),
+        ];
+        let rows = &timeline(&spans)[0].rows;
+        // Rows sort chronologically, not in input order.
+        assert_eq!(rows[0].ts, "2026-12-01T09:00:00Z");
+        assert_eq!(rows[0].summary, "run 11 started with claude-3");
+        assert!(!rows[0].failure);
+        assert_eq!(rows[1].summary, "CI failure on abc1234");
+        assert!(rows[1].failure);
+        // The attrs, laid out as the exact JSON the expanded row shows.
+        assert!(rows[1].attrs_json.contains("\"conclusion\""));
+    }
+
+    #[test]
+    fn summary_says_the_known_kinds() {
+        assert_eq!(
+            summary(&sp(
+                "2026-12-01T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({ "model": "claude-3" })
+            )),
+            "run 11 started with claude-3"
+        );
+        // Its smaller fallbacks.
+        assert_eq!(
+            summary(&sp(
+                "2026-12-01T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({})
+            )),
+            "run 11 started"
+        );
+        assert_eq!(
+            summary(&sp(
+                "2026-12-01T09:10:00Z",
+                "ci_completed",
+                None,
+                json!({ "conclusion": "failure", "sha": "abc1234567" })
+            )),
+            "CI failure on abc1234"
+        );
+        assert_eq!(
+            summary(&sp(
+                "2026-12-01T09:10:00Z",
+                "ci_completed",
+                None,
+                json!({ "conclusion": "success" })
+            )),
+            "CI success"
+        );
+        assert_eq!(
+            summary(&sp(
+                "2026-12-01T09:15:00Z",
+                "verdict",
+                None,
+                json!({
+                    "overall": "pass",
+                    "results": [
+                        { "index": 0, "pass": true },
+                        { "index": 1, "pass": false },
+                    ],
+                })
+            )),
+            "verdict pass: 1/2 criteria"
+        );
+        assert_eq!(
+            summary(&sp("2026-12-01T09:15:00Z", "verdict", None, json!({}))),
+            "verdict"
+        );
+        assert_eq!(
+            summary(&sp(
+                "2026-12-01T09:20:00Z",
+                "action_done",
+                None,
+                json!({ "capability": "patch" })
+            )),
+            "patch done"
+        );
+        assert_eq!(
+            summary(&sp("2026-12-01T09:20:00Z", "action_done", None, json!({}))),
+            "action done"
+        );
+    }
+
+    #[test]
+    fn summary_says_the_unknown_kinds_kind_plus_attrs() {
+        // A known-shaped unknown kind with small attrs: kind plus the
+        // attrs in compact JSON …
+        assert_eq!(
+            summary(&sp(
+                "2026-12-01T09:00:00Z",
+                "future_kind",
+                None,
+                json!({ "a": 1 })
+            )),
+            "future_kind {\"a\":1}"
+        );
+        // … nothing to say when the attrs are empty …
+        assert_eq!(
+            summary(&sp("2026-12-01T09:00:00Z", "future_kind", None, json!({}))),
+            "future_kind"
+        );
+        // Long attrs are cut at 80 characters behind an ellipsis.
+        let long = json!({
+            "note": "the future dialect of spans arrives carrying more attributes than a row can show"
+        });
+        let words = summary(&sp("2026-12-01T09:00:00Z", "future_kind", None, long));
+        assert!(
+            words.starts_with("future_kind {"),
+            "an unknown kind leads with the kind: {words:?}"
+        );
+        assert_eq!(
+            words.chars().count(),
+            "future_kind ".chars().count() + 80 + 1,
+            "the attrs are cut at 80 characters behind an ellipsis: {words:?}"
+        );
+        assert!(words.ends_with('…'), "the cut is marked: {words:?}");
+    }
+
+    #[test]
+    fn failure_flags_the_d8_signatures() {
+        // A red CI result, a failing verdict and a failed action.
+        assert!(failure(&sp(
+            "2026-12-01T09:10:00Z",
+            "ci_completed",
+            None,
+            json!({ "conclusion": "failure" })
+        )));
+        assert!(!failure(&sp(
+            "2026-12-01T09:10:00Z",
+            "ci_completed",
+            None,
+            json!({ "conclusion": "success" })
+        )));
+        assert!(!failure(&sp(
+            "2026-12-01T09:10:00Z",
+            "ci_completed",
+            None,
+            json!({})
+        )));
+        assert!(failure(&sp(
+            "2026-12-01T09:15:00Z",
+            "verdict",
+            None,
+            json!({ "overall": "fail" })
+        )));
+        assert!(!failure(&sp(
+            "2026-12-01T09:15:00Z",
+            "verdict",
+            None,
+            json!({ "overall": "pass" })
+        )));
+        assert!(failure(&sp(
+            "2026-12-01T09:20:00Z",
+            "action_failed",
+            None,
+            json!({})
+        )));
+        // None of the usual happy-path spans.
+        assert!(!failure(&sp(
+            "2026-12-01T09:00:00Z",
+            "run_started",
+            Some(11),
+            json!({})
+        )));
+    }
+
+    #[test]
+    fn detail_bundles_the_fold_the_timeline_the_cards_and_the_verdict() {
+        let spans = vec![
+            sp(
+                "2026-12-01T09:05:00Z",
+                "verdict",
+                None,
+                json!({ "overall": "pass", "results": [] }),
+            ),
+            // The newest verdict (10:05) wins, whatever order the spans
+            // arrive in.
+            sp(
+                "2026-12-01T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({ "model": "claude-3" }),
+            ),
+            sp(
+                "2026-12-01T09:20:00Z",
+                "verdict",
+                None,
+                json!({
+                    "overall": "fail",
+                    "pr": 24,
+                    "sha": "abc1234",
+                    "model": "claude-3",
+                    "results": [
+                        { "index": 0, "pass": true, "evidence": "one" },
+                        { "index": 1, "pass": false, "evidence": "two" },
+                    ],
+                }),
+            ),
+        ];
+
+        let detail = detail(&item("r/x#1"), &spans);
+        assert_eq!(detail.view.item, Some(item("r/x#1")));
+        assert_eq!(
+            detail
+                .groups
+                .iter()
+                .map(|group| group.run)
+                .collect::<Vec<_>>(),
+            vec![Some(11)]
+        );
+        assert_eq!(detail.scorecards.len(), 1, "one run, one scorecard");
+        assert_eq!(
+            detail.criteria_results.len(),
+            2,
+            "the newest verdict's criteria, not the older verdict's"
+        );
+        assert_eq!(detail.criteria_results[1].index, 1);
+        assert_eq!(detail.criteria_results[1].evidence, "two");
+        assert!(!detail.criteria_results[1].pass);
+    }
+
+    #[test]
+    fn detail_names_the_item_when_the_spans_say_nothing() {
+        // The store's answer for a vanished item: empty spans. The
+        // detail still answers — with the item named and nothing else.
+        let detail = detail(&item("r/x#9"), &[]);
+        assert_eq!(detail.view.item, Some(item("r/x#9")));
+        assert!(detail.groups.is_empty());
+        assert!(detail.scorecards.is_empty());
+        assert_eq!(detail.criteria_results, Vec::new());
+    }
+
+    #[test]
+    fn selecting_requests_the_detail_again_only_when_it_changes() {
+        // In store order the oldest first, so the visible (newest-first)
+        // order is #3, #2, #1.
+        let items = vec![
+            view("r/x#1", Some(ItemState::Building), "2026-12-01T08:00:00Z"),
+            view("r/x#2", Some(ItemState::Queued), "2026-12-01T09:00:00Z"),
+            view("r/x#3", Some(ItemState::Failed), "2026-12-01T10:00:00Z"),
+        ];
+        let mut state = AppState {
+            items,
+            ..AppState::default()
+        };
+
+        // Next from nothing: it enters the list at its first …
+        assert_eq!(
+            update(&mut state, Msg::SelectNext),
+            vec![Effect::LoadDetail(item("r/x#3"))]
+        );
+        // … every step through the list asks for the new subject's
+        // detail …
+        assert_eq!(
+            update(&mut state, Msg::SelectNext),
+            vec![Effect::LoadDetail(item("r/x#2"))]
+        );
+        assert_eq!(
+            update(&mut state, Msg::SelectNext),
+            vec![Effect::LoadDetail(item("r/x#1"))]
+        );
+        // … and a step that cannot move — the list's far end here — asks
+        // for nothing.
+        assert!(update(&mut state, Msg::SelectNext).is_empty());
+
+        // The plain selection does the same. #2 is not the selection, so
+        // selecting it asks, and re-selecting it a moment later does not.
+        assert_eq!(
+            update(&mut state, Msg::Select(item("r/x#2"))),
+            vec![Effect::LoadDetail(item("r/x#2"))]
+        );
+        assert!(update(&mut state, Msg::Select(item("r/x#2"))).is_empty());
+    }
+
+    #[test]
+    fn detail_loaded_arrives_and_resets_the_expanded_rows() {
+        let mut state = AppState::default();
+
+        // A row is expanded …
+        update(&mut state, Msg::ToggleRowExpanded("row-a".into()));
+        assert!(state.expanded.contains("row-a"));
+
+        // … and the new detail collapses every row again.
+        assert!(update(&mut state, Msg::DetailLoaded(detail(&item("r/x#1"), &[]))).is_empty());
+        assert!(state.expanded.is_empty());
+        assert!(state.detail.is_some());
+
+        // The expansion starts collapsed again: toggling unfolds …
+        update(&mut state, Msg::ToggleRowExpanded("row-a".into()));
+        assert!(state.expanded.contains("row-a"));
+        // … and toggling again folds it back up.
+        update(&mut state, Msg::ToggleRowExpanded("row-a".into()));
+        assert!(state.expanded.is_empty());
+    }
+
+    #[test]
+    fn group_header_names_the_run_and_its_outcome() {
+        let spans = vec![
+            sp(
+                "2026-12-01T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({ "model": "claude-3" }),
+            ),
+            sp(
+                "2026-12-01T09:10:00Z",
+                "ci_completed",
+                Some(11),
+                json!({ "conclusion": "failure", "sha": "abc1234" }),
+            ),
+            sp("2026-12-01T09:30:00Z", "run_finished", Some(11), json!({})),
+        ];
+        let groups = timeline(&spans);
+        let cards = scorecards(&spans);
+        let card = &cards[0];
+        let word = match card.outcome {
+            Outcome::InFlight => "in flight",
+            Outcome::Shipped => "shipped",
+            Outcome::Parked => "parked",
+            Outcome::Answered => "answered",
+            Outcome::Failed => "failed",
+        };
+        assert_eq!(group_header(&groups[0], &cards), format!("Run 11 · {word}"));
+        // A run the scorecard does not know keeps its number alone …
+        let unknown = TimelineGroup {
+            run: Some(14),
+            rows: Vec::new(),
+        };
+        assert_eq!(group_header(&unknown, &cards), "Run 14");
+        // … and the runless lead keeps its words.
+        let before = TimelineGroup {
+            run: None,
+            rows: Vec::new(),
+        };
+        assert_eq!(group_header(&before, &cards), "Before first run");
+    }
+
+    #[test]
+    fn row_line_spells_the_row_out_and_marks_the_failures() {
+        let ok = sp(
+            "2026-12-01T09:00:00Z",
+            "run_started",
+            Some(11),
+            json!({ "model": "claude-3" }),
+        );
+        let bad = sp(
+            "2026-12-01T09:10:00Z",
+            "ci_completed",
+            None,
+            json!({ "conclusion": "failure", "sha": "abc1234ef" }),
+        );
+        let rows = &timeline(&[ok, bad])[0].rows;
+        // `hh:mm:ss` for the readable timestamps, the failure mark only
+        // on the red CI row.
+        assert_eq!(
+            row_line(&rows[0]),
+            "09:00:00 · run · daemon · run 11 started with claude-3"
+        );
+        assert_eq!(
+            row_line(&rows[1]),
+            "✗ 09:10:00 · run · daemon · CI failure on abc1234"
+        );
+    }
+
+    #[test]
+    fn scorecard_line_spells_the_run_out() {
+        let spans = vec![
+            sp(
+                "2026-12-01T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({ "model": "claude-3" }),
+            ),
+            sp(
+                "2026-12-01T09:05:00Z",
+                "ci_completed",
+                Some(11),
+                json!({ "conclusion": "failure", "sha": "a1" }),
+            ),
+            sp(
+                "2026-12-01T09:10:00Z",
+                "ci_completed",
+                Some(11),
+                json!({ "conclusion": "failure", "sha": "a2" }),
+            ),
+            sp(
+                "2026-12-01T09:15:00Z",
+                "ci_completed",
+                Some(11),
+                json!({ "conclusion": "success", "sha": "a3" }),
+            ),
+            sp(
+                "2026-12-01T09:20:00Z",
+                "verdict",
+                Some(11),
+                json!({ "overall": "fail" }),
+            ),
+            sp("2026-12-01T09:30:00Z", "run_finished", Some(11), json!({})),
+        ];
+        let card = &scorecards(&spans)[0];
+        assert_eq!(card.run, 11);
+        assert_eq!(
+            scorecard_line(card),
+            format!(
+                "{} · claude-3 · 3 CI runs · 2 red · 1 failed verdict · 1800s",
+                match card.outcome {
+                    Outcome::InFlight => "in flight",
+                    Outcome::Shipped => "shipped",
+                    Outcome::Parked => "parked",
+                    Outcome::Answered => "answered",
+                    Outcome::Failed => "failed",
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn verdict_criterion_and_url_lines() {
+        let results = vec![
+            CriterionResult {
+                index: 4,
+                pass: true,
+                evidence: "the badge is green".into(),
+            },
+            CriterionResult {
+                index: 5,
+                pass: false,
+                evidence: "no release yet".into(),
+            },
+        ];
+        assert_eq!(verdict_line(&results), "1/2 criteria passed");
+        assert_eq!(
+            criterion_line(&results[0]),
+            "✓ criterion 4 · the badge is green"
+        );
+        assert_eq!(
+            criterion_line(&results[1]),
+            "✗ criterion 5 · no release yet"
+        );
+        assert_eq!(
+            github_url(&item("acme/widget#12")),
+            "https://github.com/acme/widget/issues/12"
         );
     }
 }

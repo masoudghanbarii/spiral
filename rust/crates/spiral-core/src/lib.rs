@@ -12,3 +12,8 @@ pub mod scorecard;
 pub mod span;
 pub mod state;
 pub mod verify;
+
+/// The JSON vocabulary `span.attrs` is spelt in, re-exported so tests and
+/// tools that build spans can name it as `spiral_core::serde_json` without
+/// their own dependency on it.
+pub use serde_json;
