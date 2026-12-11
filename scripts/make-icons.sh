@@ -1,23 +1,38 @@
 #!/usr/bin/env bash
 # make-icons.sh - regenerate the design-system logo assets from the source
-# logo (issue #46, design system D5).
+# logo (issue #46, design system D5, corrected: the grey-blue square is part
+# of the logo).
 #
 #   scripts/make-icons.sh [output-dir]
 #
 # The only input is docs/assets/spiral-logo.png (774x774 RGBA, the original
 # spiral). Output (default design/assets/):
 #
-#   spiral-mark.png        white-on-transparent mark, cropped to the spiral,
-#                          12 px padding, square canvas
+#   spiral-logo-full.png   the full logo - white spiral plus the blue-grey
+#                          square (#6B7690) - on transparent, square canvas,
+#                          12 px padding; the spiral is drawn over the square
+#   spiral-mark.png        the spiral alone: white-on-transparent mark,
+#                          cropped to the spiral, 12 px padding, same 728
+#                          square canvas as the full logo
 #   spiral-mark-gold.png   the same mark in gold400 (#FFC21A)
 #   spiral-mark-dark.png   the same mark in ground (#09090B)
-#   spiral-mark.svg        vector mark, only when potrace(1) is on PATH
-#   AppIcon.iconset/       the ten macOS iconset members, via sips(1)
+#   spiral-mark.svg        the vector mark: one polyline path, round caps
+#   spiral-logo-full.svg   the vector full logo: the polyline plus the square
+#                          rectangle; both drawn straight from the spiral's
+#                          geometry, no vectoriser needed
+#   AppIcon.iconset/       the ten macOS iconset members: the full logo holds
+#                          the plate except at 32 px and below, where the
+#                          small sizes get the spiral-only mark (sips(1))
 #   AppIcon.icns           the macOS app icon, via iconutil(1)
 #
 # The mark is extracted with alpha = clamp((min(R,G,B) - 170) / 85, 0, 1)
 # per pixel, colour white: it keeps the white spiral and drops the grey
-# construction square and the black background in one step.
+# construction square and the black background in one step. The full logo is
+# painted from the logo's known geometry - centre (387, 386), Archimedean
+# r = 23.6*theta + 12.05 px for theta in [-0.32, 16.34] rad clockwise on
+# screen, 15 px stroke, round caps - over the square ring (outer box
+# [123, 651) on both axes, 6 px stroke), and is verified against the source's
+# own keyed spiral and square bands.
 #
 # Everything is derived, so two runs on one machine write identical bytes.
 # The PNG codec and all painting are standard-library Python (no dependency);
@@ -32,7 +47,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SOURCE="$ROOT/docs/assets/spiral-logo.png"
 
 usage() { # usage, then exit 2 (scripts/bundle-macos.sh style)
-  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -48,25 +63,22 @@ esac
 [ -f "$SOURCE" ] || { echo "make-icons.sh: missing $SOURCE" >&2; exit 2; }
 mkdir -p "$out"
 
-master="$(mktemp -d)/appicon-1024.png"
-pbm="$(mktemp -d)/spiral-mark.pbm"
-trap 'rm -rf "$(dirname "$master")" "$(dirname "$pbm")"' EXIT
+masters="$(mktemp -d)"
+trap 'rm -rf "$masters"' EXIT
 
 export SPIRAL_SOURCE="$SOURCE"
 export SPIRAL_OUT="$out"
-export SPIRAL_MASTER="$master"
-export SPIRAL_PBM="$pbm"
+export SPIRAL_MASTERS="$masters"
 
 # ---------------------------------------------------------------------------
-# 1) Marks, the master icon and the potrace input - standard-library Python.
+# 1) Marks, the full logo, both icon masters and the SVGs - stdlib Python.
 # ---------------------------------------------------------------------------
 python3 - <<'PY'
-import os, struct, sys, zlib
+import math, os, struct, zlib
 
 SOURCE = os.environ["SPIRAL_SOURCE"]
 OUT    = os.environ["SPIRAL_OUT"]
-MASTER = os.environ["SPIRAL_MASTER"]
-PBM    = os.environ["SPIRAL_PBM"]
+MASTERS= os.environ["SPIRAL_MASTERS"]
 
 SIG = bytes((137, 80, 78, 71, 13, 10, 26, 10))
 
@@ -126,9 +138,7 @@ def png_decode(path):
             for i in range(bpp, stride):
                 line[i] = (line[i] + ((line[i - bpp] + prev[i]) >> 1)) & 255
         elif f == 4:                                  # Paeth
-            for i in range(bpp):
-                line[i] = (line[i] + prev[i]) & 255
-            for i in range(bpp, stride):
+            for i in range(stride):
                 a, b, c = line[i - bpp], prev[i], prev[i - bpp]
                 pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
                 pred = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
@@ -164,6 +174,8 @@ def png_encode(path, w, h, rgba):
 # alpha = clamp((min(R,G,B) - 170) / 85, 0, 1); 255/85 is exactly 3, so the
 # per-pixel byte is 3 * (min - 170) clamped to 0..255, with no rounding.
 W, H, BPP, SRC = png_decode(SOURCE)
+if (W, H) != (774, 774):
+    die(f"the source is {W}x{H}, expected 774x774")
 alpha = bytearray(W * H)
 for i in range(W * H):
     o = i * BPP
@@ -195,58 +207,201 @@ for y in range(bh):
     srow = (y0 + y) * W + x0
     crop[y * bw:(y + 1) * bw] = alpha[srow:srow + bw]
 
-# --- 2. the three mark PNGs (square canvas, 12 px padding) -------------------
-def mark(size, ox, oy, w_c, h_c, src_alpha, col):
-    buf = bytearray(size * size * 4)
+
+def placement(bw, bh):
+    """mark-canvas rule: a square canvas, at least 12 px on every side."""
+    if bw >= bh:
+        return bw + 24, 12, 12 + (bw - bh) // 2
+    return bh + 24, 12 + (bh - bw) // 2, 12
+
+
+CANVAS, MOX, MOY = placement(bw, bh)
+
+
+def square_canvas(side, w_c, h_c, src, ox, oy):
+    """a crop of straight-alpha RGBA placed on a transparent square canvas"""
+    buf = bytearray(side * side * 4)
     for y in range(h_c):
-        base = ((y + oy) * size + ox) * 4
+        base = ((y + oy) * side + ox) * 4
         crow = y * w_c
         for x in range(w_c):
-            a = src_alpha[crow + x]
-            if a:
-                o = base + x * 4
-                buf[o], buf[o + 1], buf[o + 2], buf[o + 3] = *col, a
+            o = base + x * 4
+            s = (crow + x) * 4
+            buf[o], buf[o + 1], buf[o + 2], buf[o + 3] = src[s], src[s + 1], src[s + 2], src[s + 3]
     return buf
 
 
-if bw >= bh:
-    CANVAS, ox, oy = bw + 24, 12, 12 + (bw - bh) // 2
-else:
-    CANVAS, ox, oy = bh + 24, 12 + (bh - bw) // 2, 12
-
-
 def mark_rgba(col):
-    return mark(CANVAS, ox, oy, bw, bh, crop, col)
+    """the keyed spiral crop in one flat colour on the mark canvas"""
+    r, g, b = col
+    src = bytearray(bw * bh * 4)
+    for i in range(bw * bh):
+        a = crop[i]
+        if a:
+            src[i * 4], src[i * 4 + 1], src[i * 4 + 2], src[i * 4 + 3] = r, g, b, a
+    return square_canvas(CANVAS, bw, bh, src, MOX, MOY)
 
 
+# --- 2. the three mark PNGs (square canvas, 12 px padding) -------------------
 WHITE = (255, 255, 255)
-GOLD  = (255, 194, 26)   # token gold400 #FFC21A
-GROUND = (9, 9, 11)      # token ground   #09090B
+GOLD   = (255, 194, 26)   # token gold400 #FFC21A
+GROUND = (9, 9, 11)       # token ground   #09090B
 
 png_encode(os.path.join(OUT, "spiral-mark.png"), CANVAS, CANVAS, mark_rgba(WHITE))
 png_encode(os.path.join(OUT, "spiral-mark-gold.png"), CANVAS, CANVAS, mark_rgba(GOLD))
 png_encode(os.path.join(OUT, "spiral-mark-dark.png"), CANVAS, CANVAS, mark_rgba(GROUND))
 
-# --- 3. potrace input (P4 bitmap of the >=50% alpha mask) --------------------
-rowpad = (CANVAS + 7) // 8
-bits = bytearray(rowpad * CANVAS)            # same canvas and offsets as the PNGs
-for y in range(bh):
-    crow = y * bw
-    for x in range(bw):
-        if crop[crow + x] >= 128:
-            bits[(y + oy) * rowpad + ((x + ox) >> 3)] |= 128 >> ((x + ox) & 7)
-with open(PBM, "wb") as fh:
-    fh.write(b"P4\n%d %d\n" % (CANVAS, CANVAS))
-    fh.write(bytes(bits))
+# --- 3. the full logo, painted from the known geometry -----------------------
+CX, CY = 387.0, 386.0
+TH0, TH1 = -0.32, 16.34
+SLOPE, INTR = 23.6, 12.05
+STROKE = 15.0
+RING_PATH = (126.0, 648.0)     # stroke centre; the outer box is [123, 651)
+RING_SW = 6.0
+SQUARE = (107, 118, 144)       # #6B7690
 
-# --- 4. the 1024 px macOS master icon ----------------------------------------
-S, RAD = 1024, 229          # radius ~= 22.4 % of the size
-TARGET = 635                # the mark at ~62 % of the icon width
-GROUND_0 = (9, 9, 11)       # token ground  #09090B, top-left
-GROUND_1 = (5, 5, 6)        #                 to #050506, bottom-right
-BORDER = (42, 42, 49)       # token border  #2A2A31, 1 px
-GOLD_0 = (255, 224, 138)    # token gold100 #FFE08A, top-left
-GOLD_1 = (245, 168, 0)      # token gold500 #F5A800, bottom-right
+# the spiral's centreline
+N_SEG = 6800
+step = (TH1 - TH0) / N_SEG
+pts = []
+for i in range(N_SEG + 1):
+    t = TH0 + step * i
+    r = SLOPE * t + INTR
+    pts.append((CX + r * math.cos(t), CY + r * math.sin(t)))
+# the SVG polyline: coarser, one point per 0.01 rad, with the exact ends
+STEPS_S = int(round((TH1 - TH0) * 100))
+svg_pts = []
+for i in range(STEPS_S + 1):
+    t = TH0 + i * 0.01 if i < STEPS_S else TH1
+    r = SLOPE * t + INTR
+    svg_pts.append((CX + r * math.cos(t), CY + r * math.sin(t)))
+
+
+def cover_of(dist, half):
+    """1-px anti-alias ramp of a stroke of width 2*half at distance dist"""
+    v = half + 0.5 - (dist if dist >= 0 else -dist)
+    return 0 if v < 0 else (1 if v > 1 else v)
+
+
+sp_cov = bytearray(W * H)
+half_s = STROKE / 2.0
+hs2 = half_s * half_s
+for i in range(N_SEG):
+    ax, ay = pts[i]
+    bx, by = pts[i + 1]
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    X0 = max(0, int(min(ax, bx) - half_s) - 1)
+    X1 = min(W - 1, int(max(ax, bx) + half_s) + 2)
+    Y0 = max(0, int(min(ay, by) - half_s) - 1)
+    Y1 = min(H - 1, int(max(ay, by) + half_s) + 2)
+    for yy in range(Y0, Y1 + 1):
+        roww = yy * W
+        for xx in range(X0, X1 + 1):
+            if L2:
+                u = ((xx - ax) * dx + (yy - ay) * dy) / L2
+                u = 0 if u < 0 else (1 if u > 1 else u)
+                px = ax + u * dx - xx
+                py = ay + u * dy - yy
+            else:
+                px, py = ax - xx, ay - yy
+            d2 = px * px + py * py
+            if d2 <= hs2:
+                c = cover_of(math.sqrt(d2), half_s)
+                if c > sp_cov[roww + xx] / 255.0:
+                    sp_cov[roww + xx] = int(c * 255 + 0.5)
+
+sq_cov = bytearray(W * H)
+p0, p1 = RING_PATH
+half_r = RING_SW / 2.0
+for yy in range(int(p0 - half_r) - 1, int(p1 + half_r) + 2):
+    for xx in range(int(p0 - half_r) - 1, int(p1 + half_r) + 2):
+        dod = max(p0 - xx, xx - p1, p0 - yy, yy - p1)
+        did = min(xx - p0, p1 - xx, yy - p0, p1 - yy)
+        d = did if dod < 0 else -dod
+        c = cover_of(d, half_r)
+        if c:
+            a = int(c * 255 + 0.5)
+            if a > sq_cov[yy * W + xx]:
+                sq_cov[yy * W + xx] = a
+
+# the spiral is drawn over the square (the same order as the source logo)
+full_src = bytearray(W * H * 4)
+for i in range(W * H):
+    a1 = sq_cov[i] / 255.0
+    a2 = sp_cov[i] / 255.0
+    if a1 == 0.0 and a2 == 0.0:
+        continue
+    ao = a2 + a1 * (1.0 - a2)
+    o = i * 4
+    for c in range(3):
+        # straight-alpha source-over: premultiply, blend, then divide out
+        p = WHITE[c] * a2 + SQUARE[c] * a1 * (1.0 - a2)
+        full_src[o + c] = int(p / ao + 0.5)
+    full_src[o + 3] = int(ao * 255 + 0.5)
+
+fx0 = fy0 = 1 << 30
+fx1 = fy1 = -(1 << 30)
+for i in range(W * H):
+    if full_src[i * 4 + 3]:
+        y, x = divmod(i, W)
+        if x < fx0: fx0 = x
+        if x > fx1: fx1 = x
+        if y < fy0: fy0 = y
+        if y > fy1: fy1 = y
+fbw, fbh = fx1 - fx0 + 1, fy1 - fy0 + 1
+FCANVAS, FOX, FOY = placement(fbw, fbh)
+fsrc = bytearray(fbw * fbh * 4)
+for y in range(fbh):
+    srow = (fy0 + y) * W + fx0
+    fsrc[y * fbw * 4:(y + 1) * fbw * 4] = full_src[srow * 4:(srow + fbw) * 4]
+full_canvas = square_canvas(FCANVAS, fbw, fbh, fsrc, FOX, FOY)
+png_encode(os.path.join(OUT, "spiral-logo-full.png"), FCANVAS, FCANVAS, full_canvas)
+
+# --- 4. the vector assets, drawn from the same geometry ----------------------
+def poly_path(shift_x, shift_y):
+    d = ["M%.1f %.1f" % (svg_pts[0][0] + shift_x, svg_pts[0][1] + shift_y)]
+    d += ["%.1f %.1f" % (p[0] + shift_x, p[1] + shift_y) for p in svg_pts[1:]]
+    return d[0] + " " + " ".join(d[1:])
+
+
+def svg_text(with_ring, side, sx, sy):
+    ring = ""
+    if with_ring:
+        ring = ('<rect x="%.1f" y="%.1f" width="522" height="522" fill="none" '
+                'stroke="#6B7690" stroke-width="6"/>\n'
+                % (p0 + sx, p0 + sy))
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" '
+        'viewBox="0 0 %d %d">\n'
+        '<defs><clipPath id="s"><rect x="%.1f" y="0" width="%.1f" height="%d"/>'
+        '</clipPath></defs>\n'
+        '<g clip-path="url(#s)">\n'
+        '%s'
+        '<path d="%s" fill="none" stroke="#FFFFFF" stroke-width="15" '
+        'stroke-linecap="round" stroke-linejoin="round"/>\n'
+        '</g>\n</svg>\n'
+        % (side, side, side, side,
+           sx, side - sx, side, ring, poly_path(sx, sy))
+    )
+
+
+def write_text(path, text):
+    with open(path, "w") as fh:
+        fh.write(text)
+
+
+write_text(os.path.join(OUT, "spiral-mark.svg"),
+           svg_text(False, CANVAS, MOX - x0, MOY - y0))
+write_text(os.path.join(OUT, "spiral-logo-full.svg"),
+           svg_text(True, FCANVAS, FOX - fx0, FOY - fy0))
+
+# --- 5. the 1024 px macOS masters --------------------------------------------
+S, RAD = 1024, 229              # corner radius ~= 22.4 % of the size
+TARGET = 635                    # the content's long side at ~62 % of the icon
+GROUND_0 = (9, 9, 11)           # token ground  #09090B, top-left
+GROUND_1 = (5, 5, 6)            #                 to #050506, bottom-right
+BORDER = (42, 42, 49)           # token border  #2A2A31, 1 px
 
 
 def inside(x, y, bx0, by0, bx1, by1, rad):
@@ -261,67 +416,84 @@ def inside(x, y, bx0, by0, bx1, by1, rad):
     return 1 if dx * dx + dy * dy <= rad * rad else 0
 
 
-# the mark, bilinear-scaled from the tightbbox to the target box
-k = TARGET / (bw if bw >= bh else bh)
-tw = round(bw * k)
-th = round(bh * k)
-small = bytearray(tw * th)
-sx_scale, sy_scale = bw / tw, bh / th
-for ty in range(th):
-    sy = (ty + 0.5) * sy_scale - 0.5
-    yy = int(sy)
-    yy = 0 if yy < 0 else (bh - 1 if yy > bh - 1 else yy)
-    yy2 = yy + 1 if yy + 1 < bh else bh - 1
-    fy = sy - yy
-    r0, r1 = yy * bw, yy2 * bw
-    for tx in range(tw):
-        sx = (tx + 0.5) * sx_scale - 0.5
-        xx = int(sx)
-        xx = 0 if xx < 0 else (bw - 1 if xx > bw - 1 else xx)
-        xx2 = xx + 1 if xx + 1 < bw else bw - 1
-        fx = sx - xx
-        a00, a10 = crop[r0 + xx], crop[r0 + xx2]
-        a01, a11 = crop[r1 + xx], crop[r1 + xx2]
-        top = a00 + (a10 - a00) * fx
-        bot = a01 + (a11 - a01) * fx
-        small[ty * tw + tx] = int(top + (bot - top) * fy + 0.5)
+def plate():
+    buf = bytearray(S * S * 4)
+    GDEN = 2.0 * (S - 1)
+    for y in range(S):
+        row = y * S
+        for x in range(S):
+            o = (row + x) * 4
+            if inside(x, y, 0, 0, S - 1, S - 1, RAD):
+                t = (x + y) / GDEN
+                c0, c1, c2 = (int(GROUND_0[c] + (GROUND_1[c] - GROUND_0[c]) * t + 0.5)
+                              for c in range(3))
+                if not inside(x, y, 1, 1, S - 2, S - 2, RAD - 1):
+                    c0, c1, c2 = BORDER
+                buf[o], buf[o + 1], buf[o + 2], buf[o + 3] = c0, c1, c2, 255
+    return buf
 
-mx0, my0 = (S - tw) // 2, (S - th) // 2
-DEN = (bw - 1) + (bh - 1)          # mark box gradient denominator
-GDEN = 2.0 * (S - 1)               # canvas gradient denominator
 
-icon = bytearray(S * S * 4)
-for y in range(S):
-    row = y * S
-    for x in range(S):
-        o = (row + x) * 4
-        if inside(x, y, 0, 0, S - 1, S - 1, RAD):
-            t = (x + y) / GDEN
-            c0, c1, c2 = (int(GROUND_0[c] + (GROUND_1[c] - GROUND_0[c]) * t + 0.5)
-                          for c in range(3))
-            if not inside(x, y, 1, 1, S - 2, S - 2, RAD - 1):
-                c0, c1, c2 = BORDER
-            icon[o], icon[o + 1], icon[o + 2], icon[o + 3] = c0, c1, c2, 255
+def scaled_rgba(src, w, h):
+    """bilinear resize of a straight-alpha RGBA crop to the target box"""
+    k = TARGET / (w if w >= h else h)
+    tw, th = round(w * k), round(h * k)
+    out = bytearray(tw * th * 4)
+    sx_scale, sy_scale = w / tw, h / th
+    for ty in range(th):
+        sy = (ty + 0.5) * sy_scale - 0.5
+        yy = int(sy)
+        yy = 0 if yy < 0 else (h - 1 if yy > h - 1 else yy)
+        yy2 = yy + 1 if yy + 1 < h else h - 1
+        fy = sy - yy
+        r0, r1 = yy * w * 4, yy2 * w * 4
+        for tx in range(tw):
+            sx = (tx + 0.5) * sx_scale - 0.5
+            xx = int(sx)
+            xx = 0 if xx < 0 else (w - 1 if xx > w - 1 else xx)
+            xx2 = xx + 1 if xx + 1 < w else w - 1
+            fx = sx - xx
+            o = (ty * tw + tx) * 4
+            for c in range(4):
+                a00, a10 = src[r0 + xx * 4 + c], src[r0 + xx2 * 4 + c]
+                a01, a11 = src[r1 + xx * 4 + c], src[r1 + xx2 * 4 + c]
+                top = a00 + (a10 - a00) * fx
+                bot = a01 + (a11 - a01) * fx
+                out[o + c] = int(top + (bot - top) * fy + 0.5)
+    return tw, th, out
 
-for ty in range(th):
-    y = my0 + ty
-    for tx in range(tw):
-        x = mx0 + tx
-        a = small[ty * tw + tx]
-        if a:
-            t = ((tx + ty) / DEN) if DEN else 0.0
-            r = GOLD_0[0] + (GOLD_1[0] - GOLD_0[0]) * t
-            g = GOLD_0[1] + (GOLD_1[1] - GOLD_0[1]) * t
-            b = GOLD_0[2] + (GOLD_1[2] - GOLD_0[2]) * t
-            o = (y * S + x) * 4
-            f = a / 255.0
-            icon[o] = int(icon[o] + (r - icon[o]) * f + 0.5)
-            icon[o + 1] = int(icon[o + 1] + (g - icon[o + 1]) * f + 0.5)
-            icon[o + 2] = int(icon[o + 2] + (b - icon[o + 2]) * f + 0.5)
 
-png_encode(MASTER, S, S, icon)
+def over_plate(plate_buf, small):
+    """paste a straight-alpha image centred on the plate"""
+    tw, th, small = small
+    mx0, my0 = (S - tw) // 2, (S - th) // 2
+    for ty in range(th):
+        y = my0 + ty
+        for tx in range(tw):
+            o = ((y * S + mx0 + tx) * 4)
+            s = (ty * tw + tx) * 4
+            a = small[s + 3]
+            if a:
+                f = a / 255.0
+                for c in range(3):
+                    plate_buf[o + c] = int(plate_buf[o + c]
+                                           + (small[s + c] - plate_buf[o + c]) * f + 0.5)
+    return plate_buf
 
-# --- 5. self-check of what was just written ----------------------------------
+
+# the small-size content: the keyed spiral crop, flat white
+mark_src = bytearray(bw * bh * 4)
+for i in range(bw * bh):
+    a = crop[i]
+    if a:
+        mark_src[i * 4], mark_src[i * 4 + 1], mark_src[i * 4 + 2], mark_src[i * 4 + 3] = \
+            WHITE[0], WHITE[1], WHITE[2], a
+
+m_full = over_plate(plate(), scaled_rgba(fsrc, fbw, fbh))
+m_mark = over_plate(plate(), scaled_rgba(mark_src, bw, bh))
+png_encode(os.path.join(MASTERS, "appicon-full.png"), S, S, m_full)
+png_encode(os.path.join(MASTERS, "appicon-mark.png"), S, S, m_mark)
+
+# --- 6. self-checks of what was just written ---------------------------------
 def check_mark(name, colour):
     cw, ch, cbpp, px = png_decode(os.path.join(OUT, name))
     if (cw, ch, cbpp) != (CANVAS, CANVAS, 4):
@@ -347,23 +519,95 @@ def check_mark(name, colour):
     return f"{cw}x{ch}, corners transparent, centre populated ({centre} px)"
 
 
-mw, mh, mbpp, mpx = png_decode(MASTER)
-if (mw, mh, mbpp) != (S, S, 4):
-    die(f"appicon master: {mw}x{mh}, expected {S}x{S} RGBA")
+def iou_of(a, b):
+    inter = uni = 0
+    for i in range(W * H):
+        A = a[i] >= 128
+        B = b[i] >= 128
+        uni += A or B
+        inter += A and B
+    return 0.0 if not uni else inter / uni
+
+
+# the keyed bands of the same source (spiral as above; the square band keys the
+# blue-grey hue so the black ground, the #1C222D frame and the white line drop)
+sq_band = bytearray(W * H)
+for i in range(W * H):
+    o = i * BPP
+    r, g, b = SRC[o], SRC[o + 1], SRC[o + 2]
+    m = min(r, g, b)
+    if 50 <= m <= 166 and b - r >= 14:
+        sq_band[i] = min(255, (m - 50) * 255 // 57)
+all_band = bytearray(W * H)
+for i in range(W * H):
+    all_band[i] = alpha[i] if alpha[i] > sq_band[i] else sq_band[i]
+ring_vis = bytearray(W * H)
+for i in range(W * H):
+    ring_vis[i] = sq_cov[i] if (sq_cov[i] >= 128 and sp_cov[i] < 128) else 0
+comp_drawn = bytearray(W * H)
+for i in range(W * H):
+    comp_drawn[i] = 255 if (sp_cov[i] >= 128 or sq_cov[i] >= 128) else 0
+IOU_SPIRAL = iou_of(sp_cov, alpha)
+IOU_SQUARE = iou_of(ring_vis, sq_band)
+IOU_ALL    = iou_of(comp_drawn, all_band)
+for name, got, floor in (("spiral", IOU_SPIRAL, 0.86), ("square", IOU_SQUARE, 0.75),
+                         ("composite", IOU_ALL, 0.85)):
+    if got < floor:
+        die(f"the drawn {name} diverges from the source (IoU {got:.4f} < {floor})")
+
+cw, ch, cbpp, fpx = png_decode(os.path.join(OUT, "spiral-logo-full.png"))
+if (cw, ch, cbpp) != (FCANVAS, FCANVAS, 4):
+    die(f"spiral-logo-full.png: {cw}x{ch}bpp{cbpp}, expected {FCANVAS}x{FCANVAS} RGBA")
+for cx in (0, 1, cw - 2, cw - 1):
+    for cy in (0, 1, ch - 2, ch - 1):
+        if fpx[(cy * cw + cx) * 4 + 3]:
+            die(f"spiral-logo-full.png: corner ({cx},{cy}) is not transparent")
+ring_count = 0
+for y in range(ch):
+    row = y * cw
+    for x in range(cw):
+        o = (row + x) * 4
+        if fpx[o + 3] == 255 and (fpx[o], fpx[o + 1], fpx[o + 2]) == SQUARE:
+            ring_count += 1
+if not ring_count:
+    die("spiral-logo-full.png: the square is missing")
+lo, hi = round(cw * 0.4), round(cw * 0.6)
+centre = 0
+for y in range(lo, hi + 1):
+    row = y * cw
+    for x in range(lo, hi + 1):
+        o = (row + x) * 4
+        if fpx[o + 3]:
+            if (fpx[o], fpx[o + 1], fpx[o + 2]) != WHITE:
+                die(f"spiral-logo-full.png: a white-line pixel came out as "
+                    f"({fpx[o]},{fpx[o+1]},{fpx[o+2]})")
+            centre += 1
+if not centre:
+    die("spiral-logo-full.png: the central region is empty")
+
+mw, mh, mbpp, mpx = png_decode(os.path.join(MASTERS, "appicon-full.png"))
+mw2, mh2, mbpp2, mpx2 = png_decode(os.path.join(MASTERS, "appicon-mark.png"))
+if (mw, mh, mbpp) != (S, S, 4) or (mw2, mh2, mbpp2) != (S, S, 4):
+    die(f"appicon masters: {mw}x{mh} and {mw2}x{mh2}, expected {S}x{S} RGBA")
 for cx in (0, 1, S - 2, S - 1):
     for cy in (0, 1, S - 2, S - 1):
         if mpx[(cy * mw + cx) * 4 + 3]:
             die(f"appicon master: corner ({cx},{cy}) is not transparent")
-for cx in (S // 2 - 1, S // 2):
-    for cy in (S // 2 - 1, S // 2):
-        if mpx[(cy * mw + cx) * 4 + 3] != 255:
-            die("appicon master: the centre is not on the ground plate")
-print(f"ok   appicon master       {mw}x{mh}, corners transparent, centre on ground")
-
+for px in (mpx, mpx2):
+    for cx in (S // 2 - 1, S // 2):
+        for cy in (S // 2 - 1, S // 2):
+            if px[(cy * mw + cx) * 4 + 3] != 255:
+                die("appicon master: the centre is not on the ground plate")
 
 print(f"ok   spiral-mark.png       {check_mark('spiral-mark.png', WHITE)}")
 print(f"ok   spiral-mark-gold.png  {check_mark('spiral-mark-gold.png', GOLD)}")
 print(f"ok   spiral-mark-dark.png  {check_mark('spiral-mark-dark.png', GROUND)}")
+print(f"ok   spiral-logo-full.png  {FCANVAS}x{FCANVAS}, corners transparent, "
+      f"square present ({ring_count} px), centre populated ({centre} px)")
+print(f"info full logo vs source bands: spiral IoU {IOU_SPIRAL:.4f}, "
+      f"square IoU {IOU_SQUARE:.4f}, composite IoU {IOU_ALL:.4f}")
+print(f"ok   spiral-mark.svg       one polyline, {len(svg_pts)} points, round caps")
+print(f"ok   spiral-logo-full.svg  the polyline plus the square rectangle")
 edge = []
 if x0 == 0:       edge.append("left")
 if x1 == W - 1:   edge.append("right")
@@ -375,42 +619,33 @@ print("info source mark bbox "
 PY
 
 # ---------------------------------------------------------------------------
-# 2) Vector mark - only when potrace is installed, no hard dependency.
-# ---------------------------------------------------------------------------
-if command -v potrace >/dev/null 2>&1; then
-  potrace -s -o "$out/spiral-mark.svg" "$pbm"
-  echo "ok   spiral-mark.svg       potrace $(potrace --version 2>&1 | head -1 | cut -d' ' -f2 | cut -c1-8)"
-else
-  echo "warn potrace not found - skipping spiral-mark.svg (not installed, not added)"
-fi
-
-# ---------------------------------------------------------------------------
-# 3, 4) macOS icon set - sips and iconutil, both skipped off macOS.
+# 2) macOS icon set - sips and iconutil, both skipped off macOS.
 # ---------------------------------------------------------------------------
 if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
   iset="$out/AppIcon.iconset"
   rm -rf "$iset"
   mkdir -p "$iset"
+  # the full logo holds the plate down to 32 px; below that the spiral alone
   entries=(
-    "icon_16x16.png:16"     "icon_16x16@2x.png:32"
-    "icon_32x32.png:32"     "icon_32x32@2x.png:64"
-    "icon_128x128.png:128"  "icon_128x128@2x.png:256"
-    "icon_256x256.png:256"  "icon_256x256@2x.png:512"
-    "icon_512x512.png:512"  "icon_512x512@2x.png:1024"
+    "icon_16x16.png:16:mark"     "icon_16x16@2x.png:32:mark"
+    "icon_32x32.png:32:mark"     "icon_32x32@2x.png:64:full"
+    "icon_128x128.png:128:full"  "icon_128x128@2x.png:256:full"
+    "icon_256x256.png:256:full"  "icon_256x256@2x.png:512:full"
+    "icon_512x512.png:512:full"  "icon_512x512@2x.png:1024:full"
   )
   for e in "${entries[@]}"; do
-    name="${e%%:*}" size="${e##*:}"
-    sips -z "$size" "$size" "$master" --out "$iset/$name" >/dev/null
+    IFS=':' read -r name size kind <<<"$e"
+    sips -z "$size" "$size" "$masters/appicon-$kind.png" --out "$iset/$name" >/dev/null
   done
   rm -f "$out/AppIcon.icns"
   iconutil -c icns "$iset" -o "$out/AppIcon.icns"
 
   # the icns must reopen and hold every member again (iconutil roundtrip)
-  rt="$(dirname "$pbm")/roundtrip.iconset"
+  rt="$(dirname "$masters")/roundtrip.iconset"
   rm -rf "$rt"
   iconutil -c iconset "$out/AppIcon.icns" -o "$rt"
   for e in "${entries[@]}"; do
-    name="${e%%:*}" size="${e##*:}"
+    IFS=':' read -r name size _ <<<"$e"
     f="$rt/$name"
     [ -f "$f" ] || { echo "make-icons.sh: roundtrip lost $name" >&2; exit 2; }
     w="$(sips -g pixelWidth "$f" 2>/dev/null | awk '/pixelWidth/{print $2}')"
@@ -420,7 +655,7 @@ if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
       exit 2
     fi
   done
-  echo "ok   AppIcon.iconset     10 members via sips"
+  echo "ok   AppIcon.iconset     10 members via sips (3 spiral-only below 33 px)"
   echo "ok   AppIcon.icns         every size, verified with an iconutil roundtrip"
 else
   echo "warn sips/iconutil not found - skipping AppIcon.iconset and AppIcon.icns (needs macOS)"
