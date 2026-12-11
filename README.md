@@ -64,6 +64,35 @@ cargo build -p spiral-app   # build only
 cargo test  -p spiral-app   # headless UI tests (egui_kittest: no GPU, no window)
 ```
 
+### Install the desktop app
+
+Every release publishes `Spiral-<tag>-macos-universal.zip` (issue #32,
+ADR-0001 D15): an archive of the `Spiral.app` bundle, built by
+`scripts/bundle-macos.sh` from the universal `spiral-app` binary and signed
+ad hoc. To install it on macOS:
+
+```bash
+# 1. download the application archive from the release
+curl -LO https://github.com/masoudghanbarii/spiral/releases/download/vX.Y.Z/Spiral-vX.Y.Z-macos-universal.zip
+# 2. unpack it — this produces Spiral.app
+unzip Spiral-vX.Y.Z-macos-universal.zip
+# 3. move the bundle into your local applications folder
+mv Spiral.app ~/Applications/
+```
+
+Then open `Spiral` from `~/Applications`. Because the bundle is signed
+ad hoc (no Developer ID; notarisation is out of scope per ADR-0001), macOS
+Gatekeeper records a quarantine attribute on anything downloaded from the
+internet and refuses the first launch with "cannot be opened because the
+developer cannot be verified". Clear the attribute once, then open normally:
+
+```bash
+xattr -dr com.apple.quarantine ~/Applications/Spiral.app
+```
+
+Installing the CLI alongside it is [scripts/install.sh](#install-and-update)
+below; the app bundle rides on the same release.
+
 ## `/api/lifecycle` contract
 
 ```json
