@@ -29,9 +29,11 @@
 
 use crate::agent::{AgentError, AgentRunner, VERIFIER_TIMEOUT_SECS};
 use crate::github::{Check, GhError, GitHub};
+use crate::prober::{ProbeOutcome, Prober};
 use serde_json::{json, Map, Value};
 use spiral_core::decide::{
-    is_settled_kind, Action, ACTION_ABANDONED, ACTION_DONE, ACTION_FAILED, ACTION_SHADOW,
+    is_settled_kind, Action, Capability, ACTION_ABANDONED, ACTION_DONE, ACTION_FAILED,
+    ACTION_SHADOW, CONTRADICTION,
 };
 use spiral_core::factory::Mode;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
@@ -39,6 +41,7 @@ use spiral_core::verify::{
     parse_criteria, parse_verdict, render_verifier_prompt, verdict_span, Overall,
     VERIFIER_PROMPT_MAX_CHARS,
 };
+use spiral_core::watch::{PROBE, PROBE_FAILURE, PROBE_SUCCESS};
 use spiral_store::trace::TraceStore;
 
 /// How many `action_failed` spans a key may collect before the executor
@@ -71,7 +74,10 @@ pub enum Outcome {
 /// `factory_version` stamps the span. The verifier's pieces — `agent`,
 /// `template` (the factory's `prompts/verifier.md` text) and `models`
 /// (the `models.chain`) — are only read for a
-/// [`Action::RunVerifier`].
+/// [`Action::RunVerifier`]; `prober` is only read for a
+/// [`Action::Probe`]. The watch actions (issue #34) belong to no work
+/// item: their key history is read from the fleet file, where their
+/// spans land.
 ///
 /// A span that cannot be appended is logged on stderr and the pass
 /// carries on — the outcome reads as if it had been written; the next
@@ -85,6 +91,7 @@ pub fn execute(
     store: &TraceStore,
     gh: &dyn GitHub,
     agent: &dyn AgentRunner,
+    prober: &dyn Prober,
     template: &str,
     models: &[String],
     now: &str,
@@ -123,6 +130,7 @@ pub fn execute(
                 action,
                 gh,
                 agent,
+                prober,
                 template,
                 models,
                 store,
@@ -192,11 +200,14 @@ impl std::error::Error for EffectError {}
 /// adds the verifier's run, comment and park). The store, timestamp and
 /// factory version ride along for [`Action::RunVerifier`] (it appends its
 /// verdict span) and [`Action::Park`] (appending its span is the effect).
+/// The watch actions (issue #34) append their own evidence spans the same
+/// way; `prober` is the [`Action::Probe`]'s health check.
 #[allow(clippy::too_many_arguments)]
 fn perform(
     action: &Action,
     gh: &dyn GitHub,
     agent: &dyn AgentRunner,
+    prober: &dyn Prober,
     template: &str,
     models: &[String],
     store: &TraceStore,
@@ -256,6 +267,48 @@ fn perform(
             now,
             factory_version,
         ),
+        // The watch's four actions (issue #34), all in the rollback
+        // capability and traced to the fleet file.
+        Action::Probe {
+            repo,
+            tag,
+            slot,
+            url,
+        } => perform_probe(repo, tag, *slot, url, prober, store, now, factory_version),
+        Action::Rollback {
+            repo,
+            from_tag,
+            to_tag,
+            workflow,
+            input,
+            items,
+        } => perform_rollback(
+            repo,
+            from_tag,
+            to_tag,
+            workflow.as_deref(),
+            input.as_deref(),
+            items,
+            gh,
+            store,
+            now,
+            factory_version,
+        ),
+        Action::OpenIssue {
+            repo, title, body, ..
+        } => gh
+            .create_issue(repo, title, body, &[])
+            .map(|_number: u64| ())
+            .map_err(EffectError::Gh),
+        Action::ConfirmHealthy { repo, tag, items } => {
+            for item in items {
+                append(
+                    store,
+                    deploy_healthy_span(item, repo, tag, now, factory_version),
+                );
+            }
+            Ok(())
+        }
     }
 }
 
@@ -312,6 +365,247 @@ fn release_published_span(
         None,
         Stage::Release,
         "release_published",
+        "spiral",
+        factory_version,
+        attrs,
+    )
+}
+
+// -- the post-release watch (issue #34, ADR-0001 D7) ------------------------
+//
+// The watch's actions belong to a release, not to a work item: their
+// evidence spans land in the store's fleet file, the executor's key
+// guard reads them from `spiral_store`'s fleet reader, and the health
+// URL is never recorded — `attrs` carry repo, tag and the result only.
+
+/// The probe effect (issue #34): call the health URL once and append one
+/// `probe` span with the result. Infallible by contract — a probe that
+/// cannot run is a failed probe whose span still lands, evidence either
+/// way; the action's key keeps one probe per slot forever.
+#[allow(clippy::too_many_arguments)]
+fn perform_probe(
+    repo: &str,
+    tag: &str,
+    slot: u64,
+    url: &str,
+    prober: &dyn Prober,
+    store: &TraceStore,
+    now: &str,
+    factory_version: &str,
+) -> Result<(), EffectError> {
+    let outcome = prober.probe(url);
+    append(
+        store,
+        probe_span(repo, tag, slot, &outcome, now, factory_version),
+    );
+    Ok(())
+}
+
+/// The `probe` span (issue #34): stage `deploy`, item-less — the fleet
+/// file's shape — with `attrs.repo`, `attrs.tag`, `attrs.slot` and the
+/// outcome's `result`, `status` and `latency_ms`. The health URL the
+/// probe called never appears: it is configuration, not telemetry. The
+/// id carries the slot (not the attempt), so a repeated — guarded, or
+/// unguarded across a restart — probe of the same slot deduplicates.
+fn probe_span(
+    repo: &str,
+    tag: &str,
+    slot: u64,
+    outcome: &ProbeOutcome,
+    now: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("repo".into(), json!(repo));
+    attrs.insert("tag".into(), json!(tag));
+    attrs.insert("slot".into(), json!(slot));
+    attrs.insert(
+        "result".into(),
+        json!(if outcome.ok {
+            PROBE_SUCCESS
+        } else {
+            PROBE_FAILURE
+        }),
+    );
+    attrs.insert("status".into(), json!(outcome.status));
+    attrs.insert("latency_ms".into(), json!(outcome.latency_ms));
+    let key = format!("probe:{repo}:{tag}:{slot}");
+    Span::new(
+        span_id("spiral", &key),
+        now.to_string(),
+        None,
+        None,
+        Stage::Deploy,
+        PROBE,
+        "spiral",
+        factory_version,
+        attrs,
+    )
+}
+
+/// The rollback effect (issue #34): re-run the target's deploy workflow
+/// with its rollback input set to the tag to deploy — when the target
+/// carries both; otherwise no deploy can be triggered, and the executor
+/// records one `rollback_unsupported` span instead (the issue the watch
+/// decided still opens; the notification never depends on the fix).
+/// Every shipped item then gets its `rolled_back` span — the fold drops
+/// them to [`spiral_core::state::ItemState::RolledBack`] — and when the
+/// release capability shipped those items, one `contradiction` span with
+/// `attrs.capability="release"`: the demotion evidence of D10.
+#[allow(clippy::too_many_arguments)]
+fn perform_rollback(
+    repo: &str,
+    from_tag: &str,
+    to_tag: &str,
+    workflow: Option<&str>,
+    input: Option<&str>,
+    items: &[spiral_core::span::ItemRef],
+    gh: &dyn GitHub,
+    store: &TraceStore,
+    now: &str,
+    factory_version: &str,
+) -> Result<(), EffectError> {
+    let (Some(workflow), Some(input)) = (workflow, input) else {
+        let reason = match (workflow, input) {
+            (None, _) => "the target declares no deploy workflow",
+            (_, None) => "the target declares no rollback input",
+            _ => unreachable!("the match just showed one missing piece"),
+        };
+        append(
+            store,
+            rollback_unsupported_span(repo, from_tag, to_tag, reason, now, factory_version),
+        );
+        return Ok(());
+    };
+    gh.run_workflow(repo, workflow, input, to_tag)
+        .map_err(EffectError::Gh)?;
+    // One `rolled_back` per shipped item; a released item of a rolled
+    // back release is the release capability's contradiction (D10).
+    let mut contradicted = false;
+    for item in items {
+        append(
+            store,
+            rolled_back_span(item, repo, from_tag, to_tag, now, factory_version),
+        );
+        let published = store.read_item(item).spans.iter().any(|span| {
+            span.kind == "release_published"
+                && span.attrs.get("tag").and_then(Value::as_str) == Some(from_tag)
+        });
+        contradicted |= published;
+    }
+    if contradicted {
+        append(
+            store,
+            contradiction_span(repo, from_tag, now, factory_version),
+        );
+    }
+    Ok(())
+}
+
+/// The `rollback_unsupported` span (issue #34): item-less, stage
+/// `deploy`, the reason in `attrs`. Its id carries the tags, so a
+/// repeated decision of the same rollback deduplicates.
+fn rollback_unsupported_span(
+    repo: &str,
+    from_tag: &str,
+    to_tag: &str,
+    reason: &str,
+    now: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("repo".into(), json!(repo));
+    attrs.insert("from_tag".into(), json!(from_tag));
+    attrs.insert("to_tag".into(), json!(to_tag));
+    attrs.insert("reason".into(), json!(reason));
+    let key = format!("rollback_unsupported:{repo}:{from_tag}");
+    Span::new(
+        span_id("spiral", &key),
+        now.to_string(),
+        None,
+        None,
+        Stage::Deploy,
+        "rollback_unsupported",
+        "spiral",
+        factory_version,
+        attrs,
+    )
+}
+
+/// The item's `rolled_back` span (issue #34): stage `deploy`, source
+/// `spiral`, the rollback's tags in `attrs`. The fold drops the item to
+/// [`spiral_core::state::ItemState::RolledBack`] and the release decision
+/// holds for the quiet window afterwards (issue #33).
+fn rolled_back_span(
+    item: &spiral_core::span::ItemRef,
+    repo: &str,
+    from_tag: &str,
+    to_tag: &str,
+    now: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("repo".into(), json!(repo));
+    attrs.insert("tag".into(), json!(from_tag));
+    attrs.insert("to_tag".into(), json!(to_tag));
+    let key = format!("rolled_back:{repo}:{from_tag}:{item}");
+    Span::new(
+        span_id("spiral", &key),
+        now.to_string(),
+        Some(item.clone()),
+        None,
+        Stage::Deploy,
+        "rolled_back",
+        "spiral",
+        factory_version,
+        attrs,
+    )
+}
+
+/// The item's `deploy_healthy` span (issue #34): stage `deploy`, source
+/// `spiral`; the fold raises the watched release's items to
+/// [`spiral_core::state::ItemState::Live`].
+fn deploy_healthy_span(
+    item: &spiral_core::span::ItemRef,
+    repo: &str,
+    tag: &str,
+    now: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("repo".into(), json!(repo));
+    attrs.insert("tag".into(), json!(tag));
+    let key = format!("deploy_healthy:{repo}:{tag}:{item}");
+    Span::new(
+        span_id("spiral", &key),
+        now.to_string(),
+        Some(item.clone()),
+        None,
+        Stage::Deploy,
+        "deploy_healthy",
+        "spiral",
+        factory_version,
+        attrs,
+    )
+}
+
+/// The `contradiction` span (issue #34, ADR-0001 D10): item-less, stage
+/// `deploy`, `attrs.capability="release"` — the evidence
+/// [`spiral_core::decide::effective_mode`] demotes the release
+/// capability on when a release it shipped had to be rolled back.
+fn contradiction_span(repo: &str, tag: &str, now: &str, factory_version: &str) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("repo".into(), json!(repo));
+    attrs.insert("tag".into(), json!(tag));
+    attrs.insert("capability".into(), json!("release"));
+    let key = format!("contradiction:{repo}:{tag}");
+    Span::new(
+        span_id("spiral", &key),
+        now.to_string(),
+        None,
+        None,
+        Stage::Deploy,
+        CONTRADICTION,
         "spiral",
         factory_version,
         attrs,
@@ -468,19 +762,24 @@ impl KeyState {
     }
 }
 
-/// Read the key's history back from the action's own item trace — action
-/// spans belong to their action's work item, which is where the idempotency
-/// check (ADR-0001 D5) and the failure count live.
+/// Read the key's history back from the trace store — the idempotency
+/// check (ADR-0001 D5) and the failure count live there. The action's
+/// spans belong to its work item's trace — except the watch actions'
+/// (issue #34): they belong to no item, so their history is the fleet
+/// file's, where the executor writes their spans.
 fn key_state(store: &TraceStore, action: &Action) -> KeyState {
     let mut state = KeyState {
         failures: 0,
         settled: false,
     };
-    let Some(item) = action_item(action) else {
-        return state;
-    };
     let key = action.key();
-    for span in store.read_item(&item).spans {
+    let spans: Vec<Span> = match action.item() {
+        Some(item) => store.read_item(item).spans,
+        // The fleet file: item-less spans, including this action's own
+        // key-guarding spans (issue #34).
+        None => store.fleet_spans(),
+    };
+    for span in spans {
         if span.attrs.get("key").and_then(Value::as_str) != Some(key.as_str()) {
             continue;
         }
@@ -491,20 +790,6 @@ fn key_state(store: &TraceStore, action: &Action) -> KeyState {
         }
     }
     state
-}
-
-/// The action's work item, `Some` for every action of V2 and V3. A
-/// [`Action::PublishRelease`] anchors on its first shipped item — the
-/// decision sorts them, so the trace anchor is stable across passes —
-/// and every shipped item gets its own `release_published` span.
-fn action_item(action: &Action) -> Option<spiral_core::span::ItemRef> {
-    match action {
-        Action::SetStatus { item, .. }
-        | Action::RunVerifier { item, .. }
-        | Action::PostComment { item, .. }
-        | Action::Park { item, .. } => Some(item.clone()),
-        Action::PublishRelease { items, .. } => items.first().cloned(),
-    }
 }
 
 /// One action span: stage `verify`, source `spiral`, the factory version,
@@ -591,17 +876,63 @@ fn action_span(
                 json!(items.iter().map(ToString::to_string).collect::<Vec<_>>()),
             );
         }
+        Action::Probe {
+            repo, tag, slot, ..
+        } => {
+            // The health URL rides in the action, never in a span
+            // (issue #34).
+            attrs.insert("repo".into(), json!(repo));
+            attrs.insert("tag".into(), json!(tag));
+            attrs.insert("slot".into(), json!(slot));
+        }
+        Action::Rollback {
+            repo,
+            from_tag,
+            to_tag,
+            items,
+            ..
+        } => {
+            attrs.insert("repo".into(), json!(repo));
+            attrs.insert("from_tag".into(), json!(from_tag));
+            attrs.insert("to_tag".into(), json!(to_tag));
+            attrs.insert(
+                "items".into(),
+                json!(items.iter().map(ToString::to_string).collect::<Vec<_>>()),
+            );
+        }
+        Action::OpenIssue {
+            repo,
+            title,
+            dedupe,
+            ..
+        } => {
+            // The body rides in the action, not here — the trace stays
+            // lean of quoted text, the comment's rule of issue #29.
+            attrs.insert("repo".into(), json!(repo));
+            attrs.insert("title".into(), json!(title));
+            attrs.insert("dedupe".into(), json!(dedupe));
+        }
+        Action::ConfirmHealthy { repo, tag, items } => {
+            attrs.insert("repo".into(), json!(repo));
+            attrs.insert("tag".into(), json!(tag));
+            attrs.insert(
+                "items".into(),
+                json!(items.iter().map(ToString::to_string).collect::<Vec<_>>()),
+            );
+        }
     }
     // The release's action spans record in the release stage (issue
-    // #33); everything before records in the verify stage.
+    // #33); the watch's record in the deploy stage (issue #34);
+    // everything before records in the verify stage.
     let stage = match action.capability() {
-        spiral_core::decide::Capability::Release => Stage::Release,
+        Capability::Release => Stage::Release,
+        Capability::Rollback => Stage::Deploy,
         _ => Stage::Verify,
     };
     Span::new(
         span_id("spiral", &format!("{kind}:{key}:{attempt}")),
         now.to_string(),
-        action_item(action),
+        action.item().cloned(),
         None,
         stage,
         kind,

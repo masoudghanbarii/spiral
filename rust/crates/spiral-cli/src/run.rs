@@ -23,11 +23,14 @@ use spiral_core::decide::{self, Action, Capability};
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::release::ReleaseDecision;
 use spiral_core::span::Span;
+use spiral_core::watch::watch_actions;
 use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::executor::{self, Outcome};
 use spiral_exec::github::GhCli;
 use spiral_exec::ingest_github::{ingest_github, views_from_store};
+use spiral_exec::prober::CurlProber;
 use spiral_store::factory_files::{load_factory, load_verifier_prompt};
+use spiral_store::health::health_urls_from_home;
 use spiral_store::ingest::ingest_daemon;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::collections::HashSet;
@@ -83,9 +86,11 @@ pub fn run(flags: &[String]) -> i32 {
 
     // -- the loop ------------------------------------------------------------
     // The verifier's agent runner: built once, from the home's local.toml
-    // (`opencode_path`, default `opencode`; issue #29).
+    // (`opencode_path`, default `opencode`; issue #29). The health prober
+    // of the post-release watch, built once too (issue #34).
     let home = spiral_home();
     let agent = OpenCodeRunner::from_home(&home);
+    let prober = CurlProber::new();
     loop {
         // 1. Load the factory. An invalid factory is a configuration
         // problem, not a retry: print it and exit 2 (issue #26).
@@ -105,6 +110,9 @@ pub fn run(flags: &[String]) -> i32 {
             }
         };
         let now = now_utc();
+        // The watch's health URLs, from the home's `local.toml` (issue
+        // #34): read per pass, so a config change lands without a restart.
+        let health = health_urls_from_home(&home);
 
         // 2. Ingest the daemon log and GitHub. A daemon-log hiccup is
         // logged and the pass carries on — the store may still act, and
@@ -120,7 +128,8 @@ pub fn run(flags: &[String]) -> i32 {
 
         let gh = GhCli::new();
         if let Ok(views) = views_from_store(&store) {
-            let report = ingest_github(&store, &gh, &views, &factory_version, &now);
+            let report =
+                ingest_github(&store, &gh, &factory.target, &views, &factory_version, &now);
             if report.errors > 0 {
                 eprintln!(
                     "spiral run: GitHub ingest had {} item error(s)",
@@ -142,7 +151,15 @@ pub fn run(flags: &[String]) -> i32 {
         // 4. The settled keys and the capability evidence, then decide:
         // the pass's span history feeds the verdict rules (issue #29).
         let (done_keys, evidence) = action_history(&store);
-        let actions = decide::decide(&views, &done_keys, &evidence, &factory);
+        let mut actions = decide::decide(&views, &done_keys, &evidence, &factory);
+        // 4b. The post-release watch (issue #34, ADR-0001 D7): probes,
+        // rollbacks, healthy confirmations and rollback issues per
+        // watched target, decided from the same span history — its
+        // item-less fleet spans included — and executed under the
+        // rollback capability's effective mode like any other action.
+        actions.extend(watch_actions(
+            &evidence, &factory, &health, &now, &done_keys,
+        ));
 
         // 5. Execute each decision under the effective mode of its
         // capability (ADR-0001 D10): the factory's base mode, promoted or
@@ -167,6 +184,7 @@ pub fn run(flags: &[String]) -> i32 {
                 &store,
                 &gh,
                 &agent,
+                &prober,
                 &template,
                 &factory.models.chain,
                 &now,
@@ -213,6 +231,7 @@ pub fn run(flags: &[String]) -> i32 {
                 &store,
                 &gh,
                 &agent,
+                &prober,
                 &template,
                 &factory.models.chain,
                 &now,
@@ -276,6 +295,10 @@ pub(crate) fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>)
         }
         Err(e) => eprintln!("spiral run: could not list work items: {e}"),
     }
+    // The fleet file holds the item-less spans — the watch's probes and
+    // deploy facts, and the watch actions' own key-guarding spans
+    // (issue #34) — and they decide like any other span.
+    spans.extend(store.fleet_spans());
     spans.sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
 
     let mut done_keys: HashSet<String> = HashSet::new();

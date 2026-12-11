@@ -201,6 +201,30 @@ impl TraceStore {
         }
     }
 
+    /// Every fleet span the store holds — the item-less spans (issue
+    /// #34's watch: probes, deploy runs, the item-less action spans),
+    /// day by day, each day's spans in the usual order (`ts`, then
+    /// `id`). A `_fleet` directory that cannot be listed is an empty
+    /// list: item-less evidence the pass decides from, never a store
+    /// contract the reader fails on (ADR-0001 D4). The file names are
+    /// dates, so the sort orders the days.
+    pub fn fleet_spans(&self) -> Vec<Span> {
+        let mut files: Vec<PathBuf> = match fs::read_dir(self.home.join(TRACES).join(FLEET)) {
+            Ok(entries) => entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+                .collect(),
+            Err(_) => return Vec::new(),
+        };
+        files.sort();
+        let mut spans = Vec::new();
+        for file in files {
+            spans.extend(read_file(&file).spans);
+        }
+        spans
+    }
+
     /// Every work item that has a trace file, sorted owner, repo, issue.
     /// Unreadable or odd entries are skipped, never fatal.
     pub fn list_items(&self) -> io::Result<Vec<ItemRef>> {

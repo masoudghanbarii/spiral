@@ -523,5 +523,5 @@ fn publish_release_is_a_release_action_with_the_once_tag_key() {
     assert_eq!(action.capability(), Capability::Release);
     assert_eq!(action.key(), "release:octo/sp:v1.2.4");
     // The trace anchor is the first item, the decision's stable order.
-    assert_eq!(action.item(), &first);
+    assert_eq!(action.item(), Some(&first));
 }

@@ -234,29 +234,102 @@ pub enum Action {
         /// The shipped items, in the decision's order (sorted).
         items: Vec<ItemRef>,
     },
+    /// Probe the released target's health URL once (issue #34,
+    /// ADR-0001 D7): the executor calls the URL and appends one `probe`
+    /// span with the result — the URL itself is configuration, never a
+    /// span field (issue #34). The probe belongs to no item; its
+    /// idempotency key pins the slot, and the URL rides along in the
+    /// action, out of the key.
+    Probe {
+        /// The repository, `owner/name`.
+        repo: String,
+        /// The released tag being watched (`v0.1.2`).
+        tag: String,
+        /// The probe's slot — the count of probes the window saw so
+        /// far, so each slot probes once (`probe:<repo>:<tag>:<slot>`).
+        slot: u64,
+        /// The health URL to call — never recorded in a span.
+        url: String,
+    },
+    /// Roll the release back to the previous tag (issue #34,
+    /// ADR-0001 D7): re-run the target's deploy workflow with the
+    /// rollback input, record `rolled_back` per shipped item and the
+    /// `contradiction` that demotes the release capability when a
+    /// release shipped those items. The workflow and its input ride
+    /// along in the action; either missing means the rollback cannot
+    /// run, and the executor records `rollback_unsupported`.
+    Rollback {
+        /// The repository, `owner/name`.
+        repo: String,
+        /// The degraded tag, the one being rolled back.
+        from_tag: String,
+        /// The previous tag to roll back to.
+        to_tag: String,
+        /// The deploy workflow to re-run.
+        workflow: Option<String>,
+        /// The workflow input that carries the tag to deploy.
+        input: Option<String>,
+        /// The items the degraded release shipped.
+        items: Vec<ItemRef>,
+    },
+    /// Open the rollback issue on `repo` (issue #34, ADR-0001 D7): the
+    /// degradation reason, the window's probes and the shipped items.
+    /// Opens whatever the rollback can do — the notification never
+    /// depends on the fix.
+    OpenIssue {
+        /// The repository, `owner/name`.
+        repo: String,
+        /// The issue title.
+        title: String,
+        /// The issue body, Markdown.
+        body: String,
+        /// The dedupe token the issue's key carries (`issue:<repo>:<dedupe>`)
+        /// — the degraded tag, so a tag opens its issue once.
+        dedupe: String,
+    },
+    /// Confirm the watched window ended healthy (issue #34): append
+    /// `deploy_healthy` per shipped item, folding each to
+    /// [`ItemState::Live`].
+    ConfirmHealthy {
+        /// The repository, `owner/name`.
+        repo: String,
+        /// The watched tag that stayed healthy.
+        tag: String,
+        /// The items the watched release shipped.
+        items: Vec<ItemRef>,
+    },
 }
 
 impl Action {
-    /// The work item the action belongs to; every variant carries one.
-    /// A [`Action::PublishRelease`] anchors on its first shipped item —
-    /// the decision sorts them, so the trace anchor is stable across
-    /// passes — and every shipped item gets its own
-    /// `release_published` span.
-    pub fn item(&self) -> &ItemRef {
+    /// The work item the action belongs to, when it has one. The item
+    /// actions carry theirs; a [`Action::PublishRelease`] anchors on
+    /// its first shipped item — the decision sorts them, so the trace
+    /// anchor is stable across passes — while the watch actions
+    /// (issue #34) belong to a release, not to an item: their traces
+    /// live in the fleet file, and their idempotency guard reads the
+    /// spans of the pass's history.
+    pub fn item(&self) -> Option<&ItemRef> {
         match self {
             Action::SetStatus { item, .. }
             | Action::RunVerifier { item, .. }
             | Action::PostComment { item, .. }
-            | Action::Park { item, .. } => item,
-            Action::PublishRelease { items, .. } => items
-                .first()
-                .expect("PublishRelease ships at least one item"),
+            | Action::Park { item, .. } => Some(item),
+            Action::PublishRelease { items, .. } => Some(
+                items
+                    .first()
+                    .expect("PublishRelease ships at least one item"),
+            ),
+            Action::Probe { .. }
+            | Action::Rollback { .. }
+            | Action::OpenIssue { .. }
+            | Action::ConfirmHealthy { .. } => None,
         }
     }
 
     /// The capability this action exercises (ADR-0001 D10): the four
     /// verify actions are part of the verify loop; the release is part
-    /// of the release loop.
+    /// of the release loop; the watch actions (issue #34) exercise the
+    /// rollback capability.
     pub fn capability(&self) -> Capability {
         match self {
             Action::SetStatus { .. }
@@ -264,6 +337,10 @@ impl Action {
             | Action::PostComment { .. }
             | Action::Park { .. } => Capability::Verify,
             Action::PublishRelease { .. } => Capability::Release,
+            Action::Probe { .. }
+            | Action::Rollback { .. }
+            | Action::OpenIssue { .. }
+            | Action::ConfirmHealthy { .. } => Capability::Rollback,
         }
     }
 
@@ -294,6 +371,23 @@ impl Action {
             // the commit, notes and shipped items ride along in the
             // spans, not in the key.
             Action::PublishRelease { repo, tag, .. } => format!("release:{repo}:{tag}"),
+            // probe:<repo>:<tag>:<slot> (issue #34): one probe per slot
+            // of the watch window; the slot pins the cadence step.
+            Action::Probe {
+                repo, tag, slot, ..
+            } => {
+                format!("probe:{repo}:{tag}:{slot}")
+            }
+            // rollback:<repo>:<from_tag> (issue #34): a tag rolls back
+            // once; to_tag and the items ride along in the spans.
+            Action::Rollback { repo, from_tag, .. } => format!("rollback:{repo}:{from_tag}"),
+            // issue:<repo>:<dedupe> (issue #34): one issue per degraded
+            // tag; title and body ride along in the spans.
+            Action::OpenIssue { repo, dedupe, .. } => format!("issue:{repo}:{dedupe}"),
+            // healthy:<repo>:<tag> (issue #34): a window confirms once.
+            Action::ConfirmHealthy { repo, tag, .. } => {
+                format!("healthy:{repo}:{tag}")
+            }
         }
     }
 }

@@ -16,6 +16,7 @@ use spiral_exec::agent::{AgentError, FakeAgentRunner};
 use spiral_exec::executor::{execute, Outcome, RETRY_LIMIT};
 use spiral_exec::github::{CommentCall, FakeGitHub, Issue};
 use spiral_exec::ingest_github::views_from_store;
+use spiral_exec::prober::{FakeProber, ProbeOutcome};
 use spiral_store::trace::TraceStore;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,7 +62,9 @@ fn store(label: &str) -> TraceStore {
 
 /// Every span the store holds for the action's item.
 fn spans_of(store: &TraceStore, action: &Action) -> Vec<Span> {
-    store.read_item(action.item()).spans
+    store
+        .read_item(action.item().expect("test actions carry an item"))
+        .spans
 }
 
 /// An empty executor harness: a temp store, no GitHub effects recorded
@@ -70,6 +73,7 @@ struct Harness {
     store: TraceStore,
     gh: FakeGitHub,
     agent: FakeAgentRunner,
+    prober: FakeProber,
 }
 
 impl Harness {
@@ -78,6 +82,7 @@ impl Harness {
             store: store(label),
             gh: FakeGitHub::new(),
             agent: FakeAgentRunner::new(),
+            prober: FakeProber::healthy(),
         }
     }
 
@@ -90,6 +95,7 @@ impl Harness {
             &self.store,
             &self.gh,
             &self.agent,
+            &self.prober,
             TEMPLATE,
             &models,
             NOW,
@@ -177,7 +183,12 @@ fn factory() -> Factory {
             chain: vec!["model/one".into(), "model/two".into()],
         },
         release: spiral_core::factory::Release { quiet_minutes: 5 },
-        watch: spiral_core::factory::Watch { minutes: 10 },
+        watch: spiral_core::factory::Watch {
+            minutes: 10,
+            interval_seconds: 30,
+            fail_threshold: 3,
+            min_success_rate: 0.8,
+        },
         improve: spiral_core::factory::Improve {
             max_open: 5,
             trial_items: 2,
@@ -242,6 +253,7 @@ fn mode_off_decides_nothing_at_all() {
         &store,
         &gh,
         &agent,
+        &FakeProber::healthy(),
         TEMPLATE,
         &[],
         NOW,
@@ -269,6 +281,7 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
         &store,
         &gh,
         &agent,
+        &FakeProber::healthy(),
         TEMPLATE,
         &[],
         NOW,
@@ -319,6 +332,7 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
         &store,
         &gh,
         &agent,
+        &FakeProber::healthy(),
         TEMPLATE,
         &[],
         NOW,
@@ -342,6 +356,7 @@ fn mode_on_calls_set_status_once_and_appends_action_done() {
         &store,
         &gh,
         &agent,
+        &FakeProber::healthy(),
         TEMPLATE,
         &[],
         NOW,
@@ -375,6 +390,7 @@ fn mode_on_calls_set_status_once_and_appends_action_done() {
         &store,
         &gh,
         &agent,
+        &FakeProber::healthy(),
         TEMPLATE,
         &[],
         NOW,
@@ -401,6 +417,7 @@ fn a_failing_set_status_appends_action_failed() {
         &store,
         &gh,
         &agent,
+        &FakeProber::healthy(),
         TEMPLATE,
         &[],
         NOW,
@@ -431,6 +448,7 @@ fn a_failing_set_status_appends_action_failed() {
         &store,
         &gh,
         &agent,
+        &FakeProber::healthy(),
         TEMPLATE,
         &[],
         NOW,
@@ -458,6 +476,7 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
             &store,
             &gh,
             &agent,
+            &FakeProber::healthy(),
             TEMPLATE,
             &[],
             NOW,
@@ -491,6 +510,7 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
         &store,
         &gh,
         &agent,
+        &FakeProber::healthy(),
         TEMPLATE,
         &[],
         NOW,
@@ -528,6 +548,7 @@ fn a_key_that_failed_twice_succeeds_as_attempt_three() {
             &store,
             &failing,
             &agent,
+            &FakeProber::healthy(),
             TEMPLATE,
             &[],
             NOW,
@@ -542,6 +563,7 @@ fn a_key_that_failed_twice_succeeds_as_attempt_three() {
         &store,
         &working,
         &agent,
+        &FakeProber::healthy(),
         TEMPLATE,
         &[],
         NOW,
@@ -1062,7 +1084,7 @@ fn a_release_in_shadow_mode_records_the_rehearsal_not_the_tag() {
     // The rehearsal span on the anchor item (the first shipped item,
     // the decision's stable order): `action_shadow`, the release stage,
     // the release key and capability in its attrs.
-    let anchor = action.item();
+    let anchor = action.item().expect("release actions anchor on an item");
     let spans = h.store.read_item(anchor).spans;
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].kind, "action_shadow");
@@ -1133,7 +1155,7 @@ fn a_release_in_on_mode_creates_the_tag_once_and_releases_the_items() {
         "- masoudghanbarii/spiral#26\n- masoudghanbarii/spiral#29"
     );
 
-    let anchor = action.item();
+    let anchor = action.item().expect("release actions anchor on an item");
     let second = "masoudghanbarii/spiral#29"
         .parse()
         .expect("owner/repo#issue");
@@ -1167,7 +1189,7 @@ fn a_release_in_on_mode_creates_the_tag_once_and_releases_the_items() {
 
     // The fold: a `Merged` item the release names turns `Released` and
     // is no longer unreleased; the anchor also carries its `action_done`.
-    let anchor = action.item();
+    let anchor = action.item().expect("release actions anchor on an item");
     let view = spiral_core::state::fold(&h.store.read_item(anchor).spans);
     assert_eq!(view.state, Some(ItemState::Released));
     assert!(!view.unreleased);
@@ -1211,7 +1233,7 @@ fn a_failing_release_appends_action_failed_and_no_publish_span() {
     // The failing repo recorded nothing: no tag, and the anchor holds
     // only the `action_failed` span — no `release_published` followed.
     assert!(h.gh.releases_created().is_empty());
-    let anchor = action.item();
+    let anchor = action.item().expect("release actions anchor on an item");
     let spans = h.store.read_item(anchor).spans;
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].kind, "action_failed");
@@ -1219,4 +1241,330 @@ fn a_failing_release_appends_action_failed_and_no_publish_span() {
         .parse()
         .expect("owner/repo#issue");
     assert!(h.store.read_item(&second).spans.is_empty());
+}
+
+// ---------------------------------------------------- the release watch
+
+/// A `release_published` span for one item, the executor's shape — the
+/// seed a rollback reads its contradiction evidence from.
+fn published(item: &ItemRef, tag: &str, ts: &str) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("repo".into(), json!(REPO));
+    attrs.insert("tag".into(), json!(tag));
+    attrs.insert("sha".into(), json!(SHA));
+    Span::new(
+        span_id("spiral", &format!("release_published:{tag}:{item}")),
+        ts.into(),
+        Some(item.clone()),
+        None,
+        Stage::Release,
+        "release_published",
+        "spiral",
+        FACTORY,
+        attrs,
+    )
+}
+
+/// Every fleet span — the item-less spans the watch actions write (issue
+/// #34) and read their key history from.
+fn fleet(h: &Harness) -> Vec<Span> {
+    h.store.fleet_spans()
+}
+
+fn items() -> Vec<ItemRef> {
+    vec![
+        "masoudghanbarii/spiral#26"
+            .parse()
+            .expect("owner/repo#issue"),
+        "masoudghanbarii/spiral#29"
+            .parse()
+            .expect("owner/repo#issue"),
+    ]
+}
+
+/// The watch's probe action: the health URL the prober calls (which
+/// never may appear in a span).
+fn probe_action() -> Action {
+    Action::Probe {
+        repo: REPO.into(),
+        tag: "v1.0.1".into(),
+        slot: 0,
+        url: "http://sp:8080/healthz".into(),
+    }
+}
+
+/// A rollback of `v1.0.1` to `v1.0.0`, the deploy workflow wired.
+fn rollback_action() -> Action {
+    Action::Rollback {
+        repo: REPO.into(),
+        from_tag: "v1.0.1".into(),
+        to_tag: "v1.0.0".into(),
+        workflow: Some("deploy.yml".into()),
+        input: Some("deploy_tag".into()),
+        items: items(),
+    }
+}
+
+fn watch_seed(label: &str) -> Harness {
+    let h = Harness::new(label);
+    for issue in [26, 29] {
+        let item: ItemRef = format!("masoudghanbarii/spiral#{issue}").parse().unwrap();
+        h.store
+            .append(&published(&item, "v1.0.1", "2026-12-11T00:00:00Z"))
+            .expect("the seed appends");
+    }
+    h
+}
+
+#[test]
+fn a_probe_appends_one_probe_span_and_records_no_url() {
+    let mut h = watch_seed("probe-span");
+    h.prober = FakeProber::healthy().with_results(vec![ProbeOutcome::failed(503)]);
+
+    let outcome = h.exec(&probe_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    // The probe span: item-less, deploy stage, the result in attrs —
+    // repo, tag, slot, result, status and latency, never the URL.
+    let spans = fleet(&h);
+    let probes: Vec<&Span> = spans.iter().filter(|s| s.kind == "probe").collect();
+    assert_eq!(probes.len(), 1, "one probe span: {spans:?}");
+    let probe = probes[0];
+    assert!(probe.item.is_none());
+    assert_eq!(probe.stage, Stage::Deploy);
+    assert_eq!(probe.source, "spiral");
+    assert_eq!(probe.attrs.get("repo").and_then(Value::as_str), Some(REPO));
+    assert_eq!(
+        probe.attrs.get("tag").and_then(Value::as_str),
+        Some("v1.0.1")
+    );
+    assert_eq!(probe.attrs.get("slot").and_then(Value::as_u64), Some(0));
+    assert_eq!(
+        probe.attrs.get("result").and_then(Value::as_str),
+        Some("failure")
+    );
+    assert_eq!(probe.attrs.get("status").and_then(Value::as_u64), Some(503));
+    // The health URL is configuration, not telemetry: it appears in no
+    // span field of anything the store now holds.
+    for span in fleet(&h) {
+        let line = serde_json::to_string(&span).expect("the span serializes");
+        assert!(
+            !line.contains("http://sp:8080"),
+            "the URL leaked into a span: {line}"
+        );
+    }
+}
+
+#[test]
+fn a_probe_in_shadow_records_the_rehearsal_and_calls_nothing() {
+    let h = watch_seed("probe-shadow");
+    let outcome = h.exec(&probe_action(), Mode::Shadow);
+    assert_eq!(outcome, Outcome::Shadow);
+    // The rehearsal decision, and nothing else: no probe ran.
+    let spans = fleet(&h);
+    assert_eq!(spans.len(), 1, "{spans:?}");
+    assert_eq!(spans[0].kind, "action_shadow");
+    assert_eq!(spans[0].stage, Stage::Deploy);
+    assert!(spans[0].item.is_none());
+}
+
+#[test]
+fn a_settled_probe_key_is_never_probed_again() {
+    let h = watch_seed("probe-settled");
+    let action = probe_action();
+    assert_eq!(h.exec(&action, Mode::On), Outcome::Done);
+    // The next pass re-reads the fleet history: the key is settled.
+    assert_eq!(h.exec(&action, Mode::On), Outcome::Skipped);
+    assert_eq!(
+        fleet(&h).iter().filter(|s| s.kind == "probe").count(),
+        1,
+        "one probe ran once"
+    );
+    assert_eq!(
+        fleet(&h).iter().filter(|s| s.kind == "action_done").count(),
+        1
+    );
+}
+
+#[test]
+fn a_rollback_reruns_the_workflow_and_records_its_items() {
+    let h = watch_seed("rollback-on");
+
+    let outcome = h.exec(&rollback_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    // The deploy re-run: the input value is the tag to deploy.
+    let calls = h.gh.workflow_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].repo, REPO);
+    assert_eq!(calls[0].workflow, "deploy.yml");
+    assert_eq!(calls[0].input, "deploy_tag");
+    assert_eq!(calls[0].value, "v1.0.0");
+    // Both shipped items were rolled back to the previous tag.
+    for item in items() {
+        let spans = h.store.read_item(&item).spans;
+        let rolled: Vec<&Span> = spans.iter().filter(|s| s.kind == "rolled_back").collect();
+        assert_eq!(
+            rolled.len(),
+            1,
+            "one rolled_back span for {item}: {spans:?}"
+        );
+        assert_eq!(rolled[0].stage, Stage::Deploy);
+        assert_eq!(
+            rolled[0].attrs.get("tag").and_then(Value::as_str),
+            Some("v1.0.1")
+        );
+        assert_eq!(
+            rolled[0].attrs.get("to_tag").and_then(Value::as_str),
+            Some("v1.0.0")
+        );
+    }
+    // The release capability shipped those items: one contradiction
+    // span demotes it (ADR-0001 D10), carried with the release tags.
+    let contradictions: Vec<Span> = fleet(&h)
+        .into_iter()
+        .filter(|s| s.kind == "contradiction")
+        .collect();
+    assert_eq!(contradictions.len(), 1, "{contradictions:?}");
+    assert!(
+        contradictions[0].item.is_none(),
+        "the contradiction belongs to the release, not an item"
+    );
+    assert_eq!(
+        contradictions[0]
+            .attrs
+            .get("capability")
+            .and_then(Value::as_str),
+        Some("release")
+    );
+}
+
+#[test]
+fn a_rollback_notes_the_contradiction_only_for_the_release_it_shipped() {
+    // Items whose `release_published` spans are missing — a rollback of
+    // a tag the release capability never shipped — record the undo but
+    // not the demotion.
+    let h = Harness::new("rollback-unpublished");
+    let outcome = h.exec(&rollback_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    assert!(h.gh.workflow_calls().len() == 1);
+    assert!(
+        fleet(&h).iter().all(|span| span.kind != "contradiction"),
+        "nothing the release capability shipped lands a contradiction"
+    );
+    for item in items() {
+        assert_eq!(
+            h.store
+                .read_item(&item)
+                .spans
+                .iter()
+                .filter(|s| s.kind == "rolled_back")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_rollback_without_the_input_records_unsupported_and_no_call() {
+    // The target declares the workflow but no rollback input: no deploy
+    // can be triggered, and the undo is recorded as unsupported.
+    let h = watch_seed("rollback-unsupported");
+    let action = Action::Rollback {
+        repo: REPO.into(),
+        from_tag: "v1.0.1".into(),
+        to_tag: "v1.0.0".into(),
+        workflow: Some("deploy.yml".into()),
+        input: None,
+        items: items(),
+    };
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done, "the record is the effect");
+    assert!(
+        h.gh.workflow_calls().is_empty(),
+        "no workflow runs without its input"
+    );
+    let spans = fleet(&h);
+    let unsupported: Vec<&Span> = spans
+        .iter()
+        .filter(|s| s.kind == "rollback_unsupported")
+        .collect();
+    assert_eq!(unsupported.len(), 1, "{spans:?}");
+    assert!(unsupported[0].item.is_none());
+    assert_eq!(unsupported[0].stage, Stage::Deploy);
+    assert!(
+        unsupported[0]
+            .attrs
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(|reason| reason.contains("rollback input"))
+            .unwrap_or(false),
+        "the reason names the missing piece: {:?}",
+        unsupported[0].attrs.get("reason")
+    );
+}
+
+#[test]
+fn a_shadowed_rollback_makes_no_call_at_all() {
+    let h = watch_seed("rollback-shadow");
+    let outcome = h.exec(&rollback_action(), Mode::Shadow);
+    assert_eq!(outcome, Outcome::Shadow);
+    assert!(h.gh.workflow_calls().is_empty(), "no deploy re-ran");
+    assert!(h.gh.issues_created().is_empty());
+    assert_eq!(fleet(&h).len(), 1);
+    assert_eq!(fleet(&h)[0].kind, "action_shadow");
+}
+
+#[test]
+fn the_rollback_issue_opens_via_create_issue() {
+    let h = watch_seed("issue-on");
+    let action = Action::OpenIssue {
+        repo: REPO.into(),
+        title: "Rollback of v1.0.1: health degraded".into(),
+        body: "The release `v1.0.1` degraded during the post-release watch.".into(),
+        dedupe: "v1.0.1".into(),
+    };
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let issues = h.gh.issues_created();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].repo, REPO);
+    assert_eq!(issues[0].title, "Rollback of v1.0.1: health degraded");
+    assert!(
+        issues[0].body.starts_with("The release `v1.0.1` degraded"),
+        "the body rides in the action: {:?}",
+        issues[0].body
+    );
+    // The same decision never opens a second issue.
+    assert_eq!(h.exec(&action, Mode::On), Outcome::Skipped);
+    assert_eq!(h.gh.issues_created().len(), 1);
+}
+
+#[test]
+fn a_confirm_healthy_raises_the_items_live() {
+    let h = watch_seed("healthy-on");
+    let action = Action::ConfirmHealthy {
+        repo: REPO.into(),
+        tag: "v1.0.1".into(),
+        items: items(),
+    };
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    // Each shipped item got its `deploy_healthy` span — and folds to
+    // `Live`.
+    for item in items() {
+        let spans = h.store.read_item(&item).spans;
+        let healthy: Vec<&Span> = spans
+            .iter()
+            .filter(|s| s.kind == "deploy_healthy")
+            .collect();
+        assert_eq!(healthy.len(), 1, "one span for {item}: {spans:?}");
+        assert_eq!(healthy[0].stage, Stage::Deploy);
+        assert_eq!(
+            healthy[0].attrs.get("tag").and_then(Value::as_str),
+            Some("v1.0.1")
+        );
+    }
+    let views = views_from_store(&h.store).expect("the items fold");
+    for (_, view) in views {
+        assert_eq!(view.state, Some(ItemState::Live), "{view:?}");
+    }
 }

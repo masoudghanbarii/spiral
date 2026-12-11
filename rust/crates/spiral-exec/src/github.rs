@@ -172,6 +172,29 @@ pub trait GitHub {
         target_sha: &str,
         notes: &str,
     ) -> Result<(), GhError>;
+    /// The newest `limit` runs of `workflow` on `repo` (issue #34,
+    /// ADR-0001 D7): the deploy runs the ingest folds into
+    /// `deploy_completed` facts, in gh's order (newest first).
+    fn workflow_runs(&self, repo: &str, workflow: &str, limit: usize) -> Result<Vec<Run>, GhError>;
+    /// Run `workflow` on `repo` once (issue #34): the rollback's deploy
+    /// re-run, with workflow input `input` set to `value` — the tag to
+    /// deploy. The executor performs this only in mode `On`.
+    fn run_workflow(
+        &self,
+        repo: &str,
+        workflow: &str,
+        input: &str,
+        value: &str,
+    ) -> Result<(), GhError>;
+    /// Open an issue on `repo` (issue #34): the rollback issue, with
+    /// `labels`. Returns the number gh assigned it.
+    fn create_issue(
+        &self,
+        repo: &str,
+        title: &str,
+        body: &str,
+        labels: &[&str],
+    ) -> Result<u64, GhError>;
     /// Post one comment on issue `number` of `repo` (issue #29): the
     /// verifier's feedback to the builder, or the park announcement.
     /// The executor performs this only in mode `On`.
@@ -287,6 +310,51 @@ impl Release {
     }
 }
 
+/// One workflow run, as the post-release watch reads it back from
+/// `gh run list` (issue #34): the commit the run ran, the ref it ran on
+/// — a deploy tag's name when the deploy workflow was tagged — and,
+/// once the run has finished, its conclusion and completion time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    /// The commit the run ran.
+    pub head_sha: String,
+    /// The branch or tag the run ran on (`master`, `v0.1.2`).
+    pub head_branch: String,
+    /// The run's conclusion (`success`, `failure`, `cancelled`), `None`
+    /// while the run is still going.
+    pub conclusion: Option<String>,
+    /// When the run finished, `None` while it is still going.
+    pub completed_at: Option<String>,
+}
+
+/// Run builders, shared by [`FakeGitHub`] and tests.
+impl Run {
+    /// A finished run with a conclusion and a completion time.
+    pub fn finished(
+        head_sha: impl Into<String>,
+        head_branch: impl Into<String>,
+        conclusion: &str,
+        completed_at: &str,
+    ) -> Self {
+        Run {
+            head_sha: head_sha.into(),
+            head_branch: head_branch.into(),
+            conclusion: Some(conclusion.into()),
+            completed_at: Some(completed_at.into()),
+        }
+    }
+
+    /// A run still going: no conclusion, no completion time.
+    pub fn running(head_sha: impl Into<String>, head_branch: impl Into<String>) -> Self {
+        Run {
+            head_sha: head_sha.into(),
+            head_branch: head_branch.into(),
+            conclusion: None,
+            completed_at: None,
+        }
+    }
+}
+
 /// One `set_status` call, recorded by [`FakeGitHub`] (issue #26): the
 /// effect the executor (or anything else) asked for, exactly as the call
 /// carried it. An action performed twice is visible here as a duplicate
@@ -350,6 +418,35 @@ pub struct ReleaseCall {
     pub notes: String,
 }
 
+/// One `run_workflow` call, recorded by [`FakeGitHub`] (issue #34): the
+/// deploy re-run the rollback asked for — the trigger of an undo, so a
+/// test asserts exactly which workflow ran with which input value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowCall {
+    /// The repository the workflow ran on, `owner/name`.
+    pub repo: String,
+    /// The workflow file or name that was re-run.
+    pub workflow: String,
+    /// The workflow input that carries the tag (`deploy_tag`).
+    pub input: String,
+    /// The input's value: the tag to deploy.
+    pub value: String,
+}
+
+/// One `create_issue` call, recorded by [`FakeGitHub`] (issue #34): the
+/// rollback issue the watch asked for, exactly as it carried it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueCall {
+    /// The repository the issue went to, `owner/name`.
+    pub repo: String,
+    /// The issue title, exactly as posted.
+    pub title: String,
+    /// The issue body, exactly as posted.
+    pub body: String,
+    /// The labels the issue was created with.
+    pub labels: Vec<String>,
+}
+
 /// The in-memory [`GitHub`] (ADR-0001 D2): the tests' fake. Everything
 /// unconfigured answers read-only defaults — no PR for a branch, no checks,
 /// no releases, an `unknown` branch CI, and a default open issue for any
@@ -370,10 +467,21 @@ pub struct FakeGitHub {
     branch_cis: std::collections::BTreeMap<(String, String), (String, String)>,
     /// Changed files per `(repo, pr)` (issue #33).
     files: std::collections::BTreeMap<(String, u64), Vec<String>>,
+    /// Deploy runs per `(repo, workflow)` (issue #34), in the configured
+    /// order. Unconfigured workflows answer no runs.
+    workflows: std::collections::BTreeMap<(String, String), Vec<Run>>,
     statuses: std::cell::RefCell<Vec<StatusCall>>,
     comments: std::cell::RefCell<Vec<CommentCall>>,
     labels: std::cell::RefCell<Vec<LabelCall>>,
     releases_created: std::cell::RefCell<Vec<ReleaseCall>>,
+    /// Every `run_workflow` call, in call order (issue #34).
+    workflow_calls: std::cell::RefCell<Vec<WorkflowCall>>,
+    /// Every `create_issue` call, in call order (issue #34).
+    issues_created: std::cell::RefCell<Vec<IssueCall>>,
+    /// The number the next created issue answers (`create_issue`,
+    /// issue #34): created issues number from 1000, clear of any
+    /// configured issue.
+    next_issue: std::cell::Cell<u64>,
     failing_repo: Option<String>,
     /// Total calls, `Cell` because the trait reads through `&self`.
     calls: std::cell::Cell<u64>,
@@ -434,6 +542,13 @@ impl FakeGitHub {
         self
     }
 
+    /// Configure the runs of one workflow (issue #34), in the order gh
+    /// lists them (newest first).
+    pub fn with_workflows(mut self, repo: &str, workflow: &str, runs: Vec<Run>) -> Self {
+        self.workflows.insert((repo.into(), workflow.into()), runs);
+        self
+    }
+
     /// Make every call on `repo` fail — the per-item error isolation of one
     /// repo never stops the ingest pass (issue #16), and a failing
     /// `set_status` is the executor's failure path (issue #26).
@@ -474,6 +589,20 @@ impl FakeGitHub {
     /// behind a `RefCell` — a clone of the record comes back.
     pub fn releases_created(&self) -> Vec<ReleaseCall> {
         self.releases_created.borrow().clone()
+    }
+
+    /// Every `run_workflow` call recorded so far, in call order (issue
+    /// #34). The fake is read through `&self`, so the record lives
+    /// behind a `RefCell` — a clone of the record comes back.
+    pub fn workflow_calls(&self) -> Vec<WorkflowCall> {
+        self.workflow_calls.borrow().clone()
+    }
+
+    /// Every `create_issue` call recorded so far, in call order (issue
+    /// #34). The fake is read through `&self`, so the record lives
+    /// behind a `RefCell` — a clone of the record comes back.
+    pub fn issues_created(&self) -> Vec<IssueCall> {
+        self.issues_created.borrow().clone()
     }
 
     /// Count the call and fail when the repo was configured to fail.
@@ -623,6 +752,58 @@ impl GitHub for FakeGitHub {
             description: description.into(),
         });
         Ok(())
+    }
+
+    fn workflow_runs(
+        &self,
+        repo: &str,
+        workflow: &str,
+        _limit: usize,
+    ) -> Result<Vec<Run>, GhError> {
+        self.fail(repo)?;
+        Ok(self
+            .workflows
+            .get(&(repo.to_string(), workflow.to_string()))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn run_workflow(
+        &self,
+        repo: &str,
+        workflow: &str,
+        input: &str,
+        value: &str,
+    ) -> Result<(), GhError> {
+        self.fail(repo)?;
+        self.workflow_calls.borrow_mut().push(WorkflowCall {
+            repo: repo.into(),
+            workflow: workflow.into(),
+            input: input.into(),
+            value: value.into(),
+        });
+        Ok(())
+    }
+
+    fn create_issue(
+        &self,
+        repo: &str,
+        title: &str,
+        body: &str,
+        labels: &[&str],
+    ) -> Result<u64, GhError> {
+        self.fail(repo)?;
+        self.issues_created.borrow_mut().push(IssueCall {
+            repo: repo.into(),
+            title: title.into(),
+            body: body.into(),
+            labels: labels.iter().map(|label| (*label).into()).collect(),
+        });
+        // Created issues number from 1000, clear of any configured issue
+        // number; gh assigns monotonically increasing numbers as well.
+        let number = 1000 + self.next_issue.get();
+        self.next_issue.set(self.next_issue.get() + 1);
+        Ok(number)
     }
 }
 
@@ -977,6 +1158,92 @@ impl GitHub for GhCli {
         ];
         self.gh_run(&args)
     }
+
+    /// The deploy runs (issue #34): `gh run list --workflow <workflow>
+    /// --limit <limit> --json headSha,headBranch,conclusion,completedAt`.
+    fn workflow_runs(&self, repo: &str, workflow: &str, limit: usize) -> Result<Vec<Run>, GhError> {
+        let args = vec![
+            "run".to_string(),
+            "list".to_string(),
+            "-R".into(),
+            repo.into(),
+            "--workflow".into(),
+            workflow.into(),
+            "--limit".into(),
+            limit.to_string(),
+            "--json".into(),
+            "headSha,headBranch,conclusion,completedAt".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        parse_run_list(&value)
+    }
+
+    /// The deploy re-run (issue #34): `gh workflow run <workflow>
+    /// -R <repo> -f <input>=<value>`. The response goes unread; the
+    /// exit status answers the call.
+    fn run_workflow(
+        &self,
+        repo: &str,
+        workflow: &str,
+        input: &str,
+        value: &str,
+    ) -> Result<(), GhError> {
+        let args = vec![
+            "workflow".to_string(),
+            "run".to_string(),
+            workflow.into(),
+            "-R".into(),
+            repo.into(),
+            "-f".into(),
+            format!("{input}={value}"),
+        ];
+        self.gh_run(&args)
+    }
+
+    /// The rollback issue (issue #34): `gh issue create --title <title>
+    /// --body <body> [--label <label>]…`. gh prints the new issue's URL
+    /// on stdout; the number is its last path segment.
+    fn create_issue(
+        &self,
+        repo: &str,
+        title: &str,
+        body: &str,
+        labels: &[&str],
+    ) -> Result<u64, GhError> {
+        let mut args = vec![
+            "issue".to_string(),
+            "create".to_string(),
+            "-R".into(),
+            repo.into(),
+            "--title".into(),
+            title.into(),
+            "--body".into(),
+            body.into(),
+        ];
+        for label in labels {
+            args.push("--label".into());
+            args.push((*label).into());
+        }
+        let (stdout, stderr, status) = self.gh_capture(&args)?;
+        if !status.success() {
+            return Err(GhError::Failed {
+                stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
+            });
+        }
+        let printed = String::from_utf8_lossy(&stdout);
+        let number = printed
+            .trim()
+            .rsplit('/')
+            .next()
+            .and_then(|tail| tail.trim().parse::<u64>().ok())
+            .ok_or_else(|| {
+                GhError::Json(format!(
+                    "issue create printed no issue URL: {}",
+                    printed.trim()
+                ))
+            })?;
+        Ok(number)
+    }
 }
 
 /// Poll `poll` until it returns `Ok(true)` or `timeout` of injected sleep
@@ -1140,6 +1407,31 @@ fn parse_release_target(value: &Value) -> Result<Option<String>, GhError> {
         .map(str::to_string))
 }
 
+/// gh's `run list --json headSha,headBranch,conclusion,completedAt`
+/// (issue #34): one entry per workflow run. A run still going carries
+/// `null` for `conclusion` and `completedAt` — both read back as `None`.
+fn parse_run_list(value: &Value) -> Result<Vec<Run>, GhError> {
+    let entries = value
+        .as_array()
+        .ok_or_else(|| GhError::Json("run list is not an array".into()))?;
+    let mut runs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        runs.push(Run {
+            head_sha: as_string(entry.get("headSha"), "run headSha")?,
+            head_branch: as_string(entry.get("headBranch"), "run headBranch")?,
+            conclusion: entry
+                .get("conclusion")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            completed_at: entry
+                .get("completedAt")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    Ok(runs)
+}
+
 /// gh's `pr view --json files`: the changed file paths. Entries whose
 /// `path` is not a string are skipped; a missing `files` array is a
 /// shape error.
@@ -1257,6 +1549,37 @@ mod tests {
         assert_eq!(prs[0].merged_at.as_deref(), Some("2026-12-10T22:15:55Z"));
         assert_eq!(prs[1].state, "open");
         assert_eq!(prs[1].merged_at, None);
+    }
+
+    /// gh's `run list --json headSha,headBranch,conclusion,completedAt`
+    /// (issue #34): a finished run keeps its conclusion, a running one
+    /// reads `None`s back.
+    #[test]
+    fn parse_run_list_reads_finished_and_running_runs() {
+        let doc = json!([
+            {
+                "headSha": "f5d4bf1dc1244820e8b8bcf37ae24ef19349c04e",
+                "headBranch": "v0.1.2",
+                "conclusion": "success",
+                "completedAt": "2026-12-10T22:13:35Z"
+            },
+            {
+                "headSha": "abc",
+                "headBranch": "master",
+                "conclusion": null,
+                "completedAt": null
+            }
+        ]);
+        let runs = parse_run_list(&doc).expect("the gh shape parses");
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].head_branch, "v0.1.2");
+        assert_eq!(runs[0].conclusion.as_deref(), Some("success"));
+        assert_eq!(
+            runs[0].completed_at.as_deref(),
+            Some("2026-12-10T22:13:35Z")
+        );
+        assert_eq!(runs[1].conclusion, None);
+        assert_eq!(runs[1].completed_at, None);
     }
 
     #[test]

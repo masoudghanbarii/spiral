@@ -79,20 +79,27 @@ pub fn run(flags: &[String]) -> i32 {
         }
     };
 
-    // The factory version of the checkout the command runs in. A checkout
-    // without a loadable factory still ingests — the spans are stamped
-    // "unversioned" instead (issue #15, ADR-0001 D9).
-    let factory_version = match load_factory(std::path::Path::new(".")) {
-        Ok((_, _, version)) => version,
+    // The factory version of the checkout the command runs in and the
+    // factory's targets, which feed the deploy-run ingest (issue #34); a
+    // home without a loadable factory still ingests — the spans are
+    // stamped "unversioned" instead (issue #15, ADR-0001 D9) and no
+    // target is watched.
+    let (factory, factory_version) = match load_factory(std::path::Path::new(".")) {
+        Ok((factory, _, version)) => (Some(factory), version),
         Err(e) => {
             eprintln!(
                 "spiral ingest: warning: factory files could not be loaded ({}); \
                  stamping spans as {UNVERSIONED:?}",
                 e
             );
-            UNVERSIONED.to_string()
+            (None, UNVERSIONED.to_string())
         }
     };
+    let no_targets: Vec<spiral_core::factory::Target> = Vec::new();
+    let targets = factory
+        .as_ref()
+        .map(|factory| factory.target.as_slice())
+        .unwrap_or(&no_targets);
 
     match ingest_daemon(&store, &dir, &factory_version) {
         Ok(report) => {
@@ -128,7 +135,14 @@ pub fn run(flags: &[String]) -> i32 {
             return 1;
         }
     };
-    let github_report = ingest_github(&store, &GhCli::new(), &views, &factory_version, &now_utc());
+    let github_report = ingest_github(
+        &store,
+        &GhCli::new(),
+        targets,
+        &views,
+        &factory_version,
+        &now_utc(),
+    );
     println!(
         "{}",
         json!({

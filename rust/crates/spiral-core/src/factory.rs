@@ -91,11 +91,36 @@ pub struct Release {
     pub quiet_minutes: u64,
 }
 
-/// The `[watch]` table of `factory.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The `[watch]` table of `factory.toml` (issue #34): the post-release
+/// watch window and the health thresholds the window is judged by
+/// (ADR-0001 D7). The optional keys default to `30`, `3` and `0.8`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Watch {
+    /// How long the watch watches one release, in minutes.
     pub minutes: u64,
+    /// The seconds between two health probes (default 30).
+    #[serde(default = "default_watch_interval_seconds")]
+    pub interval_seconds: u64,
+    /// How many probes in a row failing means the health is degraded
+    /// right away, window open or not (default 3).
+    #[serde(default = "default_watch_fail_threshold")]
+    pub fail_threshold: u64,
+    /// The smallest share of successful probes a finished window may
+    /// end with (default 0.8).
+    #[serde(default = "default_watch_min_success_rate")]
+    pub min_success_rate: f64,
+}
+
+/// The defaults of the optional `[watch]` keys (issue #34).
+fn default_watch_interval_seconds() -> u64 {
+    30
+}
+fn default_watch_fail_threshold() -> u64 {
+    3
+}
+fn default_watch_min_success_rate() -> f64 {
+    0.8
 }
 
 /// The `[improve]` table of `factory.toml` (ADR-0001 D9).
@@ -118,7 +143,7 @@ pub struct Frozen {
 
 /// One `[[target]]` of `factory.toml` (ADR-0001 D9): a repository the
 /// factory works on, `repo` in `owner/name` form.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub repo: String,
@@ -132,12 +157,23 @@ pub struct Target {
     /// span marks it soaked. Absent means no soak (the default).
     #[serde(default)]
     pub soak_paths: Vec<String>,
+    /// The workflow file name that deploys the release (issue #34,
+    /// ADR-0001 D7), e.g. `deploy.yml`. A target with a deploy workflow
+    /// is watched after `release_published`; `None` means no deploy, so
+    /// no watch. Absent means no deploy workflow (the default).
+    #[serde(default)]
+    pub deploy_workflow: Option<String>,
+    /// The workflow input name that takes the tag to (re)deploy, used by
+    /// the rollback dispatch (issue #34). Absent means rollback is not
+    /// wired, so a degraded window can only open an issue.
+    #[serde(default)]
+    pub rollback_input: Option<String>,
 }
 
 /// The factory definition, `factory/factory.toml` (ADR-0001 D9). Unknown
 /// keys are an error, so the file cannot grow a field the code does not
-/// know about.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// know about. (`Eq` is gone since issue #34: `[watch]` carries a ratio.)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Factory {
     pub schema: u64,

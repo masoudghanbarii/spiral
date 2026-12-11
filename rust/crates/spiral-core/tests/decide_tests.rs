@@ -87,7 +87,12 @@ fn empty_factory() -> Factory {
             chain: vec!["test/model".into()],
         },
         release: spiral_core::factory::Release { quiet_minutes: 5 },
-        watch: Watch { minutes: 10 },
+        watch: Watch {
+            minutes: 10,
+            interval_seconds: 30,
+            fail_threshold: 3,
+            min_success_rate: 0.8,
+        },
         improve: spiral_core::factory::Improve {
             max_open: 5,
             trial_items: 2,

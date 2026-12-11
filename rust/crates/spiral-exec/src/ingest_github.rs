@@ -19,8 +19,10 @@
 
 use crate::github::{Check, GitHub};
 use serde_json::{json, Map, Value};
+use spiral_core::factory::Target;
 use spiral_core::span::{span_id, ts_key, validate_ts, ItemRef, Span, Stage};
 use spiral_core::state::{fold, ItemState, ItemView};
+use spiral_core::watch::DEPLOY_COMPLETED;
 use spiral_store::trace::{AppendStatus, TraceStore};
 
 /// Source label of every GitHub-fact span (ADR-0001 D3).
@@ -30,6 +32,11 @@ pub const GH_SOURCE: &str = "github";
 /// the release that shipped a merged item; the bound keeps the pass bounded
 /// (ADR-0001 D5).
 pub const RELEASE_SCAN_LIMIT: usize = 20;
+
+/// How many of a target's newest deploy-workflow runs one pass looks at
+/// when folding `deploy_completed` facts (issue #34); the bound keeps the
+/// pass bounded (ADR-0001 D5).
+pub const DEPLOY_SCAN_LIMIT: usize = 20;
 
 /// The outcome of one GitHub ingest pass, in item and span counts (ADR-0001
 /// F6). An `errors` count is per failing item, never per failing call, and
@@ -63,10 +70,13 @@ pub fn views_from_store(store: &TraceStore) -> std::io::Result<Vec<(ItemRef, Ite
 /// Run one GitHub ingest pass over `views` (ADR-0001 F6). The `now` stamp
 /// is the ingest time, passed in as the house rule goes (ADR-0001 D2); it
 /// upper-bounds the release window only — every span is stamped with the
-/// GitHub timestamp of its fact (F6), never with `now`.
+/// GitHub timestamp of its fact (F6), never with `now`. `targets` are the
+/// factory's release targets: the ones with a configured deploy workflow
+/// get their deploy runs folded into `deploy_completed` facts (issue #34).
 pub fn ingest_github(
     store: &TraceStore,
     gh: &dyn GitHub,
+    targets: &[Target],
     views: &[(ItemRef, ItemView)],
     factory_version: &str,
     now: &str,
@@ -88,7 +98,66 @@ pub fn ingest_github(
             report.errors += 1;
         }
     }
+    for target in targets {
+        if let Err(e) = ingest_deploys(store, gh, target, factory_version, &mut report) {
+            eprintln!("spiral ingest github: {}: {e}", target.repo);
+            report.errors += 1;
+        }
+    }
     report
+}
+
+/// The completed deploy runs of one target's workflow (issue #34), folded
+/// into `deploy_completed` facts: item-less spans, the tag taken from the
+/// run's ref (`refs/tags/<tag>`, or the ref verbatim when it is the tag
+/// itself — branches never open a watch window; they carry no
+/// `release_published`). A run still going carries no conclusion or
+/// completion time and makes no fact. One target's read error is one
+/// counted error, not a stopped pass.
+fn ingest_deploys(
+    store: &TraceStore,
+    gh: &dyn GitHub,
+    target: &Target,
+    factory_version: &str,
+    report: &mut IngestReport,
+) -> Result<(), String> {
+    let Some(workflow) = &target.deploy_workflow else {
+        return Ok(());
+    };
+    let runs = gh
+        .workflow_runs(&target.repo, workflow, DEPLOY_SCAN_LIMIT)
+        .map_err(|e| format!("workflow_runs {}: {e}", target.repo))?;
+    for run in runs {
+        // A run that has not finished has no fact yet.
+        let (Some(conclusion), Some(completed_at)) = (&run.conclusion, &run.completed_at) else {
+            continue;
+        };
+        let tag = run
+            .head_branch
+            .strip_prefix("refs/tags/")
+            .unwrap_or(&run.head_branch);
+        emit(
+            store,
+            report,
+            fact_span(
+                &format!(
+                    "{}:{}:{}:{}:{conclusion}",
+                    DEPLOY_COMPLETED, target.repo, tag, run.head_sha
+                ),
+                Some(completed_at),
+                None,
+                Stage::Deploy,
+                DEPLOY_COMPLETED,
+                factory_version,
+                vec![
+                    ("repo", json!(target.repo)),
+                    ("tag", json!(tag)),
+                    ("conclusion", json!(conclusion)),
+                ],
+            ),
+        )?;
+    }
+    Ok(())
 }
 
 /// The facts of one considered item, in pipeline order. Every GitHub read
@@ -350,7 +419,7 @@ fn ordered(ts: &str) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::{FakeGitHub, Issue, PullRequest, Release};
+    use crate::github::{FakeGitHub, Issue, PullRequest, Release, Run};
     use spiral_core::span::ItemRef;
     use std::fs;
     use std::path::PathBuf;
@@ -461,7 +530,7 @@ mod tests {
                     Check::completed("guard", "success", "2026-12-10T10:31:40Z"),
                 ],
             );
-        let report = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
 
         assert_eq!(report.considered, 1);
         assert_eq!(report.appended, 2, "pr_opened and ci_completed");
@@ -514,12 +583,12 @@ mod tests {
                 vec![Check::completed("ci", "success", "2026-12-10T10:30:00Z")],
             );
 
-        let first = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        let first = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
         assert_eq!(first.appended, 2);
 
         // The first pass's `pr_opened` fold moved the item to `Verifying`
         // — still considered, and every fact is now a store duplicate.
-        let second = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        let second = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
         assert_eq!(second.considered, 1);
         assert_eq!(second.appended, 0);
         assert_eq!(second.duplicates, 2);
@@ -568,7 +637,7 @@ mod tests {
                     Release::new("v0.1.0", "2026-12-09T09:00:00Z", None),
                 ],
             );
-        let report = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
 
         assert_eq!(report.considered, 1);
         assert_eq!(
@@ -624,7 +693,7 @@ mod tests {
                 "octo/sp",
                 vec![Release::new("v0.0.9", "2026-12-10T10:00:00Z", None)],
             );
-        let report = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
 
         assert_eq!(
             report.appended, 2,
@@ -636,7 +705,7 @@ mod tests {
 
         // The item is still Merged and unreleased: the next pass considers
         // it again and re-reads GitHub, appending nothing new.
-        let second = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        let second = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
         assert_eq!(second.considered, 1);
         assert_eq!(second.appended, 0);
         assert_eq!(second.duplicates, 2);
@@ -662,7 +731,7 @@ mod tests {
         seed(&store, &closed, "issue_closed", "2026-12-10T09:30:00Z", &[]);
 
         let gh = FakeGitHub::new(); // unconfigured: any call would show up
-        let report = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
 
         assert_eq!(report.considered, 0);
         assert_eq!(report.appended, 0);
@@ -684,7 +753,7 @@ mod tests {
             "agent/issue-2",
             PullRequest::open(9, "fff", "2026-12-10T10:00:00Z"),
         );
-        let report = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
 
         assert_eq!(report.considered, 2);
         assert_eq!(report.errors, 1, "one item failed, not the pass");
@@ -723,7 +792,7 @@ mod tests {
                     Check::in_progress("full"),
                 ],
             );
-        let report = ingest_github(&store, &running, &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &running, &[], &views(&store), FACTORY, NOW);
         assert_eq!(report.appended, 1, "pr_opened only");
         assert!(!github_spans(&store, &it)
             .iter()
@@ -739,7 +808,7 @@ mod tests {
                 "agent/issue-7",
                 PullRequest::open(5, "abc123", "2026-12-10T10:00:00Z"),
             );
-            let report = ingest_github(&st, &empty, &views(&st), FACTORY, NOW);
+            let report = ingest_github(&st, &empty, &[], &views(&st), FACTORY, NOW);
             assert_eq!(report.appended, 1, "still only pr_opened");
             assert!(!github_spans(&st, &it)
                 .iter()
@@ -768,7 +837,7 @@ mod tests {
                     Check::completed("full", "failure", "2026-12-10T10:45:00Z"),
                 ],
             );
-        ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
 
         let ci = github_spans(&store, &it)
             .into_iter()
@@ -794,7 +863,7 @@ mod tests {
             "agent/issue-7",
             PullRequest::open(5, "abc123", "not-a-timestamp"),
         );
-        let report = ingest_github(&store, &gh, &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
         assert_eq!(report.appended, 0);
         assert_eq!(report.errors, 0, "a skipped fact is not a failed item");
         assert_eq!(report.considered, 1);
@@ -820,5 +889,108 @@ mod tests {
         assert_eq!(views[0].1.state, Some(ItemState::Building));
         assert_eq!(views[1].1.state, Some(ItemState::Queued));
         assert!(!views[0].1.unreleased);
+    }
+
+    /// A `[[target]]` with the deploy workflow and rollback input set.
+    fn deploy_target() -> Target {
+        Target {
+            repo: String::from("octo/sp"),
+            default_branch: String::from("master"),
+            release: String::from("tag"),
+            cd: true,
+            soak_paths: Vec::new(),
+            deploy_workflow: Some(String::from("deploy.yml")),
+            rollback_input: Some(String::from("deploy_tag")),
+        }
+    }
+
+    /// The finished deploy runs of the watched targets fold into
+    /// `deploy_completed` facts (issue #34): item-less `github` spans in
+    /// the fleet file, tagged from the run's ref, stamped with the run's
+    /// completion time — never the ingest time (F6).
+    #[test]
+    fn a_watched_targets_finished_deploy_runs_fold_into_deploy_completed() {
+        let home = TempHome::new("deploy-runs");
+        let store = open_store(&home);
+        let gh = FakeGitHub::new().with_workflows(
+            "octo/sp",
+            "deploy.yml",
+            vec![
+                Run::finished(
+                    "f5d4bf1",
+                    "refs/tags/v1.0.1",
+                    "success",
+                    "2026-12-10T09:00:00Z",
+                ),
+                Run::finished("a1b2c3d", "v1.0.0", "failure", "2026-12-09T09:00:00Z"),
+                Run::running("e4f5a6b", "master"),
+            ],
+        );
+
+        let report = ingest_github(&store, &gh, &[deploy_target()], &[], FACTORY, NOW);
+        assert_eq!(report.appended, 2, "the running run makes no fact");
+        assert_eq!(report.errors, 0);
+
+        let fleet = store.fleet_spans();
+        let deploys: Vec<&Span> = fleet
+            .iter()
+            .filter(|span| span.kind == DEPLOY_COMPLETED)
+            .collect();
+        assert_eq!(deploys.len(), 2, "one fact per finished run: {fleet:?}");
+        // The tag comes off the run's ref (`refs/tags/v1.0.1`, or the
+        // verbatim tag `v1.0.0`); the fact is stamped with the run's
+        // completion time, never with the ingest time.
+        let success = deploys
+            .iter()
+            .find(|span| attr(span, "conclusion").and_then(Value::as_str) == Some("success"))
+            .expect("the successful run's fact");
+        assert_eq!(attr(success, "tag").and_then(Value::as_str), Some("v1.0.1"));
+        assert_eq!(
+            attr(success, "repo").and_then(Value::as_str),
+            Some("octo/sp")
+        );
+        assert_eq!(success.ts, "2026-12-10T09:00:00Z");
+        assert_eq!(success.source, GH_SOURCE);
+        assert!(success.item.is_none(), "the fact belongs to no item");
+        // The failed run's fact landed too: evidence either way.
+        assert!(deploys.iter().any(|span| {
+            attr(span, "tag").and_then(Value::as_str) == Some("v1.0.0")
+                && attr(span, "conclusion").and_then(Value::as_str) == Some("failure")
+        }));
+    }
+
+    /// The same facts on the next pass are duplicates (ADR-0001 D4), a
+    /// target without a deploy workflow makes no read at all, and a
+    /// failing read is one counted error, not a stopped pass.
+    #[test]
+    fn deploy_facts_repeat_as_duplicates_and_errors_stay_counted() {
+        let home = TempHome::new("deploy-runs-dedupe");
+        let store = open_store(&home);
+        let runs = vec![Run::finished(
+            "f5d4bf1",
+            "v1.0.1",
+            "success",
+            "2026-12-10T09:00:00Z",
+        )];
+        let gh = FakeGitHub::new().with_workflows("octo/sp", "deploy.yml", runs.clone());
+
+        ingest_github(&store, &gh, &[deploy_target()], &[], FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[deploy_target()], &[], FACTORY, NOW);
+        assert_eq!(report.appended, 0);
+        assert_eq!(report.duplicates, 1, "the same run on the next pass");
+        assert_eq!(report.errors, 0);
+
+        // No deploy workflow configured: no workflow read happens, no
+        // fact lands.
+        let mut without = deploy_target();
+        without.deploy_workflow = None;
+        let report = ingest_github(&store, &gh, &[without], &[], FACTORY, NOW);
+        assert_eq!(report.appended, 0);
+        assert_eq!(report.errors, 0);
+
+        // A failing repo read is one of the target's errors.
+        let failing = FakeGitHub::new().with_failing_repo("octo/sp");
+        let report = ingest_github(&store, &failing, &[deploy_target()], &[], FACTORY, NOW);
+        assert_eq!(report.errors, 1);
     }
 }
