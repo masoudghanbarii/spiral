@@ -99,6 +99,7 @@ fn empty_factory() -> Factory {
             min_count: 3,
             window_items: 30,
             every_hours: 24,
+            guard_delta: 0.1,
         },
         frozen: spiral_core::factory::Frozen {
             paths: vec!["scripts/ci.sh".into()],

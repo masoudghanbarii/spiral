@@ -124,8 +124,9 @@ fn default_watch_min_success_rate() -> f64 {
 }
 
 /// The `[improve]` table of `factory.toml` (ADR-0001 D9). The optional
-/// keys default to `3`, `30` and `24` (issue #37).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// keys default to `3`, `30`, `24` and `0.1` (issues #37, #38).
+/// (`Eq` is gone since issue #38: `guard_delta` carries a ratio.)
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Improve {
     pub max_open: u64,
@@ -143,9 +144,14 @@ pub struct Improve {
     /// this much, read from the last `analysis_run` span.
     #[serde(default = "default_improve_every_hours")]
     pub every_hours: u64,
+    /// The guard slack of the improvement experiments (issue #38;
+    /// default 0.1): how much a guard metric may regress, as an absolute
+    /// difference, before the trial reverts.
+    #[serde(default = "default_improve_guard_delta")]
+    pub guard_delta: f64,
 }
 
-/// The defaults of the optional `[improve]` keys (issue #37).
+/// The defaults of the optional `[improve]` keys (issues #37, #38).
 fn default_improve_min_count() -> u64 {
     3
 }
@@ -154,6 +160,9 @@ fn default_improve_window_items() -> u64 {
 }
 fn default_improve_every_hours() -> u64 {
     24
+}
+fn default_improve_guard_delta() -> f64 {
+    0.10
 }
 
 /// The frozen paths of one file (ADR-0001 D11). `factory.toml` declares

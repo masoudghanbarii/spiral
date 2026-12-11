@@ -17,7 +17,10 @@
 //! Between the execute and report steps the engine analysis starts (issue
 //! #37), at most once per `improve.every_hours`, under the improve
 //! capability's own effective mode — its rehearsal is no part of the
-//! pass's done/shadow/failed counts.
+//! pass's done/shadow/failed counts. After it the experiment ledger runs
+//! (issue #38): merged improvements start their trial, filled trials get
+//! their verdict, and a revert emits its issue — the ledger's own spans
+//! ride outside the done/shadow/failed counts like the analysis's.
 //!
 //! An error while handling one item is logged and does not end the loop
 //! (per-item isolation); whole-pass errors — the store cannot be opened,
@@ -26,17 +29,19 @@
 use serde_json::{json, Value};
 use spiral_core::decide::{self, Action, Capability};
 use spiral_core::defects::{escaped_defect_span, issue_body, link_defects, merged_sha};
+use spiral_core::experiment::{self, Decision, Experiment, ExperimentStatus, EXPERIMENT_STARTED};
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::release::ReleaseDecision;
+use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ItemRef, Span};
 use spiral_core::state::ItemView;
 use spiral_core::verify::parse_criteria;
 use spiral_core::watch::watch_actions;
-use spiral_exec::agent::OpenCodeRunner;
+use spiral_exec::agent::{AgentRunner, OpenCodeRunner};
 use spiral_exec::executor::{self, Outcome};
-use spiral_exec::github::GhCli;
+use spiral_exec::github::{GhCli, GitHub};
 use spiral_exec::ingest_github::{ingest_github, views_from_store};
-use spiral_exec::prober::CurlProber;
+use spiral_exec::prober::{CurlProber, Prober};
 use spiral_store::factory_files::{load_factory, load_verifier_prompt};
 use spiral_store::health::health_urls_from_home;
 use spiral_store::ingest::ingest_daemon;
@@ -286,6 +291,23 @@ pub fn run(flags: &[String]) -> i32 {
             }
         }
 
+        // 5e. The experiment ledger (issue #38, ADR-0001 D8 H3): merged
+        // improvements start their trial, trials past their window get
+        // their verdict — and a revert emits its issue through the usual
+        // action executor, under the improve capability's effective mode.
+        experiment_pass(
+            &store,
+            &gh,
+            &agent,
+            &prober,
+            &template,
+            &factory,
+            &evidence,
+            &done_keys,
+            &factory_version,
+            &now,
+        );
+
         // 6. One JSON pass line, to stderr (the loop's stdout stays free).
         eprintln!(
             "{}",
@@ -427,6 +449,168 @@ fn link_defect_pass(
     (linked, recorded)
 }
 
+/// One experiment pass (issue #38, ADR-0001 D8 H3), the hill-climbing
+/// loop's ledger over the store:
+///
+///   - a merged improvement issue (its `pr_merged` span in the item's
+///     trace, its signature marker in the recorded issue bodies) starts
+///     an experiment when the gate is open — one trial at a time, the
+///     earliest-merged improvement first; the `experiment_started` span
+///     carries the baseline;
+///   - every trial past its `improve.trial_items` window gets its
+///     verdict as one `experiment_kept` or `experiment_reverted` span;
+///   - a revert additionally opens the revert issue — the usual action
+///     executor, whose key guard (`improve:<repo>:revert:<id>`) keeps a
+///     repeat issue from happening and whose mode is the improve
+///     capability's effective mode, so an off capability acts on
+///     nothing and a shadowed one rehearses.
+///
+/// The facts are spans with an id per experiment and kind — the store's
+/// dedup makes re-passes append nothing. Errors of one read or one
+/// append are logged and do not stop the pass (per-item isolation,
+/// ADR-0001 D5).
+#[allow(clippy::too_many_arguments)]
+fn experiment_pass(
+    store: &TraceStore,
+    gh: &dyn GitHub,
+    agent: &dyn AgentRunner,
+    prober: &dyn Prober,
+    template: &str,
+    factory: &Factory,
+    evidence: &[Span],
+    done_keys: &HashSet<String>,
+    factory_version: &str,
+    now: &str,
+) {
+    // The item traces, the scorecards they fold into, and the ledger.
+    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    let items = match store.list_items() {
+        Ok(items) => items,
+        Err(e) => {
+            eprintln!("spiral run: experiment ledger: could not list work items: {e}");
+            return;
+        }
+    };
+    for item in items {
+        spans_by_item.insert(item.clone(), store.read_item(&item).spans);
+    }
+    let all_scorecards: Vec<Scorecard> = spans_by_item
+        .values()
+        .flat_map(|spans| scorecards(spans))
+        .collect();
+    let ledger = experiment::experiments_from_spans(&spans_by_item);
+    let trial_items = factory.improve.trial_items as usize;
+
+    // The starts: at most one trial at a time, so the metrics judge one
+    // change at a time; the earliest-merged improvement without a
+    // ledger entry starts. A later pass reads the trial (and its pending
+    // verdict) from the appended fact.
+    if experiment::can_start(&ledger) {
+        let mut unstarted: Vec<Experiment> = spans_by_item
+            .iter()
+            .filter(|(_item, spans)| !spans.iter().any(|span| span.kind == EXPERIMENT_STARTED))
+            .filter_map(|(_item, spans)| {
+                experiment::experiment_start(spans, &all_scorecards, trial_items)
+            })
+            .collect();
+        unstarted.sort_by(experiment::experiments_started_order);
+        if let Some(starting) = unstarted.first() {
+            match store.append(&experiment::experiment_started_span(
+                starting,
+                now,
+                factory_version,
+            )) {
+                Ok(AppendStatus::Appended) => eprintln!(
+                    "spiral run: experiment {} started (baseline runs_per_shipped_item {:?})",
+                    starting.id, starting.baseline.runs_per_shipped_item
+                ),
+                Ok(AppendStatus::Duplicate) => {} // started on an earlier pass
+                Err(e) => eprintln!("spiral run: experiment start for {}: {e}", starting.id),
+            }
+        }
+    }
+
+    // The trials: every ledger entry still in `Trial`, judged by the
+    // metrics once its window has filled.
+    for entry in &ledger {
+        if entry.status != ExperimentStatus::Trial {
+            continue; // the verdict landed on an earlier pass
+        }
+        match experiment::experiment_decision(entry, &all_scorecards, trial_items, &factory.improve)
+        {
+            Decision::Pending => {}
+            Decision::Keep { delta } => {
+                match store.append(&experiment::experiment_kept_span(
+                    entry,
+                    delta,
+                    now,
+                    factory_version,
+                )) {
+                    Ok(AppendStatus::Appended) => eprintln!(
+                        "spiral run: experiment {} kept (delta {:?})",
+                        entry.id, delta
+                    ),
+                    Ok(AppendStatus::Duplicate) => {} // the verdict landed already
+                    Err(e) => eprintln!("spiral run: experiment keep for {}: {e}", entry.id),
+                }
+            }
+            Decision::Revert { reasons } => {
+                // The fact first, then the effect: the trial's metrics
+                // and reasons ride in the `experiment_reverted` span;
+                // the issue (if the mode lets it) follows.
+                let trial =
+                    experiment::experiment_trial_metrics(entry, &all_scorecards, trial_items);
+                match store.append(&experiment::experiment_reverted_span(
+                    entry,
+                    &trial,
+                    &reasons,
+                    now,
+                    factory_version,
+                )) {
+                    Ok(AppendStatus::Appended) => eprintln!(
+                        "spiral run: experiment {} reverted ({})",
+                        entry.id,
+                        reasons.join("; ")
+                    ),
+                    Ok(AppendStatus::Duplicate) => {} // the verdict landed already
+                    Err(e) => eprintln!("spiral run: experiment revert for {}: {e}", entry.id),
+                }
+                // The revert issue: one per experiment — a key settled
+                // by an earlier pass is not re-executed, the same rule
+                // the release decisions go through; the executor
+                // re-checks the store either way.
+                let repo = format!("{}/{}", entry.id.owner, entry.id.repo);
+                let action = Action::OpenImprovementIssue {
+                    repo,
+                    title: experiment::revert_issue_title(entry),
+                    body: experiment::revert_issue_body(entry, &reasons),
+                    dedupe: format!("revert:{}", entry.id),
+                };
+                if done_keys.contains(&action.key()) {
+                    continue;
+                }
+                let mode = effective_mode(factory, Capability::Improve, evidence);
+                match executor::execute(
+                    &action,
+                    mode,
+                    store,
+                    gh,
+                    agent,
+                    prober,
+                    template,
+                    &factory.models.chain,
+                    now,
+                    factory_version,
+                ) {
+                    Outcome::Done => {}
+                    Outcome::Shadow => {} // rehearsed; the promotion evidence counts
+                    Outcome::Failed | Outcome::Skipped => {}
+                }
+            }
+        }
+    }
+}
+
 /// One pass's timestamp, RFC 3339 UTC (`lifecycle::iso`); empty when the
 /// clock cannot be read — an action span with an empty `ts` is a rejected
 /// span, but that only happens on a broken clock, and the store logs it.
@@ -489,4 +673,439 @@ cd = false
 soak_paths = ["nyx-agent/**"]
 "#;
     Factory::parse(text).expect("the test factory parses")
+}
+
+#[cfg(test)]
+mod experiments {
+    //! The experiment ledge of `spiral run` (issue #38): a merged
+    //! improvement starts its trial, a filled trial gets its verdict as
+    //! a span, and a revert's issue goes through the action executor
+    //! under the improve capability's effective mode.
+
+    use super::*;
+    use spiral_core::experiment::{
+        experiment_started_span, Experiment, ExperimentStatus, EXPERIMENT_KEPT,
+        EXPERIMENT_REVERTED, EXPERIMENT_STARTED,
+    };
+    use spiral_core::metrics::fleet_metrics;
+    use spiral_core::span::{span_id, Stage};
+    use spiral_exec::agent::FakeAgentRunner;
+    use spiral_exec::github::FakeGitHub;
+    use spiral_exec::prober::FakeProber;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+
+    /// A unique temporary home for one test's store.
+    fn temp_store(label: &str) -> TraceStore {
+        let home = std::env::temp_dir().join(format!(
+            "spiral-run-exp-{}-{}-{}",
+            label,
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed),
+        ));
+        TraceStore::open(&home).expect("a fresh store")
+    }
+
+    /// The factory of these tests: one target, the improve capability's
+    /// mode as given, `trial_items = 2` (and the default guard delta —
+    /// the file carries `guard_delta` nowhere).
+    fn factory(mode: Mode) -> Factory {
+        let mode = match mode {
+            Mode::On => "on",
+            Mode::Shadow => "shadow",
+            Mode::Off => "off",
+        };
+        Factory::parse(&format!(
+            "schema = 1\ntrusted_authors = [\"a\"]\n[modes]\nverify = \"on\"\nrelease = \"shadow\"\nrollback = \"shadow\"\nimprove = \"{mode}\"\nintake = \"off\"\n[promotion]\nafter = 5\n[budgets]\nretries_per_item = 3\nrun_minutes = 60\nruns_per_hour = 10\n[models]\nchain = [\"m1\", \"m2\"]\n[release]\nquiet_minutes = 60\n[watch]\nminutes = 10\n[improve]\nmax_open = 3\ntrial_items = 2\nmin_count = 1\nwindow_items = 30\nevery_hours = 24\n[frozen]\npaths = [\"scripts/ci.sh\"]\n[[target]]\nrepo = \"octo/sp\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n"
+        ))
+        .expect("the test factory parses")
+    }
+
+    fn ref_of(item: &str) -> ItemRef {
+        item.parse::<ItemRef>().expect("a valid item ref")
+    }
+
+    /// One GitHub fact of one item's trace.
+    fn fact(item: &str, ts: &str, kind: &str, stage: Stage, attrs: serde_json::Value) -> Span {
+        Span::new(
+            span_id("github", &format!("{kind}:{item}:{ts}")),
+            ts.to_string(),
+            Some(ref_of(item)),
+            None,
+            stage,
+            kind,
+            "github",
+            "fac0",
+            attrs.as_object().cloned().unwrap_or_default(),
+        )
+    }
+
+    /// One scored run of one item: `run_started`, optionally the merge,
+    /// `run_finished` — a shipped run when `merged`, a failed run's
+    /// shape otherwise.
+    fn scored_run(item: &str, run: u64, start: &str, finish: &str, merged: bool) -> Vec<Span> {
+        let mut spans = vec![Span::new(
+            span_id("daemon", &format!("run_started:{item}:{run}")),
+            start.to_string(),
+            Some(ref_of(item)),
+            Some(run),
+            Stage::Run,
+            "run_started",
+            "daemon",
+            "fac0",
+            serde_json::Map::new(),
+        )];
+        if merged {
+            spans.push(fact(
+                item,
+                finish,
+                "pr_merged",
+                Stage::Merge,
+                serde_json::json!({"pr": run}),
+            ));
+        }
+        spans.push(Span::new(
+            span_id("daemon", &format!("run_finished:{item}:{run}")),
+            finish.to_string(),
+            Some(ref_of(item)),
+            Some(run),
+            Stage::Run,
+            "run_finished",
+            "daemon",
+            "fac0",
+            serde_json::json!({"status": "success"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        ));
+        spans
+    }
+
+    /// The improvement issue's body with the signature marker last.
+    fn improvement_body() -> String {
+        "## Context\n\nA better probe retry.\n\n<!-- spiral:signature:abcd1234abcdef01 -->"
+            .to_string()
+    }
+
+    /// One marked, merged improvement: `issue_seen` (the recorded body)
+    /// then `pr_merged` at `merged_ts`.
+    fn improvement(item: &str, merged_ts: &str) -> Vec<Span> {
+        vec![
+            fact(
+                item,
+                "2026-12-01T09:00:00Z",
+                "issue_seen",
+                Stage::Intake,
+                serde_json::json!({"title": "Improve", "body": improvement_body()}),
+            ),
+            fact(
+                item,
+                merged_ts,
+                "pr_merged",
+                Stage::Merge,
+                serde_json::json!({"sha": "0123456789abcdef"}),
+            ),
+        ]
+    }
+
+    /// Seed the trial item's scorecards: the baseline item #1's one
+    /// shipped run before the merge, and `per_item` shipped runs for
+    /// each of `items` after it.
+    fn seed_trial_scorecards(store: &TraceStore, per_item: u64, items: &[&str]) {
+        for span in scored_run(
+            "octo/sp#1",
+            1,
+            "2026-12-04T09:00:00Z",
+            "2026-12-04T10:00:00Z",
+            true,
+        ) {
+            store.append(&span).unwrap();
+        }
+        for item in items {
+            for run in 1..=per_item {
+                for span in scored_run(
+                    item,
+                    run,
+                    "2026-12-06T09:00:00Z",
+                    "2026-12-06T10:00:00Z",
+                    true,
+                ) {
+                    store.append(&span).unwrap();
+                }
+            }
+        }
+    }
+
+    /// The in-trial experiment of item `octo/sp#7`: its span appended
+    /// (started at 12-05T12:00 by `experiments_from_spans`' read), the
+    /// Experiment handed back. The baseline is item #1's folded
+    /// scorecards — what `experiment_start` would have read at the
+    /// merge.
+    fn start_trial(store: &TraceStore) -> Experiment {
+        let baseline_cards = scorecards(&store.read_item(&ref_of("octo/sp#1")).spans);
+        let experiment = Experiment {
+            id: ref_of("octo/sp#7"),
+            issue: 7,
+            signature_hash: "abcd1234abcdef01".to_string(),
+            started_ts: "2026-12-05T12:00:00Z".to_string(),
+            baseline: fleet_metrics(&baseline_cards),
+            status: ExperimentStatus::Trial,
+        };
+        let span = experiment_started_span(&experiment, "2026-12-05T13:00:00Z", "fac0");
+        store.append(&span).expect("the started span appends");
+        experiment
+    }
+
+    /// One pass over the store, with the fakes riding along.
+    fn pass(store: &TraceStore, factory: &Factory) -> (FakeGitHub, FakeAgentRunner) {
+        let gh = FakeGitHub::new();
+        let agent = FakeAgentRunner::new();
+        let prober = FakeProber::healthy();
+        let (done_keys, evidence) = action_history(store);
+        experiment_pass(
+            store,
+            &gh,
+            &agent,
+            &prober,
+            "",
+            factory,
+            &evidence,
+            &done_keys,
+            "fac0",
+            "2026-12-08T12:00:00Z",
+        );
+        (gh, agent)
+    }
+
+    fn item_spans(store: &TraceStore, item: &str) -> Vec<Span> {
+        store.read_item(&ref_of(item)).spans
+    }
+
+    fn kinds(spans: &[Span]) -> Vec<String> {
+        spans.iter().map(|span| span.kind.clone()).collect()
+    }
+
+    #[test]
+    fn the_earliest_merged_improvement_starts_its_trial_once() {
+        let store = temp_store("start");
+        // Two marked, merged improvements, no trial running: the
+        // earliest merge starts.
+        for span in improvement("octo/sp#6", "2026-12-04T12:00:00Z") {
+            store.append(&span).unwrap();
+        }
+        for span in improvement("octo/sp#7", "2026-12-05T12:00:00Z") {
+            store.append(&span).unwrap();
+        }
+        // One unmarked merged item starts nothing.
+        store
+            .append(&fact(
+                "octo/sp#5",
+                "2026-12-03T12:00:00Z",
+                "issue_seen",
+                Stage::Intake,
+                serde_json::json!({"title": "No marker", "body": "no signature here"}),
+            ))
+            .unwrap();
+        store
+            .append(&fact(
+                "octo/sp#5",
+                "2026-12-04T18:00:00Z",
+                "pr_merged",
+                Stage::Merge,
+                serde_json::json!({"sha": "merged"}),
+            ))
+            .unwrap();
+        pass(&store, &factory(Mode::On));
+        assert_eq!(
+            kinds(&item_spans(&store, "octo/sp#6"))
+                .iter()
+                .filter(|kind| **kind == EXPERIMENT_STARTED)
+                .count(),
+            1,
+            "the earliest merge started"
+        );
+        assert!(
+            !kinds(&item_spans(&store, "octo/sp#7")).contains(&EXPERIMENT_STARTED.to_string()),
+            "one trial at a time: the later merge waits"
+        );
+        assert!(
+            !kinds(&item_spans(&store, "octo/sp#5")).contains(&EXPERIMENT_STARTED.to_string()),
+            "an unmarked merge starts nothing"
+        );
+        // The started span says who and when.
+        let trace = item_spans(&store, "octo/sp#6");
+        let started = &trace
+            .iter()
+            .find(|span| span.kind == EXPERIMENT_STARTED)
+            .expect("the started span");
+        assert_eq!(started.stage, Stage::Improve);
+        assert_eq!(started.source, "spiral");
+        assert_eq!(started.ts, "2026-12-08T12:00:00Z");
+        assert_eq!(
+            started.attrs.get("started_ts"),
+            Some(&serde_json::json!("2026-12-04T12:00:00Z"))
+        );
+        assert_eq!(started.attrs.get("issue"), Some(&serde_json::json!(6u64)));
+        // The re-pass appends nothing: the store's dedup keeps the fact
+        // at most once.
+        pass(&store, &factory(Mode::On));
+        assert_eq!(
+            kinds(&item_spans(&store, "octo/sp#6"))
+                .iter()
+                .filter(|kind| **kind == EXPERIMENT_STARTED)
+                .count(),
+            1,
+            "the second pass appends nothing"
+        );
+    }
+
+    #[test]
+    fn a_pending_trial_records_no_verdict_yet() {
+        let store = temp_store("pending");
+        // One distinct trial item: the window (`trial_items = 2`) has
+        // not filled.
+        seed_trial_scorecards(&store, 1, &["octo/sp#8"]);
+        start_trial(&store);
+        pass(&store, &factory(Mode::On));
+        let trace = kinds(&item_spans(&store, "octo/sp#7"));
+        assert!(
+            !trace.contains(&EXPERIMENT_KEPT.to_string())
+                && !trace.contains(&EXPERIMENT_REVERTED.to_string()),
+            "the window is short: no verdict, {trace:?}"
+        );
+    }
+
+    #[test]
+    fn an_equal_trial_keeps_and_opens_nothing() {
+        let store = temp_store("keep");
+        seed_trial_scorecards(&store, 1, &["octo/sp#8", "octo/sp#9"]);
+        start_trial(&store);
+        let (gh, _agent) = pass(&store, &factory(Mode::On));
+        let trace = item_spans(&store, "octo/sp#7");
+        assert!(
+            kinds(&trace).contains(&EXPERIMENT_KEPT.to_string()),
+            "the equal primary keeps, {:?}",
+            kinds(&trace)
+        );
+        let kept = trace
+            .iter()
+            .find(|span| span.kind == EXPERIMENT_KEPT)
+            .expect("the kept span");
+        assert_eq!(kept.stage, Stage::Improve);
+        assert_eq!(kept.source, "spiral");
+        assert_eq!(kept.attrs.get("delta"), Some(&serde_json::json!(0.0)));
+        assert!(gh.issues_created().is_empty(), "a keep opens no issue");
+        // The verdict repeats nothing: the folded ledger is `Kept`.
+        pass(&store, &factory(Mode::On));
+        assert_eq!(
+            kinds(&item_spans(&store, "octo/sp#7"))
+                .iter()
+                .filter(|kind| **kind == EXPERIMENT_KEPT)
+                .count(),
+            1
+        );
+        assert!(gh.issues_created().is_empty());
+    }
+
+    #[test]
+    fn a_worse_trial_reverts_and_opens_the_issue_once() {
+        let store = temp_store("revert-on");
+        // Two shipped runs per trial item: 4 runs over 2 items is 2.0,
+        // twice the baseline's 1.0.
+        seed_trial_scorecards(&store, 2, &["octo/sp#8", "octo/sp#9"]);
+        start_trial(&store);
+        let (gh, _agent) = pass(&store, &factory(Mode::On));
+        let trace = item_spans(&store, "octo/sp#7");
+        let reverted = trace
+            .iter()
+            .find(|span| span.kind == EXPERIMENT_REVERTED)
+            .expect("the reverted span");
+        assert_eq!(reverted.stage, Stage::Improve);
+        assert!(reverted.attrs.get("trial").is_some(), "the trial metrics");
+        assert!(
+            reverted
+                .attrs
+                .get("reasons")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|reasons| reasons.iter().any(|reason| reason
+                    .as_str()
+                    .is_some_and(|text| text.contains("runs_per_shipped_item")))),
+            "the primary's reason: {:?}",
+            reverted.attrs
+        );
+        // The revert issue: one, labelled, with the marker.
+        let issues = gh.issues_created();
+        assert_eq!(issues.len(), 1, "one revert issue");
+        assert_eq!(issues[0].repo, "octo/sp");
+        assert_eq!(issues[0].title, "Revert factory improvement octo/sp#7");
+        assert_eq!(issues[0].labels, vec!["factory-improvement"]);
+        let last = issues[0].body.lines().next_back().unwrap_or_default();
+        assert_eq!(last, "<!-- spiral:revert:octo/sp#7 -->");
+        // The key settled on the store.
+        let fleet = store.fleet_spans();
+        assert!(fleet.iter().any(|span| span.kind == "action_done"
+            && span.attrs.get("key").and_then(serde_json::Value::as_str)
+                == Some("improve:octo/sp:revert:octo/sp#7")));
+        // The re-pass neither re-verdicts nor re-opens.
+        let (gh, _agent) = pass(&store, &factory(Mode::On));
+        assert_eq!(gh.issues_created().len(), 0, "the key is settled");
+        assert_eq!(
+            kinds(&item_spans(&store, "octo/sp#7"))
+                .iter()
+                .filter(|kind| **kind == EXPERIMENT_REVERTED)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_shadowed_capability_rehearses_the_revert() {
+        let store = temp_store("revert-shadow");
+        seed_trial_scorecards(&store, 2, &["octo/sp#8", "octo/sp#9"]);
+        start_trial(&store);
+        let (gh, _agent) = pass(&store, &factory(Mode::Shadow));
+        assert!(gh.issues_created().is_empty(), "shadow opens nothing");
+        // The fact landed anyway, the action rehearsed.
+        assert!(
+            kinds(&item_spans(&store, "octo/sp#7")).contains(&EXPERIMENT_REVERTED.to_string()),
+            "the ledger fact is unconditional"
+        );
+        let fleet = store.fleet_spans();
+        let shadow = fleet
+            .iter()
+            .find(|span| span.kind == "action_shadow")
+            .expect("the rehearsal span");
+        assert_eq!(
+            shadow
+                .attrs
+                .get("capability")
+                .and_then(serde_json::Value::as_str),
+            Some("improve")
+        );
+        assert_eq!(
+            shadow.attrs.get("key").and_then(serde_json::Value::as_str),
+            Some("improve:octo/sp:revert:octo/sp#7")
+        );
+    }
+
+    #[test]
+    fn an_off_capability_records_the_fact_and_acts_on_nothing() {
+        let store = temp_store("revert-off");
+        seed_trial_scorecards(&store, 2, &["octo/sp#8", "octo/sp#9"]);
+        start_trial(&store);
+        let (gh, _agent) = pass(&store, &factory(Mode::Off));
+        assert!(gh.issues_created().is_empty(), "off opens nothing");
+        assert!(
+            kinds(&item_spans(&store, "octo/sp#7")).contains(&EXPERIMENT_REVERTED.to_string()),
+            "the ledger fact is unconditional"
+        );
+        assert!(
+            !store
+                .fleet_spans()
+                .iter()
+                .any(|span| span.kind == "action_done" || span.kind == "action_shadow"),
+            "off appends no action span"
+        );
+    }
 }

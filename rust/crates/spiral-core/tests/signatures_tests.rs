@@ -366,6 +366,7 @@ fn candidates_respect_min_count_open_issues_and_max_open() {
         min_count: 3,
         window_items: 30,
         every_hours: 24,
+        guard_delta: 0.1,
     };
     let entry = |sig: &str, count: u64| -> SignatureCount {
         let hash = signature_hash(sig);
@@ -469,6 +470,7 @@ fn the_issue_body_carries_the_sections_and_the_marker() {
         min_count: 3,
         window_items: 30,
         every_hours: 24,
+        guard_delta: 0.1,
     };
     let sig = "verify/parked/verifier down";
     let counted = &top_signatures(

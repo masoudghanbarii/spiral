@@ -8,6 +8,7 @@
 //! `update` is the pull-based self-delivery command (ADR-0001 D16).
 
 pub mod analyze;
+pub mod experiment;
 pub mod factory;
 pub mod ingest;
 pub mod metrics;

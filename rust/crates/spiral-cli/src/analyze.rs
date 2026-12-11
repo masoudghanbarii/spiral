@@ -173,7 +173,22 @@ pub(crate) fn analyze_pass(
     let target_names: Vec<String> = factory.target.iter().map(|t| t.repo.clone()).collect();
     let mode = crate::run::effective_mode(factory, Capability::Improve, &spans);
 
+    // The experiment ledger's gate (issue #38): while an improvement
+    // experiment is in trial, this pass opens no new improvement issue —
+    // the fleet judges one change at a time, and a signature proposed
+    // mid-trial would not be measurable. The counting above and the
+    // `analysis_run` span below are unaffected.
+    let gate_open = spiral_core::experiment::can_start(&ledger_of(&spans));
+    if !gate_open {
+        eprintln!(
+            "spiral analyze: an improvement experiment is in trial; the pass opens no issue (issue #38)"
+        );
+    }
+
     for candidate in &candidates {
+        if !gate_open {
+            continue; // the gate: one change is being judged already
+        }
         // The candidate's sample spans, in window order (the ids top
         // gave are store order; up to five either way).
         let ids: BTreeSet<&str> = candidate.sample_ids.iter().map(String::as_str).collect();
@@ -338,6 +353,23 @@ fn parse_proposal(answer: &str) -> Option<Proposal> {
     })
 }
 
+/// The experiment ledger of one span history (issue #38): the spans
+/// grouped per item, [`spiral_core::experiment::experiments_from_spans`]
+/// over them — the pass's gate reads the trials' statuses from it.
+fn ledger_of(spans: &[Span]) -> Vec<spiral_core::experiment::Experiment> {
+    let mut spans_by_item: std::collections::BTreeMap<spiral_core::span::ItemRef, Vec<Span>> =
+        Default::default();
+    for span in spans {
+        if let Some(item) = &span.item {
+            spans_by_item
+                .entry(item.clone())
+                .or_default()
+                .push(span.clone());
+        }
+    }
+    spiral_core::experiment::experiments_from_spans(&spans_by_item)
+}
+
 #[cfg(test)]
 mod tests {
     //! The analysis flow against the fakes (issue #37): one qualifying
@@ -347,9 +379,10 @@ mod tests {
     //! nothing and rehearses under `capability: improve`.
 
     use super::*;
+    use spiral_core::experiment::{experiment_started_span, Experiment, ExperimentStatus};
     use spiral_core::factory::{Factory, Mode};
     use spiral_core::signatures::ANALYSIS_RUN;
-    use spiral_core::span::{span_id, Stage};
+    use spiral_core::span::{span_id, ItemRef, Stage};
     use spiral_exec::agent::FakeAgentRunner;
     use spiral_exec::github::FakeGitHub;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -641,6 +674,84 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some("improve")
         );
+    }
+
+    /// The ledger gate (issue #38): a pass while an improvement
+    /// experiment is in trial counts its candidate, opens no issue and
+    /// still records itself — the `analysis_run` span keeps the
+    /// `every_hours` throttle maintained.
+    #[test]
+    fn a_pass_while_a_trial_is_in_flight_opens_no_issue_but_still_records_itself() {
+        let store = fresh_store("gated");
+        seed_failures(&store);
+        // One past improvement, merged and started: its trial is
+        // in flight.
+        let trial_item: ItemRef = "octo/sp#88".parse().unwrap();
+        store
+            .append(&span_id_item(
+                &trial_item,
+                "2026-12-01T09:00:00Z",
+                "pr_merged",
+            ))
+            .unwrap();
+        let experiment = Experiment {
+            id: trial_item,
+            issue: 88,
+            signature_hash: "abcd1234abcdef01".to_string(),
+            started_ts: "2026-12-01T12:00:00Z".to_string(),
+            baseline: spiral_core::metrics::fleet_metrics(&[]),
+            status: ExperimentStatus::Trial,
+        };
+        store
+            .append(&experiment_started_span(
+                &experiment,
+                "2026-12-01T13:00:00Z",
+                "fac0",
+            ))
+            .unwrap();
+        let gh = FakeGitHub::new();
+        let agent = FakeAgentRunner::new().with_answer("m1", ANSWER);
+        let factory = factory(Mode::On);
+        let counts = analyze_pass(
+            &store,
+            &gh,
+            &agent,
+            &factory,
+            "fac0",
+            "2026-12-10T12:00:00Z",
+            false,
+        );
+        assert_eq!(counts.candidates, 1, "the counting still counts");
+        assert_eq!(counts.opened, 0, "the gate opens no issue");
+        assert!(gh.issues_created().is_empty());
+        // The pass recorded itself: the throttle stays.
+        let fleet = store.fleet_spans();
+        assert_eq!(
+            fleet
+                .iter()
+                .filter(|span| span.kind == ANALYSIS_RUN)
+                .count(),
+            1,
+            "one analysis_run span"
+        );
+    }
+
+    /// One merged-fact span of one item, the gate test's merge.
+    fn span_id_item(item: &ItemRef, ts: &str, kind: &str) -> Span {
+        Span::new(
+            span_id("github", &format!("{kind}:{item}:{ts}")),
+            ts.to_string(),
+            Some(item.clone()),
+            None,
+            Stage::Merge,
+            kind,
+            "github",
+            "fac0",
+            serde_json::json!({"sha": "0123456789abcdef"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        )
     }
 
     #[test]

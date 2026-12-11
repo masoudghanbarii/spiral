@@ -6,6 +6,7 @@
 pub mod app;
 pub mod decide;
 pub mod defects;
+pub mod experiment;
 pub mod factory;
 pub mod ingest_daemon;
 pub mod lifecycle;
