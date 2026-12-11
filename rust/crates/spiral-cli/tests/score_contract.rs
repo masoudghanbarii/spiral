@@ -191,6 +191,7 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
             "time_to_green_s",
             "outcome",
             "finished_ts",
+            "escaped",
         ]
     );
 

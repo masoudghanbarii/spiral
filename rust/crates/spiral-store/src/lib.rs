@@ -6,5 +6,6 @@
 pub mod factory_files;
 pub mod health;
 pub mod ingest;
+pub mod regressions;
 pub mod run_logs;
 pub mod trace;

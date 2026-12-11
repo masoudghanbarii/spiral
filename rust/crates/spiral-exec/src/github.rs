@@ -31,6 +31,11 @@ use std::time::Duration;
 /// (issue #16, ADR-0001 F6).
 pub const GH_TIMEOUT_SECS: u64 = 30;
 
+/// How many of a repo's newest issues — and of its newest merged pull
+/// requests — one bounded `recent` read looks at (issue #35, ADR-0001
+/// D5).
+pub const RECENT_SCAN_LIMIT: usize = 30;
+
 /// How often the bounded run polls the child for exit.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -79,6 +84,10 @@ impl std::error::Error for GhError {}
 pub struct PullRequest {
     /// The PR number.
     pub number: u64,
+    /// The PR title.
+    pub title: String,
+    /// The PR body, when it has one.
+    pub body: Option<String>,
     /// The commit the PR currently points at.
     pub head_sha: String,
     /// gh's state, lowercased.
@@ -110,12 +119,20 @@ pub struct Check {
 /// lowercased (`open`, `closed`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
+    /// The issue number.
+    pub number: u64,
     /// gh's state, lowercased.
     pub state: String,
     /// The issue title.
     pub title: String,
     /// The issue body, when it has one.
     pub body: Option<String>,
+    /// When the issue was created (RFC 3339, as gh reported it).
+    pub created_at: String,
+    /// When the issue was last updated (RFC 3339, as gh reported it) —
+    /// for a reopened issue, the close fact behind the reopen (issue
+    /// #35).
+    pub updated_at: String,
     /// When the issue was closed, for closed issues.
     pub closed_at: Option<String>,
     /// The author's login (the name when there is no login, else empty).
@@ -147,8 +164,19 @@ pub trait GitHub {
     fn checks(&self, repo: &str, pr: u64) -> Result<Vec<Check>, GhError>;
     /// One issue on `repo`.
     fn issue(&self, repo: &str, number: u64) -> Result<Issue, GhError>;
-    /// The newest `limit` published releases of `repo.
+    /// The newest `limit` published releases of `repo`.
     fn releases(&self, repo: &str, limit: usize) -> Result<Vec<Release>, GhError>;
+    /// The issues of `repo` touched after `since_ts` (issue #35), in
+    /// gh's order, at most a bounded list — the `issue_seen` facts the
+    /// ingest folds on the new issues' own items, and the open-again
+    /// reads of the items with an `issue_closed` span. The touch
+    /// (`updated_at`), not the creation, is the window: an old issue
+    /// reopened today must still be seen.
+    fn recent_issues(&self, repo: &str, since_ts: &str) -> Result<Vec<Issue>, GhError>;
+    /// The pull requests of `repo` merged after `since_ts` (issue #35),
+    /// in gh's order (newest first), at most a bounded list — whose
+    /// `Revert`-titled members fold into `revert_merged` facts.
+    fn recent_merged_prs(&self, repo: &str, since_ts: &str) -> Result<Vec<PullRequest>, GhError>;
     /// The unified git diff of pull request `pr` on `repo` (issue #29):
     /// the verifier's `{{diff}}` material. An empty string for a PR with
     /// no diff.
@@ -226,6 +254,8 @@ impl PullRequest {
     pub fn open(number: u64, head_sha: impl Into<String>, created_at: impl Into<String>) -> Self {
         PullRequest {
             number,
+            title: String::new(),
+            body: None,
             head_sha: head_sha.into(),
             state: "open".into(),
             created_at: created_at.into(),
@@ -242,11 +272,21 @@ impl PullRequest {
     ) -> Self {
         PullRequest {
             number,
+            title: String::new(),
+            body: None,
             head_sha: head_sha.into(),
             state: "merged".into(),
             created_at: created_at.into(),
             merged_at: Some(merged_at.into()),
         }
+    }
+
+    /// The PR's `title` and `body` (issue #35: the revert facts read
+    /// them).
+    pub fn titled(mut self, title: impl Into<String>, body: impl Into<String>) -> Self {
+        self.title = title.into();
+        self.body = Some(body.into());
+        self
     }
 }
 
@@ -278,9 +318,12 @@ impl Issue {
     /// An open issue.
     pub fn open(title: impl Into<String>, author: impl Into<String>) -> Self {
         Issue {
+            number: 0,
             state: "open".into(),
             title: title.into(),
             body: None,
+            created_at: String::new(),
+            updated_at: String::new(),
             closed_at: None,
             author: author.into(),
         }
@@ -289,12 +332,36 @@ impl Issue {
     /// A closed issue closed at `closed_at`.
     pub fn closed(title: impl Into<String>, author: impl Into<String>, closed_at: &str) -> Self {
         Issue {
+            number: 0,
             state: "closed".into(),
             title: title.into(),
             body: None,
+            created_at: String::new(),
+            updated_at: String::new(),
             closed_at: Some(closed_at.into()),
             author: author.into(),
         }
+    }
+
+    /// The issue's number and creation time (issue #35: the `issue_seen`
+    /// fact reads them).
+    pub fn numbered(mut self, number: u64, created_at: &str) -> Self {
+        self.number = number;
+        self.created_at = created_at.into();
+        self
+    }
+
+    /// The issue's body.
+    pub fn with_body(mut self, body: impl Into<String>) -> Self {
+        self.body = Some(body.into());
+        self
+    }
+
+    /// The issue's last-update time (issue #35: the reopen fact reads
+    /// it).
+    pub fn updated_at(mut self, updated_at: &str) -> Self {
+        self.updated_at = updated_at.into();
+        self
     }
 }
 
@@ -461,6 +528,13 @@ pub struct FakeGitHub {
     checks: std::collections::BTreeMap<(String, u64), Vec<Check>>,
     issues: std::collections::BTreeMap<(String, u64), Issue>,
     releases: std::collections::BTreeMap<String, Vec<Release>>,
+    /// The repo's issue list, newest first, as `gh issue list` answers
+    /// it (issue #35). Unconfigured repos answer no issues.
+    recent: std::collections::BTreeMap<String, Vec<Issue>>,
+    /// The repo's pull-request list, newest first, as `gh pr list
+    /// --state merged` answers it (issue #35). Unconfigured repos answer
+    /// no pull requests.
+    recent_prs: std::collections::BTreeMap<String, Vec<PullRequest>>,
     diffs: std::collections::BTreeMap<(String, u64), String>,
     /// Branch-head CI per `(repo, branch)` (issue #33). Unconfigured
     /// branches answer `unknown`.
@@ -517,6 +591,20 @@ impl FakeGitHub {
     /// Configure the released list of one repo (newest first, like gh).
     pub fn with_releases(mut self, repo: &str, releases: Vec<Release>) -> Self {
         self.releases.insert(repo.into(), releases);
+        self
+    }
+
+    /// Configure the repo's issue list, newest first, as gh `issue list`
+    /// answers (issue #35).
+    pub fn with_recent_issues(mut self, repo: &str, issues: Vec<Issue>) -> Self {
+        self.recent.insert(repo.into(), issues);
+        self
+    }
+
+    /// Configure the repo's pull-request list, newest first, as gh
+    /// `pr list --state merged` answers (issue #35).
+    pub fn with_recent_prs(mut self, repo: &str, prs: Vec<PullRequest>) -> Self {
+        self.recent_prs.insert(repo.into(), prs);
         self
     }
 
@@ -646,9 +734,12 @@ impl GitHub for FakeGitHub {
             .get(&(repo.to_string(), number))
             .cloned()
             .unwrap_or_else(|| Issue {
+                number,
                 state: "open".into(),
                 title: format!("issue {number}"),
                 body: None,
+                created_at: String::new(),
+                updated_at: String::new(),
                 closed_at: None,
                 author: String::new(),
             }))
@@ -657,6 +748,34 @@ impl GitHub for FakeGitHub {
     fn releases(&self, repo: &str, _limit: usize) -> Result<Vec<Release>, GhError> {
         self.fail(repo)?;
         Ok(self.releases.get(repo).cloned().unwrap_or_default())
+    }
+
+    /// The repo's issues touched after `since_ts` (issue #35): when
+    /// `since_ts` reads as a timestamp, the ones whose `updated_at`
+    /// reads after it — an issue without a usable touch stays (the
+    /// store drops its repeats either way).
+    fn recent_issues(&self, repo: &str, since_ts: &str) -> Result<Vec<Issue>, GhError> {
+        self.fail(repo)?;
+        let issues = self.recent.get(repo).cloned().unwrap_or_default();
+        Ok(filter_after(issues, since_ts, |issue| {
+            Some(issue.updated_at.clone())
+        }))
+    }
+
+    /// The merged pull requests of `repo` merged after `since_ts`
+    /// (issue #35). An open or closed (unmerged) pull request never
+    /// comes back.
+    fn recent_merged_prs(&self, repo: &str, since_ts: &str) -> Result<Vec<PullRequest>, GhError> {
+        self.fail(repo)?;
+        let prs: Vec<PullRequest> = self
+            .recent_prs
+            .get(repo)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|pr| pr.state == "merged" && pr.merged_at.is_some())
+            .collect();
+        Ok(filter_after(prs, since_ts, |pr| pr.merged_at.clone()))
     }
 
     fn pr_diff(&self, repo: &str, pr: u64) -> Result<String, GhError> {
@@ -813,6 +932,25 @@ fn ordered_ts(ts: &str) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
     spiral_core::span::ts_key(ts)
 }
 
+/// Filter the newest facts down to the ones touched after `since_ts`
+/// (issue #35): when `since_ts` reads as a timestamp, only the facts
+/// with a usable timestamp after it — a fact whose timestamp does not
+/// read is kept (the caller cannot place it, and the store still drops
+/// its repeats); when `since_ts` does not read, the caller's list whole.
+fn filter_after<T, F: Fn(&T) -> Option<String>>(facts: Vec<T>, since_ts: &str, ts_of: F) -> Vec<T> {
+    let Some(since) = ordered_ts(since_ts) else {
+        return facts;
+    };
+    let mut kept = Vec::new();
+    for fact in facts {
+        let usable = ts_of(&fact).and_then(|ts| ordered_ts(&ts));
+        if usable.is_none_or(|ts| ts > since) {
+            kept.push(fact);
+        }
+    }
+    kept
+}
+
 /// The `gh` CLI implementation of [`GitHub`] (ADR-0001 F6): every call runs
 /// `gh <subcommand> … --json …`, is killed [`GH_TIMEOUT_SECS`] seconds in,
 /// and no token is read or stored (ADR-0001 D12) — `gh` brings its own
@@ -935,7 +1073,7 @@ impl GitHub for GhCli {
             "--limit".into(),
             "5".into(),
             "--json".into(),
-            "number,headRefOid,state,createdAt,mergedAt".into(),
+            "number,title,body,headRefOid,state,createdAt,mergedAt".into(),
         ];
         let value = self.gh_json(&args)?;
         let mut prs = parse_pr_list(&value)?;
@@ -967,10 +1105,58 @@ impl GitHub for GhCli {
             "-R".into(),
             repo.into(),
             "--json".into(),
-            "state,title,body,closedAt,author".into(),
+            "number,createdAt,updatedAt,state,title,body,closedAt,author".into(),
         ];
         let value = self.gh_json(&args)?;
         parse_issue(&value)
+    }
+
+    /// The repo's newest issues (issue #35), at most
+    /// [`RECENT_SCAN_LIMIT`], trimmed to the ones updated after
+    /// `since_ts` on the client side — the search grammar would be a
+    /// second vocabulary to break, the fetch stays one bounded read
+    /// (ADR-0001 D5). The touch, not the creation, is the filter: an
+    /// old issue reopened today must still be seen.
+    fn recent_issues(&self, repo: &str, since_ts: &str) -> Result<Vec<Issue>, GhError> {
+        let args = vec![
+            "issue".to_string(),
+            "list".to_string(),
+            "-R".into(),
+            repo.into(),
+            "--limit".into(),
+            RECENT_SCAN_LIMIT.to_string(),
+            "--json".into(),
+            "number,state,title,body,createdAt,updatedAt,author".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        let issues = parse_issue_list(&value)?;
+        Ok(filter_after(issues, since_ts, |issue| {
+            Some(issue.updated_at.clone())
+        }))
+    }
+
+    /// The repo's newest merged pull requests (issue #35), at most
+    /// [`RECENT_SCAN_LIMIT`], trimmed on the client side to the ones
+    /// merged after `since_ts` — the revert facts.
+    fn recent_merged_prs(&self, repo: &str, since_ts: &str) -> Result<Vec<PullRequest>, GhError> {
+        let args = vec![
+            "pr".to_string(),
+            "list".to_string(),
+            "-R".into(),
+            repo.into(),
+            "--state".into(),
+            "merged".into(),
+            "--limit".into(),
+            RECENT_SCAN_LIMIT.to_string(),
+            "--json".into(),
+            "number,title,body,mergedAt".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        let prs = parse_pr_list(&value)?
+            .into_iter()
+            .filter(|pr| pr.state == "merged" && pr.merged_at.is_some())
+            .collect();
+        Ok(filter_after(prs, since_ts, |pr| pr.merged_at.clone()))
     }
 
     fn releases(&self, repo: &str, limit: usize) -> Result<Vec<Release>, GhError> {
@@ -1291,7 +1477,7 @@ fn nested_string(value: &Value, field: &str, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// gh's `pr list --json number,headRefOid,state,createdAt,mergedAt`.
+/// gh's `pr list --json number,title,body,headRefOid,state,createdAt,mergedAt`.
 fn parse_pr_list(value: &Value) -> Result<Vec<PullRequest>, GhError> {
     let entries = value
         .as_array()
@@ -1303,6 +1489,15 @@ fn parse_pr_list(value: &Value) -> Result<Vec<PullRequest>, GhError> {
                 .get("number")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| GhError::Json("pr has no number".into()))?,
+            title: entry
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            body: entry
+                .get("body")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             head_sha: as_string(entry.get("headRefOid"), "pr headRefOid")?,
             state: as_string(entry.get("state"), "pr state")?.to_lowercase(),
             created_at: as_string(entry.get("createdAt"), "pr createdAt")?,
@@ -1361,24 +1556,39 @@ fn parse_checks(value: &Value) -> Result<Vec<Check>, GhError> {
     Ok(rollup.iter().filter_map(parse_check).collect())
 }
 
-/// gh's `issue view --json state,title,body,closedAt,author`.
+/// gh's `issue view --json number,createdAt,updatedAt,state,title,body,closedAt,author`.
 fn parse_issue(value: &Value) -> Result<Issue, GhError> {
     let author = nested_string(value, "author", "login")
         .or_else(|| nested_string(value, "author", "name"))
         .unwrap_or_default();
     Ok(Issue {
+        number: value
+            .get("number")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| GhError::Json("issue has no number".into()))?,
         state: as_string(value.get("state"), "issue state")?.to_lowercase(),
         title: as_string(value.get("title"), "issue title")?,
         body: value
             .get("body")
             .and_then(Value::as_str)
             .map(str::to_string),
+        created_at: as_string(value.get("createdAt"), "issue createdAt")?,
+        updated_at: as_string(value.get("updatedAt"), "issue updatedAt")?,
         closed_at: value
             .get("closedAt")
             .and_then(Value::as_str)
             .map(str::to_string),
         author,
     })
+}
+
+/// gh's `issue list --json number,state,title,body,createdAt,updatedAt,author`
+/// (issue #35): one entry per listed issue.
+fn parse_issue_list(value: &Value) -> Result<Vec<Issue>, GhError> {
+    let entries = value
+        .as_array()
+        .ok_or_else(|| GhError::Json("issue list is not an array".into()))?;
+    entries.iter().map(parse_issue).collect()
 }
 
 /// gh's `release list --json tagName,publishedAt`: `(tag, published_at)`
@@ -1648,11 +1858,14 @@ mod tests {
     #[test]
     fn parse_issue_reads_author_login_and_body() {
         let doc = json!({
+            "number": 21,
             "author": {"login": "masoudghanbarii", "name": "Masoud"},
             "body": "the body",
             "closedAt": null,
             "state": "OPEN",
-            "title": "[ADR-0001 F6] title"
+            "title": "[ADR-0001 F6] title",
+            "createdAt": "2026-11-30T09:00:00Z",
+            "updatedAt": "2026-11-30T09:00:00Z"
         });
         let issue = parse_issue(&doc).expect("parses");
         assert_eq!(issue.state, "open");
@@ -1661,11 +1874,14 @@ mod tests {
         assert_eq!(issue.closed_at, None);
 
         let closed = json!({
+            "number": 22,
             "author": {"login": "someone"},
             "body": null,
             "closedAt": "2026-12-10T22:40:00Z",
             "state": "CLOSED",
-            "title": "done"
+            "title": "done",
+            "createdAt": "2026-12-01T09:00:00Z",
+            "updatedAt": "2026-12-10T22:40:00Z"
         });
         let issue = parse_issue(&closed).expect("parses");
         assert_eq!(issue.state, "closed");

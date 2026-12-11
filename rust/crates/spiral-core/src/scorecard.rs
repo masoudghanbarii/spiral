@@ -75,6 +75,11 @@ pub struct Scorecard {
     pub outcome: Outcome,
     /// `ts` of the `run_finished` span, or `null` while in flight.
     pub finished_ts: Option<String>,
+    /// The run has the item's `pr_merged` span and the item carries an
+    /// `escaped_defect` span (issue #35, ADR-0001 D8.7): the run shipped
+    /// a defect that escaped.
+    #[serde(default)]
+    pub escaped: bool,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -119,6 +124,10 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
     // The runs to score: the run numbers with a `run_started` span, each
     // starting at its earliest `run_started`, ordered by that start.
+    // The escaped-defect flag of the item (issue #35): one
+    // `escaped_defect` span anywhere marks every run that carries this
+    // item's `pr_merged` as escaped.
+    let has_escaped = spans.iter().any(|span| span.kind == "escaped_defect");
     let mut starts: Vec<(Option<TsKey>, &str, u64)> = spans
         .iter()
         .filter(|span| span.kind == "run_started")
@@ -137,7 +146,15 @@ pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
     windows
         .iter()
         .enumerate()
-        .map(|(i, (run, start))| score_run(spans, *run, *start, windows.get(i + 1).map(|w| w.1)))
+        .map(|(i, (run, start))| {
+            score_run(
+                spans,
+                *run,
+                *start,
+                windows.get(i + 1).map(|w| w.1),
+                has_escaped,
+            )
+        })
         .collect()
 }
 
@@ -145,11 +162,15 @@ pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
 /// ones carrying its run number, plus runless spans whose `ts` lies in the
 /// window `[start, next_start)`; `next_start` `None` means the end of the
 /// trace. A runless span without a usable sort key belongs to no run.
+/// `has_escaped` is the item's escaped-defect flag (issue #35): when it
+/// holds, the run that carries the item's `pr_merged` span is the one
+/// that shipped a defect.
 fn score_run(
     spans: &[Span],
     run: u64,
     start: Option<TsKey>,
     next_start: Option<Option<TsKey>>,
+    has_escaped: bool,
 ) -> Scorecard {
     // The end of the window: the next run's start, or the end of the trace.
     let end = next_start.unwrap_or(None);
@@ -180,6 +201,7 @@ fn score_run(
         time_to_green_s: None,
         outcome: Outcome::InFlight,
         finished_ts: None,
+        escaped: false,
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
@@ -245,6 +267,9 @@ fn score_run(
 
     card.first_pass_ci = first_conclusion_success;
     card.time_to_green_s = time_to_green.filter(|seconds| seconds.is_finite());
+    // The run that has the item's `pr_merged` span is the shipping run;
+    // an `escaped_defect` span anywhere on the item marks it (issue #35).
+    card.escaped = has_escaped && pr_merged;
     if let Some((ts, epoch, _)) = &finished {
         card.finished_ts = Some(ts.clone());
         if let Some((_, start_epoch)) = &started {

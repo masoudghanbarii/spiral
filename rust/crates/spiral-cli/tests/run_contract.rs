@@ -4,7 +4,7 @@
 //! checkout and a temp store home; the store starts empty, so nothing
 //! calls `gh` and no test touches the network (ADR-0001 D2).
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use spiral_core::span::ts_key;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -276,4 +276,202 @@ fn run_once_with_an_invalid_factory_exits_two() {
             );
         }
     }
+}
+
+/// A factory for the linking pass (issue #35): the full factory minus
+/// `[[target]]`, so the ingest reads no repo at all and the seeded
+/// store's items are the only facts. Every capability `off`, so no
+/// action performs anything.
+const NO_TARGET_TOML: &str = r#"schema = 1
+trusted_authors = ["masoudghanbarii"]
+
+[modes]            # off | shadow | on  (ADR-0001, D10)
+verify = "off"
+release = "off"
+rollback = "off"
+improve = "off"
+intake = "off"
+
+[promotion]
+after = 5
+
+[budgets]
+retries_per_item = 3
+run_minutes = 60
+runs_per_hour = 10
+
+[models]
+chain = ["test/model"]
+
+[release]
+quiet_minutes = 5
+
+[watch]
+minutes = 10
+
+[improve]
+max_open = 5
+trial_items = 2
+
+[frozen]
+paths = ["scripts/ci.sh"]
+"#;
+
+/// Run `spiral run --once` in `workdir` with `SPIRAL_HOME`/`HOME` at the
+/// same `home` across calls (the double-run test).
+fn run_once_at(workdir: &Path, home: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_spiral"))
+        .args(["run", "--once"])
+        .current_dir(workdir)
+        .env("SPIRAL_HOME", home)
+        .env("HOME", home)
+        .env_remove("ISSUE_AGENT_DIR")
+        .output()
+        .expect("spiral binary runs")
+}
+
+/// A work item that shipped and then reopened, seeded into the store (the
+/// reactor's own span store as in production): `issue_seen` with
+/// acceptance-criteria body (`github` source), `pr_merged`, and a
+/// `release_published` — the release keeps the item out of the ingest's
+/// considered states, so no pass touches `gh`; and `issue_reopened` as
+/// the escape. No `[[target]]` in the factory, so no repo is read.
+fn seed_shipped_and_reopened(home: &Path) {
+    use spiral_core::span::{span_id, ItemRef, Span, Stage};
+    use spiral_store::trace::TraceStore;
+    let store = TraceStore::open(home).expect("the store opens");
+    let it: ItemRef = "masoudghanbarii/spiral#16".parse().expect("an item ref");
+    let mut facts = vec![
+        ("issue_seen", "2026-12-01T10:00:00Z"),
+        ("pr_merged", "2026-12-05T11:00:00Z"),
+        ("release_published", "2026-12-06T09:00:00Z"),
+        ("issue_reopened", "2026-12-10T08:00:00Z"),
+    ];
+    for (kind, ts) in facts.drain(..) {
+        let attrs = match kind {
+            "issue_seen" => json!({
+                "title": "the change broke the gate",
+                "body": "## Acceptance criteria\n- [ ] the gate stays green for #44",
+            })
+            .as_object()
+            .cloned()
+            .unwrap(),
+            "pr_merged" => json!({"pr": 44, "sha": "ba5eba11cafe"})
+                .as_object()
+                .cloned()
+                .unwrap(),
+            _ => json!({}).as_object().cloned().unwrap(),
+        };
+        let span = Span::new(
+            span_id("test", &format!("{it}:{kind}")),
+            ts.to_string(),
+            Some(it.clone()),
+            None,
+            Stage::Run,
+            kind,
+            "github",
+            "testfactory",
+            attrs,
+        );
+        store.append(&span).expect("the seed appends");
+    }
+}
+
+/// The ledger line of one escaped defect, counted: the pass appends one
+/// `escaped_defect` span on the item and one regression line with the
+/// cause's criteria and the merged SHA. Running the pass twice appends
+/// one span and one line in total (issue #35 acceptance).
+#[test]
+fn run_twice_appends_one_escaped_defect_span_and_one_ledger_line() {
+    use spiral_core::span::Stage;
+    use spiral_store::trace::TraceStore;
+    let workdir = temp_dir("linking");
+    make_factory_dir(&workdir, Some(NO_TARGET_TOML));
+    let home = temp_dir("home");
+    fs::create_dir_all(&home).expect("home");
+    seed_shipped_and_reopened(&home);
+
+    let ledger = home.join("regressions/masoudghanbarii__spiral.jsonl");
+    let escaped_count = || -> u64 {
+        TraceStore::open(&home)
+            .expect("the store opens")
+            .read_item(&"masoudghanbarii/spiral#16".parse().unwrap())
+            .spans
+            .iter()
+            .filter(|span| span.kind == "escaped_defect")
+            .count() as u64
+    };
+
+    // First pass: the reopen links, one span, one line.
+    let first = run_once_at(&workdir, &home);
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert_eq!(escaped_count(), 1);
+    let ledger_text = fs::read_to_string(&ledger).expect("the ledger exists");
+    let lines: Vec<&str> = ledger_text.lines().collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "one line after the first pass: {ledger_text:?}"
+    );
+    let line: Value = serde_json::from_str(lines[0]).expect("one JSON line");
+    assert_eq!(
+        line.as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec!["cause", "kind", "evidence", "criteria", "sha"]
+    );
+    assert_eq!(line["cause"], "masoudghanbarii/spiral#16");
+    assert_eq!(line["kind"], "reopened");
+    assert_eq!(line["evidence"], 16);
+    assert_eq!(
+        line["criteria"], "the gate stays green for #44",
+        "the acceptance-criteria text of the cause issue's body"
+    );
+    assert_eq!(line["sha"], "ba5eba11cafe", "the merged SHA");
+    // The span on the item: kind `escaped_defect`, stage `improve`.
+    let store = TraceStore::open(&home).expect("the store opens");
+    let spans = store
+        .read_item(&"masoudghanbarii/spiral#16".parse().unwrap())
+        .spans;
+    let escaped = spans
+        .iter()
+        .find(|span| span.kind == "escaped_defect")
+        .expect("the escaped_defect span");
+    assert_eq!(escaped.stage, Stage::Improve);
+    assert_eq!(escaped.source, "spiral");
+    // The pass named the linking on stderr (the warning line, not the
+    // pass line).
+    let stderr = String::from_utf8_lossy(&first.stderr);
+    assert!(
+        stderr.contains("1 escaped defect(s) linked, 1 ledger line(s) written"),
+        "the linking line is printed: {stderr:?}"
+    );
+
+    // Second pass: the span's id is settled, the ledger records the
+    // `(cause, kind, evidence)` — nothing appends again.
+    let second = run_once_at(&workdir, &home);
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(escaped_count(), 1, "the store dropped the repeat");
+    let ledger_text = fs::read_to_string(&ledger).expect("the ledger");
+    assert_eq!(
+        ledger_text.lines().count(),
+        1,
+        "the ledger dropped the repeat"
+    );
+    assert!(
+        !String::from_utf8_lossy(&second.stderr).contains("escaped defect"),
+        "the second pass has nothing to link: {stderr:?}"
+    );
 }

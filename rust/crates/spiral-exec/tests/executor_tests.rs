@@ -147,9 +147,12 @@ const CRITERIA_BODY: &str =
 
 fn issue_with_criteria() -> Issue {
     Issue {
+        number: 12,
         state: "open".into(),
         title: "the work item".into(),
         body: Some(CRITERIA_BODY.into()),
+        created_at: String::new(),
+        updated_at: String::new(),
         closed_at: None,
         author: "masoudghanbarii".into(),
     }

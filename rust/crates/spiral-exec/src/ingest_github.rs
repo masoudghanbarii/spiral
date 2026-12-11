@@ -38,6 +38,18 @@ pub const RELEASE_SCAN_LIMIT: usize = 20;
 /// pass bounded (ADR-0001 D5).
 pub const DEPLOY_SCAN_LIMIT: usize = 20;
 
+/// The window, in seconds, an ingest pass looks back over for the
+/// repo-level facts (issue #35): issues created within the last 30 days
+/// become `issue_seen` facts, merged pull requests from the same window
+/// can become `revert_merged` facts. The store drops repeats by span id,
+/// so the window only bounds the reads, never the facts (ADR-0001 D5).
+pub const RECENT_WINDOW_SECS: f64 = 30.0 * 24.0 * 3600.0;
+
+/// The cut, in characters, of an `issue_seen` fact's title and body
+/// (issue #35): an issue's text can be long; the fact only needs its
+/// references and its shape.
+pub const RECENT_TEXT_CHARS: usize = 2000;
+
 /// The outcome of one GitHub ingest pass, in item and span counts (ADR-0001
 /// F6). An `errors` count is per failing item, never per failing call, and
 /// a nonzero count does not stop the pass.
@@ -99,12 +111,179 @@ pub fn ingest_github(
         }
     }
     for target in targets {
+        // The repo-level facts (issue #35): `issue_seen` and `revert_merged`
+        // for the repos the factory has work in — a store without items of
+        // the repo reads nothing, the same bounded-polling rule the items
+        // follow (ADR-0001 D5).
+        if watched_repo(&target.repo, views) {
+            if let Err(e) = ingest_repo_facts(store, gh, target, factory_version, now, &mut report)
+            {
+                eprintln!("spiral ingest github: {}: {e}", target.repo);
+                report.errors += 1;
+            }
+        }
         if let Err(e) = ingest_deploys(store, gh, target, factory_version, &mut report) {
             eprintln!("spiral ingest github: {}: {e}", target.repo);
             report.errors += 1;
         }
     }
     report
+}
+
+/// True when the store has at least one item of `repo` (the
+/// `owner/name` string a target carries) — the gate of the repo-level
+/// reads (issue #35).
+fn watched_repo(repo_owner_name: &str, views: &[(ItemRef, ItemView)]) -> bool {
+    views
+        .iter()
+        .any(|(item, _)| format!("{}/{}", item.owner, item.repo) == repo_owner_name)
+}
+
+/// The repo-level facts of one target (issue #35), in pipeline order —
+/// the new issues on the target's own items (`issue_seen`), the items
+/// that are open again (`issue_reopened`), and the merged `Revert`-titled
+/// pull requests (`revert_merged`, item-less). One target's read error is
+/// one counted error, not a stopped pass; the store drops repeats by
+/// span id, so a settled fact re-read on the next pass appends nothing.
+fn ingest_repo_facts(
+    store: &TraceStore,
+    gh: &dyn GitHub,
+    target: &Target,
+    factory_version: &str,
+    now: &str,
+    report: &mut IngestReport,
+) -> Result<(), String> {
+    let since = since_of(now);
+    let since_key = ordered(&since);
+    let issues = gh
+        .recent_issues(&target.repo, &since)
+        .map_err(|e| format!("recent_issues {}: {e}", target.repo))?;
+    let (owner, repo) = match target.repo.split_once('/') {
+        Some((owner, repo)) => (owner.to_string(), repo.to_string()),
+        None => (String::new(), target.repo.clone()),
+    };
+    for issue in issues {
+        let item = ItemRef {
+            owner: owner.clone(),
+            repo: repo.clone(),
+            issue: issue.number,
+        };
+        // The new issue's own item (issue #35): created inside the
+        // window, its title and body cut to the text budget.
+        let new_issue = ordered(&issue.created_at)
+            .zip(since_key)
+            .is_none_or(|(created, since)| created > since);
+        if new_issue {
+            emit(
+                store,
+                report,
+                fact_span(
+                    &format!(
+                        "issue_seen:{}:{}:{}",
+                        target.repo, issue.number, issue.created_at
+                    ),
+                    Some(&issue.created_at),
+                    Some(&item),
+                    Stage::Intake,
+                    "issue_seen",
+                    factory_version,
+                    vec![
+                        ("title", json!(clip_chars(&issue.title, RECENT_TEXT_CHARS))),
+                        (
+                            "body",
+                            json!(clip_chars(
+                                issue.body.as_deref().unwrap_or(""),
+                                RECENT_TEXT_CHARS
+                            )),
+                        ),
+                    ],
+                ),
+            )?;
+        }
+        // An item that has an `issue_closed` span and whose issue reads
+        // open again (issue #35): the reopen fact, stamped with the
+        // issue's last touch (the close fact behind the reopen). A
+        // never-closed item's issue is not a reopen.
+        if issue.state == "open"
+            && store
+                .read_item(&item)
+                .spans
+                .iter()
+                .any(|span| span.kind == "issue_closed")
+        {
+            let touched = issue.updated_at.clone();
+            emit(
+                store,
+                report,
+                fact_span(
+                    &format!(
+                        "issue_reopened:{}:{}:{}",
+                        target.repo, issue.number, touched
+                    ),
+                    Some(&touched),
+                    Some(&item),
+                    Stage::Intake,
+                    "issue_reopened",
+                    factory_version,
+                    Vec::new(),
+                ),
+            )?;
+        }
+    }
+    let prs = gh
+        .recent_merged_prs(&target.repo, &since)
+        .map_err(|e| format!("recent_merged_prs {}: {e}", target.repo))?;
+    for pr in prs {
+        // A merged pull request whose title starts with `Revert` folds
+        // into the item-less `revert_merged` fact (issue #35).
+        let Some(merged_at) = &pr.merged_at else {
+            continue;
+        };
+        if !pr.title.starts_with("Revert") {
+            continue;
+        }
+        emit(
+            store,
+            report,
+            fact_span(
+                &format!("revert_merged:{}:{}:{}", target.repo, pr.number, merged_at),
+                Some(merged_at),
+                None,
+                Stage::Merge,
+                "revert_merged",
+                factory_version,
+                vec![
+                    ("repo", json!(target.repo)),
+                    ("pr", json!(pr.number)),
+                    ("title", json!(clip_chars(&pr.title, RECENT_TEXT_CHARS))),
+                    (
+                        "body",
+                        json!(clip_chars(
+                            pr.body.as_deref().unwrap_or(""),
+                            RECENT_TEXT_CHARS
+                        )),
+                    ),
+                ],
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// The first `limit` characters of `text` (issue #35: the cut is
+/// characters, not bytes, so a multi-byte text stays well-formed).
+fn clip_chars(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+/// The lower bound of one pass's repo-level reads (issue #35): `now`
+/// minus [`RECENT_WINDOW_SECS`], as an RFC 3339 UTC timestamp; empty
+/// (the reads stay unfiltered) when `now` itself is not one.
+fn since_of(now: &str) -> String {
+    spiral_core::scorecard::rfc3339_utc_to_epoch(now)
+        .map(|epoch| epoch - RECENT_WINDOW_SECS)
+        .and_then(|since| spiral_core::lifecycle::iso(Some(since)))
+        .unwrap_or_default()
 }
 
 /// The completed deploy runs of one target's workflow (issue #34), folded
@@ -992,5 +1171,295 @@ mod tests {
         let failing = FakeGitHub::new().with_failing_repo("octo/sp");
         let report = ingest_github(&store, &failing, &[deploy_target()], &[], FACTORY, NOW);
         assert_eq!(report.errors, 1);
+    }
+
+    /// A `[[target]]` with no deploy workflow, for the repo-level facts
+    /// (issue #35).
+    fn plain_target(repo: &str) -> Target {
+        Target {
+            repo: repo.into(),
+            default_branch: String::from("master"),
+            release: String::from("tag"),
+            cd: true,
+            soak_paths: Vec::new(),
+            deploy_workflow: None,
+            rollback_input: None,
+        }
+    }
+
+    /// A long body, past the 2000-character cut (issue #35).
+    fn long_body() -> String {
+        "word ".repeat(600)
+    }
+
+    // ---------------------------------------------- the repo-level facts
+
+    /// A new issue inside the window is an `issue_seen` fact on the new
+    /// issue's own item, with `title` and `body` cut to 2000 characters,
+    /// stamped with the issue's creation time (issue #35).
+    #[test]
+    fn a_new_issue_appends_issue_seen_on_its_own_item() {
+        let home = TempHome::new("issue-seen");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-20T09:00:00Z", &[]);
+        let issue_item = item("octo/sp#77");
+        let gh = FakeGitHub::new().with_recent_issues(
+            "octo/sp",
+            vec![Issue::open("the settings page is broken", "octo")
+                .numbered(77, "2026-12-24T09:00:00Z")
+                .with_body(long_body())
+                .updated_at("2026-12-24T10:00:00Z")],
+        );
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[plain_target("octo/sp")],
+            &views(&store),
+            FACTORY,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+        assert_eq!(report.appended, 1, "the issue_seen fact");
+        let spans = github_spans(&store, &issue_item);
+        assert_eq!(spans.len(), 1);
+        let seen = &spans[0];
+        assert_eq!(
+            seen.id,
+            span_id("github", "issue_seen:octo/sp:77:2026-12-24T09:00:00Z")
+        );
+        assert_eq!(seen.ts, "2026-12-24T09:00:00Z");
+        assert_eq!(seen.stage, Stage::Intake);
+        assert_eq!(seen.kind, "issue_seen");
+        assert_eq!(seen.item.as_ref(), Some(&issue_item));
+        assert_eq!(
+            attr(seen, "title"),
+            Some(&json!("the settings page is broken"))
+        );
+        let body = attr(seen, "body")
+            .and_then(Value::as_str)
+            .expect("the body attr");
+        assert_eq!(body.chars().count(), 2000, "the body cut to 2000 chars");
+    }
+
+    /// An issue older than the window is no new issue: no `issue_seen`,
+    /// and without an `issue_closed` span no reopen either (issue #35).
+    #[test]
+    fn an_old_issue_makes_no_issue_seen_fact() {
+        let home = TempHome::new("old-issue");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-20T09:00:00Z", &[]);
+        let gh = FakeGitHub::new().with_recent_issues(
+            "octo/sp",
+            vec![Issue::closed("an old wish", "octo", "2026-10-05T09:00:00Z")
+                .numbered(41, "2026-10-01T09:00:00Z")
+                .updated_at("2026-12-24T10:00:00Z")],
+        );
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[plain_target("octo/sp")],
+            &views(&store),
+            FACTORY,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+        assert_eq!(report.appended, 0);
+    }
+
+    /// An item that has an `issue_closed` span and whose issue reads
+    /// open again is an `issue_reopened` fact on the item, stamped with
+    /// the issue's last touch (issue #35) — whatever the issue's age.
+    #[test]
+    fn an_open_again_issue_appends_issue_reopened() {
+        let home = TempHome::new("issue-reopened");
+        let store = open_store(&home);
+        let it = item("octo/sp#41");
+        seed(&store, &it, "issue_closed", "2026-11-01T10:00:00Z", &[]);
+        let gh = FakeGitHub::new().with_recent_issues(
+            "octo/sp",
+            vec![Issue::open("the gate is red again", "octo")
+                .numbered(41, "2026-10-01T09:00:00Z")
+                .with_body("reopened after the release")
+                .updated_at("2026-12-24T10:00:00Z")],
+        );
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[plain_target("octo/sp")],
+            &views(&store),
+            FACTORY,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+        assert_eq!(report.appended, 1, "the reopen fact, no issue_seen");
+        let spans = github_spans(&store, &it);
+        let reopened = spans.iter().find(|span| span.kind == "issue_reopened");
+        let reopened = reopened.expect("the issue_reopened span");
+        assert_eq!(
+            reopened.id,
+            span_id("github", "issue_reopened:octo/sp:41:2026-12-24T10:00:00Z")
+        );
+        assert_eq!(reopened.ts, "2026-12-24T10:00:00Z");
+        assert_eq!(reopened.item.as_ref(), Some(&it));
+    }
+
+    /// An open issue on an item without an `issue_closed` span is not a
+    /// reopen: only the new issue's own fact appends (issue #35).
+    #[test]
+    fn an_open_issue_without_a_close_fact_is_no_reopen() {
+        let home = TempHome::new("no-close-fact");
+        let store = open_store(&home);
+        let it = item("octo/sp#42");
+        seed(&store, &it, "run_started", "2026-12-20T09:00:00Z", &[]);
+        let gh = FakeGitHub::new().with_recent_issues(
+            "octo/sp",
+            vec![Issue::open("fresh work", "octo")
+                .numbered(42, "2026-12-25T09:00:00Z")
+                .updated_at("2026-12-25T10:00:00Z")],
+        );
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[plain_target("octo/sp")],
+            &views(&store),
+            FACTORY,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+        assert_eq!(report.appended, 1, "only the issue_seen fact");
+        assert!(
+            github_spans(&store, &it)
+                .iter()
+                .all(|span| span.kind != "issue_reopened"),
+            "no reopen: the item was never closed"
+        );
+    }
+
+    /// A merged `Revert`-titled pull request is an item-less
+    /// `revert_merged` fact with `repo`, `pr`, `title` and `body`; a
+    /// merged PR that is not a revert contributes nothing (issue #35).
+    #[test]
+    fn a_merged_revert_pr_appends_an_item_less_fact() {
+        let home = TempHome::new("revert-merged");
+        let store = open_store(&home);
+        let it = item("octo/sp#16");
+        seed(&store, &it, "run_started", "2026-12-20T09:00:00Z", &[]);
+        let gh = FakeGitHub::new().with_recent_prs(
+            "octo/sp",
+            vec![
+                PullRequest::merged(
+                    45,
+                    "cccccafe0000",
+                    "2026-12-24T07:00:00Z",
+                    "2026-12-24T08:00:00Z",
+                )
+                .titled("Revert \"agent/issue-16: the change\"", "it broke the gate"),
+                PullRequest::merged(
+                    46,
+                    "ddddcafe0000",
+                    "2026-12-24T07:30:00Z",
+                    "2026-12-24T09:00:00Z",
+                )
+                .titled("agent/issue-17: another change", "a normal feature"),
+            ],
+        );
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[plain_target("octo/sp")],
+            &views(&store),
+            FACTORY,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+        assert_eq!(report.appended, 1, "only the revert");
+        let fleet: Vec<Span> = store
+            .fleet_spans()
+            .into_iter()
+            .filter(|span| span.source == GH_SOURCE)
+            .collect();
+        assert_eq!(fleet.len(), 1);
+        let revert = &fleet[0];
+        assert_eq!(revert.kind, "revert_merged");
+        assert!(revert.item.is_none(), "the fact belongs to no item");
+        assert_eq!(
+            revert.id,
+            span_id("github", "revert_merged:octo/sp:45:2026-12-24T08:00:00Z")
+        );
+        assert_eq!(revert.ts, "2026-12-24T08:00:00Z");
+        assert_eq!(revert.stage, Stage::Merge);
+        assert_eq!(attr(revert, "repo"), Some(&json!("octo/sp")));
+        assert_eq!(attr(revert, "pr"), Some(&json!(45)));
+        assert_eq!(
+            attr(revert, "title"),
+            Some(&json!("Revert \"agent/issue-16: the change\""))
+        );
+        assert_eq!(attr(revert, "body"), Some(&json!("it broke the gate")));
+    }
+
+    /// The repo-level facts are settled: the same reads on a second pass
+    /// append nothing (the store drops repeats by span id, ADR-0001 D4).
+    #[test]
+    fn a_second_pass_appends_no_repo_facts() {
+        let home = TempHome::new("repo-facts-idempotent");
+        let store = open_store(&home);
+        let it = item("octo/sp#41");
+        seed(&store, &it, "issue_closed", "2026-11-01T10:00:00Z", &[]);
+        let gh = FakeGitHub::new()
+            .with_recent_issues(
+                "octo/sp",
+                vec![
+                    Issue::open("the gate is red again", "octo")
+                        .numbered(41, "2026-10-01T09:00:00Z")
+                        .updated_at("2026-12-24T10:00:00Z"),
+                    Issue::open("a fresh bug report", "octo")
+                        .numbered(43, "2026-12-25T09:00:00Z")
+                        .with_body(long_body())
+                        .updated_at("2026-12-25T10:00:00Z"),
+                ],
+            )
+            .with_recent_prs(
+                "octo/sp",
+                vec![PullRequest::merged(
+                    45,
+                    "cccccafe0000",
+                    "2026-12-24T07:00:00Z",
+                    "2026-12-24T08:00:00Z",
+                )
+                .titled("Revert \"the change\"", "")],
+            );
+        let targets = [plain_target("octo/sp")];
+        let views = views(&store);
+        let first = ingest_github(&store, &gh, &targets, &views, FACTORY, NOW);
+        assert_eq!(first.errors, 0);
+        assert_eq!(first.appended, 3, "reopen, issue_seen, revert_merged");
+        let second = ingest_github(&store, &gh, &targets, &views, FACTORY, NOW);
+        assert_eq!(second.errors, 0);
+        assert_eq!(second.appended, 0);
+        assert_eq!(second.duplicates, first.appended);
+    }
+
+    /// A target whose repo the store has no items of reads nothing —
+    /// the failing fake would count an error on any read (ADR-0001 D5,
+    /// issue #35).
+    #[test]
+    fn a_target_with_no_items_of_the_repo_reads_nothing() {
+        let home = TempHome::new("no-items-target");
+        let store = open_store(&home);
+        let it = item("octo/other#9");
+        seed(&store, &it, "run_started", "2026-12-20T09:00:00Z", &[]);
+        let gh = FakeGitHub::new().with_failing_repo("octo/sp");
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[plain_target("octo/sp")],
+            &views(&store),
+            FACTORY,
+            NOW,
+        );
+        assert_eq!(report.errors, 0, "the target was never read");
+        assert_eq!(report.appended, 0);
     }
 }

@@ -20,9 +20,12 @@
 
 use serde_json::{json, Value};
 use spiral_core::decide::{self, Action, Capability};
+use spiral_core::defects::{escaped_defect_span, issue_body, link_defects, merged_sha};
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::release::ReleaseDecision;
-use spiral_core::span::Span;
+use spiral_core::span::{ItemRef, Span};
+use spiral_core::state::ItemView;
+use spiral_core::verify::parse_criteria;
 use spiral_core::watch::watch_actions;
 use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::executor::{self, Outcome};
@@ -32,8 +35,9 @@ use spiral_exec::prober::CurlProber;
 use spiral_store::factory_files::{load_factory, load_verifier_prompt};
 use spiral_store::health::health_urls_from_home;
 use spiral_store::ingest::ingest_daemon;
-use spiral_store::trace::{spiral_home, TraceStore};
-use std::collections::HashSet;
+use spiral_store::regressions::{append_regression, RegressionLine};
+use spiral_store::trace::{spiral_home, AppendStatus, TraceStore};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -244,6 +248,16 @@ pub fn run(flags: &[String]) -> i32 {
             }
         }
 
+        // 5c. Escaped-defect linking (issue #35, ADR-0001 D8): the pass's
+        // own facts count, so this runs after the fold below is read —
+        // the same fresh `views` the decisions above used.
+        let (linked, recorded) = link_defect_pass(&store, &views, &factory_version, &now);
+        if linked > 0 {
+            eprintln!(
+                "spiral run: {linked} escaped defect(s) linked, {recorded} ledger line(s) written"
+            );
+        }
+
         // 6. One JSON pass line, to stderr (the loop's stdout stays free).
         eprintln!(
             "{}",
@@ -310,6 +324,78 @@ pub(crate) fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>)
         }
     }
     (done_keys, spans)
+}
+
+/// One escaped-defect linking pass (issue #35, ADR-0001 D8): the store's
+/// span history feeds the pure `link_defects`, and every link becomes an
+/// `escaped_defect` span on its cause item (the store drops repeats — a
+/// linked defect appends nothing on a later pass) and earns one line in
+/// the repo's regression ledger, carrying the cause issue's
+/// acceptance-criteria text and the merged SHA; the ledger records a
+/// `(cause, kind, evidence)` once, so offering the same link again
+/// appends nothing. Returns `(linked, recorded)`: how many spans and
+/// ledger lines this pass appended. An error for one link is logged and
+/// does not stop the pass (per-item isolation, ADR-0001 D5).
+fn link_defect_pass(
+    store: &TraceStore,
+    views: &[(ItemRef, ItemView)],
+    factory_version: &str,
+    now: &str,
+) -> (usize, usize) {
+    // The store's item spans, as the linker reads them: per item, in the
+    // reader's order (`ts`, then `id`).
+    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    let items = match store.list_items() {
+        Ok(items) => items,
+        Err(e) => {
+            eprintln!("spiral run: escaped-defect linking: could not list work items: {e}");
+            return (0, 0);
+        }
+    };
+    for item in items {
+        spans_by_item.insert(item.clone(), store.read_item(&item).spans);
+    }
+    let links = link_defects(views, &spans_by_item, &store.fleet_spans());
+    let (mut linked, mut recorded) = (0usize, 0usize);
+    for link in links {
+        let spans = spans_by_item.get(&link.cause).cloned().unwrap_or_default();
+        let span = escaped_defect_span(&link, now, factory_version);
+        match store.append(&span) {
+            Ok(AppendStatus::Appended) => linked += 1,
+            Ok(AppendStatus::Duplicate) => {} // linked on an earlier pass
+            Err(e) => {
+                eprintln!("spiral run: escaped-defect linking: {}: {e}", link.cause);
+                continue; // the ledger rides on the trace; no span, no line
+            }
+        }
+        // The cause issue's acceptance-criteria text: the criteria
+        // parsed from the issue's recorded body, joined in order; the
+        // ledger line carries it for the replay to check against later.
+        let criteria = issue_body(&spans)
+            .map(|body| {
+                parse_criteria(&body)
+                    .into_iter()
+                    .map(|criterion| criterion.text)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .unwrap_or_default();
+        let line = RegressionLine {
+            cause: link.cause.to_string(),
+            kind: link.kind.as_str().to_string(),
+            evidence: link.evidence,
+            criteria,
+            sha: merged_sha(&spans),
+        };
+        match append_regression(store.home(), &link.cause, &line) {
+            Ok(true) => recorded += 1,
+            Ok(false) => {} // recorded on an earlier pass
+            Err(e) => {
+                eprintln!("spiral run: regression ledger for {}: {e}", link.cause);
+            }
+        }
+    }
+    (linked, recorded)
 }
 
 /// One pass's timestamp, RFC 3339 UTC (`lifecycle::iso`); empty when the
