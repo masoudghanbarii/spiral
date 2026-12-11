@@ -148,6 +148,105 @@ fn run_once_is_one_pass_and_exits_zero() {
     assert!(ts_key(ts).is_some(), "{ts:?} is an RFC 3339 UTC timestamp");
 }
 
+/// Run `spiral release-check <repo>` in `workdir` with the same
+/// isolated env as [`run_once`]: the store home under a temp dir, HOME
+/// pointed there; the empty store answers before any `gh` read, so no
+/// test touches the network (ADR-0001 D2).
+fn release_check(workdir: &Path, repo: &str) -> Output {
+    let home = temp_dir("home");
+    fs::create_dir_all(&home).expect("home");
+    Command::new(env!("CARGO_BIN_EXE_spiral"))
+        .args(["release-check", repo])
+        .current_dir(workdir)
+        .env("SPIRAL_HOME", &home)
+        .env("HOME", &home)
+        .env_remove("ISSUE_AGENT_DIR")
+        .output()
+        .expect("spiral binary runs")
+}
+
+#[test]
+fn release_check_prints_one_hold_line_and_reads_nothing_from_github() {
+    let workdir = temp_dir("release-check");
+    make_factory_dir(&workdir, None);
+    let output = release_check(&workdir, "masoudghanbarii/spiral");
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Exactly one JSON line on stdout: the Hold. With the store empty
+    // there is no candidate, so the answer is the no-candidate reason
+    // alone — a second reason would mean GitHub was read (unreadable
+    // in tests): the decision is gh-free.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "one JSON line, got {stdout:?}");
+    let decision: Value = serde_json::from_str(lines[0]).expect("the line parses");
+    assert_eq!(decision["decision"], "hold");
+    assert_eq!(
+        decision["reasons"].as_array().map(Vec::len),
+        Some(1),
+        "only the no-candidate reason: {decision}"
+    );
+    assert!(
+        decision["reasons"][0]
+            .as_str()
+            .expect("the reason")
+            .contains("no merged and unreleased item"),
+        "the no-candidate reason is named: {decision}"
+    );
+}
+
+#[test]
+fn release_check_of_a_repo_that_is_no_target_exits_two() {
+    let workdir = temp_dir("release-check-unknown");
+    make_factory_dir(&workdir, None);
+    let output = release_check(&workdir, "octo/other");
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("no target octo/other"),
+        "the unknown target is named"
+    );
+}
+
+#[test]
+fn release_check_of_a_bad_repo_argument_exits_two() {
+    let workdir = temp_dir("release-check-args");
+    make_factory_dir(&workdir, None);
+    // No argument, two arguments, a flag: all usage problems before
+    // anything loads.
+    for args in [
+        Vec::new(),
+        vec!["a/b".to_string(), "c/d".to_string()],
+        vec!["--nope".to_string()],
+    ] {
+        let home = temp_dir("home");
+        fs::create_dir_all(&home).expect("home");
+        let output = Command::new(env!("CARGO_BIN_EXE_spiral"))
+            .args(["release-check"])
+            .args(&args)
+            .current_dir(&workdir)
+            .env("SPIRAL_HOME", &home)
+            .env("HOME", &home)
+            .output()
+            .expect("spiral binary runs");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "args {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("usage: spiral release-check"),
+            "the usage line is printed, args {args:?}"
+        );
+    }
+}
+
 #[test]
 fn run_once_with_an_invalid_factory_exits_two() {
     let workdir = temp_dir("broken");

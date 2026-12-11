@@ -217,27 +217,53 @@ pub enum Action {
         /// could not judge the change at all).
         note: String,
     },
+    /// Publish the release of one target (issue #33, ADR-0001 D7):
+    /// create the Git tag on GitHub with the shipped items listed in
+    /// the release body. The executor performs it under the release
+    /// capability's mode and appends one `release_published` span per
+    /// shipped item afterwards, folding each to [`ItemState::Released`].
+    PublishRelease {
+        /// The repository, `owner/name`.
+        repo: String,
+        /// The tag to publish (`v0.1.2`).
+        tag: String,
+        /// The commit the release points at: the default branch's head.
+        target_sha: String,
+        /// The release body — the shipped items, one per line.
+        notes: String,
+        /// The shipped items, in the decision's order (sorted).
+        items: Vec<ItemRef>,
+    },
 }
 
 impl Action {
     /// The work item the action belongs to; every variant carries one.
+    /// A [`Action::PublishRelease`] anchors on its first shipped item —
+    /// the decision sorts them, so the trace anchor is stable across
+    /// passes — and every shipped item gets its own
+    /// `release_published` span.
     pub fn item(&self) -> &ItemRef {
         match self {
             Action::SetStatus { item, .. }
             | Action::RunVerifier { item, .. }
             | Action::PostComment { item, .. }
             | Action::Park { item, .. } => item,
+            Action::PublishRelease { items, .. } => items
+                .first()
+                .expect("PublishRelease ships at least one item"),
         }
     }
 
-    /// The capability this action exercises (ADR-0001 D10): all three V3
-    /// actions are part of the verify loop.
+    /// The capability this action exercises (ADR-0001 D10): the four
+    /// verify actions are part of the verify loop; the release is part
+    /// of the release loop.
     pub fn capability(&self) -> Capability {
         match self {
             Action::SetStatus { .. }
             | Action::RunVerifier { .. }
             | Action::PostComment { .. }
             | Action::Park { .. } => Capability::Verify,
+            Action::PublishRelease { .. } => Capability::Release,
         }
     }
 
@@ -264,6 +290,10 @@ impl Action {
             // park:<item> (issue #29): an item parks once; the sha and
             // note ride along in the spans, not in the key.
             Action::Park { item, .. } => format!("park:{item}"),
+            // release:<repo>:<tag> (issue #33): a tag publishes once;
+            // the commit, notes and shipped items ride along in the
+            // spans, not in the key.
+            Action::PublishRelease { repo, tag, .. } => format!("release:{repo}:{tag}"),
         }
     }
 }

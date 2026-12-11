@@ -153,6 +153,25 @@ pub trait GitHub {
     /// the verifier's `{{diff}}` material. An empty string for a PR with
     /// no diff.
     fn pr_diff(&self, repo: &str, pr: u64) -> Result<String, GhError>;
+    /// The CI conclusion of `branch`'s head commit on `repo` (issue #33,
+    /// ADR-0001 D7): `(conclusion, sha)` — the conclusion is gh's lowercased
+    /// combined state (`success`, `failure`, `pending`), the sha is the
+    /// branch head the answer read. Callers map a failed read to `unknown`.
+    fn default_branch_ci(&self, repo: &str, branch: &str) -> Result<(String, String), GhError>;
+    /// The file paths pull request `pr` on `repo` changed (issue #33,
+    /// ADR-0001 D7): the soak-policy `changed_files` material, in gh's
+    /// order.
+    fn pr_files(&self, repo: &str, pr: u64) -> Result<Vec<String>, GhError>;
+    /// Publish one release on `repo` (issue #33, ADR-0001 D7): create the
+    /// Git tag `tag` at `target_sha` with `notes` as the release body.
+    /// The executor performs this only in mode `On`.
+    fn create_release(
+        &self,
+        repo: &str,
+        tag: &str,
+        target_sha: &str,
+        notes: &str,
+    ) -> Result<(), GhError>;
     /// Post one comment on issue `number` of `repo` (issue #29): the
     /// verifier's feedback to the builder, or the park announcement.
     /// The executor performs this only in mode `On`.
@@ -315,13 +334,29 @@ pub struct LabelCall {
     pub added: bool,
 }
 
+/// One `create_release` call, recorded by [`FakeGitHub`] (issue #33):
+/// the release publish the executor asked for, exactly as the call
+/// carried it. A tag published twice is visible here as a duplicate —
+/// in On mode the executor's key guard makes that a bug.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseCall {
+    /// The repository released, `owner/name`.
+    pub repo: String,
+    /// The tag created (`v0.1.1`).
+    pub tag: String,
+    /// The commit the tag points at.
+    pub target_sha: String,
+    /// The release body, exactly as posted.
+    pub notes: String,
+}
+
 /// The in-memory [`GitHub`] (ADR-0001 D2): the tests' fake. Everything
 /// unconfigured answers read-only defaults — no PR for a branch, no checks,
-/// no releases, and a default open issue for any issue never configured.
-/// Every `set_status` is recorded in the call order of
-/// [`FakeGitHub::statuses`], every `comment` in [`FakeGitHub::comments`].
-/// Every call is counted in [`FakeGitHub::calls`],
-/// so a test can assert a
+/// no releases, an `unknown` branch CI, and a default open issue for any
+/// issue never configured. Every `set_status` is recorded in the call order
+/// of [`FakeGitHub::statuses`], every `comment` in [`FakeGitHub::comments`],
+/// every `create_release` in [`FakeGitHub::releases_created`]. Every call is
+/// counted in [`FakeGitHub::calls`], so a test can assert a
 /// state caused no GitHub calls at all.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeGitHub {
@@ -330,9 +365,15 @@ pub struct FakeGitHub {
     issues: std::collections::BTreeMap<(String, u64), Issue>,
     releases: std::collections::BTreeMap<String, Vec<Release>>,
     diffs: std::collections::BTreeMap<(String, u64), String>,
+    /// Branch-head CI per `(repo, branch)` (issue #33). Unconfigured
+    /// branches answer `unknown`.
+    branch_cis: std::collections::BTreeMap<(String, String), (String, String)>,
+    /// Changed files per `(repo, pr)` (issue #33).
+    files: std::collections::BTreeMap<(String, u64), Vec<String>>,
     statuses: std::cell::RefCell<Vec<StatusCall>>,
     comments: std::cell::RefCell<Vec<CommentCall>>,
     labels: std::cell::RefCell<Vec<LabelCall>>,
+    releases_created: std::cell::RefCell<Vec<ReleaseCall>>,
     failing_repo: Option<String>,
     /// Total calls, `Cell` because the trait reads through `&self`.
     calls: std::cell::Cell<u64>,
@@ -377,6 +418,22 @@ impl FakeGitHub {
         self
     }
 
+    /// Configure the CI conclusion of one branch's head (issue #33):
+    /// `(conclusion, sha)` as the trait answers it.
+    pub fn with_branch_ci(mut self, repo: &str, branch: &str, conclusion: &str, sha: &str) -> Self {
+        self.branch_cis.insert(
+            (repo.into(), branch.into()),
+            (conclusion.into(), sha.into()),
+        );
+        self
+    }
+
+    /// Configure the changed files of one pull request (issue #33).
+    pub fn with_files(mut self, repo: &str, pr: u64, files: Vec<String>) -> Self {
+        self.files.insert((repo.into(), pr), files);
+        self
+    }
+
     /// Make every call on `repo` fail — the per-item error isolation of one
     /// repo never stops the ingest pass (issue #16), and a failing
     /// `set_status` is the executor's failure path (issue #26).
@@ -410,6 +467,13 @@ impl FakeGitHub {
     /// back.
     pub fn labels(&self) -> Vec<LabelCall> {
         self.labels.borrow().clone()
+    }
+
+    /// Every `create_release` call recorded so far, in call order (issue
+    /// #33). The fake is read through `&self`, so the record lives
+    /// behind a `RefCell` — a clone of the record comes back.
+    pub fn releases_created(&self) -> Vec<ReleaseCall> {
+        self.releases_created.borrow().clone()
     }
 
     /// Count the call and fail when the repo was configured to fail.
@@ -473,6 +537,41 @@ impl GitHub for FakeGitHub {
             .get(&(repo.to_string(), pr))
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn default_branch_ci(&self, repo: &str, branch: &str) -> Result<(String, String), GhError> {
+        self.fail(repo)?;
+        Ok(self
+            .branch_cis
+            .get(&(repo.to_string(), branch.to_string()))
+            .cloned()
+            .unwrap_or_else(|| ("unknown".into(), String::new())))
+    }
+
+    fn pr_files(&self, repo: &str, pr: u64) -> Result<Vec<String>, GhError> {
+        self.fail(repo)?;
+        Ok(self
+            .files
+            .get(&(repo.to_string(), pr))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn create_release(
+        &self,
+        repo: &str,
+        tag: &str,
+        target_sha: &str,
+        notes: &str,
+    ) -> Result<(), GhError> {
+        self.fail(repo)?;
+        self.releases_created.borrow_mut().push(ReleaseCall {
+            repo: repo.into(),
+            tag: tag.into(),
+            target_sha: target_sha.into(),
+            notes: notes.into(),
+        });
+        Ok(())
     }
 
     fn comment(&self, repo: &str, number: u64, body: &str) -> Result<(), GhError> {
@@ -774,6 +873,65 @@ impl GitHub for GhCli {
         })
     }
 
+    /// The branch-head CI (issue #33): `gh api
+    /// repos/<repo>/commits/<branch>/status` — the combined commit
+    /// status of the branch's head commit, whose `state` is the
+    /// conclusion and whose `sha` names the commit read.
+    fn default_branch_ci(&self, repo: &str, branch: &str) -> Result<(String, String), GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/commits/{branch}/status"),
+        ];
+        let value = self.gh_json(&args)?;
+        let conclusion = as_string(value.get("state"), "commit status state")?.to_lowercase();
+        let sha = value
+            .get("sha")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        Ok((conclusion, sha))
+    }
+
+    /// The changed files (issue #33): `gh pr view <pr> --json files` —
+    /// the file paths, in gh's order, for the soak-path matching.
+    fn pr_files(&self, repo: &str, pr: u64) -> Result<Vec<String>, GhError> {
+        let args = vec![
+            "pr".to_string(),
+            "view".to_string(),
+            pr.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--json".into(),
+            "files".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        parse_pr_files(&value)
+    }
+
+    /// Publish one release (issue #33): `gh release create <tag>
+    /// --target <sha> --notes <notes>`. The response (the release URL)
+    /// goes unread; the exit status answers the call.
+    fn create_release(
+        &self,
+        repo: &str,
+        tag: &str,
+        target_sha: &str,
+        notes: &str,
+    ) -> Result<(), GhError> {
+        let args = vec![
+            "release".to_string(),
+            "create".to_string(),
+            tag.into(),
+            "-R".into(),
+            repo.into(),
+            "--target".into(),
+            target_sha.into(),
+            "--notes".into(),
+            notes.into(),
+        ];
+        self.gh_run(&args)
+    }
+
     /// Post one comment (issue #29): `gh issue comment <number>
     /// --body <body>`. The response goes unread; the exit status answers
     /// the call.
@@ -980,6 +1138,21 @@ fn parse_release_target(value: &Value) -> Result<Option<String>, GhError> {
         .get("targetCommitish")
         .and_then(Value::as_str)
         .map(str::to_string))
+}
+
+/// gh's `pr view --json files`: the changed file paths. Entries whose
+/// `path` is not a string are skipped; a missing `files` array is a
+/// shape error.
+fn parse_pr_files(value: &Value) -> Result<Vec<String>, GhError> {
+    let files = value
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or_else(|| GhError::Json("no files array".into()))?;
+    Ok(files
+        .iter()
+        .filter_map(|entry| entry.get("path").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect())
 }
 
 #[cfg(test)]
@@ -1254,5 +1427,62 @@ mod tests {
         assert!(gh.issue("octo/bad", 4).is_err());
         assert!(gh.checks("octo/good", 3).is_ok());
         assert!(gh.pr_for_branch("octo/good", "agent/issue-1").is_ok());
+    }
+
+    /// gh's `pr view --json files`, and the broken entries filtered out.
+    #[test]
+    fn parse_pr_files_reads_the_gh_shape_and_skips_broken_entries() {
+        let doc = json!({
+            "files": [
+                {"path": "rust/crates/spiral-core/src/release.rs", "additions": 100},
+                {"nope": 1},
+                {"path": "factory/factory.toml", "additions": 3}
+            ]
+        });
+        let files = parse_pr_files(&doc).expect("the gh shape parses");
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0], "rust/crates/spiral-core/src/release.rs");
+        assert_eq!(files[1], "factory/factory.toml");
+        assert!(parse_pr_files(&json!({})).is_err());
+    }
+
+    /// The issue #33 reads: a configured branch CI, the `unknown` default,
+    /// the changed files, the recorded releases — and a failing repo
+    /// fails the reads and records nothing.
+    #[test]
+    fn fake_github_answers_branch_ci_files_and_records_releases() {
+        let gh = FakeGitHub::new()
+            .with_branch_ci("octo/sp", "master", "success", "abc123")
+            .with_files("octo/sp", 3, vec!["src/a.rs".into(), "docs/b.md".into()])
+            .with_failing_repo("octo/bad");
+        assert_eq!(
+            gh.default_branch_ci("octo/sp", "master").expect("ci"),
+            ("success".to_string(), "abc123".to_string())
+        );
+        assert_eq!(
+            gh.default_branch_ci("octo/sp", "dev")
+                .expect("the unknown default"),
+            ("unknown".to_string(), String::new())
+        );
+        assert_eq!(
+            gh.pr_files("octo/sp", 3).expect("files"),
+            vec!["src/a.rs".to_string(), "docs/b.md".to_string()]
+        );
+        assert!(gh.pr_files("octo/sp", 9).expect("no files").is_empty());
+        gh.create_release("octo/sp", "v0.1.1", "abc123", "- octo/sp#3")
+            .expect("publish");
+        let calls = gh.releases_created();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].tag, "v0.1.1");
+        assert_eq!(calls[0].target_sha, "abc123");
+        assert_eq!(calls[0].notes, "- octo/sp#3");
+        assert!(gh.default_branch_ci("octo/bad", "master").is_err());
+        assert!(gh.pr_files("octo/bad", 3).is_err());
+        assert!(gh.create_release("octo/bad", "v1", "s", "n").is_err());
+        assert_eq!(
+            gh.releases_created().len(),
+            1,
+            "the failing repo recorded nothing"
+        );
     }
 }

@@ -10,6 +10,7 @@
 pub mod factory;
 pub mod ingest;
 pub mod page;
+pub mod release_check;
 pub mod run;
 pub mod score;
 pub mod serve;

@@ -14,6 +14,7 @@
 //! (ADR-0001 D2).
 
 use crate::span::{ItemRef, Span};
+use crate::verify::{verdict_from_span, Overall};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -59,6 +60,12 @@ pub struct ItemView {
     pub pr: Option<u64>,
     /// The latest `attrs.sha` on a `pr_opened` or `ci_completed` span.
     pub head_sha: Option<String>,
+    /// The overall of the newest `verdict` span — `pass`, `fail`,
+    /// `skipped` or `error` — or `None` when the item has no readable
+    /// verdict yet. The release decision reads it (issue #33, ADR-0001
+    /// D7): a `Merged` item whose latest verdict is not passing holds
+    /// the release.
+    pub verdict: Option<Overall>,
     /// The state is `Merged` and no `release_published` span followed the
     /// merge.
     pub unreleased: bool,
@@ -143,6 +150,11 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 state = Some(ItemState::Verifying);
             }
             "verdict" => {
+                // The latest verdict, whatever it says (issue #33): a
+                // span without a readable overall leaves it unchanged.
+                if let Some(verdict) = verdict_from_span(span) {
+                    view.verdict = Some(verdict.overall);
+                }
                 if overall_fail {
                     view.retries += 1;
                     state = Some(ItemState::Building);

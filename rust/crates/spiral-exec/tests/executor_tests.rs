@@ -9,7 +9,7 @@
 use serde_json::{json, Map, Value};
 use spiral_core::decide::{decide, is_settled_kind, Action};
 use spiral_core::factory::{Factory, Mode};
-use spiral_core::span::{span_id, Span, Stage};
+use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::ItemState;
 use spiral_core::verify::DAEMON_MARKER;
 use spiral_exec::agent::{AgentError, FakeAgentRunner};
@@ -1013,4 +1013,210 @@ fn a_new_head_sha_starts_a_new_cycle() {
         Some(0),
         "the attempt count is per SHA"
     );
+}
+
+// ------------------------------------------------------------------ releases
+
+/// A `pr_merged` span (source `ingest`): the state a release waits on.
+fn pr_merged(item: &ItemRef, ts: &str) -> Span {
+    Span::new(
+        span_id("spiral", &format!("pr_merged:{ts}")),
+        ts.into(),
+        Some(item.clone()),
+        None,
+        Stage::Merge,
+        "pr_merged",
+        "ingest",
+        FACTORY,
+        Map::new(),
+    )
+}
+
+/// The release action of the tests: two shipped items, tag `v0.1.0`,
+/// publishing against the test SHA.
+fn release_action() -> Action {
+    Action::PublishRelease {
+        repo: REPO.into(),
+        tag: "v0.1.0".into(),
+        target_sha: SHA.into(),
+        notes: "- masoudghanbarii/spiral#26\n- masoudghanbarii/spiral#29".into(),
+        items: vec![
+            "masoudghanbarii/spiral#26"
+                .parse()
+                .expect("owner/repo#issue"),
+            "masoudghanbarii/spiral#29"
+                .parse()
+                .expect("owner/repo#issue"),
+        ],
+    }
+}
+
+#[test]
+fn a_release_in_shadow_mode_records_the_rehearsal_not_the_tag() {
+    let h = Harness::new("release-shadow");
+    let action = release_action();
+
+    let outcome = h.exec(&action, Mode::Shadow);
+    assert_eq!(outcome, Outcome::Shadow);
+
+    // The rehearsal span on the anchor item (the first shipped item,
+    // the decision's stable order): `action_shadow`, the release stage,
+    // the release key and capability in its attrs.
+    let anchor = action.item();
+    let spans = h.store.read_item(anchor).spans;
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].kind, "action_shadow");
+    assert_eq!(spans[0].stage, Stage::Release);
+    assert_eq!(spans[0].source, "spiral");
+    assert_eq!(spans[0].item.as_ref(), Some(anchor));
+    assert_eq!(
+        spans[0].attrs.get("key").and_then(Value::as_str),
+        Some("release:masoudghanbarii/spiral:v0.1.0")
+    );
+    assert_eq!(
+        spans[0].attrs.get("capability").and_then(Value::as_str),
+        Some("release")
+    );
+    assert_eq!(
+        spans[0].attrs.get("tag").and_then(Value::as_str),
+        Some("v0.1.0"),
+        "the rehearsed tag is in the attrs"
+    );
+
+    // No effect was performed: no release, no comment, no status — and
+    // the second shipped item's trace stayed empty.
+    assert!(h.gh.releases_created().is_empty(), "no tag in shadow");
+    assert!(h.gh.comments().is_empty());
+    assert!(h.gh.statuses().is_empty());
+    let second = "masoudghanbarii/spiral#29"
+        .parse()
+        .expect("owner/repo#issue");
+    assert!(h.store.read_item(&second).spans.is_empty());
+
+    // A second shadow of the same tag is its settled key: skipped, and
+    // no second span.
+    let again = h.exec(&action, Mode::Shadow);
+    assert_eq!(again, Outcome::Skipped);
+    assert_eq!(h.store.read_item(anchor).spans.len(), 1);
+}
+
+#[test]
+fn a_release_in_on_mode_creates_the_tag_once_and_releases_the_items() {
+    let h = Harness::new("release-on");
+    // The items are already merged, as the pipeline left them: the
+    // release is what folds them to `Released`.
+    let first: ItemRef = "masoudghanbarii/spiral#26"
+        .parse()
+        .expect("owner/repo#issue");
+    let second: ItemRef = "masoudghanbarii/spiral#29"
+        .parse()
+        .expect("owner/repo#issue");
+    for item in [&first, &second] {
+        h.store
+            .append(&pr_merged(item, "2026-12-11T00:01:00Z"))
+            .expect("the merge span appends");
+    }
+    let action = release_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+
+    // The effect: exactly one `create_release` with the tag, the target
+    // sha and the notes as the body.
+    let calls = h.gh.releases_created();
+    assert_eq!(calls.len(), 1, "the release is created once per tag");
+    assert_eq!(calls[0].repo, REPO);
+    assert_eq!(calls[0].tag, "v0.1.0");
+    assert_eq!(calls[0].target_sha, SHA);
+    assert_eq!(
+        calls[0].notes,
+        "- masoudghanbarii/spiral#26\n- masoudghanbarii/spiral#29"
+    );
+
+    let anchor = action.item();
+    let second = "masoudghanbarii/spiral#29"
+        .parse()
+        .expect("owner/repo#issue");
+
+    // Every shipped item got its `release_published` span: stage
+    // `Release`, source `spiral`, the repo, tag and sha in attrs.
+    for item in [anchor, &second] {
+        let spans = h.store.read_item(item).spans;
+        let published: Vec<&Span> = spans
+            .iter()
+            .filter(|s| s.kind == "release_published")
+            .collect();
+        assert_eq!(published.len(), 1, "one publish span for {item}");
+        assert_eq!(published[0].stage, Stage::Release);
+        assert_eq!(published[0].source, "spiral");
+        assert_eq!(published[0].factory, FACTORY);
+        assert_eq!(published[0].ts, NOW);
+        assert_eq!(
+            published[0].attrs.get("repo").and_then(Value::as_str),
+            Some(REPO)
+        );
+        assert_eq!(
+            published[0].attrs.get("tag").and_then(Value::as_str),
+            Some("v0.1.0")
+        );
+        assert_eq!(
+            published[0].attrs.get("sha").and_then(Value::as_str),
+            Some(SHA)
+        );
+    }
+
+    // The fold: a `Merged` item the release names turns `Released` and
+    // is no longer unreleased; the anchor also carries its `action_done`.
+    let anchor = action.item();
+    let view = spiral_core::state::fold(&h.store.read_item(anchor).spans);
+    assert_eq!(view.state, Some(ItemState::Released));
+    assert!(!view.unreleased);
+    assert!(h
+        .store
+        .read_item(anchor)
+        .spans
+        .iter()
+        .any(|s| s.kind == "action_done"));
+    let second = "masoudghanbarii/spiral#29"
+        .parse()
+        .expect("owner/repo#issue");
+    let view = spiral_core::state::fold(&h.store.read_item(&second).spans);
+    assert_eq!(view.state, Some(ItemState::Released));
+
+    // Once per tag: a second On attempt is the settled key — skipped,
+    // and no second effect, no second span.
+    let again = h.exec(&action, Mode::On);
+    assert_eq!(again, Outcome::Skipped);
+    assert_eq!(h.gh.releases_created().len(), 1);
+    assert_eq!(
+        h.store
+            .read_item(&second)
+            .spans
+            .iter()
+            .filter(|s| s.kind == "release_published")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_failing_release_appends_action_failed_and_no_publish_span() {
+    let mut h = Harness::new("release-failed");
+    h.gh = h.gh.clone().with_failing_repo(REPO);
+    let action = release_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Failed);
+
+    // The failing repo recorded nothing: no tag, and the anchor holds
+    // only the `action_failed` span — no `release_published` followed.
+    assert!(h.gh.releases_created().is_empty());
+    let anchor = action.item();
+    let spans = h.store.read_item(anchor).spans;
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].kind, "action_failed");
+    let second = "masoudghanbarii/spiral#29"
+        .parse()
+        .expect("owner/repo#issue");
+    assert!(h.store.read_item(&second).spans.is_empty());
 }

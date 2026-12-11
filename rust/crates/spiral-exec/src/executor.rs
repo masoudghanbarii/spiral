@@ -239,7 +239,83 @@ fn perform(
             now,
             factory_version,
         ),
+        Action::PublishRelease {
+            repo,
+            tag,
+            target_sha,
+            notes,
+            items,
+        } => perform_release(
+            repo,
+            tag,
+            target_sha,
+            notes,
+            items,
+            gh,
+            store,
+            now,
+            factory_version,
+        ),
     }
+}
+
+/// Publish the release of one target (issue #33, ADR-0001 D7): the
+/// `create_release` effect, then one `release_published` span per
+/// shipped item, with source `spiral` — the fold flips each item to
+/// [`spiral_core::state::ItemState::Released`] when it was `Merged`.
+/// The tag is the effect's idempotency: in On mode the key guard has
+/// made this a once-per-tag effect already.
+#[allow(clippy::too_many_arguments)]
+fn perform_release(
+    repo: &str,
+    tag: &str,
+    target_sha: &str,
+    notes: &str,
+    items: &[spiral_core::span::ItemRef],
+    gh: &dyn GitHub,
+    store: &TraceStore,
+    now: &str,
+    factory_version: &str,
+) -> Result<(), EffectError> {
+    gh.create_release(repo, tag, target_sha, notes)
+        .map_err(EffectError::Gh)?;
+    for item in items {
+        append(
+            store,
+            release_published_span(item, repo, tag, target_sha, now, factory_version),
+        );
+    }
+    Ok(())
+}
+
+/// The item's `release_published` span (issue #33): stage `Release`,
+/// source `spiral`, the tag and target commit in `attrs`. Its id is
+/// unique per item and tag, so a repeated (guarded) attempt never
+/// appends twice.
+fn release_published_span(
+    item: &spiral_core::span::ItemRef,
+    repo: &str,
+    tag: &str,
+    target_sha: &str,
+    now: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("repo".into(), json!(repo));
+    attrs.insert("tag".into(), json!(tag));
+    attrs.insert("sha".into(), json!(target_sha));
+    let key = format!("release_published:{repo}:{tag}:{item}");
+    Span::new(
+        span_id("spiral", &key),
+        now.to_string(),
+        Some(item.clone()),
+        None,
+        Stage::Release,
+        "release_published",
+        "spiral",
+        factory_version,
+        attrs,
+    )
 }
 
 /// The independent verifier's pass over one commit head (issue #29):
@@ -417,13 +493,17 @@ fn key_state(store: &TraceStore, action: &Action) -> KeyState {
     state
 }
 
-/// The action's work item, `Some` for every action of V2 and V3.
+/// The action's work item, `Some` for every action of V2 and V3. A
+/// [`Action::PublishRelease`] anchors on its first shipped item — the
+/// decision sorts them, so the trace anchor is stable across passes —
+/// and every shipped item gets its own `release_published` span.
 fn action_item(action: &Action) -> Option<spiral_core::span::ItemRef> {
     match action {
         Action::SetStatus { item, .. }
         | Action::RunVerifier { item, .. }
         | Action::PostComment { item, .. }
         | Action::Park { item, .. } => Some(item.clone()),
+        Action::PublishRelease { items, .. } => items.first().cloned(),
     }
 }
 
@@ -493,13 +573,37 @@ fn action_span(
             attrs.insert("sha".into(), json!(sha));
             attrs.insert("note".into(), json!(note));
         }
+        Action::PublishRelease {
+            repo,
+            tag,
+            target_sha,
+            items,
+            ..
+        } => {
+            // The release body rides in the action, not here — it is
+            // rebuilt from the shipped items, one per line (issue #33),
+            // and the trace stays lean of quoted text.
+            attrs.insert("repo".into(), json!(repo));
+            attrs.insert("tag".into(), json!(tag));
+            attrs.insert("target_sha".into(), json!(target_sha));
+            attrs.insert(
+                "items".into(),
+                json!(items.iter().map(ToString::to_string).collect::<Vec<_>>()),
+            );
+        }
     }
+    // The release's action spans record in the release stage (issue
+    // #33); everything before records in the verify stage.
+    let stage = match action.capability() {
+        spiral_core::decide::Capability::Release => Stage::Release,
+        _ => Stage::Verify,
+    };
     Span::new(
         span_id("spiral", &format!("{kind}:{key}:{attempt}")),
         now.to_string(),
         action_item(action),
         None,
-        Stage::Verify,
+        stage,
         kind,
         "spiral",
         factory_version,

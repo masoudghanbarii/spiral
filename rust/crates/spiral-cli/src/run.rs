@@ -19,8 +19,9 @@
 //! or the items cannot even be listed — do end it.
 
 use serde_json::{json, Value};
-use spiral_core::decide::{self, Capability};
+use spiral_core::decide::{self, Action, Capability};
 use spiral_core::factory::{Factory, Mode};
+use spiral_core::release::ReleaseDecision;
 use spiral_core::span::Span;
 use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::executor::{self, Outcome};
@@ -178,6 +179,52 @@ pub fn run(flags: &[String]) -> i32 {
             }
         }
 
+        // 5b. The release decisions (issue #33, ADR-0001 D7): one per
+        // target, evaluated fresh each pass through the same
+        // gather-and-decide step the release-check command prints,
+        // executed — or shadowed — under the release capability's
+        // effective mode. Their outcomes count in the pass report like
+        // any other action's; a Hold performs nothing.
+        for target in &factory.target {
+            let (decision, target_sha) = crate::release_check::decision_of_target(
+                &factory, target, &gh, &views, &evidence, &now,
+            );
+            let ReleaseDecision::Ship { tag, items, notes } = decision else {
+                continue;
+            };
+            let action = Action::PublishRelease {
+                repo: target.repo.clone(),
+                tag,
+                target_sha,
+                notes,
+                items,
+            };
+            // A key settled by an earlier pass (a shadow, a done, an
+            // abandoned) is not re-executed — the same rule the decided
+            // actions above went through in `decide`; the executor
+            // re-checks the store either way.
+            if done_keys.contains(&action.key()) {
+                continue;
+            }
+            let mode = effective_mode(&factory, Capability::Release, &evidence);
+            match executor::execute(
+                &action,
+                mode,
+                &store,
+                &gh,
+                &agent,
+                &template,
+                &factory.models.chain,
+                &now,
+                &factory_version,
+            ) {
+                Outcome::Done => done += 1,
+                Outcome::Shadow => shadow += 1,
+                Outcome::Failed => failed += 1,
+                Outcome::Skipped => {}
+            }
+        }
+
         // 6. One JSON pass line, to stderr (the loop's stdout stays free).
         eprintln!(
             "{}",
@@ -217,8 +264,9 @@ fn effective_mode(factory: &Factory, capability: Capability, evidence: &[Span]) 
 /// `action_done`, `action_shadow` or `action_abandoned` span ([`decide`]
 /// skips them). A store that cannot be listed has no history — the pass
 /// decides from the fold alone, and the executor's own key guard keeps a
-/// repeat effect from happening.
-fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>) {
+/// repeat effect from happening. The release decisions read the span
+/// history too, for the soaked items and the last rollback (issue #33).
+pub(crate) fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>) {
     let mut spans = Vec::new();
     match store.list_items() {
         Ok(items) => {
@@ -244,7 +292,8 @@ fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>) {
 /// One pass's timestamp, RFC 3339 UTC (`lifecycle::iso`); empty when the
 /// clock cannot be read — an action span with an empty `ts` is a rejected
 /// span, but that only happens on a broken clock, and the store logs it.
-fn now_utc() -> String {
+/// The release-check command stamps its gather with it too (issue #33).
+pub(crate) fn now_utc() -> String {
     spiral_core::lifecycle::iso(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -252,4 +301,54 @@ fn now_utc() -> String {
             .map(|d| d.as_secs_f64()),
     )
     .unwrap_or_default()
+}
+
+/// A minimal factory for the release-decision tests (issue #33): one
+/// target with a soak path, `release = "tag"`, the D7 quiet window of
+/// 5 minutes. Parsed with [`Factory::parse`], so the test also proves
+/// `soak_paths` is accepted on `[[target]]`.
+#[cfg(test)]
+pub(crate) fn test_factory() -> Factory {
+    let text = r#"schema = 1
+trusted_authors = ["masoudghanbarii"]
+
+[modes]
+verify = "off"
+release = "off"
+rollback = "off"
+improve = "off"
+intake = "off"
+
+[promotion]
+after = 5
+
+[budgets]
+retries_per_item = 3
+run_minutes = 60
+runs_per_hour = 10
+
+[models]
+chain = ["test/model"]
+
+[release]
+quiet_minutes = 5
+
+[watch]
+minutes = 10
+
+[improve]
+max_open = 5
+trial_items = 2
+
+[frozen]
+paths = ["scripts/ci.sh"]
+
+[[target]]
+repo = "octo/sp"
+default_branch = "master"
+release = "tag"
+cd = false
+soak_paths = ["nyx-agent/**"]
+"#;
+    Factory::parse(text).expect("the test factory parses")
 }

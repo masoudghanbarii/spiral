@@ -126,6 +126,12 @@ pub struct Target {
     /// How releases are cut (`tag` today) — an open string.
     pub release: String,
     pub cd: bool,
+    /// The glob paths whose changes need a soak period before release
+    /// (issue #33, ADR-0001 D7). A merged item whose pull request
+    /// touched any of these paths may only ship after a `soak_passed`
+    /// span marks it soaked. Absent means no soak (the default).
+    #[serde(default)]
+    pub soak_paths: Vec<String>,
 }
 
 /// The factory definition, `factory/factory.toml` (ADR-0001 D9). Unknown

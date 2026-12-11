@@ -8,6 +8,7 @@ pub mod decide;
 pub mod factory;
 pub mod ingest_daemon;
 pub mod lifecycle;
+pub mod release;
 pub mod scorecard;
 pub mod span;
 pub mod state;

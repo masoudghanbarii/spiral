@@ -9,6 +9,7 @@
 
 use spiral_cli::factory;
 use spiral_cli::ingest;
+use spiral_cli::release_check;
 use spiral_cli::run;
 use spiral_cli::score;
 use spiral_cli::serve::{self, Options, StartError};
@@ -21,6 +22,7 @@ fn main() {
         Some("ingest") => std::process::exit(ingest::run(&argv[1..])),
         Some("factory") => std::process::exit(factory::run(&argv[1..])),
         Some("run") => std::process::exit(run::run(&argv[1..])),
+        Some("release-check") => std::process::exit(release_check::run(&argv[1..])),
         Some("score") => std::process::exit(score::run(&argv[1..])),
         Some("update") => std::process::exit(update::run(&argv[1..])),
         Some("--version") | Some("-V") => println!("{}", update::version_string()),
