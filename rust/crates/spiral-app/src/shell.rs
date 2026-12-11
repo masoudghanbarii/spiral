@@ -13,6 +13,7 @@ use egui::{OpenUrl, ViewportBuilder};
 
 use spiral_core::app::{update, AppState, Effect, Msg};
 
+use crate::theme;
 use crate::ui;
 use crate::worker;
 
@@ -46,6 +47,9 @@ pub fn run() -> eframe::Result {
         Box::new(|cc| {
             // Dark theme, whatever the operating system's taste.
             cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
+            // The design-system theme (issue #47): fonts, surfaces,
+            // tokens — applied once, right here, at startup.
+            theme::apply(&cc.egui_ctx);
             Ok(Box::new(Shell::new()))
         }),
     )
@@ -120,7 +124,11 @@ impl eframe::App for Shell {
     /// The paint pass: paint the state, forward the messages the paint
     /// produced (a row click selects an item; the inspector's Close
     /// button clears the selection) and run the effects they returned.
+    /// Before anything paints, the theme draws the keyboard-focus glow
+    /// ([`theme::paint_focus_ring`], issue #47), the one paint the shell
+    /// does outside the screens.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        theme::paint_focus_ring(ui.ctx());
         for msg in ui::paint(&self.state, ui) {
             for effect in update(&mut self.state, msg) {
                 self.carry(effect, ui.ctx());

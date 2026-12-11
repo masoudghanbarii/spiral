@@ -11,7 +11,11 @@
 //! trace store, ADR-0001 D15): a store whose `traces/` directory does not
 //! exist yet is simply read as an empty fleet, and the central panel
 //! shows "No traces yet. Run `spiral ingest`."
+//!
+//! The look is the design system's ([`theme`], issue #47): the theme is
+//! applied once, at startup, and no screen sets colors by hand.
 
+pub mod theme;
 pub mod ui;
 
 // The worker is public so the headless tests can route the paint's
