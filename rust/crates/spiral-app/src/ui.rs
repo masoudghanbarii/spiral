@@ -37,6 +37,14 @@ const GROUPS: [StateGroup; 4] = [
 /// is selected) and the central panel. Returns the messages the
 /// interaction produced, for [`spiral_core::app::update`].
 pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    // First-run onboarding (design system D6, issue #50): while the flow
+    // holds, its six screens paint the window alone — no top bar, no
+    // fleet, no inspector, no palette. Its own screens own the keys
+    // ([`crate::onboarding::paint`]).
+    if state.onboarding.is_some() {
+        return crate::onboarding::paint(state, ui);
+    }
+
     let mut msgs = Vec::new();
 
     // Key handling is input forwarding, not painting: whichever `Ui` the

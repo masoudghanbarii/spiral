@@ -25,7 +25,16 @@
 //! [`FactoryView`] [`factory_view`] folds from the loaded factory
 //! definition and the whole trace store — capability modes with their
 //! shadow streaks, budgets, the fleet and per-factory-version metrics,
-//! the improvement experiments and the top failure signatures.
+//! the improvement experiments and the top failure signatures. With
+//! design-system D6 (issue #50) the window's first paint on a first
+//! launch is the onboarding flow instead of the fleet: [`OnboardingState`]
+//! walks its six screens ([`Step`]) while the operator picks a shell, a
+//! cursor style, a project and a shell-integration preference, and holds
+//! it all in [`Settings`]; [`needs_onboarding`] decides whether the flow
+//! shows at all, and persistence stays out of the pure core — the app
+//! reads the settings file once, folds it back through
+//! `Msg::SettingsLoaded`, and writes it through [`Effect::SaveSettings`]
+//! on the flow's confirm alone.
 //! The `spiral-app` crate only paints and forwards input; it never decides.
 //!
 //! Pure: takes data and returns data — no I/O, no clock, no process
@@ -33,6 +42,7 @@
 //! seconds), never from a clock read here.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 
 use crate::decide::{base_mode, effective_mode, Capability, ACTION_SHADOW, CONTRADICTION};
 use crate::experiment::{experiments_from_spans, Experiment};
@@ -1229,6 +1239,17 @@ pub struct AppState {
     /// when the factory files could not be read or parsed; `None` when
     /// the last load succeeded.
     pub factory_errors: Option<String>,
+    /// The first-run onboarding flow (design system D6, issue #50) while
+    /// it shows. `None` once it is finished or skipped — the main window
+    /// is all that paints then.
+    pub onboarding: Option<OnboardingState>,
+    /// The app's own settings (design system D6, issue #50): what the
+    /// onboarding flow fills in and what decides whether it shows
+    /// ([`needs_onboarding`]). The core only holds and folds them;
+    /// reading the file and writing it back are the app's work —
+    /// `Msg::SettingsLoaded` brings the values in, [`Effect::SaveSettings`]
+    /// sends them out.
+    pub settings: Settings,
 }
 
 /// One message from the world to the app (ADR-0001 A1, A2). The window
@@ -1313,6 +1334,46 @@ pub enum Msg {
     /// view, or the validation errors when the factory files could not
     /// be read or parsed.
     FactoryLoaded(Result<FactoryView, String>),
+    // -- First-run onboarding (design system D6, issue #50) ---------------
+    /// The operator pressed Continue: one screen forward, never two —
+    /// Continue never skips a step.
+    OnboardingNext,
+    /// The operator pressed Back (or Esc): one screen back. From
+    /// [`Step::Welcome`] it is a no-op.
+    OnboardingBack,
+    /// The operator pressed Skip: the flow leaves with the defaults —
+    /// only `onboarding_done` lands in the settings.
+    OnboardingSkip,
+    /// The operator pressed Open Spiral on [`Step::Ready`]: the flow
+    /// leaves and the choices made land in the settings.
+    OnboardingFinished,
+    /// The operator chose a shell row, or picked "Custom path…" and
+    /// typed (one message per keystroke of the custom path).
+    OnboardingChooseShell(ShellChoice),
+    /// The operator chose a cursor segment on Look.
+    OnboardingChooseCursor(CursorStyle),
+    /// The operator flipped "Import profiles from Terminal.app" on Shell.
+    OnboardingToggleImportProfiles,
+    /// The operator flipped "Add shell integration" on Keys.
+    OnboardingToggleShellIntegration,
+    /// The operator picked a project — a repo row or a dropped folder —
+    /// or clicked the chosen row again to let it go (`None`).
+    OnboardingChooseProject(Option<PathBuf>),
+    /// `Effect::LoadShells` finished: every row Shell offers, plus the
+    /// path `$SHELL` names (the row the fold preselects).
+    ShellsFound {
+        /// The shell rows, `/etc/shells` first and `$SHELL` merged in.
+        shells: Vec<String>,
+        /// The shell the operator's `SHELL` names, if it says one.
+        detected: Option<String>,
+    },
+    /// `Effect::ScanProjects` finished: the repos found under the home
+    /// folder, sorted and capped by the scan.
+    ProjectsFound(Vec<String>),
+    /// The app read the settings file (once, at startup): the [`Settings`]
+    /// this window starts from. A first launch folds into the onboarding
+    /// flow; any later launch clears it.
+    SettingsLoaded(Settings),
     /// Time passed: `now` is unix seconds. Tick carries the only time the
     /// app ever sees (ADR-0001 D2).
     Tick(u64),
@@ -1377,6 +1438,305 @@ pub enum Effect {
     /// Open a URL the operator asked for in the browser (`Open on
     /// GitHub`). One for the paint pass, not the background thread.
     OpenUrl(String),
+    // -- First-run onboarding (design system D6, issue #50) ---------------
+    /// Read `/etc/shells` and `$SHELL`, answered with `Msg::ShellsFound`.
+    /// One of the two asks the flow's first screen waits on; until told,
+    /// the screen paints its honest empty.
+    LoadShells,
+    /// Scan the home folder for the operator's repos — a directory with
+    /// `Cargo.toml` or `.git` inside, at most three levels deep —
+    /// answered with `Msg::ProjectsFound`. The scan runs on the reader
+    /// thread, off the window's paint pass.
+    ScanProjects,
+    /// Write the app's own settings file — the one write onboarding ever
+    /// asks for. The shell carries this itself (a single small write on
+    /// the window thread), not the reader thread: the trace store stays
+    /// read-only (ADR-0001 D15).
+    SaveSettings(Settings),
+}
+
+// -- First-run onboarding (design system D6, issue #50) ----------------------
+
+/// The six screens of the first-run onboarding flow ([`OnboardingState`]),
+/// in walk order. One screen per `Msg::OnboardingNext`; Back steps one
+/// back; from [`Step::Welcome`] back is a no-op; Continue never skips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Step {
+    /// The mark (the launch reveal, once), one line of copy and
+    /// "Get started".
+    #[default]
+    Welcome,
+    /// The shells from `/etc/shells` and `$SHELL` — a radio row each and
+    /// a "Custom path…" row.
+    Shell,
+    /// The live preview card and the cursor's segmented control.
+    Look,
+    /// The drop zone for a folder and the repos found on this machine.
+    Project,
+    /// The three keys to remember and the "Add shell integration" toggle.
+    Keys,
+    /// The checklist of the choices and "Open Spiral".
+    Ready,
+}
+
+impl Step {
+    /// The six steps in walk order — the progress strip's six dots.
+    pub const ALL: [Step; 6] = [
+        Step::Welcome,
+        Step::Shell,
+        Step::Look,
+        Step::Project,
+        Step::Keys,
+        Step::Ready,
+    ];
+
+    /// The screen `Msg::OnboardingNext` walks to. [`Step::Ready`] stays:
+    /// only "Open Spiral" finishes the flow.
+    #[must_use]
+    pub fn next(self) -> Step {
+        match self {
+            Step::Welcome => Step::Shell,
+            Step::Shell => Step::Look,
+            Step::Look => Step::Project,
+            Step::Project => Step::Keys,
+            Step::Keys => Step::Ready,
+            Step::Ready => Step::Ready,
+        }
+    }
+
+    /// The screen `Msg::OnboardingBack` walks back to; `None` on
+    /// [`Step::Welcome`] — back from Welcome is a no-op.
+    #[must_use]
+    pub fn previous(self) -> Option<Step> {
+        match self {
+            Step::Welcome => None,
+            Step::Shell => Some(Step::Welcome),
+            Step::Look => Some(Step::Shell),
+            Step::Project => Some(Step::Look),
+            Step::Keys => Some(Step::Project),
+            Step::Ready => Some(Step::Keys),
+        }
+    }
+
+    /// The step's lane in the progress strip, `0..=5`.
+    #[must_use]
+    pub fn index(self) -> usize {
+        Step::ALL.iter().position(|step| *step == self).unwrap_or(0)
+    }
+}
+
+/// The shell the Shell screen holds (design system D6, issue #50): the
+/// absolute path of a row offered — one of `/etc/shells`' or `$SHELL`'s —
+/// or a path the operator typed after "Custom path…". The default, an
+/// empty non-custom choice, means "nothing chosen yet": the fold fills
+/// the path with the detected shell when the scan answers, and only the
+/// operator's rows overwrite it later.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShellChoice {
+    /// The shell's absolute path: `/etc/shells`' row, `$SHELL`, or the
+    /// text of the custom path field.
+    pub path: String,
+    /// True when the operator picked "Custom path…" over the detected
+    /// rows.
+    pub custom: bool,
+}
+
+/// The cursor style the Look screen chooses (design system D6, issue
+/// #50) — the segmented control's three options, shown live on the
+/// preview card and kept in [`Settings::cursor`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CursorStyle {
+    /// A filled block riding the line's end (the terminal's default).
+    #[default]
+    Block,
+    /// A thin bar, the i-beam's shape.
+    Bar,
+    /// A low line under the line's end.
+    Underline,
+}
+
+impl CursorStyle {
+    /// The three options, the segmented control's walk order.
+    pub const ALL: [CursorStyle; 3] =
+        [CursorStyle::Block, CursorStyle::Bar, CursorStyle::Underline];
+
+    /// The word the segmented control and the checklist name one by.
+    #[must_use]
+    pub fn title(self) -> &'static str {
+        match self {
+            CursorStyle::Block => "Block",
+            CursorStyle::Bar => "Bar",
+            CursorStyle::Underline => "Underline",
+        }
+    }
+}
+
+/// The whole first-run onboarding flow's live state (design system D6,
+/// issue #50): the screen on show, the choices made so far and the two
+/// background answers the screens wait for. The issue's shape — `step`,
+/// `shell`, `import_profiles`, `project`, `shell_integration` — with the
+/// discovered lists (`shells`, `projects`), the Look screen's choice
+/// (`cursor`) and the two bookkeeping flags the flow needs. Pure: the
+/// flow decides; the app paints it, asks `/etc/shells`, `$SHELL` and the
+/// home scan on its behalf, and writes [`Settings`] on the operator's
+/// confirm alone.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OnboardingState {
+    /// Which screen shows.
+    pub step: Step,
+    /// The shell Shell holds.
+    pub shell: ShellChoice,
+    /// Shell's "Import profiles from Terminal.app" toggle.
+    pub import_profiles: bool,
+    /// The folder Project holds — a picked repo row or a dropped folder;
+    /// `None` is "not chosen yet".
+    pub project: Option<PathBuf>,
+    /// Keys' "Add shell integration" toggle. The flow only ever records
+    /// the preference: nothing but the shell profile a later issue's
+    /// installer would touch here — no shell file is edited.
+    pub shell_integration: bool,
+    /// The shell rows the scan named, in offer order.
+    pub shells: Vec<String>,
+    /// The path `$SHELL` named — [`Step::Shell`]'s preselected row.
+    pub detected: Option<String>,
+    /// The repos the home scan named, sorted and capped by the scan.
+    pub projects: Vec<String>,
+    /// The cursor style Look holds.
+    pub cursor: CursorStyle,
+    /// The project scan was asked for and its answer has not arrived —
+    /// the Project screen says so instead of an empty list.
+    pub scanning: bool,
+}
+
+/// Does the app need the onboarding flow before the main window? True on
+/// a first launch — the [`Settings`] defaults, and so any missing or
+/// unreadable settings file, say the flow has not run yet — false once it
+/// finished or skipped (issue #50).
+#[must_use]
+pub fn needs_onboarding(settings: &Settings) -> bool {
+    !settings.onboarding_done
+}
+
+/// The app's own settings (design system D6, issue #50): the choices the
+/// onboarding flow records, plus [`Settings::onboarding_done`], which
+/// decides whether it shows again. The core derives their file shape
+/// (serde, pure); the app reads and writes the one file —
+/// `spiral-app::settings` — and folds what it read back through
+/// `Msg::SettingsLoaded`. Nothing outside onboarding ever touches them,
+/// and nothing but this file is written (ADR-0001 D2, D15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Settings {
+    /// False on a first launch (a missing or unreadable file reads as
+    /// the defaults): the onboarding flow shows. True once it finished
+    /// or was skipped.
+    #[serde(default)]
+    pub onboarding_done: bool,
+    /// The chosen shell's absolute path; empty keeps whatever the
+    /// operator's `SHELL` already was.
+    #[serde(default)]
+    pub shell: String,
+    /// True when the operator typed the path after "Custom path…".
+    #[serde(default)]
+    pub shell_custom: bool,
+    /// The terminal cursor's style, from Look.
+    #[serde(default)]
+    pub cursor: CursorStyle,
+    /// Shell's "Import profiles from Terminal.app" toggle.
+    #[serde(default)]
+    pub import_profiles: bool,
+    /// The project the flow opened; `None` is "not chosen".
+    #[serde(default)]
+    pub project: Option<PathBuf>,
+    /// Keys' "Add shell integration" toggle. The flow records the
+    /// preference; installing it is later work, so no shell file is
+    /// touched here.
+    #[serde(default)]
+    pub shell_integration: bool,
+}
+
+/// The Ready screen's checklist (issue #50): the choices made, one line
+/// each, in the flow's order. Anything the operator left alone reads as
+/// the default it stays on.
+#[must_use]
+pub fn checklist(onboarding: &OnboardingState) -> Vec<String> {
+    let shell = if onboarding.shell.path.is_empty() {
+        "as it is".to_string()
+    } else {
+        onboarding.shell.path.clone()
+    };
+    vec![
+        format!("✓ Shell {shell}"),
+        format!(
+            "✓ Profiles from Terminal.app {}",
+            on_off(onboarding.import_profiles)
+        ),
+        format!("✓ Cursor {}", onboarding.cursor.title()),
+        format!(
+            "✓ Project {}",
+            onboarding
+                .project
+                .as_deref()
+                .map_or_else(|| "none yet".into(), |path| path.display().to_string())
+        ),
+        format!(
+            "✓ Shell integration {}",
+            on_off(onboarding.shell_integration)
+        ),
+    ]
+}
+
+/// `on` or `off` — a checklist toggle's word.
+fn on_off(on: bool) -> &'static str {
+    if on {
+        "on"
+    } else {
+        "off"
+    }
+}
+
+/// Fold `Msg::OnboardingNext`: one screen forward, never two
+/// (`Continue` never skips a step, issue #50), and nothing past
+/// [`Step::Ready`].
+fn onboarding_next(state: &mut AppState) -> Vec<Effect> {
+    if let Some(onboarding) = &mut state.onboarding {
+        onboarding.step = onboarding.step.next();
+    }
+    Vec::new()
+}
+
+/// Fold `Msg::OnboardingBack`: one screen back; from [`Step::Welcome`]
+/// a no-op.
+fn onboarding_back(state: &mut AppState) -> Vec<Effect> {
+    if let Some(previous) = state.onboarding.as_ref().and_then(|o| o.step.previous()) {
+        if let Some(onboarding) = &mut state.onboarding {
+            onboarding.step = previous;
+        }
+    }
+    Vec::new()
+}
+
+/// Leave the flow, `choices` saying whether the made choices land in
+/// [`Settings`] ("Open Spiral") or the defaults stand (Skip, issue #50):
+/// the flow closes, `onboarding_done` records it, and the app is asked
+/// to write the one settings file. A flow that was already gone (the
+/// answer raced it, say) changes nothing and asks for no write.
+fn onboarding_leave(state: &mut AppState, choices: bool) -> Vec<Effect> {
+    let Some(onboarding) = state.onboarding.take() else {
+        return Vec::new();
+    };
+    let mut settings = state.settings.clone();
+    if choices {
+        settings.shell = onboarding.shell.path.clone();
+        settings.shell_custom = onboarding.shell.custom;
+        settings.cursor = onboarding.cursor;
+        settings.import_profiles = onboarding.import_profiles;
+        settings.project = onboarding.project;
+        settings.shell_integration = onboarding.shell_integration;
+    }
+    settings.onboarding_done = true;
+    state.onboarding = None;
+    state.settings = settings;
+    vec![Effect::SaveSettings(state.settings.clone())]
 }
 
 /// Fold one message into the app state (ADR-0001 A1, A2, A3, A4, A5) and
@@ -1621,6 +1981,95 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // the validation errors instead of a view.
             state.factory = None;
             state.factory_errors = Some(errors);
+            Vec::new()
+        }
+        // -- First-run onboarding (design system D6, issue #50) -----------
+        Msg::OnboardingNext => onboarding_next(state),
+        Msg::OnboardingBack => onboarding_back(state),
+        // Skip and Open Spiral both leave the flow; only Open Spiral
+        // carries the choices made into the settings.
+        Msg::OnboardingSkip => onboarding_leave(state, false),
+        Msg::OnboardingFinished => onboarding_leave(state, true),
+        Msg::OnboardingChooseShell(shell) => {
+            if let Some(onboarding) = &mut state.onboarding {
+                // The custom path's value rides this choice too: each
+                // keystroke picks it again, with the text as the path.
+                onboarding.shell = shell;
+            }
+            Vec::new()
+        }
+        Msg::OnboardingChooseCursor(cursor) => {
+            if let Some(onboarding) = &mut state.onboarding {
+                onboarding.cursor = cursor;
+            }
+            Vec::new()
+        }
+        Msg::OnboardingToggleImportProfiles => {
+            if let Some(onboarding) = &mut state.onboarding {
+                onboarding.import_profiles = !onboarding.import_profiles;
+            }
+            Vec::new()
+        }
+        Msg::OnboardingToggleShellIntegration => {
+            if let Some(onboarding) = &mut state.onboarding {
+                onboarding.shell_integration = !onboarding.shell_integration;
+            }
+            Vec::new()
+        }
+        Msg::OnboardingChooseProject(project) => {
+            if let Some(onboarding) = &mut state.onboarding {
+                // Picking the shown choice again lets it go: the row
+                // doubles as a deselect.
+                onboarding.project = if onboarding.project == project {
+                    None
+                } else {
+                    project
+                };
+            }
+            Vec::new()
+        }
+        Msg::ShellsFound { shells, detected } => {
+            let Some(onboarding) = &mut state.onboarding else {
+                // The flow left while the read ran: nothing to fill.
+                return Vec::new();
+            };
+            onboarding.shells = shells;
+            onboarding.detected = detected;
+            // The detected one preselected — the fold fills it in only
+            // while nothing is chosen: a picked row or a typed path wins.
+            if onboarding.shell == ShellChoice::default() {
+                if let Some(path) = onboarding.detected.clone() {
+                    onboarding.shell.path = path;
+                }
+            }
+            Vec::new()
+        }
+        Msg::ProjectsFound(projects) => {
+            let Some(onboarding) = &mut state.onboarding else {
+                return Vec::new();
+            };
+            onboarding.projects = projects;
+            onboarding.scanning = false;
+            Vec::new()
+        }
+        Msg::SettingsLoaded(settings) => {
+            // The settings decide the window's first view (issue #50):
+            // a first launch folds into the onboarding flow and asks for
+            // its two background answers at once; any later launch
+            // clears the flow right here, so the fleet is up from the
+            // first paint.
+            let first_launch = needs_onboarding(&settings);
+            state.settings = settings;
+            if first_launch && state.onboarding.is_none() {
+                state.onboarding = Some(OnboardingState {
+                    scanning: true,
+                    ..OnboardingState::default()
+                });
+                return vec![Effect::LoadShells, Effect::ScanProjects];
+            }
+            if !first_launch {
+                state.onboarding = None;
+            }
             Vec::new()
         }
         Msg::Tick(now) => {
@@ -4370,5 +4819,347 @@ mod tests {
         assert_eq!(format_rate(Some(0.0)), "0.0%");
         assert_eq!(format_rate(Some(1.0)), "100.0%");
         assert_eq!(format_rate(Some(1.0 / 3.0)), "33.3%");
+    }
+
+    // ---------------------------------------------------- onboarding ---
+
+    /// AppState with the onboarding flow on and shells/scan answered, so
+    /// the flow's screens all have their data.
+    fn onboarding_state() -> AppState {
+        let mut state = AppState::default();
+        update(&mut state, Msg::SettingsLoaded(Settings::default()));
+        update(
+            &mut state,
+            Msg::ShellsFound {
+                shells: vec!["/bin/zsh".into(), "/bin/bash".into()],
+                detected: Some("/bin/zsh".into()),
+            },
+        );
+        update(&mut state, Msg::ProjectsFound(vec!["~/spiral".into()]));
+        state
+    }
+
+    #[test]
+    fn needs_onboarding_is_true_on_first_launch_and_false_after() {
+        // The defaults (and so any missing or unreadable settings file)
+        // say the flow has not run yet.
+        assert!(needs_onboarding(&Settings::default()));
+
+        // Finishing sets the flag the fold's SaveSettings carries.
+        let mut state = onboarding_state();
+        update(&mut state, Msg::OnboardingFinished);
+        assert!(!needs_onboarding(&state.settings));
+
+        // Skipping, the same.
+        let mut state = onboarding_state();
+        update(&mut state, Msg::OnboardingSkip);
+        assert!(!needs_onboarding(&state.settings));
+    }
+
+    #[test]
+    fn settings_loaded_arms_the_flow_on_first_launch_and_lands_the_main_window_after() {
+        let mut state = AppState::default();
+        assert_eq!(state.onboarding, None);
+
+        // A first launch: the flow shows and its two background reads
+        // are asked for at once.
+        let effects = update(&mut state, Msg::SettingsLoaded(Settings::default()));
+        assert_eq!(
+            effects,
+            vec![Effect::LoadShells, Effect::ScanProjects],
+            "the Shell and Project screens' answers must be asked for at once"
+        );
+        assert_eq!(
+            state.onboarding.as_ref().map(|flow| flow.step),
+            Some(Step::Welcome),
+            "a first launch shows Welcome"
+        );
+        assert!(state.onboarding.as_ref().is_some_and(|f| f.scanning));
+
+        // A later launch: no flow, nothing to read on its behalf.
+        let mut state = AppState::default();
+        let settings = Settings {
+            onboarding_done: true,
+            ..Settings::default()
+        };
+        assert!(!needs_onboarding(&settings));
+        let effects = update(&mut state, Msg::SettingsLoaded(settings));
+        assert_eq!(effects, Vec::<Effect>::new());
+        assert_eq!(state.onboarding, None, "an old hand lands on the fleet");
+        assert!(state.settings.onboarding_done);
+    }
+
+    #[test]
+    fn back_from_welcome_is_a_no_op() {
+        let mut state = onboarding_state();
+        assert_eq!(
+            state.onboarding.as_ref().map(|f| f.step),
+            Some(Step::Welcome)
+        );
+        update(&mut state, Msg::OnboardingBack);
+        update(&mut state, Msg::OnboardingBack);
+        assert_eq!(
+            state.onboarding.as_ref().map(|f| f.step),
+            Some(Step::Welcome),
+            "the first screen holds when Back is pressed on it"
+        );
+    }
+
+    #[test]
+    fn continue_walks_the_six_screens_and_never_skips_a_step() {
+        let mut state = onboarding_state();
+
+        // Continue walks the six, one step at a time.
+        assert_eq!(
+            state.onboarding.as_ref().map(|f| f.step),
+            Some(Step::Welcome)
+        );
+        for step in [
+            Step::Shell,
+            Step::Look,
+            Step::Project,
+            Step::Keys,
+            Step::Ready,
+        ] {
+            update(&mut state, Msg::OnboardingNext);
+            assert_eq!(
+                state.onboarding.as_ref().map(|f| f.step),
+                Some(step),
+                "one Continue must land exactly on {step:?}"
+            );
+        }
+
+        // And on the last one Continue holds: the flow only ends with
+        // "Open Spiral".
+        update(&mut state, Msg::OnboardingNext);
+        assert_eq!(state.onboarding.as_ref().map(|f| f.step), Some(Step::Ready));
+    }
+
+    #[test]
+    fn back_steps_one_screen_at_a_time() {
+        let mut state = onboarding_state();
+        for _ in 0..5 {
+            update(&mut state, Msg::OnboardingNext);
+        }
+        assert_eq!(state.onboarding.as_ref().map(|f| f.step), Some(Step::Ready));
+        for step in [
+            Step::Keys,
+            Step::Project,
+            Step::Look,
+            Step::Shell,
+            Step::Welcome,
+        ] {
+            update(&mut state, Msg::OnboardingBack);
+            assert_eq!(
+                state.onboarding.as_ref().map(|f| f.step),
+                Some(step),
+                "one Back must land exactly on {step:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_shell_screen_prefills_the_detected_shell_until_an_operator_chooses() {
+        let mut state = onboarding_state();
+        let flow = state.onboarding.as_ref().expect("onboarding is on");
+        assert_eq!(
+            flow.shell,
+            ShellChoice {
+                path: "/bin/zsh".into(),
+                custom: false,
+            },
+            "the detected shell is preselected"
+        );
+
+        // A picked row replaces the preselection …
+        update(
+            &mut state,
+            Msg::OnboardingChooseShell(ShellChoice {
+                path: "/bin/bash".into(),
+                custom: false,
+            }),
+        );
+        update(
+            &mut state,
+            Msg::ShellsFound {
+                shells: vec!["/bin/zsh".into()],
+                detected: Some("/bin/zsh".into()),
+            },
+        );
+        assert_eq!(
+            state.onboarding.as_ref().expect("on").shell.path,
+            "/bin/bash",
+            "a late answer must not overwrite the operator's pick"
+        );
+
+        // … and a typed custom path survives the same way.
+        update(
+            &mut state,
+            Msg::OnboardingChooseShell(ShellChoice {
+                path: "/opt/homebrew/bin/fish".into(),
+                custom: true,
+            }),
+        );
+        update(
+            &mut state,
+            Msg::ShellsFound {
+                shells: vec!["/bin/zsh".into()],
+                detected: Some("/bin/zsh".into()),
+            },
+        );
+        let flow = state.onboarding.as_ref().expect("on");
+        assert!(flow.shell.custom);
+        assert_eq!(flow.shell.path, "/opt/homebrew/bin/fish");
+
+        // The choices land in the flow's own slice; nothing else moves.
+        update(&mut state, Msg::OnboardingToggleImportProfiles);
+        let flow = state.onboarding.as_ref().expect("on");
+        assert!(flow.import_profiles);
+        assert_eq!(flow.projects, vec!["~/spiral".to_string()]);
+    }
+
+    #[test]
+    fn the_project_screen_holds_drops_and_rows_and_deselects_the_chosen_row() {
+        let mut state = onboarding_state();
+
+        update(
+            &mut state,
+            Msg::OnboardingChooseProject(Some(std::path::PathBuf::from("~/spiral"))),
+        );
+        assert_eq!(
+            state.onboarding.as_ref().expect("on").project,
+            Some(std::path::PathBuf::from("~/spiral"))
+        );
+        update(&mut state, Msg::ProjectsFound(vec!["~/spiral".into()]));
+        assert!(
+            !state.onboarding.as_ref().expect("on").scanning,
+            "the answer retires the scanning note"
+        );
+
+        // Picking the shown choice again lets it go.
+        update(
+            &mut state,
+            Msg::OnboardingChooseProject(Some(std::path::PathBuf::from("~/spiral"))),
+        );
+        assert_eq!(state.onboarding.expect("on").project, None);
+    }
+
+    #[test]
+    fn the_look_screen_holds_the_cursor_choice() {
+        let mut state = onboarding_state();
+        update(&mut state, Msg::OnboardingChooseCursor(CursorStyle::Bar));
+        assert_eq!(state.onboarding.expect("on").cursor, CursorStyle::Bar);
+    }
+
+    #[test]
+    fn open_spiral_lands_the_fleet_with_the_choices_and_asks_for_the_one_write() {
+        let mut state = onboarding_state();
+        update(
+            &mut state,
+            Msg::OnboardingChooseShell(ShellChoice {
+                path: "/bin/bash".into(),
+                custom: false,
+            }),
+        );
+        update(
+            &mut state,
+            Msg::OnboardingChooseCursor(CursorStyle::Underline),
+        );
+        update(
+            &mut state,
+            Msg::OnboardingChooseProject(Some(std::path::PathBuf::from("~/spiral"))),
+        );
+        update(&mut state, Msg::OnboardingToggleShellIntegration);
+        update(&mut state, Msg::OnboardingToggleImportProfiles);
+
+        // "Open Spiral": the window lands on the fleet, the settings
+        // carry the choices, and the app is asked to write them — the
+        // one write onboarding ever does.
+        assert!(
+            update(&mut state, Msg::OnboardingFinished)
+                == vec![Effect::SaveSettings(Settings {
+                    onboarding_done: true,
+                    shell: "/bin/bash".into(),
+                    shell_custom: false,
+                    cursor: CursorStyle::Underline,
+                    import_profiles: true,
+                    project: Some(std::path::PathBuf::from("~/spiral")),
+                    shell_integration: true,
+                })]
+        );
+        assert_eq!(state.onboarding, None, "the flow is closed");
+        assert_eq!(state.screen, Screen::WorkItems);
+        assert!(!needs_onboarding(&state.settings));
+
+        // The checklist's Ready words, before the door closed, said all
+        // of this (words the paint shows). The detected shell was
+        // preselected, so it shows as the chosen one.
+        let mut state = onboarding_state();
+        update(&mut state, Msg::OnboardingChooseCursor(CursorStyle::Bar));
+        assert_eq!(
+            checklist(state.onboarding.as_ref().expect("on")),
+            vec![
+                "✓ Shell /bin/zsh".to_string(),
+                "✓ Profiles from Terminal.app off".to_string(),
+                "✓ Cursor Bar".to_string(),
+                "✓ Project none yet".to_string(),
+                "✓ Shell integration off".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn skip_lands_the_fleet_with_the_defaults_and_the_one_write() {
+        let mut state = onboarding_state();
+        // Choices the skipper made are not carried: defaults land.
+        update(&mut state, Msg::OnboardingChooseCursor(CursorStyle::Bar));
+        update(&mut state, Msg::OnboardingToggleImportProfiles);
+
+        assert_eq!(
+            update(&mut state, Msg::OnboardingSkip),
+            vec![Effect::SaveSettings(Settings {
+                onboarding_done: true,
+                ..Settings::default()
+            })],
+            "skip keeps the defaults and only records that onboarding is done"
+        );
+        assert_eq!(state.onboarding, None);
+        assert_eq!(state.screen, Screen::WorkItems);
+        assert!(!needs_onboarding(&state.settings));
+    }
+
+    #[test]
+    fn the_flow_leaving_ignores_late_answers_and_repeats() {
+        let mut state = onboarding_state();
+        update(&mut state, Msg::OnboardingFinished);
+        assert_eq!(state.onboarding, None);
+
+        // The fold's onboarding arms never panic once the flow is gone:
+        // a scan read, a shell read and repeats of everything can still
+        // arrive from the reader thread after "Open Spiral".
+        update(&mut state, Msg::OnboardingNext);
+        update(&mut state, Msg::OnboardingBack);
+        update(&mut state, Msg::OnboardingFinished);
+        update(&mut state, Msg::OnboardingSkip);
+        update(
+            &mut state,
+            Msg::ShellsFound {
+                shells: vec!["/bin/zsh".into()],
+                detected: Some("/bin/zsh".into()),
+            },
+        );
+        update(&mut state, Msg::ProjectsFound(vec!["~/spiral".into()]));
+        update(
+            &mut state,
+            Msg::OnboardingChooseProject(Some(std::path::PathBuf::from("~/spiral"))),
+        );
+        update(
+            &mut state,
+            Msg::OnboardingChooseShell(ShellChoice::default()),
+        );
+        update(&mut state, Msg::OnboardingChooseCursor(CursorStyle::Block));
+        update(&mut state, Msg::OnboardingToggleImportProfiles);
+        update(&mut state, Msg::OnboardingToggleShellIntegration);
+        assert_eq!(state.onboarding, None, "the flow stays gone");
     }
 }

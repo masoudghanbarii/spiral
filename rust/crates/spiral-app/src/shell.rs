@@ -6,6 +6,7 @@
 //! pass applies the selection messages `ui::paint` produces. The window
 //! thread never touches the trace store itself (ADR-0001 D15).
 
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -31,6 +32,11 @@ struct Shell {
     effects: Sender<Effect>,
     /// The reader thread's answers.
     msgs: Receiver<Msg>,
+    /// The app's home ($SPIRAL_HOME, default `~/.spiral`): the settings
+    /// file lives here (issue #50) — the one file onboarding ever writes,
+    /// written on this thread so the reader stays read-only (ADR-0001
+    /// D15).
+    home: PathBuf,
 }
 
 /// Open the window: run the [`Shell`] until it is closed.
@@ -59,21 +65,39 @@ impl Shell {
     /// The initial state plus the reader thread holding the other ends of
     /// both channels. The thread reads `$SPIRAL_HOME` (default
     /// `~/.spiral`); when it dies — it should not — the app keeps
-    /// running, it just stops refreshing.
+    /// running, it just stops refreshing. The settings file is read here,
+    /// once, before anything paints: `Msg::SettingsLoaded` decides
+    /// through the fold whether a first launch opens on onboarding
+    /// (issue #50) and asks for its two reads right away.
     fn new() -> Shell {
         let (effects, effects_rx) = mpsc::channel();
         let (msgs_tx, msgs) = mpsc::channel();
         let home = spiral_store::trace::spiral_home();
 
+        let reader_home = home.clone();
         std::thread::Builder::new()
             .name("spiral-app:store-reader".into())
-            .spawn(move || worker::run(home, effects_rx, msgs_tx))
+            .spawn(move || worker::run(reader_home, effects_rx, msgs_tx))
             .expect("could not spawn the trace-store reader thread");
 
+        // The boot message goes through the same fold every reader answer
+        // takes: the state starts decided, not defaulted-then-fixed.
+        let mut state = AppState::default();
+        let boot_effects = update(
+            &mut state,
+            Msg::SettingsLoaded(crate::settings::load(&home)),
+        );
+        // The fold's asks (LoadShells and ScanProjects on a first launch)
+        // go to the reader thread as if the paint had asked.
+        for effect in boot_effects {
+            let _ = effects.send(effect);
+        }
+
         Shell {
-            state: AppState::default(),
+            state,
             effects,
             msgs,
+            home,
         }
     }
 
@@ -85,12 +109,20 @@ impl Shell {
 
     /// Carry one effect out ([A5], issue #31): opening a URL belongs to
     /// the window — the context hands it to the operating system's
-    /// browser, no thread and no gh call — while everything else goes to
-    /// the reader thread (load reads on it, human actions through its gh
-    /// client).
+    /// browser, no thread and no gh call; writing the settings file
+    /// belongs here too (issue #50) — one small write on the window
+    /// thread, the reader never touching a file it opens; while
+    /// everything else goes to the reader thread (load reads on it,
+    /// human actions through its gh client).
     fn carry(&mut self, effect: Effect, ctx: &egui::Context) {
         match effect {
             Effect::OpenUrl(url) => ctx.open_url(OpenUrl::new_tab(url)),
+            Effect::SaveSettings(settings) => {
+                // A failed write (a full disk, a read-only home) is not a
+                // crash: the flow stays gone and the operator's choices
+                // ride again on the next completion.
+                let _ = crate::settings::save(&self.home, &settings);
+            }
             effect => self.request(effect),
         }
     }

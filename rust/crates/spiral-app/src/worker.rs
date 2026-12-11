@@ -64,6 +64,23 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // Never reaches this thread: the shell opens the browser from
             // the paint pass ([A5], issue #31).
             Effect::OpenUrl(_) => {}
+            // The onboarding flow's two reads (issue #50): the shells the
+            // Shell screen offers and the repos the Project screen lists.
+            // Both are answered once, both read-only, both on this thread.
+            Effect::LoadShells => {
+                let (shells, detected) = crate::discover::shells();
+                let _ = out.send(Msg::ShellsFound { shells, detected });
+            }
+            Effect::ScanProjects => {
+                let projects = crate::discover::user_home()
+                    .map(|home| crate::discover::scan_projects(&home))
+                    .unwrap_or_default();
+                let _ = out.send(Msg::ProjectsFound(projects));
+            }
+            // The settings file is written on the window thread (the
+            // shell's own carry of the fold's effect, issue #50): the
+            // reader thread only ever reads, so this arm is a stop.
+            Effect::SaveSettings(_) => {}
         }
     }
 }

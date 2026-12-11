@@ -18,6 +18,16 @@
 /// The design-system component kit (issue #48): every reusable control
 /// over [`theme`], dumb paint code the screens lean on.
 pub mod components;
+/// What the onboarding flow's Shell and Project screens wait on (issue
+/// #50): the shells from `/etc/shells` and `$SHELL`, the repos under the
+/// home folder — the reader thread's work, all of it reading.
+pub mod discover;
+/// The six first-run onboarding screens (issue #50): paint only — a
+/// `Vec<Msg>` out, never a state change here.
+pub mod onboarding;
+/// The app's own settings file (issue #50): `settings.json` under the
+/// Spiral home, the one file onboarding ever writes.
+pub mod settings;
 pub mod theme;
 pub mod ui;
 

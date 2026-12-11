@@ -109,7 +109,11 @@ fn three_items() -> Vec<ItemView> {
 /// fixed at [`NOW`], and a well-formed health so the top bar has
 /// something to paint.
 fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
+    // The fleet tests see the app after onboarding: the flow is done,
+    // the fleet is up from the first paint.
     AppState {
+        onboarding: None,
+        settings: AppState::default().settings,
         items,
         selected,
         filter: Filter::default(),
