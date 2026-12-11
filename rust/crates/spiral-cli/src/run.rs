@@ -22,14 +22,15 @@ use serde_json::{json, Value};
 use spiral_core::decide::{self, Capability};
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::span::Span;
+use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::executor::{self, Outcome};
 use spiral_exec::github::GhCli;
 use spiral_exec::ingest_github::{ingest_github, views_from_store};
-use spiral_store::factory_files::load_factory;
+use spiral_store::factory_files::{load_factory, load_verifier_prompt};
 use spiral_store::ingest::ingest_daemon;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The default seconds between passes (issue #26).
@@ -80,6 +81,10 @@ pub fn run(flags: &[String]) -> i32 {
     }
 
     // -- the loop ------------------------------------------------------------
+    // The verifier's agent runner: built once, from the home's local.toml
+    // (`opencode_path`, default `opencode`; issue #29).
+    let home = spiral_home();
+    let agent = OpenCodeRunner::from_home(&home);
     loop {
         // 1. Load the factory. An invalid factory is a configuration
         // problem, not a retry: print it and exit 2 (issue #26).
@@ -133,18 +138,39 @@ pub fn run(flags: &[String]) -> i32 {
             }
         };
 
-        // 4. The settled keys and the capability evidence, then decide.
+        // 4. The settled keys and the capability evidence, then decide:
+        // the pass's span history feeds the verdict rules (issue #29).
         let (done_keys, evidence) = action_history(&store);
-        let actions = decide::decide(&views, &done_keys, &factory);
+        let actions = decide::decide(&views, &done_keys, &evidence, &factory);
 
         // 5. Execute each decision under the effective mode of its
         // capability (ADR-0001 D10): the factory's base mode, promoted or
-        // demoted by the capability's evidence.
+        // demoted by the capability's evidence. The verifier's prompt
+        // template is the factory's `prompts/verifier.md` — a missing
+        // file renders the empty template and the run of it fails once
+        // per pass until it is restored (issue #29).
+        let template = match load_verifier_prompt(Path::new(".")) {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!("spiral run: could not read factory/prompts/verifier.md: {e}");
+                String::new()
+            }
+        };
         let (mut done, mut shadow, mut failed) = (0u64, 0u64, 0u64);
         for action in &actions {
             let capability = action.capability();
             let mode = effective_mode(&factory, capability, &evidence);
-            match executor::execute(action, mode, &store, &gh, &now, &factory_version) {
+            match executor::execute(
+                action,
+                mode,
+                &store,
+                &gh,
+                &agent,
+                &template,
+                &factory.models.chain,
+                &now,
+                &factory_version,
+            ) {
                 Outcome::Done => done += 1,
                 Outcome::Shadow => shadow += 1,
                 Outcome::Failed => failed += 1,

@@ -8,7 +8,10 @@
 //!   - [`CriterionResult`], [`Overall`] and [`Verdict`], the verifier's
 //!     structured output, and [`parse_verdict`], which reads that output
 //!     out of an agent's (mostly prose) reply;
-//!   - [`verdict_span`], the verdict as a D4 span;
+//!   - [`render_verifier_prompt`], the prompt the verifier agent runs on
+//!     (issue #29), with the diff truncated to a character budget;
+//!   - [`verdict_span`], the verdict as a D4 span, and the readers that
+//!     rebuild a verdict and its criteria from such a span;
 //!   - [`feedback_comment`] / [`park_comment`], the D6/D8 report comments.
 //!
 //! Pure: takes data and returns data — no I/O, no clock, no spawning;
@@ -68,6 +71,18 @@ impl Overall {
             Overall::Fail => "fail",
             Overall::Skipped => "skipped",
             Overall::Error => "error",
+        }
+    }
+
+    /// The [`Overall`] named by its lowercase string form (issue #29):
+    /// the reader for `attrs.overall`. `None` for any other string.
+    pub fn from_name(name: &str) -> Option<Overall> {
+        match name {
+            "pass" => Some(Overall::Pass),
+            "fail" => Some(Overall::Fail),
+            "skipped" => Some(Overall::Skipped),
+            "error" => Some(Overall::Error),
+            _ => None,
         }
     }
 }
@@ -180,6 +195,84 @@ pub fn parse_criteria(body: &str) -> Vec<Criterion> {
 }
 
 // ----------------------------------------------------------------- verdict
+
+/// The default character budget of the rendered verifier prompt (issue
+/// #29): the diff is truncated so the whole prompt stays within this.
+pub const VERIFIER_PROMPT_MAX_CHARS: usize = 60_000;
+
+/// The daemon's run marker (issue #29): report comments that end with it
+/// start no new builder run. The feedback comment carries no marker — the
+/// daemon treats that comment as a new event and re-runs the builder.
+pub const DAEMON_MARKER: &str = "<!-- issue-agent:autonomous-run -->";
+
+/// Render the verifier prompt (issue #29): `template` with the
+/// `{{issue_title}}`, `{{criteria}}`, `{{diff}}` and `{{ci}}` placeholders
+/// filled. The criteria render as a numbered list; `ci_summary` lines go
+/// in as given. The diff is truncated so the whole prompt stays within
+/// `max_chars` characters ([`VERIFIER_PROMPT_MAX_CHARS`] is the shipped
+/// budget); when characters of the diff were omitted, a final line right
+/// after the diff states how many. A prompt whose other material alone
+/// exceeds `max_chars` still renders (the budget is a diff budget), but a
+/// missing `{{diff}}` placeholder renders nothing in its place.
+pub fn render_verifier_prompt(
+    template: &str,
+    issue_title: &str,
+    criteria: &[Criterion],
+    diff: &str,
+    ci_summary: &str,
+    max_chars: usize,
+) -> String {
+    let criteria_block = criteria
+        .iter()
+        .map(|criterion| format!("{}. {}", criterion.index, criterion.text))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let filled = |diff_slot: &str| {
+        template
+            .replace("{{issue_title}}", issue_title)
+            .replace("{{criteria}}", &criteria_block)
+            .replace("{{ci}}", ci_summary)
+            .replace("{{diff}}", diff_slot)
+    };
+
+    let Some((_before, _after)) = template.split_once("{{diff}}") else {
+        // No diff placeholder: the other material is all there is.
+        return filled("");
+    };
+
+    // The budget for the diff slot is what is left of `max_chars` once
+    // the rest of the prompt is rendered. The omission note itself counts
+    // in, and its own length depends on the number it states, so the cut
+    // point is found by starting from the full budget and shrinking until
+    // kept diff plus note fit together (issue #29: the prompt never
+    // exceeds `max_chars`).
+    let rest = filled("");
+    let budget = max_chars.saturating_sub(rest.chars().count());
+    let diff_chars = diff.chars().count();
+    if diff_chars <= budget {
+        // The whole diff fits; nothing was omitted, nothing to state.
+        return filled(diff);
+    }
+
+    // The note always renders; the diff gets what is left after it.
+    let mut kept =
+        budget.saturating_sub("[diff truncated: 12345678901234567890 characters omitted]".len());
+    let (kept, note) = loop {
+        let omitted = diff_chars - kept;
+        let note = format!("[diff truncated: {omitted} characters omitted]");
+        let total = kept + note.chars().count() + 2; // blank line before the note
+        if total <= budget || kept == 0 {
+            break (kept, note);
+        }
+        kept = kept.saturating_sub(total - budget);
+    };
+    let kept_diff: String = diff.chars().take(kept).collect();
+    let mut slot = String::with_capacity(kept + note.len() + 2);
+    slot.push_str(&kept_diff);
+    slot.push_str("\n\n");
+    slot.push_str(&note);
+    filled(&slot)
+}
 
 /// Extract the first complete JSON object from `text`, tolerating prose
 /// and code fences around it: the candidate regions are scanned in text
@@ -333,15 +426,27 @@ pub fn parse_verdict(
 
 /// The verdict as a D4 span: kind `verdict`, stage `verify`, source
 /// `spiral`, the judgement and its context in `attrs`. The id
-/// distinguishes verdicts by item, SHA and overall
-/// (`verdict:<item>:<sha>:<overall>`), so re-ingesting the same verdict
-/// is idempotent.
-pub fn verdict_span(verdict: &Verdict, ts: &str, factory_version: &str) -> Span {
+/// distinguishes verdicts by item, SHA, overall and `attempt`
+/// (`verdict:<item>:<sha>:<overall>:<attempt>`), so re-ingesting the same
+/// verdict is idempotent while distinct attempts for one SHA — a retry
+/// after an `error`, say — stay separate spans. `attempt` counts the
+/// verdicts that came before this one for the SHA (0-based); the caller
+/// does the counting, since it is the one reading the store. The criteria
+/// the verdict judged ride along in `attrs.criteria`, so the report
+/// comments (issue #29) can be rebuilt from the span alone.
+pub fn verdict_span(
+    verdict: &Verdict,
+    criteria: &[Criterion],
+    attempt: u64,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
     let raw = format!(
-        "verdict:{}:{}:{}",
+        "verdict:{}:{}:{}:{}",
         verdict.item,
         verdict.sha,
-        verdict.overall.as_str()
+        verdict.overall.as_str(),
+        attempt
     );
     let attrs: Map<String, Value> = [
         ("overall", Value::from(verdict.overall.as_str())),
@@ -349,10 +454,15 @@ pub fn verdict_span(verdict: &Verdict, ts: &str, factory_version: &str) -> Span 
             "results",
             serde_json::to_value(&verdict.results).unwrap_or_default(),
         ),
+        (
+            "criteria",
+            serde_json::to_value(criteria).unwrap_or_default(),
+        ),
         ("pr", serde_json::to_value(verdict.pr).unwrap_or_default()),
         ("sha", Value::from(verdict.sha.as_str())),
         ("model", Value::from(verdict.model.as_str())),
         ("note", Value::from(verdict.note.as_str())),
+        ("attempt", Value::from(attempt)),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_string(), value))
@@ -368,6 +478,69 @@ pub fn verdict_span(verdict: &Verdict, ts: &str, factory_version: &str) -> Span 
         factory_version,
         attrs,
     )
+}
+
+/// The criteria a `verdict` span judged, read back from its
+/// `attrs.criteria` ([`verdict_span`] writes them). An empty list when
+/// the span carries none — a span without criteria has nothing for the
+/// report comments to quote.
+pub fn criteria_from_span(span: &Span) -> Vec<Criterion> {
+    match span.attrs.get("criteria") {
+        Some(Value::Array(_)) => {
+            serde_json::from_value(span.attrs["criteria"].clone()).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Rebuild the [`Verdict`] a `verdict` span recorded (issue #29), so the
+/// decide step can build the report comments from the stored span alone.
+/// `Some` only for a span of kind `verdict` whose overall reads back.
+pub fn verdict_from_span(span: &Span) -> Option<Verdict> {
+    if span.kind != "verdict" {
+        return None;
+    }
+    let attrs = &span.attrs;
+    let overall = attrs
+        .get("overall")
+        .and_then(Value::as_str)
+        .and_then(Overall::from_name)?;
+    let results = attrs
+        .get("results")
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default();
+    let note = attrs
+        .get("note")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .into();
+    Some(Verdict {
+        item: span.item.clone()?,
+        pr: attrs.get("pr").and_then(attr_u64),
+        sha: attrs
+            .get("sha")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .into(),
+        model: attrs
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .into(),
+        overall,
+        results,
+        note,
+    })
+}
+
+/// An attribute as a run/pr number: a JSON number, or a numeric string
+/// (the same reading the state fold applies).
+fn attr_u64(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(number) => number.as_u64(),
+        Value::String(text) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------- comments
@@ -410,6 +583,37 @@ pub fn feedback_comment(verdict: &Verdict, criteria: &[Criterion]) -> String {
     comment.push_str("Please fix the failing criteria and push to the same branch.");
     comment
 }
+
+/// The park comment for an item the verifier could not judge at all
+/// (issue #29, rule 6's side exit): states the "verifier unavailable"
+/// problem with the commit and the attempt count, names the last error
+/// when one is known, and ends with `marker` on its own line so the park
+/// comment starts no new builder run.
+pub fn unavailable_park_comment(
+    sha: &str,
+    attempts: usize,
+    last_error: &str,
+    marker: &str,
+) -> String {
+    let mut comment = format!(
+        "**Parked.** The independent verifier could not judge this change (commit `{sha}`). \
+Attempts: {attempts}. Reason: {reason}\n",
+        reason = VERIFIER_UNAVAILABLE_NOTE,
+    );
+    if !last_error.is_empty() {
+        comment.push_str(&format!("\nLast verifier error: {last_error}\n"));
+    }
+    comment.push_str(
+        "\nPlease re-run the factory, or open a new issue to retry the verification.\n\n",
+    );
+    comment.push_str(marker);
+    comment
+}
+
+/// The reason line of the unavailable park comment: the fixed note
+/// [`crate::decide::VERIFIER_UNAVAILABLE`] names, kept here so the
+/// wording lives beside the comment builders.
+const VERIFIER_UNAVAILABLE_NOTE: &str = "verifier unavailable";
 
 /// The park comment (ADR-0001 D6.6): Markdown stating the item is parked
 /// after `retries` failed verdicts, listing the criteria still failing,

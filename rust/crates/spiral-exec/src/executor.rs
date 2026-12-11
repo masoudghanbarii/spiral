@@ -27,13 +27,18 @@
 //! `spiral-core` stays free of I/O; the store and the GitHub writes are
 //! this crate's job (ADR-0001 D2).
 
-use crate::github::GitHub;
+use crate::agent::{AgentError, AgentRunner, VERIFIER_TIMEOUT_SECS};
+use crate::github::{Check, GhError, GitHub};
 use serde_json::{json, Map, Value};
 use spiral_core::decide::{
     is_settled_kind, Action, ACTION_ABANDONED, ACTION_DONE, ACTION_FAILED, ACTION_SHADOW,
 };
 use spiral_core::factory::Mode;
-use spiral_core::span::{span_id, Span, Stage};
+use spiral_core::span::{span_id, ItemRef, Span, Stage};
+use spiral_core::verify::{
+    parse_criteria, parse_verdict, render_verifier_prompt, verdict_span, Overall,
+    VERIFIER_PROMPT_MAX_CHARS,
+};
 use spiral_store::trace::TraceStore;
 
 /// How many `action_failed` spans a key may collect before the executor
@@ -58,23 +63,30 @@ pub enum Outcome {
 }
 
 /// Perform one action under `mode`, or record it, and return the outcome
-/// (ADR-0001 D5, issue #26). The store holds the key's history: a settled
-/// key (`action_done`, `action_shadow` or `action_abandoned` on it) is
-/// never executed or shadowed again, a key with [`RETRY_LIMIT`] failures
-/// is abandoned once and put away. `now`, passed in as the house rule
-/// goes (ADR-0001 D2), is the span timestamp; `factory_version` stamps
-/// the span.
+/// (ADR-0001 D5, issue #26; issue #29 adds the agent). The store holds the
+/// key's history: a settled key (`action_done`, `action_shadow` or
+/// `action_abandoned` on it) is never executed or shadowed again, a key
+/// with [`RETRY_LIMIT`] failures is abandoned once and put away. `now`,
+/// passed in as the house rule goes (ADR-0001 D2), is the span timestamp;
+/// `factory_version` stamps the span. The verifier's pieces — `agent`,
+/// `template` (the factory's `prompts/verifier.md` text) and `models`
+/// (the `models.chain`) — are only read for a
+/// [`Action::RunVerifier`].
 ///
 /// A span that cannot be appended is logged on stderr and the pass
 /// carries on — the outcome reads as if it had been written; the next
 /// pass re-checks the (unwritten) key. Such an I/O failure is a store
 /// problem, not an action result, and one pass losing a span is the kind
 /// of miss the idempotency design assumes.
+#[allow(clippy::too_many_arguments)]
 pub fn execute(
     action: &Action,
     mode: Mode,
     store: &TraceStore,
     gh: &dyn GitHub,
+    agent: &dyn AgentRunner,
+    template: &str,
+    models: &[String],
     now: &str,
     factory_version: &str,
 ) -> Outcome {
@@ -107,7 +119,16 @@ pub fn execute(
                 return Outcome::Skipped;
             }
             let attempt = state.attempts() + 1;
-            match perform(action, gh) {
+            match perform(
+                action,
+                gh,
+                agent,
+                template,
+                models,
+                store,
+                now,
+                factory_version,
+            ) {
                 Ok(()) => {
                     append(
                         store,
@@ -144,9 +165,44 @@ pub fn execute(
     }
 }
 
-/// Perform the effect of one action through the `GitHub` writes (issue
-/// #26: `set_status` is V2's only effect).
-fn perform(action: &Action, gh: &dyn GitHub) -> Result<(), crate::github::GhError> {
+/// Why one effect could not be performed (issue #29 wraps issue #26's):
+/// a GitHub write failed, or the verifier's agent did not answer. Typed
+/// so the executor records the `Display` form in `action_failed`'s
+/// `attrs.error`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EffectError {
+    /// The GitHub call behind the effect failed.
+    Gh(GhError),
+    /// The verifier's agent run failed.
+    Agent(AgentError),
+}
+
+impl std::fmt::Display for EffectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EffectError::Gh(e) => write!(f, "github: {e}"),
+            EffectError::Agent(e) => write!(f, "agent: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for EffectError {}
+
+/// Perform the effect of one action (issue #26's `set_status`; issue #29
+/// adds the verifier's run, comment and park). The store, timestamp and
+/// factory version ride along for [`Action::RunVerifier`] (it appends its
+/// verdict span) and [`Action::Park`] (appending its span is the effect).
+#[allow(clippy::too_many_arguments)]
+fn perform(
+    action: &Action,
+    gh: &dyn GitHub,
+    agent: &dyn AgentRunner,
+    template: &str,
+    models: &[String],
+    store: &TraceStore,
+    now: &str,
+    factory_version: &str,
+) -> Result<(), EffectError> {
     match action {
         Action::SetStatus {
             repo,
@@ -155,8 +211,168 @@ fn perform(action: &Action, gh: &dyn GitHub) -> Result<(), crate::github::GhErro
             state,
             description,
             ..
-        } => gh.set_status(repo, sha, context, state.name(), description),
+        } => gh
+            .set_status(repo, sha, context, state.name(), description)
+            .map_err(EffectError::Gh),
+        Action::PostComment {
+            repo, issue, body, ..
+        } => gh.comment(repo, *issue, body).map_err(EffectError::Gh),
+        Action::Park { item, sha, note } => {
+            append(store, parked_span(item, sha, note, now, factory_version));
+            Ok(())
+        }
+        Action::RunVerifier {
+            item,
+            repo,
+            pr,
+            sha,
+        } => run_verifier(
+            item,
+            repo,
+            *pr,
+            sha,
+            gh,
+            agent,
+            template,
+            models,
+            store,
+            now,
+            factory_version,
+        ),
     }
+}
+
+/// The independent verifier's pass over one commit head (issue #29):
+/// the issue's criteria, the diff, the CI evidence, the rendered prompt,
+/// and the model chain — the first model answers, and on a runner error
+/// or an `Error` verdict the next model is tried once. The final verdict
+/// lands as a `verdict` span; a usable verdict completes the action, an
+/// unusable one fails it (the retry then belongs to the action key: at
+/// most [`RETRY_LIMIT`] per SHA before the executor abandons it).
+#[allow(clippy::too_many_arguments)]
+fn run_verifier(
+    item: &ItemRef,
+    repo: &str,
+    pr: u64,
+    sha: &str,
+    gh: &dyn GitHub,
+    agent: &dyn AgentRunner,
+    template: &str,
+    models: &[String],
+    store: &TraceStore,
+    now: &str,
+    factory_version: &str,
+) -> Result<(), EffectError> {
+    // The issue material: title and criteria (issue #29).
+    let issue = gh.issue(repo, item.issue).map_err(EffectError::Gh)?;
+    let body = issue.body.unwrap_or_default();
+    let criteria = parse_criteria(&body);
+
+    // The PR material: the diff and the CI checks of the head SHA.
+    let diff = gh.pr_diff(repo, pr).map_err(EffectError::Gh)?;
+    let checks = gh.checks(repo, pr).map_err(EffectError::Gh)?;
+    let ci = ci_summary(&checks);
+
+    let prompt = render_verifier_prompt(
+        template,
+        &issue.title,
+        &criteria,
+        &diff,
+        &ci,
+        VERIFIER_PROMPT_MAX_CHARS,
+    );
+
+    // The model chain, first model first, one fallback after it. The
+    // first usable verdict ends the chain: only an `error` verdict, like
+    // an outright runner failure, hands over to the next model — and
+    // then only its final answer's verdict lands.
+    let chain: Vec<&String> = models.iter().take(2).collect();
+    for (n, model) in chain.iter().enumerate() {
+        let last = n + 1 == chain.len();
+        let answer = match agent.complete(&prompt, model, VERIFIER_TIMEOUT_SECS) {
+            // A model that failed outright gives the next one its
+            // chance; nothing was appended for it.
+            Ok(answer) => answer,
+            Err(e) => {
+                if last {
+                    return Err(EffectError::Agent(e));
+                }
+                continue;
+            }
+        };
+        let verdict = parse_verdict(&answer, &criteria, item, Some(pr), sha, model);
+        // An `error` verdict of a model with a next model left counts
+        // for nothing — the fallback's own answer says whether this
+        // attempt produced a verdict at all.
+        if verdict.overall == Overall::Error && !last {
+            continue;
+        }
+        // `attempt` counts the verdicts that came before this one for
+        // the SHA (0-based, issue #29) — the reader is me.
+        let attempt = store
+            .read_item(item)
+            .spans
+            .iter()
+            .filter(|span| {
+                spiral_core::verify::verdict_from_span(span).is_some()
+                    && span.attrs.get("sha").and_then(Value::as_str) == Some(sha)
+            })
+            .count() as u64;
+        append(
+            store,
+            verdict_span(&verdict, &criteria, attempt, now, factory_version),
+        );
+        return match verdict.overall {
+            Overall::Error => Err(EffectError::Agent(AgentError::Output(verdict.note))),
+            _ => Ok(()),
+        };
+    }
+    if chain.is_empty() {
+        return Err(EffectError::Agent(AgentError::Output(
+            "models.chain is empty".into(),
+        )));
+    }
+    // Unreachable in practice: the chain's last model always returns.
+    Err(EffectError::Agent(AgentError::Output(
+        "the model chain produced no answer".into(),
+    )))
+}
+
+/// The CI evidence for the verifier's `{{ci}}` slot: one line per check,
+/// `name: conclusion` for a completed one and `name: status` for one
+/// still running (issue #29).
+fn ci_summary(checks: &[Check]) -> String {
+    checks
+        .iter()
+        .map(|check| {
+            let what = check.conclusion.as_deref().unwrap_or(&check.status);
+            format!("{}: {}", check.name, what)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The `parked` span (issue #29, ADR-0001 D6.6): kind `parked`, stage
+/// `verify`, the parked note and SHA in `attrs`, the item folding back to
+/// `Parked`. The id rides on the parking action's key, so a repeat park —
+/// a bug the key guard should prevent — deduplicates anyway.
+fn parked_span(item: &ItemRef, sha: &str, note: &str, now: &str, factory_version: &str) -> Span {
+    let key = format!("park:{item}");
+    let mut attrs = Map::new();
+    attrs.insert("item".into(), json!(item));
+    attrs.insert("sha".into(), json!(sha));
+    attrs.insert("note".into(), json!(note));
+    Span::new(
+        span_id("spiral", &format!("parked:{key}")),
+        now.to_string(),
+        Some(item.clone()),
+        None,
+        Stage::Verify,
+        "parked",
+        "spiral",
+        factory_version,
+        attrs,
+    )
 }
 
 /// The store's word about one action key: which failures it has collected
@@ -201,10 +417,13 @@ fn key_state(store: &TraceStore, action: &Action) -> KeyState {
     state
 }
 
-/// The action's work item, `Some` for every V2 action.
+/// The action's work item, `Some` for every action of V2 and V3.
 fn action_item(action: &Action) -> Option<spiral_core::span::ItemRef> {
     match action {
-        Action::SetStatus { item, .. } => Some(item.clone()),
+        Action::SetStatus { item, .. }
+        | Action::RunVerifier { item, .. }
+        | Action::PostComment { item, .. }
+        | Action::Park { item, .. } => Some(item.clone()),
     }
 }
 
@@ -238,6 +457,42 @@ fn action_span(
             attrs.insert("state".into(), json!(state.name()));
             attrs.insert("description".into(), json!(description));
         }
+        Action::RunVerifier {
+            item,
+            repo,
+            pr,
+            sha,
+            ..
+        } => {
+            attrs.insert("item".into(), json!(item));
+            attrs.insert("repo".into(), json!(repo));
+            attrs.insert("pr".into(), json!(pr));
+            attrs.insert("sha".into(), json!(sha));
+        }
+        Action::PostComment {
+            item,
+            repo,
+            issue,
+            sha,
+            purpose,
+            ..
+        } => {
+            attrs.insert("item".into(), json!(item));
+            attrs.insert("repo".into(), json!(repo));
+            attrs.insert("issue".into(), json!(issue));
+            attrs.insert("sha".into(), json!(sha));
+            // The purpose lands in `attrs`; the body itself does not —
+            // the comment is rebuilt from the verdict span it reports
+            // (issue #29), and the trace stays lean of quoted text.
+            attrs.insert("purpose".into(), json!(purpose.name()));
+        }
+        Action::Park {
+            item, sha, note, ..
+        } => {
+            attrs.insert("item".into(), json!(item));
+            attrs.insert("sha".into(), json!(sha));
+            attrs.insert("note".into(), json!(note));
+        }
     }
     Span::new(
         span_id("spiral", &format!("{kind}:{key}:{attempt}")),
@@ -253,12 +508,12 @@ fn action_span(
 }
 
 /// An `action_failed` span carries `attrs.error` — the effect's typed
-/// error, read back as its `Display` form (issue #26).
+/// error, read back as its `Display` form (issues #26, #29).
 fn action_span_with_error(
     kind: &str,
     attempt: u64,
     action: &Action,
-    error: &crate::github::GhError,
+    error: &EffectError,
     now: &str,
     factory_version: &str,
 ) -> Span {

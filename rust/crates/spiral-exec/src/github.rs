@@ -32,7 +32,7 @@ use std::time::Duration;
 pub const GH_TIMEOUT_SECS: u64 = 30;
 
 /// How often the bounded run polls the child for exit.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Why a GitHub read did not produce a fact. Never a panic: every gh
 /// failure mode is a typed error the ingest pass counts and carries on.
@@ -149,6 +149,14 @@ pub trait GitHub {
     fn issue(&self, repo: &str, number: u64) -> Result<Issue, GhError>;
     /// The newest `limit` published releases of `repo.
     fn releases(&self, repo: &str, limit: usize) -> Result<Vec<Release>, GhError>;
+    /// The unified git diff of pull request `pr` on `repo` (issue #29):
+    /// the verifier's `{{diff}}` material. An empty string for a PR with
+    /// no diff.
+    fn pr_diff(&self, repo: &str, pr: u64) -> Result<String, GhError>;
+    /// Post one comment on issue `number` of `repo` (issue #29): the
+    /// verifier's feedback to the builder, or the park announcement.
+    /// The executor performs this only in mode `On`.
+    fn comment(&self, repo: &str, number: u64, body: &str) -> Result<(), GhError>;
     /// Set one commit status of `repo` on `sha` (ADR-0001 D6.4, issue #26):
     /// `pending` when a pull request opens, the verdict (V3) later. The
     /// executor performs this only in mode `On`.
@@ -270,11 +278,25 @@ pub struct StatusCall {
     pub description: String,
 }
 
+/// One `comment` call, recorded by [`FakeGitHub`] (issue #29): the
+/// comment body the executor asked for, so a test can assert the
+/// marker-carrying park comment and the marker-free feedback comment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentCall {
+    /// The repository commented on, `owner/name`.
+    pub repo: String,
+    /// The issue the comment went to.
+    pub issue: u64,
+    /// The comment's Markdown body, exactly as posted.
+    pub body: String,
+}
+
 /// The in-memory [`GitHub`] (ADR-0001 D2): the tests' fake. Everything
 /// unconfigured answers read-only defaults — no PR for a branch, no checks,
 /// no releases, and a default open issue for any issue never configured.
 /// Every `set_status` is recorded in the call order of
-/// [`FakeGitHub::statuses`]. Every call is counted in [`FakeGitHub::calls`],
+/// [`FakeGitHub::statuses`], every `comment` in [`FakeGitHub::comments`].
+/// Every call is counted in [`FakeGitHub::calls`],
 /// so a test can assert a
 /// state caused no GitHub calls at all.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -283,7 +305,9 @@ pub struct FakeGitHub {
     checks: std::collections::BTreeMap<(String, u64), Vec<Check>>,
     issues: std::collections::BTreeMap<(String, u64), Issue>,
     releases: std::collections::BTreeMap<String, Vec<Release>>,
+    diffs: std::collections::BTreeMap<(String, u64), String>,
     statuses: std::cell::RefCell<Vec<StatusCall>>,
+    comments: std::cell::RefCell<Vec<CommentCall>>,
     failing_repo: Option<String>,
     /// Total calls, `Cell` because the trait reads through `&self`.
     calls: std::cell::Cell<u64>,
@@ -322,6 +346,12 @@ impl FakeGitHub {
         self
     }
 
+    /// Configure the diff of one pull request (issue #29).
+    pub fn with_diff(mut self, repo: &str, pr: u64, diff: &str) -> Self {
+        self.diffs.insert((repo.into(), pr), diff.into());
+        self
+    }
+
     /// Make every call on `repo` fail — the per-item error isolation of one
     /// repo never stops the ingest pass (issue #16), and a failing
     /// `set_status` is the executor's failure path (issue #26).
@@ -340,6 +370,13 @@ impl FakeGitHub {
     /// record lives behind a `RefCell` — a clone of the record comes back.
     pub fn statuses(&self) -> Vec<StatusCall> {
         self.statuses.borrow().clone()
+    }
+
+    /// Every `comment` call recorded so far, in call order (issue #29).
+    /// The fake is read through `&self`, so the record lives behind a
+    /// `RefCell` — a clone of the record comes back.
+    pub fn comments(&self) -> Vec<CommentCall> {
+        self.comments.borrow().clone()
     }
 
     /// Count the call and fail when the repo was configured to fail.
@@ -394,6 +431,25 @@ impl GitHub for FakeGitHub {
     fn releases(&self, repo: &str, _limit: usize) -> Result<Vec<Release>, GhError> {
         self.fail(repo)?;
         Ok(self.releases.get(repo).cloned().unwrap_or_default())
+    }
+
+    fn pr_diff(&self, repo: &str, pr: u64) -> Result<String, GhError> {
+        self.fail(repo)?;
+        Ok(self
+            .diffs
+            .get(&(repo.to_string(), pr))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn comment(&self, repo: &str, number: u64, body: &str) -> Result<(), GhError> {
+        self.fail(repo)?;
+        self.comments.borrow_mut().push(CommentCall {
+            repo: repo.into(),
+            issue: number,
+            body: body.into(),
+        });
+        Ok(())
     }
 
     fn set_status(
@@ -643,13 +699,48 @@ impl GitHub for GhCli {
         ];
         self.gh_run(&args)
     }
+
+    /// The pull request diff (issue #29): `gh pr diff <pr>` — plain text
+    /// on stdout, read straight through.
+    fn pr_diff(&self, repo: &str, pr: u64) -> Result<String, GhError> {
+        let args = vec![
+            "pr".to_string(),
+            "diff".to_string(),
+            pr.to_string(),
+            "-R".into(),
+            repo.into(),
+        ];
+        let (stdout, stderr, status) = self.gh_capture(&args)?;
+        if status.success() {
+            return Ok(String::from_utf8_lossy(&stdout).into_owned());
+        }
+        Err(GhError::Failed {
+            stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
+        })
+    }
+
+    /// Post one comment (issue #29): `gh issue comment <number>
+    /// --body <body>`. The response goes unread; the exit status answers
+    /// the call.
+    fn comment(&self, repo: &str, number: u64, body: &str) -> Result<(), GhError> {
+        let args = vec![
+            "issue".to_string(),
+            "comment".to_string(),
+            number.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--body".into(),
+            body.into(),
+        ];
+        self.gh_run(&args)
+    }
 }
 
 /// Poll `poll` until it returns `Ok(true)` or `timeout` of injected sleep
 /// has passed; `Ok(false)` means "timed out". `sleep` is injected so the
 /// enforcement loop is tested without spawning anything (issue #16: no
 /// test spawns a process).
-fn wait_for(
+pub(crate) fn wait_for(
     timeout: Duration,
     poll: &mut dyn FnMut() -> io::Result<bool>,
     sleep: &mut dyn FnMut(Duration),

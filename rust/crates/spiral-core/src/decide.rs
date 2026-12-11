@@ -22,6 +22,10 @@
 use crate::factory::{Factory, Mode};
 use crate::span::{ItemRef, Span};
 use crate::state::{ItemState, ItemView};
+use crate::verify::{
+    criteria_from_span, feedback_comment, park_comment, unavailable_park_comment,
+    verdict_from_span, Overall, DAEMON_MARKER,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -35,6 +39,11 @@ pub const VERIFY_CONTEXT: &str = "spiral/verify";
 /// The description of the pending status (issue #26): set when a pull
 /// request opens, completed by the verifier's verdict later.
 pub const VERIFY_DESCRIPTION: &str = "waiting for verification";
+
+/// The note a parked item carries when the verifier could not judge it
+/// at all — the D6 error path's side exit (issue #29): three unusable
+/// verdicts (or an abandoned verifier action) for one SHA park the item.
+pub const VERIFIER_UNAVAILABLE: &str = "verifier unavailable";
 
 /// The span kind of a performed action (mode On, effect succeeded).
 pub const ACTION_DONE: &str = "action_done";
@@ -118,13 +127,39 @@ impl fmt::Display for StatusState {
     }
 }
 
+/// Why the executor posts a comment (issue #29). The purpose is part of
+/// the action's key, so each purpose posts once per issue and SHA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommentPurpose {
+    /// Send a failed verdict back to the builder (ADR-0001 D6.5). The
+    /// comment carries no marker: the daemon treats it as a new event and
+    /// re-runs the builder.
+    Feedback,
+    /// Announce the park (ADR-0001 D6.6). The comment ends with the
+    /// daemon marker, so it starts no new run.
+    Park,
+}
+
+impl CommentPurpose {
+    /// The lowercase string form, as it lands in the action's key and
+    /// spans' `attrs.purpose`.
+    pub fn name(self) -> &'static str {
+        match self {
+            CommentPurpose::Feedback => "feedback",
+            CommentPurpose::Park => "park",
+        }
+    }
+}
+
 /// One effect the executor can perform (ADR-0001 D5, issue #26). V2 has
-/// one variant; the release, rollback and improvement capabilities of the
-/// later phases add theirs here, each with its own key shape.
+/// one variant; V3 (issue #29) adds the verifier's run, comment and park,
+/// all in the verify capability.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    /// Set one commit status of `repo` on `sha` (ADR-0001 D6.4). This is
-    /// the only effect of V2; the verifier's verdict (V3) completes it.
+    /// Set one commit status of `repo` on `sha` (ADR-0001 D6.4). The
+    /// pending status opens a verification (V2); the verdict (V3)
+    /// completes it with success, failure or error.
     SetStatus {
         /// The work item the status is about.
         item: ItemRef,
@@ -139,21 +174,76 @@ pub enum Action {
         /// The short line shown next to the check on GitHub.
         description: String,
     },
+    /// Run the independent verifier agent on one commit head (issue #29,
+    /// ADR-0001 D6.3): fetch the issue criteria and the PR material,
+    /// render the verifier prompt and let the agent judge. The verdict
+    /// lands as a `verdict` span; the status completes on a later pass.
+    RunVerifier {
+        /// The work item the verdict is about.
+        item: ItemRef,
+        /// The repository, `owner/name`.
+        repo: String,
+        /// The pull request to fetch the diff and checks from.
+        pr: u64,
+        /// The commit being verified.
+        sha: String,
+    },
+    /// Post one report comment on `issue` (issue #29): the failed
+    /// criteria go back to the builder (`feedback`), or the park is
+    /// announced (`park`).
+    PostComment {
+        /// The work item the comment is about.
+        item: ItemRef,
+        /// The repository, `owner/name`.
+        repo: String,
+        /// The issue to comment on.
+        issue: u64,
+        /// The commit the cycle is at — part of the key.
+        sha: String,
+        /// The comment's Markdown body.
+        body: String,
+        /// Why the comment is posted; part of the key.
+        purpose: CommentPurpose,
+    },
+    /// Park the item at the verify stage (issue #29, ADR-0001 D6.6): a
+    /// `parked` span folds it to [`ItemState::Parked`], the side exit
+    /// where the loop lets it rest.
+    Park {
+        /// The work item parked.
+        item: ItemRef,
+        /// The commit the item was parked at.
+        sha: String,
+        /// Why it was parked (`verifier unavailable` when the verifier
+        /// could not judge the change at all).
+        note: String,
+    },
 }
 
 impl Action {
-    /// The capability this action exercises (ADR-0001 D10): a
-    /// [`Action::SetStatus`] is part of the verify loop.
+    /// The work item the action belongs to; every variant carries one.
+    pub fn item(&self) -> &ItemRef {
+        match self {
+            Action::SetStatus { item, .. }
+            | Action::RunVerifier { item, .. }
+            | Action::PostComment { item, .. }
+            | Action::Park { item, .. } => item,
+        }
+    }
+
+    /// The capability this action exercises (ADR-0001 D10): all three V3
+    /// actions are part of the verify loop.
     pub fn capability(&self) -> Capability {
         match self {
-            Action::SetStatus { .. } => Capability::Verify,
+            Action::SetStatus { .. }
+            | Action::RunVerifier { .. }
+            | Action::PostComment { .. }
+            | Action::Park { .. } => Capability::Verify,
         }
     }
 
     /// The idempotency key (ADR-0001 D5): everything about the effect
     /// except who asked for it, so a restart never repeats it and the
-    /// evidence spans of a key belong to exactly one effect. The
-    /// `SetStatus` key is `status:<repo>:<sha>:<context>:<state>`.
+    /// evidence spans of a key belong to exactly one effect.
     pub fn key(&self) -> String {
         match self {
             Action::SetStatus {
@@ -163,6 +253,17 @@ impl Action {
                 state,
                 ..
             } => format!("status:{repo}:{sha}:{context}:{}", state.name()),
+            Action::RunVerifier { repo, sha, .. } => format!("verify:{repo}:{sha}"),
+            Action::PostComment {
+                repo,
+                issue,
+                purpose,
+                sha,
+                ..
+            } => format!("comment:{repo}:{issue}:{}:{sha}", purpose.name()),
+            // park:<item> (issue #29): an item parks once; the sha and
+            // note ride along in the spans, not in the key.
+            Action::Park { item, .. } => format!("park:{item}"),
         }
     }
 }
@@ -233,42 +334,241 @@ pub fn effective_mode(
 }
 
 /// The folded work items become the actions of this pass (ADR-0001 D5,
-/// issue #26): every item in [`ItemState::Verifying`] with a head SHA
-/// emits a pending [`Action::SetStatus`] in [`VERIFY_CONTEXT`] — the
-/// "verification is running" marker the verifier's verdict will complete —
-/// unless its key already settled (`done_keys`: keys with an
-/// `action_done`, `action_shadow` or `action_abandoned` span). Items in
-/// any other state suggest nothing.
+/// issue #26). Every item in [`ItemState::Verifying`] or
+/// [`ItemState::Building`] with a head SHA runs the verification rules of
+/// issue #29, scoped to that SHA, reading the pass's span history:
 ///
-/// The `factory` argument is the decision signature (ADR-0001 D5:
-/// `decide(state, factory, now)`); the release, rollback and improvement
-/// decisions of the later phases read it here. The pending verify status
-/// itself is factory-independent today.
+///   1. No pending status for the head SHA yet (a [`ItemState::Verifying`]
+///      item): [`Action::SetStatus`] pending in [`VERIFY_CONTEXT`].
+///   2. A `ci_completed` span with `success` for the head SHA and no
+///      `verdict` span for that SHA: [`Action::RunVerifier`] — unless the
+///      verifier's own action key was abandoned, which parks the item
+///      with the note [`VERIFIER_UNAVAILABLE`] instead.
+///   3. The latest verdict for the head SHA is `pass` or `skipped`:
+///      [`Action::SetStatus`] success.
+///   4. It is `fail` and the folded `retries` are below
+///      `budgets.retries_per_item`: [`Action::SetStatus`] failure and one
+///      `feedback` [`Action::PostComment`] — without the daemon marker,
+///      so the daemon re-runs the builder.
+///   5. It is `fail` at the budget: failure status, one `park` comment
+///      ending in the marker, and [`Action::Park`].
+///   6. It is `error`: [`Action::SetStatus`] error; below the per-SHA
+///      attempt budget [`Action::RunVerifier`] is decided again on a
+///      later pass, at the budget the item parks with the note
+///      [`VERIFIER_UNAVAILABLE`].
+///
+/// A key that already settled (`done_keys`: keys with an `action_done`,
+/// `action_shadow` or `action_abandoned` span) is not decided again for
+/// the status and comment actions; the executor re-checks anyway. Items
+/// in any other state suggest nothing.
+///
+/// The `spans` argument is the pass's span history in store order (ts,
+/// then id — the reader's order), everything the rules above read; the
+/// `factory` argument contributes the verdict budgets. Both were part of
+/// the decision signature all along (ADR-0001 D5:
+/// `decide(state, factory, now)`); V3 makes the spans explicit.
 pub fn decide(
     views: &[(ItemRef, ItemView)],
     done_keys: &HashSet<String>,
-    _factory: &Factory,
+    spans: &[Span],
+    factory: &Factory,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
     for (item, view) in views {
-        if view.state != Some(ItemState::Verifying) {
+        // Rule 1 is the V2 pending status of a `Verifying` item; rules
+        // 2–6 also run for a `Building` item (issue #29: the same rules)
+        // — all of them are scoped to the head SHA, so an old cycle's
+        // verdicts never fire on a new push.
+        let verifying = view.state == Some(ItemState::Verifying);
+        let building = view.state == Some(ItemState::Building);
+        if !verifying && !building {
             continue;
         }
         let Some(sha) = view.head_sha.as_deref().filter(|sha| !sha.is_empty()) else {
             continue;
         };
-        let action = Action::SetStatus {
+        let repo = format!("{}/{}", item.owner, item.repo);
+        let budget = factory.budgets.retries_per_item;
+        // A decision whose key already settled is not proposed again; the
+        // executor re-checks the store whatever the caller decided.
+        let mut push = |action: Action| {
+            if !done_keys.contains(&action.key()) {
+                actions.push(action);
+            }
+        };
+        let status = |state: StatusState, description: &str| Action::SetStatus {
             item: item.clone(),
-            repo: format!("{}/{}", item.owner, item.repo),
+            repo: repo.clone(),
             sha: sha.to_string(),
             context: VERIFY_CONTEXT.to_string(),
-            state: StatusState::Pending,
-            description: VERIFY_DESCRIPTION.to_string(),
+            state,
+            description: description.to_string(),
         };
-        if done_keys.contains(&action.key()) {
-            continue;
+
+        // The head SHA's verdict history: verdict spans about this item
+        // and this SHA, in store order. The last one is the latest
+        // verdict; the error ones are rule 6's attempt count.
+        let verdicts: Vec<&Span> = spans
+            .iter()
+            .filter(|span| {
+                span.kind == "verdict"
+                    && span.item.as_ref() == Some(item)
+                    && span.attrs.get("sha").and_then(Value::as_str) == Some(sha)
+            })
+            .collect();
+
+        // Rule 1 — the pending status of a fresh verification.
+        if verifying && verdicts.is_empty() {
+            push(status(StatusState::Pending, VERIFY_DESCRIPTION));
         }
-        actions.push(action);
+
+        // Rules 3–6 — the verdict decides the status and the follow-up.
+        if let Some(latest) = verdicts.last().copied() {
+            let Some(verdict) = verdict_from_span(latest) else {
+                continue;
+            };
+            let criteria = criteria_from_span(latest);
+            match verdict.overall {
+                // Rule 3 — accepted: the verdict completes the status.
+                Overall::Pass | Overall::Skipped => {
+                    push(status(StatusState::Success, "verification passed"));
+                }
+                // Rules 4/5 — rejected: send it back, or park at budget.
+                Overall::Fail => {
+                    push(status(StatusState::Failure, "verification failed"));
+                    let (purpose, body) = if (view.retries as u64) < budget {
+                        (
+                            CommentPurpose::Feedback,
+                            feedback_comment(&verdict, &criteria),
+                        )
+                    } else {
+                        (
+                            CommentPurpose::Park,
+                            park_comment(&verdict, &criteria, view.retries, DAEMON_MARKER),
+                        )
+                    };
+                    if purpose == CommentPurpose::Park {
+                        push(Action::Park {
+                            item: item.clone(),
+                            sha: sha.to_string(),
+                            note: format!("reached the retry budget ({})", view.retries),
+                        });
+                    }
+                    push(Action::PostComment {
+                        item: item.clone(),
+                        repo: repo.clone(),
+                        issue: item.issue,
+                        sha: sha.to_string(),
+                        body,
+                        purpose,
+                    });
+                }
+                // Rule 6 — unusable: report the error and run the
+                // verifier again on a later pass, or park at the
+                // per-SHA attempt budget.
+                Overall::Error => {
+                    push(status(StatusState::Error, "verification errored"));
+                    // The per-SHA attempt count (issue #29 rule 6): the
+                    // error verdicts for this SHA so far. At the budget
+                    // — or with the verifier's action key abandoned —
+                    // the item parks with the unavailable note.
+                    let attempts = verdicts
+                        .iter()
+                        .filter(|span| {
+                            span.attrs.get("overall").and_then(Value::as_str) == Some("error")
+                        })
+                        .count();
+                    if (attempts as u64) < budget && !verify_abandoned(spans, &repo, sha) {
+                        if let Some(pr) = view.pr {
+                            push(Action::RunVerifier {
+                                item: item.clone(),
+                                repo: repo.clone(),
+                                pr,
+                                sha: sha.to_string(),
+                            });
+                        }
+                    } else {
+                        park_unavailable(
+                            &mut actions,
+                            item,
+                            &repo,
+                            sha,
+                            attempts,
+                            &verdict.note,
+                            done_keys,
+                        );
+                    }
+                }
+            }
+        } else {
+            // Rule 2 — a green CI and no verdict: run the verifier. A
+            // verifier key that was abandoned with no verdict to show
+            // parks the item: the verifier is unavailable here too.
+            let green = spans.iter().any(|span| {
+                span.kind == "ci_completed"
+                    && span.item.as_ref() == Some(item)
+                    && span.attrs.get("sha").and_then(Value::as_str) == Some(sha)
+                    && span.attrs.get("conclusion").and_then(Value::as_str) == Some("success")
+            });
+            if green {
+                if verify_abandoned(spans, &repo, sha) {
+                    park_unavailable(&mut actions, item, &repo, sha, 0, "", done_keys);
+                } else if let Some(pr) = view.pr {
+                    push(Action::RunVerifier {
+                        item: item.clone(),
+                        repo: repo.clone(),
+                        pr,
+                        sha: sha.to_string(),
+                    });
+                }
+            }
+        }
     }
     actions
+}
+
+/// The park of an unusable verifier (issue #29 rule 6's exhaustion, and
+/// rule 2's abandoned verifier key): an `error` status (already pushed by
+/// the caller where a verdict exists), a `park` comment ending in the
+/// daemon marker, and the [`Action::Park`] with the note.
+fn park_unavailable(
+    actions: &mut Vec<Action>,
+    item: &ItemRef,
+    repo: &str,
+    sha: &str,
+    attempts: usize,
+    last_error: &str,
+    done_keys: &HashSet<String>,
+) {
+    let comment = Action::PostComment {
+        item: item.clone(),
+        repo: repo.to_string(),
+        issue: item.issue,
+        sha: sha.to_string(),
+        body: unavailable_park_comment(sha, attempts, last_error, DAEMON_MARKER),
+        purpose: CommentPurpose::Park,
+    };
+    if !done_keys.contains(&comment.key()) {
+        actions.push(comment);
+    }
+    let park = Action::Park {
+        item: item.clone(),
+        sha: sha.to_string(),
+        note: VERIFIER_UNAVAILABLE.to_string(),
+    };
+    if !done_keys.contains(&park.key()) {
+        actions.push(park);
+    }
+}
+
+/// Whether the verifier's action key for `sha` was abandoned — an
+/// `action_abandoned` span carrying `verify:<repo>:<sha>` (issue #29):
+/// the verifier got its full attempt budget with no usable verdict, so
+/// nothing about this SHA can run again.
+fn verify_abandoned(spans: &[Span], repo: &str, sha: &str) -> bool {
+    let key = format!("verify:{repo}:{sha}");
+    spans.iter().any(|span| {
+        span.kind == ACTION_ABANDONED
+            && span.attrs.get("key").and_then(Value::as_str) == Some(key.as_str())
+    })
 }

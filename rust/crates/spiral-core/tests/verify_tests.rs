@@ -6,7 +6,9 @@
 use serde_json::{json, Value};
 use spiral_core::span::{span_id, ItemRef, Stage};
 use spiral_core::verify::{
-    feedback_comment, park_comment, parse_criteria, parse_verdict, verdict_span, Criterion, Overall,
+    criteria_from_span, feedback_comment, park_comment, parse_criteria, parse_verdict,
+    render_verifier_prompt, unavailable_park_comment, verdict_from_span, verdict_span, Criterion,
+    Overall, VERIFIER_PROMPT_MAX_CHARS,
 };
 
 const ITEM: &str = "masoudghanbarii/spiral#25";
@@ -286,7 +288,8 @@ fn the_verdict_span_carries_the_verdict_and_its_context() {
     ]));
     let verdict = parse_verdict(&agent, &sample_criteria(), &item(), Some(30), SHA, MODEL);
     let ts = "2026-12-11T00:00:00Z";
-    let span = verdict_span(&verdict, ts, "3fa9c1e2b7d0");
+    let criteria = sample_criteria();
+    let span = verdict_span(&verdict, &criteria, 0, ts, "3fa9c1e2b7d0");
 
     assert_eq!(span.kind, "verdict");
     assert_eq!(span.stage, Stage::Verify);
@@ -296,7 +299,7 @@ fn the_verdict_span_carries_the_verdict_and_its_context() {
     assert_eq!(span.factory, "3fa9c1e2b7d0");
     assert_eq!(
         span.id,
-        span_id("spiral", &format!("verdict:{ITEM}:{SHA}:fail"))
+        span_id("spiral", &format!("verdict:{ITEM}:{SHA}:fail:0"))
     );
 
     let attrs = &span.attrs;
@@ -304,6 +307,10 @@ fn the_verdict_span_carries_the_verdict_and_its_context() {
     assert_eq!(attrs.get("pr"), Some(&json!(30)));
     assert_eq!(attrs.get("sha"), Some(&json!(SHA)));
     assert_eq!(attrs.get("model"), Some(&json!(MODEL)));
+    assert_eq!(attrs.get("attempt"), Some(&json!(0)));
+    // The criteria ride along, so the report comments rebuild from the
+    // span alone.
+    assert_eq!(attrs.get("criteria"), Some(&json!(criteria)));
     let results = attrs.get("results").unwrap().as_array().unwrap();
     assert_eq!(results.len(), 2);
     assert_eq!(
@@ -315,12 +322,51 @@ fn the_verdict_span_carries_the_verdict_and_its_context() {
     let passing = output(json!([{"index": 1, "pass": true, "evidence": "a"}]));
     let criteria = parse_criteria("## Acceptance criteria\n- [ ] Only one.\n");
     let pass = parse_verdict(&passing, &criteria, &item(), Some(30), SHA, MODEL);
-    let pass_span = verdict_span(&pass, ts, "3fa9c1e2b7d0");
+    let pass_span = verdict_span(&pass, &criteria, 0, ts, "3fa9c1e2b7d0");
     assert_eq!(
         pass_span.id,
-        span_id("spiral", &format!("verdict:{ITEM}:{SHA}:pass"))
+        span_id("spiral", &format!("verdict:{ITEM}:{SHA}:pass:0"))
     );
     assert_ne!(pass_span.id, span.id);
+}
+
+#[test]
+fn a_verdict_span_round_trips_through_the_readers() {
+    // Issue #29: the criteria and the verdict read back out of the span,
+    // so the judge and the report comments work from the store alone.
+    let agent = output(json!([
+        {"index": 1, "pass": true, "evidence": "a"},
+        {"index": 2, "pass": false, "evidence": "b"}
+    ]));
+    let criteria = sample_criteria();
+    let verdict = parse_verdict(&agent, &criteria, &item(), Some(30), SHA, MODEL);
+    let span = verdict_span(
+        &verdict,
+        &criteria,
+        7,
+        "2026-12-11T00:00:00Z",
+        "3fa9c1e2b7d0",
+    );
+
+    assert_eq!(criteria_from_span(&span), criteria);
+    let read = verdict_from_span(&span).expect("reads back");
+    assert_eq!(read, verdict);
+
+    // A distinct attempt on the same SHA gives a distinct span id, so a
+    // retry after an error keeps its own verdict.
+    let retry = verdict_span(
+        &verdict,
+        &criteria,
+        8,
+        "2026-12-11T00:00:00Z",
+        "3fa9c1e2b7d0",
+    );
+    assert_ne!(retry.id, span.id);
+
+    // A span that is not a verdict reads back as nothing.
+    let mut other = span.clone();
+    other.kind = "ran_build".into();
+    assert_eq!(verdict_from_span(&other), None);
 }
 
 // ----------------------------------------------------------------- comments
@@ -362,4 +408,129 @@ fn the_park_comment_states_retries_and_ends_with_the_marker() {
     assert!(!comment.contains("First criterion."));
     assert!(comment.ends_with(marker));
     assert!(comment.ends_with(&format!("\n{marker}")));
+}
+
+// ------------------------------------------------------------------- prompt
+
+/// The canonical verifier template (the factory's `prompts/verifier.md`
+/// shape): every placeholder the renderer fills.
+fn template() -> &'static str {
+    "# Verifier\n\nIssue: {{issue_title}}\n\n## Criteria\n\n{{criteria}}\n\n## Diff\n\n{{diff}}\n\n## CI\n\n{{ci}}\n"
+}
+
+#[test]
+fn the_prompt_fills_every_placeholder() {
+    let criteria = sample_criteria();
+    let prompt = render_verifier_prompt(
+        template(),
+        "the issue title",
+        &criteria,
+        "diff --git a/x b/x\n+line\n",
+        "ci: success",
+        60_000,
+    );
+    assert!(prompt.contains("Issue: the issue title"), "{prompt}");
+    assert!(prompt.contains("1. First criterion."));
+    assert!(prompt.contains("2. Second criterion."));
+    assert!(prompt.contains("3. Third criterion."));
+    assert!(prompt.contains("+line"), "the diff: {prompt}");
+    assert!(prompt.contains("ci: success"));
+    assert!(!prompt.contains("{{"), "no placeholder is left: {prompt}");
+    assert!(!prompt.contains("omitted"), "nothing was cut");
+}
+
+#[test]
+fn a_missing_diff_placeholder_renders_nothing_in_its_place() {
+    let prompt = render_verifier_prompt(
+        "# Verifier\n\n{{criteria}}\n\n{{ci}}\n",
+        "title",
+        &sample_criteria(),
+        "the diff nobody asked for",
+        "ci",
+        60_000,
+    );
+    assert!(!prompt.contains("nobody asked for"), "{prompt}");
+    assert!(!prompt.contains("{{"));
+}
+
+#[test]
+fn the_diff_is_truncated_to_the_budget_with_an_omission_note() {
+    // A tiny budget: the rest of the prompt eats most of it, the diff
+    // gets the rest, minus the omission note.
+    let diff = "0123456789".repeat(1_000);
+    let prompt = render_verifier_prompt(template(), "title", &sample_criteria(), &diff, "ci", 400);
+
+    assert!(prompt.chars().count() <= 400, "{}", prompt.chars().count());
+    assert!(
+        prompt.contains("[diff truncated: "),
+        "the note renders: {prompt}"
+    );
+    // The kept diff is the text between the template's diff heading and
+    // the note's blank line — exactly the diff's first characters, and
+    // the note names how many were cut off.
+    let kept_diff = prompt
+        .split("## Diff\n\n")
+        .nth(1)
+        .and_then(|tail| tail.split("\n\n[diff truncated: ").next())
+        .expect("the kept diff sits before the note");
+    let omitted: usize = prompt
+        .split("[diff truncated: ")
+        .nth(1)
+        .and_then(|tail| tail.split(" characters").next())
+        .and_then(|number| number.parse().ok())
+        .expect("the note states the omitted count");
+    assert_eq!(
+        kept_diff.chars().count() + omitted,
+        diff.chars().count(),
+        "kept plus omitted is the whole diff"
+    );
+    assert_eq!(
+        &diff[..kept_diff.len()],
+        kept_diff,
+        "the kept part is the diff's prefix"
+    );
+}
+
+#[test]
+fn the_stock_budget_keeps_a_small_diff_whole() {
+    let diff = "diff --git a/x b/x\n+small change\n";
+    let prompt = render_verifier_prompt(
+        template(),
+        "title",
+        &sample_criteria(),
+        diff,
+        "",
+        VERIFIER_PROMPT_MAX_CHARS,
+    );
+    assert!(prompt.contains("+small change"));
+    assert!(!prompt.contains("omitted"));
+    assert!(prompt.chars().count() <= VERIFIER_PROMPT_MAX_CHARS);
+}
+
+// ------------------------------------------------------- unavailable comment
+
+#[test]
+fn the_unavailable_park_comment_names_the_problem_and_ends_with_the_marker() {
+    let marker = "<!-- issue-agent:autonomous-run -->";
+    let comment = unavailable_park_comment(SHA, 3, "agent exited non-zero: down", marker);
+    assert!(comment.contains(SHA), "the commit: {comment}");
+    assert!(comment.contains("verifier unavailable"));
+    assert!(comment.contains("3"), "the attempt count: {comment}");
+    assert!(
+        comment.contains("agent exited non-zero"),
+        "the last error: {comment}"
+    );
+    assert!(comment.ends_with(marker));
+    assert!(comment.ends_with(&format!("\n{marker}")));
+
+    // An unknown last error is simply not mentioned.
+    let plain = unavailable_park_comment(SHA, 1, "", marker);
+    assert!(!plain.contains("Last verifier error"));
+}
+
+#[test]
+fn the_verifier_prompt_max_chars_is_the_stock_budget() {
+    // The shipped budget stays where the issue set it; a change here is
+    // a factory-visible change, not an accident.
+    assert_eq!(VERIFIER_PROMPT_MAX_CHARS, 60_000);
 }

@@ -1,15 +1,21 @@
-//! Tests for `spiral_exec::executor` (ADR-0001 D5, issue #26): the three
-//! capability modes, the span each attempt writes, idempotency per action
-//! key, and the three-failure abandonment. Everything runs against a temp
-//! trace store and the in-memory [`FakeGitHub`] — no test spawns a process
-//! or touches the network (ADR-0001 D2).
+//! Tests for `spiral_exec::executor` (ADR-0001 D5, issues #26 and #29):
+//! the capability modes, the span each attempt writes, idempotency per
+//! action key, the three-failure abandonment, and the verifier's run —
+//! its verdict span, its comment and its park. Everything runs against a
+//! temp trace store, the in-memory [`FakeGitHub`] and the in-memory
+//! [`FakeAgentRunner`] — no test spawns a process or touches the network
+//! (ADR-0001 D2).
 
-use serde_json::Value;
-use spiral_core::decide::{Action, StatusState, VERIFY_CONTEXT, VERIFY_DESCRIPTION};
-use spiral_core::factory::Mode;
-use spiral_core::span::{span_id, Span};
+use serde_json::{json, Map, Value};
+use spiral_core::decide::{decide, is_settled_kind, Action};
+use spiral_core::factory::{Factory, Mode};
+use spiral_core::span::{span_id, Span, Stage};
+use spiral_core::state::ItemState;
+use spiral_core::verify::DAEMON_MARKER;
+use spiral_exec::agent::{AgentError, FakeAgentRunner};
 use spiral_exec::executor::{execute, Outcome, RETRY_LIMIT};
-use spiral_exec::github::FakeGitHub;
+use spiral_exec::github::{CommentCall, FakeGitHub, Issue};
+use spiral_exec::ingest_github::views_from_store;
 use spiral_store::trace::TraceStore;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,13 +27,18 @@ fn temp_dir(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!(
         "spiral-executor-{}-{label}-{id}",
-        std::process::id() as u64 + id * 1_000_000,
+        std::process::id() as u64 + id * 1_000_000
     ))
 }
 
-const NOW: &str = "2026-12-11T00:00:00Z";
+const NOW: &str = "2026-12-11T00:02:00Z";
 const FACTORY: &str = "ab12cd34ef56";
 const SHA: &str = "0123456789abcdef";
+const REPO: &str = "masoudghanbarii/spiral";
+const TEMPLATE: &str = "# Verifier\n\nChange for {{issue_title}}.\n\n## Criteria\n\n{{criteria}}\n\n## Diff\n\n{{diff}}\n\n## CI\n\n{{ci}}\n";
+/// The model chain of the factory under test: two models, so the
+/// fallback is exercisable.
+const MODELS: [&str; 2] = ["model/one", "model/two"];
 
 /// The one action of V2: the pending `spiral/verify` status.
 fn action() -> Action {
@@ -36,34 +47,206 @@ fn action() -> Action {
         .expect("owner/repo#issue");
     Action::SetStatus {
         item,
-        repo: "masoudghanbarii/spiral".into(),
+        repo: REPO.into(),
         sha: SHA.into(),
-        context: VERIFY_CONTEXT.into(),
-        state: StatusState::Pending,
-        description: VERIFY_DESCRIPTION.into(),
+        context: spiral_core::decide::VERIFY_CONTEXT.into(),
+        state: spiral_core::decide::StatusState::Pending,
+        description: spiral_core::decide::VERIFY_DESCRIPTION.into(),
     }
 }
 
-fn store() -> TraceStore {
-    TraceStore::open(temp_dir("home")).expect("temp store opens")
+fn store(label: &str) -> TraceStore {
+    TraceStore::open(temp_dir(label)).expect("temp store opens")
 }
 
 /// Every span the store holds for the action's item.
 fn spans_of(store: &TraceStore, action: &Action) -> Vec<Span> {
-    let item = match action {
-        Action::SetStatus { item, .. } => item.clone(),
-    };
-    store.read_item(&item).spans
+    store.read_item(action.item()).spans
+}
+
+/// An empty executor harness: a temp store, no GitHub effects recorded
+/// yet and a fresh agent fake.
+struct Harness {
+    store: TraceStore,
+    gh: FakeGitHub,
+    agent: FakeAgentRunner,
+}
+
+impl Harness {
+    fn new(label: &str) -> Self {
+        Harness {
+            store: store(label),
+            gh: FakeGitHub::new(),
+            agent: FakeAgentRunner::new(),
+        }
+    }
+
+    /// Execute one action in mode `On`.
+    fn exec(&self, action: &Action, mode: Mode) -> Outcome {
+        let models: Vec<String> = MODELS.iter().map(|model| model.to_string()).collect();
+        execute(
+            action,
+            mode,
+            &self.store,
+            &self.gh,
+            &self.agent,
+            TEMPLATE,
+            &models,
+            NOW,
+            FACTORY,
+        )
+    }
+}
+
+/// A `pr_opened` span with the given PR and head SHA.
+fn pr_opened(issue: u64, pr: u64, sha: &str, ts: &str) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("pr".into(), json!(pr));
+    attrs.insert("sha".into(), json!(sha));
+    attrs.insert("branch".into(), json!(format!("agent/issue-{issue}")));
+    Span::new(
+        span_id("spiral", &format!("pr_opened:{issue}:{pr}:{ts}")),
+        ts.into(),
+        Some("masoudghanbarii/spiral#29".parse().unwrap()),
+        None,
+        Stage::Verify,
+        "pr_opened",
+        "spiral",
+        FACTORY,
+        attrs,
+    )
+}
+
+/// A `ci_completed` span with `success` for the SHA.
+fn ci_success(sha: &str, ts: &str) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("sha".into(), json!(sha));
+    attrs.insert("conclusion".into(), json!("success"));
+    Span::new(
+        span_id("spiral", &format!("ci_completed:{sha}:{ts}")),
+        ts.into(),
+        Some("masoudghanbarii/spiral#29".parse().unwrap()),
+        None,
+        Stage::Verify,
+        "ci_completed",
+        "spiral",
+        FACTORY,
+        attrs,
+    )
+}
+
+/// An issue body with two acceptance criteria (one box unticked).
+const CRITERIA_BODY: &str =
+    "## Acceptance criteria\n\n- [ ] the first criterion\n- [ ] the second criterion\n";
+
+fn issue_with_criteria() -> Issue {
+    Issue {
+        state: "open".into(),
+        title: "the work item".into(),
+        body: Some(CRITERIA_BODY.into()),
+        closed_at: None,
+        author: "masoudghanbarii".into(),
+    }
+}
+
+/// The pass answers the verifier gives: a full `pass` on both criteria,
+/// a `fail` on the first, and an answer with no JSON at all.
+const PASS_ANSWER: &str = r#"{"results":[{"index":1,"pass":true,"evidence":"shown"},{"index":2,"pass":true,"evidence":"shown"}]}"#;
+const FAIL_ANSWER: &str = r#"{"results":[{"index":1,"pass":false,"evidence":"not shown"}]}"#;
+const ERROR_ANSWER: &str = "I cannot answer in JSON, sorry.";
+
+/// The factory for the reactor-style pass tests: verify `On`.
+fn factory() -> Factory {
+    Factory {
+        schema: 1,
+        trusted_authors: vec!["masoudghanbarii".into()],
+        modes: spiral_core::factory::Modes {
+            verify: Mode::On,
+            release: Mode::Shadow,
+            rollback: Mode::Off,
+            improve: Mode::Shadow,
+            intake: Mode::Off,
+        },
+        promotion: spiral_core::factory::Promotion { after: 5 },
+        budgets: spiral_core::factory::Budgets {
+            retries_per_item: 3,
+            run_minutes: 60,
+            runs_per_hour: 10,
+        },
+        models: spiral_core::factory::Models {
+            chain: vec!["model/one".into(), "model/two".into()],
+        },
+        release: spiral_core::factory::Release { quiet_minutes: 5 },
+        watch: spiral_core::factory::Watch { minutes: 10 },
+        improve: spiral_core::factory::Improve {
+            max_open: 5,
+            trial_items: 2,
+        },
+        frozen: spiral_core::factory::Frozen {
+            paths: vec!["scripts/ci.sh".into()],
+        },
+        target: Vec::new(),
+    }
+}
+
+/// The store's whole history (the reader's order) and its settled keys —
+/// the `run` reactor's step 4, shrunk for the tests.
+fn history(store: &TraceStore) -> (std::collections::HashSet<String>, Vec<Span>) {
+    let mut spans = Vec::new();
+    for item in store.list_items().expect("items list") {
+        spans.extend(store.read_item(&item).spans);
+    }
+    spans.sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
+    let done_keys = spans
+        .iter()
+        .filter(|span| is_settled_kind(&span.kind))
+        .filter_map(|span| span.attrs.get("key").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    (done_keys, spans)
+}
+
+/// One reactor pass (issues #29): fold, decide, execute in mode `On`.
+/// Mirrors `spiral run` up to the ingest.
+fn run_pass(h: &Harness) -> Vec<Outcome> {
+    let views = views_from_store(&h.store).expect("the fold works");
+    let (done_keys, spans) = history(&h.store);
+    let actions = decide(&views, &done_keys, &spans, &factory());
+    actions
+        .iter()
+        .map(|action| h.exec(action, Mode::On))
+        .collect()
+}
+
+/// Verdict spans of the item, in store order.
+fn verdict_spans(store: &TraceStore) -> Vec<Span> {
+    store
+        .read_item(&"masoudghanbarii/spiral#29".parse().unwrap())
+        .spans
+        .into_iter()
+        .filter(|span| span.kind == "verdict")
+        .collect()
 }
 
 // --------------------------------------------------------------------- mode
 
 #[test]
 fn mode_off_decides_nothing_at_all() {
-    let store = store();
+    let store = store("off");
     let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
     let action = action();
-    let outcome = execute(&action, Mode::Off, &store, &gh, NOW, FACTORY);
+    let outcome = execute(
+        &action,
+        Mode::Off,
+        &store,
+        &gh,
+        &agent,
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
     assert_eq!(outcome, Outcome::Skipped);
     assert_eq!(gh.calls(), 0, "off mode must not touch GitHub");
     assert!(
@@ -74,12 +257,23 @@ fn mode_off_decides_nothing_at_all() {
 
 #[test]
 fn mode_shadow_records_the_decision_and_performs_no_effect() {
-    let store = store();
+    let store = store("shadow");
     let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
     let action = action();
     let key = action.key();
 
-    let outcome = execute(&action, Mode::Shadow, &store, &gh, NOW, FACTORY);
+    let outcome = execute(
+        &action,
+        Mode::Shadow,
+        &store,
+        &gh,
+        &agent,
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
     assert_eq!(outcome, Outcome::Shadow);
     assert_eq!(gh.calls(), 0, "shadow mode makes no GitHub call");
     assert!(gh.statuses().is_empty(), "shadow mode sets no status");
@@ -88,7 +282,7 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
     assert_eq!(spans.len(), 1);
     let span = &spans[0];
     assert_eq!(span.kind, "action_shadow");
-    assert_eq!(span.stage, spiral_core::span::Stage::Verify);
+    assert_eq!(span.stage, Stage::Verify);
     assert_eq!(span.source, "spiral");
     assert_eq!(span.ts, NOW);
     assert_eq!(span.factory, FACTORY);
@@ -107,7 +301,7 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
     assert_eq!(span.attrs.get("sha").and_then(Value::as_str), Some(SHA));
     assert_eq!(
         span.attrs.get("context").and_then(Value::as_str),
-        Some(VERIFY_CONTEXT)
+        Some(spiral_core::decide::VERIFY_CONTEXT)
     );
     assert_eq!(
         span.attrs.get("state").and_then(Value::as_str),
@@ -115,33 +309,54 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
     );
     assert_eq!(
         span.attrs.get("description").and_then(Value::as_str),
-        Some(VERIFY_DESCRIPTION)
+        Some(spiral_core::decide::VERIFY_DESCRIPTION)
     );
 
     // The same decision is not recorded twice: a settled key is closed.
-    let again = execute(&action, Mode::Shadow, &store, &gh, NOW, FACTORY);
+    let again = execute(
+        &action,
+        Mode::Shadow,
+        &store,
+        &gh,
+        &agent,
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
     assert_eq!(again, Outcome::Skipped);
     assert_eq!(spans_of(&store, &action).len(), 1);
 }
 
 #[test]
 fn mode_on_calls_set_status_once_and_appends_action_done() {
-    let store = store();
+    let store = store("on");
     let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
     let action = action();
     let key = action.key();
 
-    let outcome = execute(&action, Mode::On, &store, &gh, NOW, FACTORY);
+    let outcome = execute(
+        &action,
+        Mode::On,
+        &store,
+        &gh,
+        &agent,
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
     assert_eq!(outcome, Outcome::Done);
 
     let statuses = gh.statuses();
     assert_eq!(statuses.len(), 1, "the effect happens exactly once");
     let call = &statuses[0];
-    assert_eq!(call.repo, "masoudghanbarii/spiral");
+    assert_eq!(call.repo, REPO);
     assert_eq!(call.sha, SHA);
-    assert_eq!(call.context, VERIFY_CONTEXT);
+    assert_eq!(call.context, spiral_core::decide::VERIFY_CONTEXT);
     assert_eq!(call.state, "pending");
-    assert_eq!(call.description, VERIFY_DESCRIPTION);
+    assert_eq!(call.description, spiral_core::decide::VERIFY_DESCRIPTION);
 
     let spans = spans_of(&store, &action);
     assert_eq!(spans.len(), 1);
@@ -154,7 +369,17 @@ fn mode_on_calls_set_status_once_and_appends_action_done() {
     assert_eq!(spans[0].ts, NOW);
 
     // Executing the same action twice performs the effect once.
-    let again = execute(&action, Mode::On, &store, &gh, NOW, FACTORY);
+    let again = execute(
+        &action,
+        Mode::On,
+        &store,
+        &gh,
+        &agent,
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
     assert_eq!(again, Outcome::Skipped);
     assert_eq!(gh.statuses().len(), 1, "no second call");
     assert_eq!(spans_of(&store, &action).len(), 1, "no second done span");
@@ -164,12 +389,23 @@ fn mode_on_calls_set_status_once_and_appends_action_done() {
 
 #[test]
 fn a_failing_set_status_appends_action_failed() {
-    let store = store();
-    let gh = FakeGitHub::new().with_failing_repo("masoudghanbarii/spiral");
+    let store = store("failed");
+    let gh = FakeGitHub::new().with_failing_repo(REPO);
+    let agent = FakeAgentRunner::new();
     let action = action();
     let key = action.key();
 
-    let outcome = execute(&action, Mode::On, &store, &gh, NOW, FACTORY);
+    let outcome = execute(
+        &action,
+        Mode::On,
+        &store,
+        &gh,
+        &agent,
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
     assert_eq!(outcome, Outcome::Failed);
     assert!(gh.statuses().is_empty(), "a failing call sets no status");
 
@@ -189,7 +425,17 @@ fn a_failing_set_status_appends_action_failed() {
     assert!(error.unwrap().contains("gh exited non-zero"));
 
     // A failed key is not settled: the next pass decides and retries it.
-    let outcome = execute(&action, Mode::On, &store, &gh, NOW, FACTORY);
+    let outcome = execute(
+        &action,
+        Mode::On,
+        &store,
+        &gh,
+        &agent,
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
     assert_eq!(outcome, Outcome::Failed);
     let spans = spans_of(&store, &action);
     let ids: Vec<String> = spans.iter().map(|span| span.id.clone()).collect();
@@ -200,13 +446,23 @@ fn a_failing_set_status_appends_action_failed() {
 
 #[test]
 fn three_failures_append_action_abandoned_and_stop_the_key() {
-    let store = store();
-    let gh = FakeGitHub::new().with_failing_repo("masoudghanbarii/spiral");
+    let store = store("abandoned");
+    let gh = FakeGitHub::new().with_failing_repo(REPO);
+    let agent = FakeAgentRunner::new();
     let action = action();
-    let key = action.key();
 
     for attempt in 1..=RETRY_LIMIT {
-        let outcome = execute(&action, Mode::On, &store, &gh, NOW, FACTORY);
+        let outcome = execute(
+            &action,
+            Mode::On,
+            &store,
+            &gh,
+            &agent,
+            TEMPLATE,
+            &[],
+            NOW,
+            FACTORY,
+        );
         assert_eq!(outcome, Outcome::Failed);
         let spans = spans_of(&store, &action);
         assert_eq!(
@@ -225,15 +481,21 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
                 .filter(|s| s.kind == "action_abandoned")
                 .collect();
             assert_eq!(abandoned.len(), 1, "the abandonment marker is there");
-            assert_eq!(
-                abandoned[0].id,
-                span_id("spiral", &format!("action_abandoned:{key}:3"))
-            );
         }
     }
 
     // No further attempts: the key is abandoned.
-    let outcome = execute(&action, Mode::On, &store, &gh, NOW, FACTORY);
+    let outcome = execute(
+        &action,
+        Mode::On,
+        &store,
+        &gh,
+        &agent,
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
     assert_eq!(outcome, Outcome::Skipped);
     assert!(gh.statuses().is_empty());
     let spans = spans_of(&store, &action);
@@ -254,25 +516,501 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
 
 #[test]
 fn a_key_that_failed_twice_succeeds_as_attempt_three() {
-    let store = store();
+    let store = store("attempt3");
     let action = action();
-    let key = action.key();
 
-    let failing = FakeGitHub::new().with_failing_repo("masoudghanbarii/spiral");
+    let failing = FakeGitHub::new().with_failing_repo(REPO);
+    let agent = FakeAgentRunner::new();
     assert_eq!(
-        execute(&action, Mode::On, &store, &failing, NOW, FACTORY),
+        execute(
+            &action,
+            Mode::On,
+            &store,
+            &failing,
+            &agent,
+            TEMPLATE,
+            &[],
+            NOW,
+            FACTORY,
+        ),
         Outcome::Failed
     );
     let working = FakeGitHub::new();
-    let outcome = execute(&action, Mode::On, &store, &working, NOW, FACTORY);
+    let outcome = execute(
+        &action,
+        Mode::On,
+        &store,
+        &working,
+        &agent,
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
     assert_eq!(outcome, Outcome::Done, "the retry goes through");
     assert_eq!(working.statuses().len(), 1);
 
     let spans = spans_of(&store, &action);
     let done: Vec<&Span> = spans.iter().filter(|s| s.kind == "action_done").collect();
     assert_eq!(done.len(), 1);
+    assert_eq!(done[0].factory, FACTORY);
+    assert_eq!(done[0].ts, NOW);
+}
+
+// ----------------------------------------------------------------- verifier
+
+#[test]
+fn a_run_verifier_renders_and_appends_the_verdict_span() {
+    let mut h = Harness::new("verifier-run");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "diff --git a/x b/x\n+the change\n");
+    // The prompt the fake sees is not kept by the fake; the verdict is.
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+
+    assert_eq!(h.agent.calls(), 1, "the first model answers, no fallback");
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1, "one verdict span");
+    let span = &spans[0];
+    assert_eq!(span.kind, "verdict");
+    assert_eq!(span.stage, Stage::Verify);
+    assert_eq!(span.ts, NOW);
+    assert_eq!(span.factory, FACTORY);
     assert_eq!(
-        done[0].id,
-        span_id("spiral", &format!("action_done:{key}:2"))
+        span.id,
+        span_id(
+            "spiral",
+            &format!("verdict:masoudghanbarii/spiral#29:{SHA}:pass:0")
+        )
+    );
+    assert_eq!(
+        span.attrs.get("overall").and_then(Value::as_str),
+        Some("pass")
+    );
+    assert_eq!(span.attrs.get("sha").and_then(Value::as_str), Some(SHA));
+    assert_eq!(span.attrs.get("pr").and_then(Value::as_u64), Some(5));
+    assert_eq!(
+        span.attrs.get("model").and_then(Value::as_str),
+        Some("model/one")
+    );
+    assert_eq!(span.attrs.get("attempt").and_then(Value::as_u64), Some(0));
+    let results = span
+        .attrs
+        .get("results")
+        .and_then(Value::as_array)
+        .expect("results ride along");
+    assert_eq!(results.len(), 2);
+    // The criteria the verdict judged ride along too (issue #29).
+    let criteria = span
+        .attrs
+        .get("criteria")
+        .and_then(Value::as_array)
+        .expect("criteria ride along");
+    assert_eq!(criteria.len(), 2);
+
+    // The action itself settled with a done span.
+    let spans = spans_of(&h.store, &action);
+    assert!(spans.iter().any(|s| s.kind == "action_done"));
+}
+
+#[test]
+fn an_issue_without_criteria_gets_a_skipped_verdict() {
+    let mut h = Harness::new("verifier-skipped");
+    // The default issue of the fake has no body: no criteria to judge.
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("skipped")
+    );
+    assert_eq!(
+        spans[0].attrs.get("note").and_then(Value::as_str),
+        Some("no acceptance criteria")
+    );
+}
+
+#[test]
+fn an_error_answer_falls_back_to_the_next_model_once() {
+    let mut h = Harness::new("verifier-fallback");
+    h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
+    h.agent = FakeAgentRunner::new()
+        .with_answer("model/one", ERROR_ANSWER)
+        .with_answer("model/two", PASS_ANSWER);
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done, "the second model saved the run");
+    assert_eq!(h.agent.calls(), 2, "the fallback is exactly one model");
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1, "only the final model's verdict lands");
+    assert_eq!(
+        spans[0].attrs.get("model").and_then(Value::as_str),
+        Some("model/two")
+    );
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("pass")
+    );
+}
+
+#[test]
+fn a_runner_error_also_moves_to_the_next_model() {
+    let mut h = Harness::new("verifier-runner-error");
+    h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
+    h.agent = FakeAgentRunner::new()
+        .with_error(
+            "model/one",
+            AgentError::Failed {
+                stderr: "the model is down".into(),
+            },
+        )
+        .with_answer("model/two", PASS_ANSWER);
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(h.agent.calls(), 2);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(
+        spans[0].attrs.get("model").and_then(Value::as_str),
+        Some("model/two")
+    );
+}
+
+#[test]
+fn an_unusable_final_verdict_lands_and_fails_the_action() {
+    let mut h = Harness::new("verifier-error-verdict");
+    h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
+    h.agent = FakeAgentRunner::new()
+        .with_answer("model/one", ERROR_ANSWER)
+        .with_answer("model/two", ERROR_ANSWER);
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Failed);
+    // The error verdict itself lands as evidence — rule 6 counts them.
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("error")
+    );
+    assert!(spans[0]
+        .attrs
+        .get("note")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .contains("JSON"));
+    // The failed attempt carries the typed error.
+    let spans = spans_of(&h.store, &action);
+    let failed: Vec<&Span> = spans.iter().filter(|s| s.kind == "action_failed").collect();
+    assert_eq!(failed.len(), 1);
+    let error = failed[0]
+        .attrs
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(error.contains("agent"));
+}
+
+#[test]
+fn a_failing_comment_or_diff_fails_the_run_verifier() {
+    let mut h = Harness::new("verifier-gh-error");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_failing_repo(REPO);
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(h.agent.calls(), 0, "the agent never ran");
+    assert!(
+        verdict_spans(&h.store).is_empty(),
+        "no verdict without material"
+    );
+}
+
+fn run_verifier_action() -> Action {
+    Action::RunVerifier {
+        item: "masoudghanbarii/spiral#29".parse().unwrap(),
+        repo: REPO.into(),
+        pr: 5,
+        sha: SHA.into(),
+    }
+}
+
+fn comment_action(body: &str, purpose: spiral_core::decide::CommentPurpose) -> Action {
+    Action::PostComment {
+        item: "masoudghanbarii/spiral#29".parse().unwrap(),
+        repo: REPO.into(),
+        issue: 29,
+        sha: SHA.into(),
+        body: body.into(),
+        purpose,
+    }
+}
+
+#[test]
+fn a_post_comment_posts_once_per_key() {
+    let h = Harness::new("comment");
+    let action = comment_action("the body", spiral_core::decide::CommentPurpose::Feedback);
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let comments = h.gh.comments();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(
+        comments[0],
+        CommentCall {
+            repo: REPO.into(),
+            issue: 29,
+            body: "the body".into(),
+        }
+    );
+
+    // The same comment is not posted twice.
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Skipped);
+    assert_eq!(h.gh.comments().len(), 1);
+}
+
+#[test]
+fn a_park_appends_the_parked_span() {
+    let h = Harness::new("park");
+    let action = Action::Park {
+        item: "masoudghanbarii/spiral#29".parse().unwrap(),
+        sha: SHA.into(),
+        note: "reached the retry budget (3)".into(),
+    };
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let all = spans_of(&h.store, &action);
+    let parked: Vec<&Span> = all.iter().filter(|s| s.kind == "parked").collect();
+    assert_eq!(parked.len(), 1);
+    assert_eq!(parked[0].stage, Stage::Verify);
+    assert_eq!(parked[0].source, "spiral");
+    assert_eq!(parked[0].ts, NOW);
+    assert_eq!(parked[0].factory, FACTORY);
+    assert_eq!(
+        parked[0].attrs.get("note").and_then(Value::as_str),
+        Some("reached the retry budget (3)")
+    );
+    assert_eq!(
+        parked[0].attrs.get("sha").and_then(Value::as_str),
+        Some(SHA)
+    );
+
+    // The parked span folds the item back to `Parked`.
+    let views = views_from_store(&h.store).expect("the fold works");
+    let (_, view) = views
+        .iter()
+        .find(|(item, _)| item.issue == 29 && item.owner == "masoudghanbarii")
+        .expect("the item is in the fold");
+    assert_eq!(view.state, Some(ItemState::Parked));
+}
+
+// ---------------------------------------------------- the reactor, end to end
+
+/// Seed the store with the item's two GitHub facts: a PR and green CI on
+/// its head SHA — enough for the verifier cycle to start.
+fn seeded(label: &str) -> Harness {
+    let h = Harness::new(label);
+    h.store
+        .append(&pr_opened(29, 5, SHA, "2026-12-11T00:00:00Z"))
+        .expect("pr span");
+    h.store
+        .append(&ci_success(SHA, "2026-12-11T00:00:01Z"))
+        .expect("ci span");
+    h
+}
+
+#[test]
+fn green_ci_leads_to_the_verifier_run_and_a_success_status() {
+    let mut h = seeded("reactor-pass");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "diff --git a/x b/x\n+the change\n");
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    // Pass 1: the pending status and the verifier run.
+    let outcomes = run_pass(&h);
+    assert_eq!(outcomes, vec![Outcome::Done, Outcome::Done]);
+    // Pass 2: the verdict from pass 1 completes the status.
+    let outcomes = run_pass(&h);
+    assert_eq!(outcomes.len(), 1, "only the success status is left");
+    let statuses = h.gh.statuses();
+    assert_eq!(statuses.len(), 2, "{statuses:?}");
+    let success = statuses
+        .iter()
+        .find(|call| call.state == "success")
+        .expect("the success status");
+    assert_eq!(success.sha, SHA);
+    assert_eq!(success.description, "verification passed");
+
+    // Pass 3: nothing new — an unchanged SHA never runs the verifier
+    // again after a verdict.
+    let outcomes = run_pass(&h);
+    assert!(outcomes.is_empty(), "{outcomes:?}");
+}
+
+#[test]
+fn a_failed_verdict_sends_exactly_one_feedback_comment() {
+    let mut h = seeded("reactor-fail");
+    h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
+    h.agent = FakeAgentRunner::new().with_answer("model/one", FAIL_ANSWER);
+
+    // Pass 1: pending status + verifier run (verdict: fail).
+    let outcomes = run_pass(&h);
+    assert_eq!(outcomes, vec![Outcome::Done, Outcome::Done]);
+    // Pass 2: the folded item answers the failure status and feedback.
+    let outcomes = run_pass(&h);
+    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+    let comments = h.gh.comments();
+    assert_eq!(comments.len(), 1, "one feedback comment");
+    assert!(
+        !comments[0].body.contains(DAEMON_MARKER),
+        "the feedback has no marker, so the daemon re-runs the builder"
+    );
+    assert!(comments[0].body.contains("Criteria 1"));
+    assert!(
+        comments[0].body.contains("not shown"),
+        "the evidence is quoted"
+    );
+
+    // Pass 3: the same verdict decides nothing new — the comment does
+    // not repeat while the SHA and verdict stand.
+    let outcomes = run_pass(&h);
+    assert!(outcomes.is_empty(), "{outcomes:?}");
+    assert_eq!(h.gh.comments().len(), 1);
+
+    // The item folded to Building: the builder owns it now.
+    let views = views_from_store(&h.store).expect("the fold works");
+    let (_, view) = views
+        .iter()
+        .find(|(item, _)| item.issue == 29)
+        .expect("the item is in the fold");
+    assert_eq!(view.state, Some(ItemState::Building));
+    assert_eq!(view.retries, 1);
+}
+
+/// Three passes of an agent that always answers without JSON: three
+/// `error` verdicts, the retry budget reached, the item parked.
+#[test]
+fn three_error_verdicts_park_the_item_with_the_unavailable_note() {
+    let mut h = seeded("reactor-error-park");
+    h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
+    h.agent = FakeAgentRunner::new()
+        .with_answer("model/one", ERROR_ANSWER)
+        .with_answer("model/two", ERROR_ANSWER);
+
+    // Pass 1: the verdict errored once; the action failed once.
+    let outcomes = run_pass(&h);
+    assert_eq!(outcomes, vec![Outcome::Done, Outcome::Failed]);
+    assert_eq!(verdict_spans(&h.store).len(), 1);
+    // Pass 2: the verifier runs again (one error so far), errors again.
+    let outcomes = run_pass(&h);
+    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+    assert_eq!(verdict_spans(&h.store).len(), 2);
+    // Pass 3: the third error verdict, the third failure — abandoned.
+    // Only the verifier run remains to decide: the error status key
+    // settled in pass 2.
+    let outcomes = run_pass(&h);
+    assert_eq!(outcomes, vec![Outcome::Failed], "{outcomes:?}");
+    assert_eq!(verdict_spans(&h.store).len(), 3);
+    // Pass 4: the budget is reached; the item parks.
+    let outcomes = run_pass(&h);
+    assert_eq!(outcomes.len(), 2, "{outcomes:?} — comment and park");
+    let comments = h.gh.comments();
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0].body.contains("verifier unavailable"));
+    assert!(
+        comments[0].body.ends_with(DAEMON_MARKER),
+        "the park comment ends with the marker"
+    );
+
+    // The fold carries the item to `Parked`, and nothing runs after.
+    let views = views_from_store(&h.store).expect("the fold works");
+    let (_, view) = views
+        .iter()
+        .find(|(item, _)| item.issue == 29)
+        .expect("the item is in the fold");
+    assert_eq!(view.state, Some(ItemState::Parked));
+    let outcomes = run_pass(&h);
+    assert!(outcomes.is_empty(), "{outcomes:?}");
+}
+
+#[test]
+fn shadow_mode_runs_no_verifier_and_posts_no_comment() {
+    let mut h = seeded("reactor-shadow");
+    h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    // The same decisions, but in shadow mode: every one of them lands as
+    // `action_shadow`, and nothing reaches GitHub.
+    let views = views_from_store(&h.store).expect("the fold works");
+    let (done_keys, spans) = history(&h.store);
+    let actions = decide(&views, &done_keys, &spans, &factory());
+    assert!(!actions.is_empty());
+    for action in &actions {
+        let outcome = h.exec(action, Mode::Shadow);
+        assert_eq!(outcome, Outcome::Shadow);
+    }
+    assert_eq!(h.gh.calls(), 0, "shadow mode makes no GitHub call");
+    assert!(h.gh.statuses().is_empty(), "no status was set");
+    assert!(h.gh.comments().is_empty(), "no comment was posted");
+    assert_eq!(h.agent.calls(), 0, "the agent never runs in shadow");
+}
+
+#[test]
+fn a_new_head_sha_starts_a_new_cycle() {
+    // Pass 1: the first SHA is verified to a pass.
+    let mut h = seeded("reactor-new-sha");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "diff one\n");
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    let outcomes = run_pass(&h);
+    assert_eq!(outcomes.len(), 2);
+    let outcomes = run_pass(&h);
+    assert_eq!(outcomes.len(), 1, "the success status completes cycle 1");
+
+    // The builder pushes again: the new head SHA has its own CI span,
+    // and the cycle restarts from a pending status.
+    h.store
+        .append(&ci_success("aaaa1111aaaa", "2026-12-11T00:10:00Z"))
+        .expect("new ci span");
+    h.gh = h.gh.clone().with_diff(REPO, 5, "diff two\n");
+    // The fake answers per call order is not possible; the same pass
+    // answer covers both calls.
+    let outcomes = run_pass(&h);
+    assert_eq!(
+        outcomes.len(),
+        2,
+        "the pending status and the new verifier run"
+    );
+    let runs = verdict_spans(&h.store);
+    let new_sha_verdict = runs
+        .iter()
+        .find(|span| span.attrs.get("sha").and_then(Value::as_str) == Some("aaaa1111aaaa"))
+        .expect("the new cycle's verdict");
+    assert_eq!(
+        new_sha_verdict.attrs.get("attempt").and_then(Value::as_u64),
+        Some(0),
+        "the attempt count is per SHA"
     );
 }

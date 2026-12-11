@@ -18,6 +18,9 @@ use std::path::Path;
 const FACTORY_DIR: &str = "factory";
 /// The two files every factory must define, relative to `factory/`.
 const FACTORY_TOML: &str = "factory.toml";
+/// The verifier's prompt template, relative to `factory/` (issue #29):
+/// rendered by [`spiral_exec::executor`] into the verifier prompt.
+const VERIFIER_PROMPT: &str = "prompts/verifier.md";
 const INVARIANTS_TOML: &str = "invariants.toml";
 
 /// Why `factory/` could not be loaded, with every problem found collected
@@ -88,6 +91,14 @@ pub fn load_factory(repo_root: &Path) -> Result<(Factory, Invariants, String), L
         }
         _ => Err(LoadError { errors }),
     }
+}
+
+/// Read the verifier's prompt template, `factory/prompts/verifier.md`
+/// under `repo_root` (issue #29). The caller decides what a missing or
+/// unreadable template means; the factory loader itself does not require
+/// the file.
+pub fn load_verifier_prompt(repo_root: &Path) -> io::Result<String> {
+    fs::read_to_string(repo_root.join(FACTORY_DIR).join(VERIFIER_PROMPT))
 }
 
 /// Every regular file under `factory/`, recursively, as `(path relative to
