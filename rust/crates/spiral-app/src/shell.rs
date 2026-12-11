@@ -9,7 +9,7 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use egui::ViewportBuilder;
+use egui::{OpenUrl, ViewportBuilder};
 
 use spiral_core::app::{update, AppState, Effect, Msg};
 
@@ -79,6 +79,18 @@ impl Shell {
         let _ = self.effects.send(effect);
     }
 
+    /// Carry one effect out ([A5], issue #31): opening a URL belongs to
+    /// the window — the context hands it to the operating system's
+    /// browser, no thread and no gh call — while everything else goes to
+    /// the reader thread (load reads on it, human actions through its gh
+    /// client).
+    fn carry(&mut self, effect: Effect, ctx: &egui::Context) {
+        match effect {
+            Effect::OpenUrl(url) => ctx.open_url(OpenUrl::new_tab(url)),
+            effect => self.request(effect),
+        }
+    }
+
     /// Apply every answer the reader thread has queued so far, in arrival
     /// order, and return the effects those answers released.
     fn drain_msgs(&mut self) -> Vec<Effect> {
@@ -97,10 +109,10 @@ impl eframe::App for Shell {
     /// new effects they release to the reader thread. No painting here.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         for effect in update(&mut self.state, Msg::Tick(now_secs())) {
-            self.request(effect);
+            self.carry(effect, ctx);
         }
         for effect in self.drain_msgs() {
-            self.request(effect);
+            self.carry(effect, ctx);
         }
         ctx.request_repaint_after(REPAINT_AFTER);
     }
@@ -111,7 +123,7 @@ impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         for msg in ui::paint(&self.state, ui) {
             for effect in update(&mut self.state, msg) {
-                self.request(effect);
+                self.carry(effect, ui.ctx());
             }
         }
     }

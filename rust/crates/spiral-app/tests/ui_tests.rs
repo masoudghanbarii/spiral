@@ -6,21 +6,26 @@
 //! and every message the paint forwards goes through the pure
 //! `spiral_core::app::update`, exactly like the window does.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use egui::accesskit::Role;
 use egui_kittest::kittest::{By, Queryable};
 use egui_kittest::Harness;
+use egui_kittest::Node;
 
-use spiral_app::ui;
+use spiral_app::{ui, worker};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::{ItemState, ItemView};
 use spiral_core::transcript::parse_transcript_line;
 use spiral_core::{
     app::{
-        detail, glyph, update, AppState, Filter, InspectorTab, Msg, ReactorHealth, RunTail,
-        RunView, StateGroup, StreamHealth,
+        detail, glyph, update, AppState, Filter, InspectorTab, Msg, PaletteState, ReactorHealth,
+        RunTail, RunView, StateGroup, StreamHealth, Toast,
     },
     serde_json::json,
 };
+use spiral_exec::github::{CommentCall, FakeGitHub, LabelCall};
 
 /// The fixed `last_ts` the default test rows carry.
 const TS: &str = "2026-12-01T10:00:00Z";
@@ -108,6 +113,8 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         expanded: Default::default(),
         tab: InspectorTab::Detail,
         run: RunView::default(),
+        palette: PaletteState::default(),
+        toast: None,
     }
 }
 
@@ -890,5 +897,239 @@ fn the_run_view_stays_under_the_two_thousand_block_cap() {
     assert_eq!(
         state.run.blocks.last().expect("a last block").body,
         "line 2004"
+    );
+}
+
+// ---------------------------------------------------------------------
+// A5 (issue #31): the command palette and human actions.
+
+/// The fleet with one item selected, the palette's usual audience.
+fn selected_fleet() -> AppState {
+    state_with(three_items(), Some(item("masoudghanbarii/spiral#24")))
+}
+
+/// The query for the palette's text field: it is the one `TextInput`
+/// holding the caret, since painting takes the focus when nothing else
+/// has it, so the operator types the moment the palette opens.
+fn the_focused_field() -> By<'static> {
+    By::new()
+        .role(Role::TextInput)
+        .predicate(|node| node.is_focused())
+}
+
+/// The palette's text field, resolved against the current tree.
+fn palette_field<'h>(h: &'h Harness<'static, AppState>) -> Node<'h> {
+    h.get(the_focused_field())
+}
+
+/// A harness like [`harness`], but routing the human-action effects the
+/// way the shell does: through the same worker glue, against a shared
+/// fake gh — so what gh would receive is exactly what the tree received.
+fn action_harness(state: AppState, gh: Rc<RefCell<FakeGitHub>>) -> Harness<'static, AppState> {
+    Harness::builder()
+        .with_size(egui::vec2(1024.0, 768.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            move |ui, state: &mut AppState| {
+                for msg in ui::paint(state, ui) {
+                    for effect in update(state, msg) {
+                        if let Some(answer) = worker::run_action(&*gh.borrow(), &effect) {
+                            update(state, answer);
+                        }
+                    }
+                }
+            },
+            state,
+        )
+}
+
+#[test]
+fn cmd_k_opens_the_palette_over_the_window() {
+    let mut harness = harness(selected_fleet());
+
+    // Cmd+K lifts the palette while nothing else holds focus …
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    harness.run();
+    assert!(harness.state().palette.open, "Cmd+K opens the palette");
+
+    // … with the caret already in its field …
+    let focused = harness.query_all(the_focused_field()).count();
+    assert_eq!(focused, 1, "the palette's field has the caret");
+
+    // … and with every command in order, the cursor on the first row.
+    let rows = harness
+        .query_all(By::new().label_contains("comment on the selected issue"))
+        .count();
+    assert_eq!(rows, 1, "the row paints once");
+    harness.get_by_label("▶ Steer: comment on the selected issue");
+    harness.get_by_label("Hold: add the hold label");
+    harness.get_by_label("Release hold: remove the hold label");
+    harness.get_by_label("Retrigger: add and remove the agent-run label");
+    harness.get_by_label("Open on GitHub");
+
+    // The arrows walk the rows; the cursor's ▶ moves with them.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(
+        harness
+            .query_all(By::new().label("▶ Hold: add the hold label"))
+            .count(),
+        1,
+        "ArrowDown moves the cursor to the next row"
+    );
+    assert_eq!(
+        harness
+            .query_all(By::new().label("▶ Steer: comment on the selected issue"))
+            .count(),
+        0
+    );
+
+    // Escape takes it away.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().palette.open, "Escape closes the palette");
+}
+
+#[test]
+fn typing_hold_ranks_hold_first_and_enter_holds() {
+    let gh = Rc::new(RefCell::new(FakeGitHub::new()));
+    let mut harness = action_harness(selected_fleet(), Rc::clone(&gh));
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    harness.run();
+    palette_field(&harness).type_text("hold");
+    harness.run();
+
+    // The best match leads, marked with the cursor's arrow.
+    assert_eq!(
+        harness.state().palette.query,
+        "hold",
+        "the typed query folded into the palette"
+    );
+    assert_eq!(harness.state().palette.cursor, 0);
+    assert_eq!(
+        harness
+            .query_all(By::new().label("▶ Hold: add the hold label"))
+            .count(),
+        1,
+        "hold leads the matched rows"
+    );
+    assert_eq!(
+        harness
+            .query_all(By::new().label("Release hold: remove the hold label"))
+            .count(),
+        1,
+        "release hold follows it, unmarked"
+    );
+
+    // Enter runs the row under the cursor: one hold label, one add —
+    // and the palette went away with it.
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(!harness.state().palette.open);
+    assert_eq!(
+        gh.borrow().labels(),
+        vec![LabelCall {
+            repo: "masoudghanbarii/spiral".into(),
+            issue: 24,
+            label: "hold".into(),
+            added: true,
+        }],
+        "exactly one label add, through the worker's gh glue"
+    );
+    assert!(gh.borrow().comments().is_empty());
+}
+
+#[test]
+fn steer_stages_and_cmd_enter_posts_the_comment_as_written() {
+    let draft = "Please re-check the flaky verify run on CI.";
+    let gh = Rc::new(RefCell::new(FakeGitHub::new()));
+    let mut harness = action_harness(selected_fleet(), Rc::clone(&gh));
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    harness.run();
+    palette_field(&harness).type_text("steer");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+
+    // Steer stages its draft editor in place of the rows.
+    assert!(harness.state().palette.open);
+    assert_eq!(harness.state().palette.pending_text.as_deref(), Some(""));
+
+    // The operator writes the comment; it folds into the staged draft.
+    palette_field(&harness).type_text(draft);
+    harness.run();
+    assert_eq!(
+        harness.state().palette.pending_text.as_deref(),
+        Some(draft),
+        "the draft is exactly what was typed"
+    );
+
+    // Cmd+Enter submits it: one comment, verbatim, no marker — human
+    // input (ADR-0001 D3) — through the worker's gh client.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    harness.run();
+    assert!(!harness.state().palette.open, "the palette closed");
+    assert_eq!(
+        gh.borrow().comments(),
+        vec![CommentCall {
+            repo: "masoudghanbarii/spiral".into(),
+            issue: 24,
+            body: draft.into(),
+        }],
+        "exactly one comment, the draft as written"
+    );
+    assert!(gh.borrow().labels().is_empty());
+}
+
+#[test]
+fn an_empty_comment_is_not_submitted() {
+    let gh = Rc::new(RefCell::new(FakeGitHub::new()));
+    let mut harness = action_harness(selected_fleet(), Rc::clone(&gh));
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    harness.run();
+    palette_field(&harness).type_text("steer");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    // The draft is empty; Cmd+Enter posts nothing and the editor stays.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().palette.open);
+    assert!(gh.borrow().comments().is_empty());
+}
+
+#[test]
+fn a_failed_action_shows_its_error_text_in_the_toast() {
+    // A succeeded action paints as a ✓ with the worker's words …
+    let mut ok = selected_fleet();
+    ok.toast = Some(Toast {
+        ok: true,
+        text: "Comment posted on masoudghanbarii/spiral#24".into(),
+        since: NOW,
+    });
+    let ok_view = harness(ok);
+    assert_eq!(
+        ok_view
+            .query_all(By::new().label("✓ Comment posted on masoudghanbarii/spiral#24"))
+            .count(),
+        1
+    );
+
+    // … and a failed one as a ✗ with the error text as is (issue #31).
+    let mut bad = selected_fleet();
+    bad.toast = Some(Toast {
+        ok: false,
+        text: "gh: HTTP 403 — resource not accessible".into(),
+        since: NOW,
+    });
+    let bad_view = harness(bad);
+    assert_eq!(
+        bad_view
+            .query_all(By::new().label("✗ gh: HTTP 403 — resource not accessible"))
+            .count(),
+        1
     );
 }

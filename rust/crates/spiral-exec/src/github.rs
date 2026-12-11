@@ -157,6 +157,14 @@ pub trait GitHub {
     /// verifier's feedback to the builder, or the park announcement.
     /// The executor performs this only in mode `On`.
     fn comment(&self, repo: &str, number: u64, body: &str) -> Result<(), GhError>;
+    /// Add one label to issue `number` of `repo` (issue #31): the app's
+    /// hold and retrigger actions. Adding a label the issue already
+    /// carries is not an error for gh.
+    fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<(), GhError>;
+    /// Remove one label from issue `number` of `repo` (issue #31): the
+    /// app's release-hold and retrigger actions. Removing a label the
+    /// issue does not carry is not an error for gh.
+    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), GhError>;
     /// Set one commit status of `repo` on `sha` (ADR-0001 D6.4, issue #26):
     /// `pending` when a pull request opens, the verdict (V3) later. The
     /// executor performs this only in mode `On`.
@@ -291,6 +299,22 @@ pub struct CommentCall {
     pub body: String,
 }
 
+/// One label call, recorded by [`FakeGitHub`] (issue #31): the label the
+/// app asked for and whether it was added (`added: true`) or removed
+/// (`added: false`), in the call order across both kinds — so a test can
+/// assert `retrigger`'s add-then-remove sequence in the order it happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelCall {
+    /// The repository labelled, `owner/name`.
+    pub repo: String,
+    /// The issue labelled.
+    pub issue: u64,
+    /// The label asked for.
+    pub label: String,
+    /// `true` for an add, `false` for a removal.
+    pub added: bool,
+}
+
 /// The in-memory [`GitHub`] (ADR-0001 D2): the tests' fake. Everything
 /// unconfigured answers read-only defaults — no PR for a branch, no checks,
 /// no releases, and a default open issue for any issue never configured.
@@ -308,6 +332,7 @@ pub struct FakeGitHub {
     diffs: std::collections::BTreeMap<(String, u64), String>,
     statuses: std::cell::RefCell<Vec<StatusCall>>,
     comments: std::cell::RefCell<Vec<CommentCall>>,
+    labels: std::cell::RefCell<Vec<LabelCall>>,
     failing_repo: Option<String>,
     /// Total calls, `Cell` because the trait reads through `&self`.
     calls: std::cell::Cell<u64>,
@@ -379,6 +404,14 @@ impl FakeGitHub {
         self.comments.borrow().clone()
     }
 
+    /// Every label call recorded so far, adds and removals together in
+    /// call order (issue #31). The fake is read through `&self`, so the
+    /// record lives behind a `RefCell` — a clone of the record comes
+    /// back.
+    pub fn labels(&self) -> Vec<LabelCall> {
+        self.labels.borrow().clone()
+    }
+
     /// Count the call and fail when the repo was configured to fail.
     fn fail(&self, repo: &str) -> Result<(), GhError> {
         self.calls.set(self.calls.get() + 1);
@@ -448,6 +481,28 @@ impl GitHub for FakeGitHub {
             repo: repo.into(),
             issue: number,
             body: body.into(),
+        });
+        Ok(())
+    }
+
+    fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<(), GhError> {
+        self.fail(repo)?;
+        self.labels.borrow_mut().push(LabelCall {
+            repo: repo.into(),
+            issue: number,
+            label: label.into(),
+            added: true,
+        });
+        Ok(())
+    }
+
+    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), GhError> {
+        self.fail(repo)?;
+        self.labels.borrow_mut().push(LabelCall {
+            repo: repo.into(),
+            issue: number,
+            label: label.into(),
+            added: false,
         });
         Ok(())
     }
@@ -731,6 +786,36 @@ impl GitHub for GhCli {
             repo.into(),
             "--body".into(),
             body.into(),
+        ];
+        self.gh_run(&args)
+    }
+
+    /// Add one label (issue #31): `gh issue edit <number> --add-label
+    /// <label>`.
+    fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<(), GhError> {
+        let args = vec![
+            "issue".to_string(),
+            "edit".to_string(),
+            number.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--add-label".into(),
+            label.into(),
+        ];
+        self.gh_run(&args)
+    }
+
+    /// Remove one label (issue #31): `gh issue edit <number>
+    /// --remove-label <label>`.
+    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), GhError> {
+        let args = vec![
+            "issue".to_string(),
+            "edit".to_string(),
+            number.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--remove-label".into(),
+            label.into(),
         ];
         self.gh_run(&args)
     }

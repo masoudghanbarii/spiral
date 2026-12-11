@@ -13,12 +13,13 @@
 //! `egui_kittest` harness, where panels attach with `show` on whatever
 //! `Ui` they receive.
 
-use egui::{Align, CentralPanel, OpenUrl, Panel, ScrollArea, Ui};
+use egui::{Align, Area, CentralPanel, Id, OpenUrl, Order, Panel, ScrollArea, Ui};
 
 use spiral_core::app::{
-    block_body_view, block_header, criterion_line, fleet, github_url, glyph, group_header,
-    omitted_lines_note, relative_time, row_line, run_heading, scorecard_line, verdict_line,
-    visible, AppState, FleetRow, InspectorTab, ItemDetail, Msg, StateGroup,
+    block_body_view, block_header, commands, criterion_line, fleet, github_url, glyph,
+    group_header, omitted_lines_note, palette_matches, relative_time, row_line, run_heading,
+    scorecard_line, verdict_line, visible, AppState, FleetRow, InspectorTab, ItemDetail, Msg,
+    StateGroup,
 };
 use spiral_core::state::ItemView;
 use spiral_core::transcript::Block;
@@ -39,7 +40,7 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     // Key handling is input forwarding, not painting: whichever `Ui` the
     // window hands over reads from the shared context input.
-    msgs.extend(keyboard_msgs(ui));
+    msgs.extend(keyboard_msgs(state, ui));
 
     Panel::top("top_bar").show(ui, |ui| top_bar(state, ui));
     Panel::left("fleet_sidebar").show(ui, |ui| {
@@ -58,34 +59,84 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         msgs.extend(work_items(state, ui));
     });
 
+    // The command palette sits over everything ([A5], issue #31), so it
+    // paints last; it forwards its own messages.
+    msgs.extend(palette_overlay(state, ui));
+
     msgs
 }
 
-/// The arrow keys move the selection (ADR-0001 A2), Escape clears it.
-/// While the operator types in the search field the keys belong to the
-/// caret, so the shortcuts stay silent; otherwise each press becomes one
+/// The keys the palette claims while it is open ([A5], issue #31): the
+/// arrows move the row cursor, Enter runs, Escape closes. Cmd+Enter
+/// submits a staged comment (its editor owns those keys otherwise), and
+/// Cmd+K opens the palette from anywhere — both stay live while an edit
+/// field holds the caret. Without the palette (and outside those), the
+/// keys belong to a focused text field; otherwise the arrows move the
+/// selection and Escape clears it (ADR-0001 A2). Each press becomes one
 /// message, and the fold in `spiral_core::app::update` owns what it does.
-fn keyboard_msgs(ui: &Ui) -> Vec<Msg> {
-    if ui.ctx().text_edit_focused() {
-        return Vec::new();
-    }
+fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
+    let palette_open = state.palette.open;
+    // Read once, before the input lock: a text edit holding the caret
+    // silences the plain keys while the palette is closed (ADR-0001 A2).
+    let text_edit_focused = ui.ctx().text_edit_focused();
     ui.ctx().input(|input| {
+        // The two global combinations stay live everywhere ([A5], issue
+        // #31): Cmd+K opens the palette from anywhere — even over a
+        // focused search field — and Cmd+Enter submits a staged comment.
+        let command_k = input.key_pressed(egui::Key::K) && input.modifiers.command;
+        let command_enter = input.key_pressed(egui::Key::Enter) && input.modifiers.command;
+
+        // While the operator types in a text field the keys belong to the
+        // caret — unless the palette is open over it, or the key is one
+        // of the two global combinations.
+        if !palette_open && !command_k && !command_enter && text_edit_focused {
+            return Vec::new();
+        }
+
         let mut msgs = Vec::new();
-        if input.key_pressed(egui::Key::ArrowDown) {
-            msgs.push(Msg::SelectNext);
+        if command_k {
+            msgs.push(Msg::OpenPalette);
         }
-        if input.key_pressed(egui::Key::ArrowUp) {
-            msgs.push(Msg::SelectPrevious);
-        }
-        if input.key_pressed(egui::Key::Escape) {
-            msgs.push(Msg::ClearSelection);
+        if palette_open {
+            // The palette owns these keys while it shows; the fold ignores
+            // the arrows while a comment is staged.
+            if input.key_pressed(egui::Key::ArrowDown) {
+                msgs.push(Msg::PaletteMove(1));
+            }
+            if input.key_pressed(egui::Key::ArrowUp) {
+                msgs.push(Msg::PaletteMove(-1));
+            }
+            if input.key_pressed(egui::Key::Enter) {
+                msgs.push(Msg::PaletteRun);
+            }
+            if input.key_pressed(egui::Key::Escape) {
+                msgs.push(Msg::ClosePalette);
+            }
+            // Submit the staged comment, exactly as the editor holds it.
+            if command_enter {
+                if let Some(draft) = state.palette.pending_text.clone() {
+                    msgs.push(Msg::SubmitText(draft));
+                }
+            }
+        } else {
+            if input.key_pressed(egui::Key::ArrowDown) {
+                msgs.push(Msg::SelectNext);
+            }
+            if input.key_pressed(egui::Key::ArrowUp) {
+                msgs.push(Msg::SelectPrevious);
+            }
+            if input.key_pressed(egui::Key::Escape) {
+                msgs.push(Msg::ClearSelection);
+            }
         }
         msgs
     })
 }
 
 /// The top bar: the stream health and the time of the last ingest
-/// (ADR-0001 A1).
+/// (ADR-0001 A1), plus the last human action's toast while one is up
+/// ([A5], issue #31) — ✓ or ✗ by how the action leaned, with the
+/// outcome or error text exactly as the worker reported it.
 fn top_bar(state: &AppState, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.label(format!("Stream: {}", state.health.stream.word()));
@@ -93,7 +144,81 @@ fn top_bar(state: &AppState, ui: &mut Ui) {
             "Last ingest: {}",
             state.health.last_ingest_ts.as_deref().unwrap_or("none")
         ));
+        if let Some(toast) = &state.toast {
+            let mark = if toast.ok { "✓" } else { "✗" };
+            ui.label(format!("{mark} {}", toast.text));
+        }
     });
+}
+
+/// The command palette (ADR-0001 A5, issue #31): an overlay area with one
+/// field — the query while the rows show, the staged comment's editor
+/// once steer is staged — and the rows [`palette_matches`] offers, the
+/// cursor row marked `▶`. Painting only: the matching, the ranking and
+/// the running all live in the core. Typing forwards a
+/// `Msg::PaletteQuery`, a row click is that row's PaletteMove+PaletteRun,
+/// and the field takes focus when nothing else has it, so the operator
+/// can type the moment the palette opens.
+fn palette_overlay(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    if !state.palette.open {
+        return Vec::new();
+    }
+    let mut msgs = Vec::new();
+    Area::new(Id::unique("command_palette"))
+        .order(Order::Foreground)
+        .anchor(egui::Align2::LEFT_TOP, [24.0, 40.0])
+        .show(ui.ctx(), |ui| {
+            ui.heading("Command palette");
+
+            // One field, two duties: the query, or the staged draft.
+            let mut text = state
+                .palette
+                .pending_text
+                .clone()
+                .unwrap_or_else(|| state.palette.query.clone());
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .hint_text(if state.palette.pending_text.is_some() {
+                        "Write the comment to post…"
+                    } else {
+                        "Type a command…"
+                    })
+                    .desired_width(420.0),
+            );
+            if field.changed() {
+                msgs.push(Msg::PaletteQuery(text));
+            }
+            // A fresh palette focus is nobody's: take it once, so typing
+            // lands here straight after Cmd+K without a click.
+            if ui.ctx().memory(|memory| memory.focused().is_none()) {
+                field.request_focus();
+            }
+
+            if let Some(_draft) = &state.palette.pending_text {
+                ui.label("⌘+Enter to comment · Esc to cancel");
+            } else {
+                let available = commands();
+                let rows =
+                    palette_matches(&available, &state.palette.query, state.selected.is_some());
+                if rows.is_empty() {
+                    ui.label("No command matches.");
+                }
+                for (row, command) in rows.iter().enumerate() {
+                    let cursor = row == state.palette.cursor;
+                    let label = if cursor {
+                        format!("▶ {}", command.title)
+                    } else {
+                        command.title.to_string()
+                    };
+                    if ui.selectable_label(cursor, &label).clicked() {
+                        msgs.push(Msg::PaletteMove(row as i32));
+                        msgs.push(Msg::PaletteRun);
+                    }
+                }
+                ui.label("↑↓ move · Enter run · Esc close");
+            }
+        });
+    msgs
 }
 
 /// The left sidebar (ADR-0001 A2): the "All repos" row and one row per

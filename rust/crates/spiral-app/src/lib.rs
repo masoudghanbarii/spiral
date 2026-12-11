@@ -14,8 +14,10 @@
 
 pub mod ui;
 
+// The worker is public so the headless tests can route the paint's
+// effects through the same glue the window uses.
 mod shell;
-mod worker;
+pub mod worker;
 
 /// Open the Spiral window. The binary calls exactly this; the headless
 /// tests render [`ui::paint`] through `egui_kittest` instead, needing no

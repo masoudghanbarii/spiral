@@ -14,7 +14,13 @@
 //! the latest run's transcript ([`InspectorTab::Run`]): its tab
 //! ([`InspectorTab`]), its view state ([`RunView`]) and the tail
 //! messages ([`Msg::RunTailLoaded`]) the worker answers from the run
-//! log. The
+//! log. With [A5] (issue #31) the app is no longer read-only towards
+//! GitHub: the command palette ([`PaletteState`], [`palette_matches`])
+//! turns a keystroke into a human action — a steer comment, a hold, a
+//! retrigger ([`Command`], [`Effect::Comment`], [`Effect::AddLabel`],
+//! [`Effect::RemoveLabel`], [`Effect::OpenUrl`]) — whose outcome the
+//! worker reports back as [`Msg::ActionFinished`] and the fold shows as
+//! a [`Toast`]. The
 //! `spiral-app` crate only paints and forwards input; it never decides.
 //!
 //! Pure: takes data and returns data — no I/O, no clock, no process
@@ -946,6 +952,197 @@ fn selected_live(state: &AppState) -> bool {
         .is_some_and(|view| matches!(view.state, Some(ItemState::Building | ItemState::Verifying)))
 }
 
+// ---------------------------------------------------------------------------
+// The command palette (ADR-0001 A5, issue #31)
+
+/// The whole palette is a fold too (ADR-0001 D15): whether it is open, what
+/// the operator typed, which row the arrow keys sit on and, once a command
+/// that needs text (steer) is staged, the comment under construction.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PaletteState {
+    /// The palette shows on screen. `Msg::OpenPalette` lifts it fresh;
+    /// `Msg::ClosePalette` — or a run command — takes it away.
+    pub open: bool,
+    /// What the operator typed so far; every keystroke folds through
+    /// `Msg::PaletteQuery`, and any change drops the cursor back to the
+    /// top of the matched rows.
+    pub query: String,
+    /// The row the arrows sit on, an index into
+    /// [`palette_matches`]'s answer for the current query. A query change
+    /// resets it to `0`.
+    pub cursor: usize,
+    /// The steer command is staged and this is its draft comment so far.
+    /// While it is `Some`, the palette shows the comment editor instead of
+    /// the rows; `Msg::SubmitText` posts the draft as is or, empty,
+    /// presses nothing.
+    pub pending_text: Option<String>,
+}
+
+/// One command of the palette (ADR-0001 A5, issue #31): what it is called,
+/// what it needs and, in [`update`], what it does. All fields are static
+/// words; the list is [`commands`], fixed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Command {
+    /// The programmatic name (`"steer"`), what [`update`] dispatches on.
+    pub id: &'static str,
+    /// The row's words the operator sees and [`palette_matches`] matches.
+    pub title: &'static str,
+    /// The command acts on the selected work item; the palette hides it
+    /// while nothing is selected.
+    pub needs_item: bool,
+    /// The command asks for a comment before it acts (steer only).
+    pub needs_text: bool,
+}
+
+/// The label `hold` and `release_hold` turn on and off. Until the daemon
+/// honours it (out of scope, issue #31) holding only marks the issue.
+pub const HOLD_LABEL: &str = "hold";
+
+/// The label `retrigger` briefly adds and removes: the daemon re-runs the
+/// agent when it sees the label appear and again when it sees it go.
+pub const RETRIGGER_LABEL: &str = "agent-run";
+
+/// Every command the palette knows (ADR-0001 A5, issue #31), in the order
+/// the palette lists them for an empty query: the item actions first,
+/// then the view and upkeep commands. Pure.
+pub fn commands() -> Vec<Command> {
+    vec![
+        Command {
+            id: "steer",
+            title: "Steer: comment on the selected issue",
+            needs_item: true,
+            needs_text: true,
+        },
+        Command {
+            id: "hold",
+            title: "Hold: add the hold label",
+            needs_item: true,
+            needs_text: false,
+        },
+        Command {
+            id: "release_hold",
+            title: "Release hold: remove the hold label",
+            needs_item: true,
+            needs_text: false,
+        },
+        Command {
+            id: "retrigger",
+            title: "Retrigger: add and remove the agent-run label",
+            needs_item: true,
+            needs_text: false,
+        },
+        Command {
+            id: "open_github",
+            title: "Open on GitHub",
+            needs_item: true,
+            needs_text: false,
+        },
+        Command {
+            id: "filter_attention",
+            title: "Filter: attention",
+            needs_item: false,
+            needs_text: false,
+        },
+        Command {
+            id: "filter_running",
+            title: "Filter: running",
+            needs_item: false,
+            needs_text: false,
+        },
+        Command {
+            id: "clear_filters",
+            title: "Clear filters",
+            needs_item: false,
+            needs_text: false,
+        },
+        Command {
+            id: "refresh",
+            title: "Refresh",
+            needs_item: false,
+            needs_text: false,
+        },
+    ]
+}
+
+/// Which [`Command`]s a palette on `query` offers (ADR-0001 A5, issue #31).
+/// A command matches when the title carries the query's characters in
+/// order, case-insensitive — a subsequence, not a substring. Commands
+/// needing an item hide while nothing is selected. The best match leads:
+/// a tighter match (fewest characters between the first and last hit) then
+/// an earlier match, then the fixed command order. Pure.
+pub fn palette_matches<'a>(
+    commands: &'a [Command],
+    query: &str,
+    has_selection: bool,
+) -> Vec<&'a Command> {
+    let needle: Vec<char> = query.to_lowercase().chars().collect();
+    let mut matches: Vec<((usize, usize), &'a Command)> = commands
+        .iter()
+        .filter(|command| !command.needs_item || has_selection)
+        .filter_map(|command| {
+            let haystack: Vec<char> = command.title.to_lowercase().chars().collect();
+            best_subsequence(&haystack, &needle).map(|rank| (rank, command))
+        })
+        .collect();
+    // A stable sort keyed just by rank keeps the fixed command order as
+    // the final tiebreak.
+    matches.sort_by_key(|(rank, _)| *rank);
+    matches.into_iter().map(|(_, command)| command).collect()
+}
+
+/// The rank of the tightest subsequence of `needle` inside `haystack`:
+/// `(span, start)` — how many characters the match stretches over, and
+/// where it starts. An empty needle matches everything at `(0, 0)`, so an
+/// empty query lists all commands in their given order.
+fn best_subsequence(haystack: &[char], needle: &[char]) -> Option<(usize, usize)> {
+    if needle.is_empty() {
+        return Some((0, 0));
+    }
+    let mut best: Option<(usize, usize)> = None;
+    for start in 0..haystack.len() {
+        if haystack[start] != needle[0] {
+            continue;
+        }
+        let mut matched = 1usize;
+        let mut end = start;
+        for (offset, char) in haystack[start + 1..].iter().enumerate() {
+            if matched == needle.len() {
+                break;
+            }
+            if *char == needle[matched] {
+                matched += 1;
+                end = start + 1 + offset;
+            }
+        }
+        if matched == needle.len() {
+            let rank = (end - start, start);
+            if best.is_none_or(|current| rank < current) {
+                best = Some(rank);
+            }
+        }
+    }
+    best
+}
+
+/// One completed human action, said once at the top of the window
+/// (ADR-0001 A5, issue #31). `ok` is which way the action leaned; the
+/// words are the outcome or the error text, as the worker reported it.
+/// The fold holds it [`TOAST_SECONDS`] seconds from [`Toast::since`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toast {
+    /// `true` for a succeeded action, `false` for a failed one.
+    pub ok: bool,
+    /// The words the toast says: the outcome, or the error text.
+    pub text: String,
+    /// The `now` (unix seconds, from `Msg::Tick`) the toast appeared, so
+    /// the next ticks can age it out.
+    pub since: u64,
+}
+
+/// How long a [`Toast`] stays up (ADR-0001 A5, issue #31): five seconds,
+/// then the next `Msg::Tick` clears it.
+pub const TOAST_SECONDS: u64 = 5;
+
 /// Everything the app window shows (ADR-0001 A1 → A2). The pure fold of
 /// all messages this session received; the fold [`update`] owns.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -981,6 +1178,12 @@ pub struct AppState {
     /// The Run tab's view ([A4]): latest run, transcript blocks,
     /// follow preference and tail bookkeeping.
     pub run: RunView,
+    /// The command palette ([A5], issue #31): open, query, cursor and the
+    /// staged comment under construction.
+    pub palette: PaletteState,
+    /// The last human action's outcome ([A5], issue #31), held on screen
+    /// [`TOAST_SECONDS`] seconds; `None` when nothing to say.
+    pub toast: Option<Toast>,
 }
 
 /// One message from the world to the app (ADR-0001 A1, A2). The window
@@ -1032,6 +1235,31 @@ pub enum Msg {
     /// new lines for the run it was asked for. The fold parses the
     /// lines, appends the blocks and records the new offset.
     RunTailLoaded(RunTail),
+    /// The operator opened the command palette ([A5], issue #31): a
+    /// fresh palette over whatever was there.
+    OpenPalette,
+    /// The operator closed the command palette ([A5], issue #31),
+    /// throwing away any staged comment with it.
+    ClosePalette,
+    /// The operator typed in the palette ([A5], issue #31): the query
+    /// while the rows show, the staged comment's draft once steer is
+    /// staged.
+    PaletteQuery(String),
+    /// The operator pressed an arrow key in the palette ([A5], issue
+    /// #31): move the row cursor one step, `1` down, `-1` up, clamped to
+    /// the matched rows.
+    PaletteMove(i32),
+    /// The operator pressed Enter in the palette ([A5], issue #31): run
+    /// the command at the row cursor. A staged comment's editor asks for
+    /// nothing here.
+    PaletteRun,
+    /// The operator submitted the staged comment ([A5], issue #31,
+    /// Cmd+Enter): post it as is on the selected issue — human input with
+    /// no marker (ADR-0001 D3) — or, empty, say nothing.
+    SubmitText(String),
+    /// The background thread answered a human action ([A5], issue #31):
+    /// its outcome becomes the toast.
+    ActionFinished(Result<String, String>),
     /// Time passed: `now` is unix seconds. Tick carries the only time the
     /// app ever sees (ADR-0001 D2).
     Tick(u64),
@@ -1061,9 +1289,38 @@ pub enum Effect {
         /// The byte offset to resume from.
         offset: u64,
     },
+    // -- Human actions (ADR-0001 A5, issue #31). Every action lands on
+    // -- GitHub and comes back through the normal event stream (D3); the
+    // -- answers arrive as `Msg::ActionFinished` toasts. The worker
+    // -- performs them through `spiral-exec`'s `GitHub`.
+    /// Post one comment on the selected issue, written as the operator
+    /// wrote it: no marker, so the daemon treats it as human input.
+    Comment {
+        /// The issue to comment on.
+        item: ItemRef,
+        /// The comment body, exactly as written.
+        body: String,
+    },
+    /// Add one label to the selected issue (`hold`: pause).
+    AddLabel {
+        /// The issue to label.
+        item: ItemRef,
+        /// The label to add.
+        label: String,
+    },
+    /// Remove one label from the selected issue (`hold`: release).
+    RemoveLabel {
+        /// The issue to unlabel.
+        item: ItemRef,
+        /// The label to remove.
+        label: String,
+    },
+    /// Open a URL the operator asked for in the browser (`Open on
+    /// GitHub`). One for the paint pass, not the background thread.
+    OpenUrl(String),
 }
 
-/// Fold one message into the app state (ADR-0001 A1, A2, A3, A4) and
+/// Fold one message into the app state (ADR-0001 A1, A2, A3, A4, A5) and
 /// return the effects to run. Load messages replace their slice of state
 /// and ask for no effect (a refreshed detail with the Run tab already
 /// open asks for one catch-up tail); the filter messages set what
@@ -1072,11 +1329,15 @@ pub enum Effect {
 /// whenever — and only whenever — the selection moved, restarting the
 /// run view with it; `Msg::DetailLoaded` installs the detail, collapses
 /// the expanded rows and names the run the Run tab shows;
-/// `Msg::RunTailLoaded` grows the transcript ([A4]); `Tick` records
-/// `now` and returns `LoadItems` then `LoadHealth` when at least
+/// `Msg::RunTailLoaded` grows the transcript ([A4]); the palette
+/// messages ([A5], issue #31) open, query and run the command palette —
+/// item commands emit the matching GitHub action effect, steer stages
+/// its comment and `Msg::SubmitText` posts it — and their answers
+/// (`Msg::ActionFinished`) become toasts; `Tick` records `now` and
+/// returns `LoadItems` then `LoadHealth` when at least
 /// [`LOAD_INTERVAL_SECONDS`] passed since the last load, plus the
 /// one-second tail read ([`TAIL_INTERVAL_SECONDS`]) while the Run tab
-/// follows a live run.
+/// follows a live run, and ages out a toast past [`TOAST_SECONDS`].
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::ItemsLoaded(items) => {
@@ -1196,9 +1457,106 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::RunTailLoaded(tail) => fold_run_tail(state, tail),
+        Msg::OpenPalette => {
+            // A fresh palette: whatever was typed or staged before does
+            // not survive the reopen.
+            state.palette = PaletteState {
+                open: true,
+                ..PaletteState::default()
+            };
+            Vec::new()
+        }
+        Msg::ClosePalette => {
+            state.palette = PaletteState {
+                open: false,
+                ..PaletteState::default()
+            };
+            Vec::new()
+        }
+        Msg::PaletteQuery(text) => {
+            // While a comment is staged the palette's one field edits the
+            // draft; otherwise it narrows the rows.
+            if state.palette.pending_text.is_some() {
+                state.palette.pending_text = Some(text);
+            } else {
+                state.palette.query = text;
+                // Any query change puts the cursor back on the best match.
+                state.palette.cursor = 0;
+            }
+            Vec::new()
+        }
+        Msg::PaletteMove(delta) => {
+            // The arrow keys walk the rows the query matched (nothing
+            // while a comment is staged); both ends stop the step.
+            if state.palette.pending_text.is_none() {
+                let count =
+                    palette_matches(&commands(), &state.palette.query, state.selected.is_some())
+                        .len();
+                let cursor = state.palette.cursor as isize + delta as isize;
+                state.palette.cursor = if count == 0 {
+                    0
+                } else {
+                    cursor.clamp(0, count as isize - 1) as usize
+                };
+            }
+            Vec::new()
+        }
+        Msg::PaletteRun => {
+            // Running is what [`palette_matches`] offered for the query
+            // the rows showed; a staged comment is not a row list, so
+            // Enter there asks for nothing (Cmd+Enter submits).
+            if state.palette.pending_text.is_some() {
+                return Vec::new();
+            }
+            let available = commands();
+            let matches =
+                palette_matches(&available, &state.palette.query, state.selected.is_some());
+            let command = matches.into_iter().nth(state.palette.cursor).copied();
+            match command {
+                Some(command) => run_command(state, command),
+                None => Vec::new(),
+            }
+        }
+        Msg::SubmitText(text) => {
+            // The staged comment posts as written — no marker, so the
+            // daemon reads it as human input (ADR-0001 D3). An empty
+            // comment is no comment: nothing to post, the editor stays.
+            if state.palette.pending_text.is_some() && !text.is_empty() {
+                let Some(item) = state.selected.clone() else {
+                    return Vec::new();
+                };
+                close_palette(state);
+                vec![Effect::Comment { item, body: text }]
+            } else {
+                Vec::new()
+            }
+        }
+        Msg::ActionFinished(result) => {
+            // One toast per action, its words the outcome or the error
+            // text; it ages out with the ticks.
+            let (ok, text) = match result {
+                Ok(text) => (true, text),
+                Err(text) => (false, text),
+            };
+            state.toast = Some(Toast {
+                ok,
+                text,
+                since: state.now,
+            });
+            Vec::new()
+        }
         Msg::Tick(now) => {
             state.now = now;
             let mut effects = Vec::new();
+            // The toast lives its five seconds, then the next tick
+            // clears it ([A5], issue #31).
+            if state
+                .toast
+                .as_ref()
+                .is_some_and(|toast| now >= toast.since + TOAST_SECONDS)
+            {
+                state.toast = None;
+            }
             if now >= state.last_load + LOAD_INTERVAL_SECONDS {
                 state.last_load = now;
                 effects.extend([Effect::LoadItems, Effect::LoadHealth]);
@@ -1231,6 +1589,98 @@ fn moved_selection(state: &mut AppState, before: &Option<ItemRef>) {
     if &state.selected != before {
         state.run = RunView::default();
     }
+}
+
+/// Run one palette command (ADR-0001 A5, issue #31): item commands act on
+/// the selected item and emit their GitHub action — steer first stages
+/// its comment, and every other command takes the palette away. View
+/// commands fold straight into the filter or ask for the store's fresh
+/// read; a command needing an item without one (the palette hides it, so
+/// this is defensive) does nothing.
+fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
+    if command.needs_item {
+        let Some(item) = state.selected.clone() else {
+            return Vec::new();
+        };
+        match command.id {
+            "steer" => {
+                // The palette keeps its rows away and shows the comment
+                // editor instead; the empty draft says nothing yet.
+                state.palette.pending_text = Some(String::new());
+                Vec::new()
+            }
+            "hold" => {
+                close_palette(state);
+                vec![Effect::AddLabel {
+                    item,
+                    label: HOLD_LABEL.into(),
+                }]
+            }
+            "release_hold" => {
+                close_palette(state);
+                vec![Effect::RemoveLabel {
+                    item,
+                    label: HOLD_LABEL.into(),
+                }]
+            }
+            "retrigger" => {
+                // Both in this order: the daemon re-runs the agent when
+                // the label appears and again when it goes away, so one
+                // keystroke is one fresh run.
+                close_palette(state);
+                vec![
+                    Effect::AddLabel {
+                        item: item.clone(),
+                        label: RETRIGGER_LABEL.into(),
+                    },
+                    Effect::RemoveLabel {
+                        item,
+                        label: RETRIGGER_LABEL.into(),
+                    },
+                ]
+            }
+            "open_github" => {
+                close_palette(state);
+                vec![Effect::OpenUrl(github_url(&item))]
+            }
+            _ => Vec::new(),
+        }
+    } else {
+        close_palette(state);
+        match command.id {
+            "filter_attention" => {
+                state.filter.group = Some(StateGroup::Attention);
+                Vec::new()
+            }
+            "filter_running" => {
+                state.filter.group = Some(StateGroup::Running);
+                Vec::new()
+            }
+            "clear_filters" => {
+                state.filter = Filter::default();
+                Vec::new()
+            }
+            // Fresh reads of everything the app shows: the fleet, the
+            // health and, when one is open, the selected item's detail.
+            "refresh" => {
+                let mut effects = vec![Effect::LoadItems, Effect::LoadHealth];
+                if let Some(item) = &state.selected {
+                    effects.push(Effect::LoadDetail(item.clone()));
+                }
+                effects
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Take the palette away and leave it fresh ([A5]): closed, with nothing
+/// typed, staged or pointed at.
+fn close_palette(state: &mut AppState) {
+    state.palette = PaletteState {
+        open: false,
+        ..PaletteState::default()
+    };
 }
 
 /// Fold one tail answer into the run view ([A4], issue #30): answers of
@@ -2867,5 +3317,391 @@ mod tests {
             (body.clone(), Some(("Show less", 2)))
         );
         assert_eq!(block_body_view("short", false), ("short".to_string(), None));
+    }
+
+    // ------------------------------------------------------------------
+    // A5 (issue #31): the command palette and human actions.
+
+    /// A state ready for the palette tests: one item folded, that item
+    /// selected.
+    fn palette_state() -> (AppState, ItemRef) {
+        let subject = item("masoudghanbarii/spiral#11");
+        let state = AppState {
+            items: vec![ItemView {
+                item: Some(subject.clone()),
+                state: Some(ItemState::Building),
+                ..Default::default()
+            }],
+            selected: Some(subject.clone()),
+            ..AppState::default()
+        };
+        (state, subject)
+    }
+
+    /// The ids of the commands a query matched, in palette order — the
+    /// readable shape of a `palette_matches` answer.
+    fn matched_ids(query: &str, has_selection: bool) -> Vec<&'static str> {
+        palette_matches(&commands(), query, has_selection)
+            .iter()
+            .map(|command| command.id)
+            .collect()
+    }
+
+    /// Open the palette and narrow it to one command, so running it is
+    /// deterministic: the rows show exactly the command at cursor 0.
+    fn run_first(state: &mut AppState, query: &str) -> Vec<Effect> {
+        update(state, Msg::OpenPalette);
+        update(state, Msg::PaletteQuery(query.into()));
+        update(state, Msg::PaletteRun)
+    }
+
+    #[test]
+    fn the_empty_query_lists_every_command_in_order() {
+        // With a selection every command fits.
+        assert_eq!(
+            matched_ids("", true),
+            vec![
+                "steer",
+                "hold",
+                "release_hold",
+                "retrigger",
+                "open_github",
+                "filter_attention",
+                "filter_running",
+                "clear_filters",
+                "refresh",
+            ]
+        );
+        // Without one, only the view and upkeep commands show.
+        assert_eq!(
+            matched_ids("", false),
+            vec![
+                "filter_attention",
+                "filter_running",
+                "clear_filters",
+                "refresh"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_query_narrows_and_ranks_the_rows() {
+        // The query `hold` matches both holds; the one whose name *is*
+        // the query leads — an equal-span, earlier hit.
+        assert_eq!(matched_ids("hold", true), vec!["hold", "release_hold"]);
+
+        // Characters in order, not contiguously: `cfr` walks "Clear
+        // filters" (c…f…r).
+        assert_eq!(matched_ids("cfr", false), vec!["clear_filters"]);
+
+        // No command carries all of the characters.
+        assert!(palette_matches(&commands(), "zzz", true).is_empty());
+
+        // A command needing an item hides while nothing is selected, even
+        // when its title matches. With `re`: the three titles that match
+        // tightly first (span 1, command order), then the wider ones.
+        assert_eq!(
+            matched_ids("re", true),
+            vec![
+                "release_hold",
+                "retrigger",
+                "refresh",
+                "clear_filters",
+                "filter_attention",
+                "steer",
+            ]
+        );
+        // Without a selection the item commands drop out, ranks kept.
+        assert_eq!(
+            matched_ids("re", false),
+            vec!["refresh", "clear_filters", "filter_attention"]
+        );
+    }
+
+    #[test]
+    fn opening_the_palette_starts_fresh_and_closing_empties_it() {
+        let mut state = palette_state().0;
+        assert!(!state.palette.open);
+
+        // Opening lifts a fresh palette and asks for nothing.
+        assert!(update(&mut state, Msg::OpenPalette).is_empty());
+        assert_eq!(
+            state.palette,
+            PaletteState {
+                open: true,
+                ..PaletteState::default()
+            }
+        );
+
+        // Whatever the operator typed or walked does not survive a reopen:
+        // the palette lifts fresh over it.
+        update(&mut state, Msg::PaletteQuery("hold".into()));
+        update(&mut state, Msg::PaletteMove(1));
+        assert_eq!(state.palette.query, "hold");
+        assert_eq!(state.palette.cursor, 1);
+        update(&mut state, Msg::OpenPalette);
+        assert_eq!(
+            state.palette,
+            PaletteState {
+                open: true,
+                ..PaletteState::default()
+            }
+        );
+
+        // Closing takes the palette away, with nothing staged or pointed
+        // at.
+        assert!(update(&mut state, Msg::ClosePalette).is_empty());
+        assert_eq!(state.palette, PaletteState::default());
+    }
+
+    #[test]
+    fn the_query_folds_and_the_arrows_walk_the_rows() {
+        let mut state = palette_state().0;
+        update(&mut state, Msg::OpenPalette);
+
+        // Typing narrows the rows; any change drops the cursor back to
+        // the best match.
+        update(&mut state, Msg::PaletteQuery("re".into()));
+        assert_eq!(state.palette.query, "re");
+        update(&mut state, Msg::PaletteMove(1));
+        update(&mut state, Msg::PaletteMove(1));
+        assert_eq!(state.palette.cursor, 2);
+        update(&mut state, Msg::PaletteQuery("release".into()));
+        assert_eq!(state.palette.cursor, 0);
+
+        // The arrows stop at both ends. `release` matches exactly one
+        // command, so there is exactly one row and neither arrow moves
+        // anywhere.
+        update(&mut state, Msg::PaletteMove(-1));
+        update(&mut state, Msg::PaletteMove(1));
+        assert_eq!(state.palette.cursor, 0, "one row, nowhere to walk");
+        // The test's premise, said out loud.
+        assert_eq!(palette_matches(&commands(), "release", true).len(), 1);
+
+        // While a comment is staged the arrows ask for nothing: the rows
+        // are not the palette's content then.
+        state.palette.pending_text = Some("draft".into());
+        update(&mut state, Msg::PaletteMove(1));
+        assert_eq!(state.palette.pending_text.as_deref(), Some("draft"));
+        assert_eq!(state.palette.cursor, 0);
+    }
+
+    #[test]
+    fn running_hold_adds_the_hold_label() {
+        let (mut state, subject) = palette_state();
+
+        let effects = run_first(&mut state, "hold");
+        assert_eq!(
+            effects,
+            vec![Effect::AddLabel {
+                item: subject.clone(),
+                label: HOLD_LABEL.into(),
+            }],
+            "exactly one effect: the label add"
+        );
+        // And the palette went away with the run.
+        assert_eq!(state.palette, PaletteState::default());
+    }
+
+    #[test]
+    fn running_release_hold_removes_the_hold_label() {
+        let (mut state, subject) = palette_state();
+        let effects = run_first(&mut state, "release hold");
+        assert_eq!(
+            effects,
+            vec![Effect::RemoveLabel {
+                item: subject,
+                label: HOLD_LABEL.into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn retrigger_adds_then_removes_agent_run() {
+        let (mut state, subject) = palette_state();
+
+        let effects = run_first(&mut state, "retrigger");
+        assert_eq!(
+            effects,
+            vec![
+                Effect::AddLabel {
+                    item: subject.clone(),
+                    label: RETRIGGER_LABEL.into(),
+                },
+                Effect::RemoveLabel {
+                    item: subject,
+                    label: RETRIGGER_LABEL.into(),
+                },
+            ],
+            "the add leads the removal: the daemon re-runs the agent when \
+             it sees the label appear and again when it goes"
+        );
+        assert_eq!(state.palette, PaletteState::default());
+    }
+
+    #[test]
+    fn opening_on_github_emits_the_items_url() {
+        let (mut state, subject) = palette_state();
+        let effects = run_first(&mut state, "github");
+        assert_eq!(effects, vec![Effect::OpenUrl(github_url(&subject))]);
+    }
+
+    #[test]
+    fn the_filter_commands_fold_into_the_filter() {
+        let mut state = palette_state().0;
+        state.filter.repo = Some("spiral".into());
+        state.filter.query = "#1".into();
+
+        // Attention narrows to the attention group, nothing else touched.
+        let effects = run_first(&mut state, "attention");
+        assert!(effects.is_empty());
+        assert_eq!(state.filter.group, Some(StateGroup::Attention));
+
+        // Running narrows to the running group.
+        assert!(run_first(&mut state, "running").is_empty());
+        assert_eq!(state.filter.group, Some(StateGroup::Running));
+
+        // Clear filters resets the whole filter.
+        assert!(run_first(&mut state, "clear").is_empty());
+        assert_eq!(state.filter, Filter::default());
+    }
+
+    #[test]
+    fn refresh_asks_for_everything_the_app_shows() {
+        // With nothing selected: the fleet and the health.
+        let mut state = AppState::default();
+        assert!(state.selected.is_none());
+        assert_eq!(
+            run_first(&mut state, "refresh"),
+            vec![Effect::LoadItems, Effect::LoadHealth]
+        );
+
+        // With one selected, its detail reloads with them.
+        let (mut state, subject) = palette_state();
+        assert_eq!(
+            run_first(&mut state, "refresh"),
+            vec![
+                Effect::LoadItems,
+                Effect::LoadHealth,
+                Effect::LoadDetail(subject),
+            ]
+        );
+    }
+
+    #[test]
+    fn steer_stages_then_posts_the_comment_as_written() {
+        let (mut state, subject) = palette_state();
+
+        // Running steer opens the draft editor, asks for nothing yet, and
+        // keeps the palette up: the rows gave way to the editor.
+        let effects = run_first(&mut state, "steer");
+        assert!(effects.is_empty());
+        assert!(state.palette.open);
+        assert_eq!(state.palette.pending_text.as_deref(), Some(""));
+
+        // Typing folds into the draft, not into the query.
+        let draft = "Please re-check the flaky verify run on CI.";
+        update(&mut state, Msg::PaletteQuery(draft.into()));
+        assert_eq!(state.palette.pending_text.as_deref(), Some(draft));
+        assert_eq!(state.palette.query, "steer");
+
+        // Submitting posts the comment exactly as written — no marker
+        // prefix (ADR-0001 D3: human input the daemon reads as human) —
+        // and takes the palette away.
+        let effects = update(&mut state, Msg::SubmitText(draft.into()));
+        assert_eq!(
+            effects,
+            vec![Effect::Comment {
+                item: subject,
+                body: draft.into(),
+            }],
+            "exactly one comment, verbatim"
+        );
+        assert_eq!(state.palette, PaletteState::default());
+    }
+
+    #[test]
+    fn an_empty_comment_is_no_comment() {
+        let (mut state, _subject) = palette_state();
+        run_first(&mut state, "steer");
+
+        // The draft is empty: submitting asks for nothing and the editor
+        // stays put for the operator to write into.
+        assert!(update(&mut state, Msg::SubmitText(String::new())).is_empty());
+        assert!(state.palette.open);
+        assert!(state.palette.pending_text.is_some());
+
+        // Without a staged draft, submitting asks for nothing either.
+        state.palette.pending_text = None;
+        assert!(update(&mut state, Msg::SubmitText("words".into())).is_empty());
+    }
+
+    #[test]
+    fn running_nothing_when_the_rows_do_not_or_cannot() {
+        // A query nothing matches: Enter asks for nothing.
+        let mut state = palette_state().0;
+        update(&mut state, Msg::OpenPalette);
+        update(&mut state, Msg::PaletteQuery("zzz".into()));
+        assert!(update(&mut state, Msg::PaletteRun).is_empty());
+
+        // A cursor past the rows (a stale one) asks for nothing too.
+        state.palette.cursor = 99;
+        update(&mut state, Msg::PaletteQuery(String::new()));
+        assert!(update(&mut state, Msg::PaletteRun).is_empty());
+
+        // Enter while a comment is staged: the editor owns Enter; only
+        // Cmd+Enter submits, which arrives as SubmitText.
+        state.palette.pending_text = Some("draft".into());
+        assert!(update(&mut state, Msg::PaletteRun).is_empty());
+        assert_eq!(state.palette.pending_text.as_deref(), Some("draft"));
+    }
+
+    #[test]
+    fn an_action_answer_becomes_a_toast_that_ages_out() {
+        let mut state = palette_state().0;
+
+        // A succeeded action: the toast says what happened, stamped with
+        // the fold's `now`.
+        update(&mut state, Msg::Tick(100));
+        assert_eq!(state.now, 100);
+        assert_eq!(
+            update(
+                &mut state,
+                Msg::ActionFinished(Ok("Comment posted on masoudghanbarii/spiral#11".into()))
+            ),
+            Vec::<Effect>::new()
+        );
+        assert_eq!(
+            state.toast,
+            Some(Toast {
+                ok: true,
+                text: "Comment posted on masoudghanbarii/spiral#11".into(),
+                since: 100,
+            })
+        );
+
+        // It stays under the five seconds …
+        update(&mut state, Msg::Tick(104));
+        assert!(state.toast.is_some());
+
+        // … and the first tick past them clears it.
+        update(&mut state, Msg::Tick(105));
+        assert_eq!(state.toast, None);
+
+        // A failed action shows its error text as is, with the ✗ lean.
+        assert_eq!(
+            update(&mut state, Msg::ActionFinished(Err("gh: HTTP 403".into()))),
+            Vec::<Effect>::new()
+        );
+        assert_eq!(
+            state.toast,
+            Some(Toast {
+                ok: false,
+                text: "gh: HTTP 403".into(),
+                since: 105,
+            })
+        );
+        update(&mut state, Msg::Tick(110));
+        assert_eq!(state.toast, None);
     }
 }

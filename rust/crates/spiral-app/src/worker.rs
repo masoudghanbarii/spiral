@@ -1,13 +1,16 @@
 //! spiral-app::worker — the one background thread the app owns (ADR-0001
 //! A1): it receives the core's [`Effect`]s, satisfies each by reading the
-//! trace store through `spiral-store`, and answers with messages over a
-//! channel. The UI thread never blocks on I/O: painting reads only the
-//! [`spiral_core::app::AppState`] while this thread reads the store.
+//! trace store through `spiral-store` and answers with messages over a
+//! channel. Since [A5] (issue #31) it also performs the human actions the
+//! palette asks for — a comment, a label add or removal — through
+//! `spiral-exec`'s `GitHub`, and answers each with a
+//! `Msg::ActionFinished` for the toast.
 //!
 //! Reads only, always (the app never writes to the trace store, ADR-0001
 //! D15). Every failure — a missing store, an unreadable directory, a
-//! vanished item file — becomes an empty answer, never a panic: the app
-//! shows "No traces yet. Run `spiral ingest`." and nothing fails.
+//! vanished item file, a failed gh call — becomes an answer the app can
+//! show (an empty read, an error toast), never a panic: the app shows
+//! "No traces yet. Run `spiral ingest`." and nothing fails.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -18,12 +21,16 @@ use spiral_core::app::{
 };
 use spiral_core::span::{ts_key, ItemRef};
 use spiral_core::state::fold;
+use spiral_exec::github::{GhCli, GhError, GitHub};
 use spiral_store::run_logs::{daemon_home, find_run_log, tail_lines};
 use spiral_store::trace::TraceStore;
 
 /// The reader thread's whole life: one effect per message, one answer per
 /// effect, until the app drops its end and the channel closes.
 pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
+    // The one gh client the actions go through (issue #31); the token is
+    // `gh`'s own, found on PATH (ADR-0001 D12).
+    let gh = GhCli::default();
     while let Ok(effect) = effects.recv() {
         match effect {
             Effect::LoadItems => {
@@ -38,8 +45,56 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             Effect::TailRunLog { item, run, offset } => {
                 let _ = out.send(Msg::RunTailLoaded(tail_run_log(&item, run, offset)));
             }
+            // The human actions ([A5], issue #31): one gh call, one
+            // ActionFinished answer — the toast's words both ways.
+            Effect::Comment { .. } | Effect::AddLabel { .. } | Effect::RemoveLabel { .. } => {
+                if let Some(answer) = run_action(&gh, &effect) {
+                    let _ = out.send(answer);
+                }
+            }
+            // Never reaches this thread: the shell opens the browser from
+            // the paint pass ([A5], issue #31).
+            Effect::OpenUrl(_) => {}
         }
     }
+}
+
+/// Perform one human-action effect through GitHub (ADR-0001 A5, issue
+/// #31) and shape its answer: success names what was done, failure the
+/// error text as is — the toast's words both ways. `None` for the
+/// effects that are not human actions (the reader answers those
+/// itself).
+pub fn run_action(gh: &dyn GitHub, effect: &Effect) -> Option<Msg> {
+    match effect {
+        Effect::Comment { item, body } => Some(action_answer(
+            gh.comment(&repo_full(item), item.issue, body),
+            format!("Comment posted on {item}"),
+        )),
+        Effect::AddLabel { item, label } => Some(action_answer(
+            gh.add_label(&repo_full(item), item.issue, label),
+            format!("Label '{label}' added to {item}"),
+        )),
+        Effect::RemoveLabel { item, label } => Some(action_answer(
+            gh.remove_label(&repo_full(item), item.issue, label),
+            format!("Label '{label}' removed from {item}"),
+        )),
+        _ => None,
+    }
+}
+
+/// One action's `Ok`/`Err` as the [`Msg::ActionFinished`] the fold turns
+/// into a toast. The comment body goes as written — no marker (ADR-0001
+/// D3) — so the daemon reads it as human input.
+fn action_answer(result: Result<(), GhError>, ok_text: String) -> Msg {
+    Msg::ActionFinished(match result {
+        Ok(()) => Ok(ok_text),
+        Err(error) => Err(error.to_string()),
+    })
+}
+
+/// The `owner/name` of a work item, how every gh call names a repository.
+fn repo_full(item: &ItemRef) -> String {
+    format!("{}/{}", item.owner, item.repo)
 }
 
 /// Fold every item the store holds, in the store's order (owner, repo,
