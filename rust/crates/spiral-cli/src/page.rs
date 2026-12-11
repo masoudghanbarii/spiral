@@ -38,6 +38,7 @@ timeline{font-size:11px}
 <h2>Queue</h2><div class="panel" id="queue"></div>
 <h2>Work items</h2><div class="panel" id="workitems"></div>
 <h2>Run scorecards</h2><div class="panel" id="scorecards"></div>
+<h2>Factory metrics</h2><div class="panel" id="metrics"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
 <h2>Stream health</h2><div class="panel" id="stream"></div>
 <h2>Daemon</h2><div class="panel" id="daemon"></div>
@@ -146,8 +147,30 @@ async function pollScorecards(){try{const res=await fetch('/api/scorecards',{cac
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderScorecards(await res.json());}catch(e){document.getElementById('scorecards').innerHTML=
 '<span class="dim">scorecards fetch failed: '+esc(String(e))+'</span>';}}
+function pct(v){return v==null?'—':(100*v).toFixed(1)+'%';}
+function metricsRow(f){const lead=(f.factory!=null)?('<code>'+esc(f.factory)+'</code>'):'<span class="dim">(fleet)</span>';
+return '<tr><td>'+lead+'</td><td>'+esc(f.runs==null?'—':f.runs)+'</td><td>'+esc(f.items==null?'—':f.items)+
+'</td><td>'+esc(f.items_shipped==null?'—':f.items_shipped)+'</td><td>'+pct(f.first_pass_ci_rate)+
+'</td><td>'+pct(f.verifier_pass_rate)+'</td><td>'+pct(f.park_rate)+'</td><td>'+pct(f.fail_rate)+
+'</td><td>'+pct(f.escaped_defect_rate)+'</td><td>'+(f.runs_per_shipped_item==null?'—':f.runs_per_shipped_item.toFixed(2))+
+'</td><td>'+fmtS(f.median_duration_s)+'</td></tr>';}
+function renderMetrics(d){const el=document.getElementById('metrics');
+const m=d.metrics;if(!m){el.innerHTML='<span class="dim">no metrics'+
+((d.error==null)?'':' — '+esc(d.error))+'</span>';return;}
+let rows=metricsRow(m);
+(d.by_factory||[]).forEach(f=>{rows+=metricsRow(f);});
+el.innerHTML='<table><tr><th>version</th><th>runs</th><th>items</th><th>shipped</th>'+
+'<th>first-pass CI</th><th>verifier pass</th><th>park</th><th>fail</th><th>escaped</th>'+
+'<th>runs / shipped</th><th>median duration</th></tr>'+rows+'</table>'+
+'<div class="dim" style="padding:6px 8px 0">over the finished runs of the trace store · '+
+esc((d.by_factory||[]).length)+' factory version(s)</div>';}
+async function pollMetrics(){try{const res=await fetch('/api/metrics',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+renderMetrics(await res.json());}catch(e){document.getElementById('metrics').innerHTML=
+'<span class="dim">metrics fetch failed: '+esc(String(e))+'</span>';}}
 poll();setInterval(poll,5000);
 pollItems();setInterval(pollItems,5000);
 pollScorecards();setInterval(pollScorecards,5000);
+pollMetrics();setInterval(pollMetrics,5000);
 </script></body></html>
 """#;

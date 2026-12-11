@@ -9,6 +9,7 @@
 
 pub mod factory;
 pub mod ingest;
+pub mod metrics;
 pub mod page;
 pub mod release_check;
 pub mod run;

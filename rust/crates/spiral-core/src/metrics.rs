@@ -1,0 +1,261 @@
+//! spiral_core::metrics — the fleet metrics of the hill-climbing loop
+//! (ADR-0001 D8.2, issue #36). They decide whether a factory change is
+//! kept or reverted, so their definitions are exact:
+//!
+//!   - the window is the finished runs only — a scorecard whose outcome
+//!     is not `in_flight`; in-flight runs are excluded from every field;
+//!   - an item counts as shipped when one of its runs has outcome
+//!     `shipped`;
+//!   - a rate with a zero denominator is `null`.
+//!
+//! [`by_factory`] splits the fleet per `factory` version — the version
+//! a `run_started` was stamped with (ADR-0001 D9) — so a factory change
+//! is judged against the window of the version that produced it.
+//!
+//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! (ADR-0001 D2).
+
+use crate::scorecard::{Outcome, Scorecard};
+use crate::span::{ts_key, ItemRef};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+/// Chronological sort key of a span timestamp — the tuple [`ts_key`]
+/// returns (an alias for the bookkeeping here).
+type TsKey = (u64, u64, u64, u64, u64, u64, u64);
+
+/// The fleet metrics over one window of scorecards (ADR-0001 D8.2, issue
+/// #36). The field order here is the serialisation order — one JSON
+/// object per metrics value, on the CLI and on `/api/metrics` alike.
+/// A rate with a zero denominator is `null`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FleetMetrics {
+    /// Number of finished runs in the window.
+    pub runs: usize,
+    /// Number of distinct items in the window, identified by their item
+    /// ref; a finished run without a ref is no item and counts here for
+    /// none.
+    pub items: usize,
+    /// Number of distinct items that at least one finished run shipped.
+    pub items_shipped: usize,
+    /// Finished runs with `first_pass_ci == true` over the finished runs
+    /// where `first_pass_ci` is set.
+    pub first_pass_ci_rate: Option<f64>,
+    /// Shipped runs with `verdicts_failed == 0` over the shipped runs.
+    pub verifier_pass_rate: Option<f64>,
+    /// Finished runs with outcome `parked` over the finished runs.
+    pub park_rate: Option<f64>,
+    /// Finished runs with outcome `failed` over the finished runs.
+    pub fail_rate: Option<f64>,
+    /// Shipped runs with `escaped == true` over the shipped runs. A
+    /// missing `escaped` field deserialises as false (the scorecard
+    /// carries `serde(default)`), so old scorecards rate as unescaped.
+    pub escaped_defect_rate: Option<f64>,
+    /// Finished runs per shipped item.
+    pub runs_per_shipped_item: Option<f64>,
+    /// The median `duration_s` over the shipped runs; an even number of
+    /// values gives the mean of the two middle ones (issue #36). Shipped
+    /// runs without a duration are out of the median.
+    pub median_duration_s: Option<f64>,
+}
+
+/// The fleet metrics over the finished runs of `scorecards` (issue #36):
+/// in-flight scorecards are excluded from every field, and an item is
+/// shipped once one of its runs has outcome `shipped`. Every rate is
+/// `null` on empty input, and no division by zero can occur.
+pub fn fleet_metrics(scorecards: &[Scorecard]) -> FleetMetrics {
+    let cards: Vec<&Scorecard> = scorecards.iter().collect();
+    fleet_metrics_of(&cards)
+}
+
+/// The body of [`fleet_metrics`] over cards by reference — shared with
+/// [`by_factory`], which hands it one factory's window. The in-flight
+/// cards are dropped here: they are excluded from every field, wherever
+/// the callers got their cards from.
+fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
+    let cards: Vec<&Scorecard> = cards
+        .iter()
+        .copied()
+        .filter(|card| card.outcome != Outcome::InFlight)
+        .collect();
+    let runs = cards.len();
+    let items: BTreeSet<&ItemRef> = cards.iter().filter_map(|c| c.item.as_ref()).collect();
+    let shipped: Vec<&Scorecard> = cards
+        .iter()
+        .copied()
+        .filter(|card| card.outcome == Outcome::Shipped)
+        .collect();
+    let shipped_items: BTreeSet<&ItemRef> = shipped
+        .iter()
+        .filter_map(|card| card.item.as_ref())
+        .collect();
+
+    let mut first_pass = (0usize, 0usize); // (true, set)
+    let mut parked = 0usize;
+    let mut failed = 0usize;
+    let mut verifier_ok = 0usize;
+    let mut escaped = 0usize;
+    let mut durations: Vec<f64> = Vec::new();
+    for card in cards {
+        match card.first_pass_ci {
+            Some(true) => {
+                first_pass.1 += 1;
+                first_pass.0 += 1;
+            }
+            Some(false) => first_pass.1 += 1,
+            None => {}
+        }
+        if card.outcome == Outcome::Parked {
+            parked += 1;
+        }
+        if card.outcome == Outcome::Failed {
+            failed += 1;
+        }
+    }
+    for card in &shipped {
+        if card.verdicts_failed == 0 {
+            verifier_ok += 1;
+        }
+        if card.escaped {
+            escaped += 1;
+        }
+        if let Some(duration) = card.duration_s {
+            durations.push(duration);
+        }
+    }
+
+    FleetMetrics {
+        runs,
+        items: items.len(),
+        items_shipped: shipped_items.len(),
+        first_pass_ci_rate: rate(first_pass.0, first_pass.1),
+        verifier_pass_rate: rate(verifier_ok, shipped.len()),
+        park_rate: rate(parked, runs),
+        fail_rate: rate(failed, runs),
+        escaped_defect_rate: rate(escaped, shipped.len()),
+        runs_per_shipped_item: rate(runs, shipped_items.len()),
+        median_duration_s: median(&mut durations),
+    }
+}
+
+/// `numerator / denominator`, `None` when the denominator is zero — no
+/// division by zero can occur.
+fn rate(numerator: usize, denominator: usize) -> Option<f64> {
+    if denominator == 0 {
+        return None;
+    }
+    Some(numerator as f64 / denominator as f64)
+}
+
+/// The median of `values` (sorted in place): the middle value, or the
+/// mean of the two middle ones on an even count; `None` on no values.
+fn median(values: &mut [f64]) -> Option<f64> {
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    let mid = values.len() / 2;
+    if values.is_empty() {
+        None
+    } else if values.len() % 2 == 1 {
+        Some(values[mid])
+    } else {
+        Some((values[mid - 1] + values[mid]) / 2.0)
+    }
+}
+
+/// The scorecards of the `n` items that finished most recently (issue
+/// #36). The selection is by item, not by run: one item's finish time is
+/// its latest `finished_ts`, and every run of a selected item is kept —
+/// an in-flight run of a selected item is kept too (the metrics drop it).
+/// A finished run without an item ref belongs to no item and is not
+/// selectable. The output keeps the input order; `n` 0 gives none.
+pub fn last_n_items(scorecards: &[Scorecard], n: usize) -> Vec<Scorecard> {
+    if n == 0 {
+        return Vec::new();
+    }
+    // The latest finished_ts per item label (owned, so the ranking owns
+    // nothing from `scorecards`).
+    let mut latest: BTreeMap<String, Option<TsKey>> = BTreeMap::new();
+    for card in scorecards {
+        let item = match &card.item {
+            Some(item) => item,
+            None => continue,
+        };
+        let entry = latest.entry(item.to_string()).or_insert(None);
+        if let Some(finish) = card.finished_ts.as_deref().and_then(ts_key) {
+            if entry.map(|seen| finish > seen).unwrap_or(true) {
+                *entry = Some(finish);
+            }
+        }
+    }
+    let mut ranked: Vec<(TsKey, String)> = latest
+        .into_iter()
+        .filter_map(|(item, finish)| finish.map(|key| (key, item)))
+        .collect();
+    // Newest finish first; ties by item label for a stable order.
+    ranked
+        .sort_by(|(a_ts, a_item), (b_ts, b_item)| b_ts.cmp(a_ts).then_with(|| a_item.cmp(b_item)));
+    let selected: BTreeSet<String> = ranked.into_iter().take(n).map(|(_, item)| item).collect();
+    scorecards
+        .iter()
+        .filter(|card| {
+            card.item
+                .as_ref()
+                .is_some_and(|item| selected.contains(&item.to_string()))
+        })
+        .cloned()
+        .collect()
+}
+
+/// One `(factory, metrics)` pair per factory version found in
+/// `scorecards` (issue #36), in chronological order — by the earliest
+/// `finished_ts` of each group, ties by factory name. A version whose
+/// runs are all in flight has no finished run to be ordered by and no
+/// metric defined over it: it gets no entry. The metrics of a group run
+/// over that group's scorecards only — in-flight runs excluded.
+pub fn by_factory(scorecards: &[Scorecard]) -> Vec<(String, FleetMetrics)> {
+    let mut groups: BTreeMap<String, Vec<&Scorecard>> = BTreeMap::new();
+    for card in scorecards {
+        groups.entry(card.factory.clone()).or_default().push(card);
+    }
+    let mut rows: Vec<(TsKey, &String)> = groups
+        .iter()
+        .filter_map(|(factory, cards)| {
+            cards
+                .iter()
+                .filter_map(|card| card.finished_ts.as_deref())
+                .filter_map(ts_key)
+                .min()
+                .map(|earliest| (earliest, factory))
+        })
+        .collect();
+    rows.sort_by(|(a_ts, a_name), (b_ts, b_name)| a_ts.cmp(b_ts).then_with(|| a_name.cmp(b_name)));
+    rows.into_iter()
+        .map(|(_, factory)| {
+            let metrics = fleet_metrics_of(&groups[factory]);
+            (factory.clone(), metrics)
+        })
+        .collect()
+}
+
+/// The serialisation shape of one [`by_factory`] entry in the CLI and
+/// `/api/metrics` payloads (issue #36): the factory version first, then
+/// the metrics fields flattened into the same object —
+/// `{"factory": …, "runs": …, …}`. `Value`-shaped so the caller embeds
+/// it as is; a non-object metrics serialisation (impossible today)
+/// passes through untouched.
+pub fn factory_entry(factory: &str, metrics: &FleetMetrics) -> Value {
+    let mut entry = Value::Object(serde_json::Map::new());
+    entry
+        .as_object_mut()
+        .expect("fresh map")
+        .insert("factory".into(), Value::String(factory.to_string()));
+    let fields = serde_json::to_value(metrics).unwrap_or(Value::Null);
+    if let (Some(target), Some(source)) = (entry.as_object_mut(), fields.as_object()) {
+        for (key, value) in source {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    entry
+}

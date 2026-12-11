@@ -1,0 +1,137 @@
+//! `spiral metrics` — the fleet-metrics command (ADR-0001 D8.2, issue
+//! #36).
+//!
+//! `spiral metrics [--last <n>] [--by-factory]` reads every item of the
+//! trace store, folds its runs into scorecards and prints one JSON
+//! object — the hill-climbing loop's numbers over the finished runs
+//! only:
+//!
+//!   - `{"metrics": {...}}` — the [`FleetMetrics`] of the whole fleet,
+//!   - with `--by-factory`, one object per factory version under
+//!     `"by_factory"`: `{"factory": …, "runs": …, …}`, in chronological
+//!     order of each version's earliest finished run.
+//!
+//! `--last <n>` narrows the window to the `n` items that finished most
+//! recently (by item, not by run — every run of a selected item counts).
+//! `GET /api/metrics` (issue #36) returns exactly
+//! `{"metrics": {...}, "by_factory": [...]}` for the same store — the
+//! same numbers, computed here once for both surfaces. The command is
+//! read-only: unlike `spiral score` it appends no spans.
+
+use serde_json::{Map, Value};
+use spiral_core::metrics::{by_factory, factory_entry, fleet_metrics, last_n_items};
+use spiral_core::scorecard::scorecards;
+use spiral_core::scorecard::Scorecard;
+use spiral_store::trace::{spiral_home, TraceStore};
+
+/// Run one metrics pass; returns the process exit code.
+pub fn run(flags: &[String]) -> i32 {
+    let mut last = None;
+    let mut include_by_factory = false;
+    let mut i = 0;
+    while i < flags.len() {
+        match flags[i].as_str() {
+            "--last" => {
+                i += 1;
+                match flags.get(i) {
+                    Some(value) => match value.parse::<usize>() {
+                        Ok(n) => last = Some(n),
+                        Err(_) => {
+                            eprintln!("spiral: --last expects a number of items, not {value:?}");
+                            return 2;
+                        }
+                    },
+                    None => {
+                        eprintln!("spiral: --last requires a value");
+                        return 2;
+                    }
+                }
+            }
+            "--by-factory" => include_by_factory = true,
+            other => match other.strip_prefix("--last=") {
+                Some(value) => match value.parse::<usize>() {
+                    Ok(n) => last = Some(n),
+                    Err(_) => {
+                        eprintln!("spiral: --last expects a number of items, not {value:?}");
+                        return 2;
+                    }
+                },
+                None => {
+                    eprintln!("spiral: unrecognized flag: {other}");
+                    return 2;
+                }
+            },
+        }
+        i += 1;
+    }
+
+    match metrics_payload(&spiral_home().to_string_lossy(), last, include_by_factory) {
+        Ok(payload) => {
+            println!("{payload}");
+            0
+        }
+        Err(e) => {
+            eprintln!("spiral metrics: {e}");
+            1
+        }
+    }
+}
+
+/// The metrics payload (issue #36) the CLI prints and
+/// `GET /api/metrics` returns: `{"metrics": {...}}`, plus
+/// `{"by_factory": [...]}` when asked for. `last` is the `--last`
+/// window (`None`: the whole trace store). A store problem is an
+/// error — the caller presents it (the CLI exits 1, the API answers
+/// with an `error` key).
+pub fn metrics_payload(
+    home: &str,
+    last: Option<usize>,
+    include_by_factory: bool,
+) -> Result<Value, String> {
+    let cards = collect_scorecards(home)?;
+    let window = match last {
+        Some(n) => last_n_items(&cards, n),
+        None => cards,
+    };
+    let mut metrics = Map::new();
+    let fleet = fleet_metrics(&window);
+    metrics.insert(
+        "metrics".into(),
+        serde_json::to_value(&fleet).unwrap_or(Value::Null),
+    );
+    if include_by_factory {
+        let entries: Vec<Value> = by_factory(&window)
+            .iter()
+            .map(|(factory, metrics)| factory_entry(factory, metrics))
+            .collect();
+        metrics.insert("by_factory".into(), Value::Array(entries));
+    }
+    Ok(Value::Object(metrics))
+}
+
+/// Score every item of the trace store — one [`Scorecard`] per run, the
+/// store file's item ref authoritative (the spans of a run may include
+/// runless ones that carry no ref). Every run, in flight included: the
+/// metrics drop them.
+fn collect_scorecards(home: &str) -> Result<Vec<Scorecard>, String> {
+    let home = if home.is_empty() {
+        spiral_home()
+    } else {
+        std::path::PathBuf::from(home)
+    };
+    let store = TraceStore::open(&home).map_err(|e| format!("trace store: {e}"))?;
+    let list = store
+        .list_items()
+        .map_err(|e| format!("trace store listing: {e}"))?;
+    let mut cards: Vec<Scorecard> = Vec::new();
+    for item in list {
+        let trace = store.read_item(&item);
+        for mut card in scorecards(&trace.spans) {
+            if card.item.is_none() {
+                card.item = Some(item.clone());
+            }
+            cards.push(card);
+        }
+    }
+    Ok(cards)
+}

@@ -4,9 +4,11 @@
 //! options plumbing, loopback-only binding (foreign binds refuse with exit
 //! 2), source discovery + tail reads, and the GET routes
 //! (`/`, `/favicon.png`, `/api/lifecycle`, `/api/workitems`,
-//! `/api/scorecards`). The pure logic lives in `spiral-core::lifecycle`,
-//! `spiral-core::state` and `spiral-core::scorecard` (ADR-0001 D2).
+//! `/api/scorecards`, `/api/metrics`). The pure logic lives in
+//! `spiral-core::lifecycle`, `spiral-core::state`,
+//! `spiral-core::scorecard` and `spiral-core::metrics` (ADR-0001 D2).
 
+use crate::metrics::metrics_payload;
 use serde_json::Value;
 use spiral_core::lifecycle;
 use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
@@ -23,7 +25,7 @@ pub const LOOPBACK_HOSTS: [&str; 4] = ["", "127.0.0.1", "localhost", "::ffff:127
 pub const READ_TAIL_BYTES: u64 = 2 * 1024 * 1024; // per-source read cap (logs rotate at 5 MiB)
 pub const SERVER_VERSION: &str = "agent-dashboard/1.0";
 
-pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n\nusage: spiral factory check [--root <dir>]\n\nvalidate factory/factory.toml against factory/invariants.toml under <dir>\n(default: the current directory) and print one JSON line: {\"ok\": true,\n\"version\"} with exit 0, or {\"ok\": false, \"errors\"} with exit 2\n\nusage: spiral score [--item owner/repo#n]\n\nprint one JSON line per run scorecard (ADR-0001 F7) — for one item with\n--item, or for every item of the trace store; finished scorecards are\nalso recorded as scorecard spans, and running the command again appends\nnothing\n\nusage: spiral update [--check]\n\ncheck for a newer release (--check prints one JSON line with `current`,\n`latest` and `update_available`) or run scripts/install.sh for the latest\nrelease; the running version is what `spiral --version` prints\n\nusage: spiral run [--once] [--interval <seconds>]\n\nthe reactor loop (ADR-0001 D5, issue #26): one pass is load (an invalid\nfactory prints the problems and exits 2), ingest the daemon log and\nGitHub, fold every item, decide, execute each action under its\ncapability's mode, and print one JSON pass line to stderr (ts, items,\nactions, done, shadow, failed); sleeps --interval seconds (default 30)\nbetween passes, or exits after one pass with --once\n\nusage: spiral release-check <owner/repo>\n\nprint the release decision of one target (ADR-0001 D7, issue #33) as\none JSON line — {\"decision\":\"ship\", tag, items, notes} or\n{\"decision\":\"hold\", reasons} — read-only: GitHub is read, and no\nrelease is created, no span is appended; a repo that is no factory\ntarget exits 2\n";
+pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n\nusage: spiral factory check [--root <dir>]\n\nvalidate factory/factory.toml against factory/invariants.toml under <dir>\n(default: the current directory) and print one JSON line: {\"ok\": true,\n\"version\"} with exit 0, or {\"ok\": false, \"errors\"} with exit 2\n\nusage: spiral score [--item owner/repo#n]\n\nprint one JSON line per run scorecard (ADR-0001 F7) — for one item with\n--item, or for every item of the trace store; finished scorecards are\nalso recorded as scorecard spans, and running the command again appends\nnothing\n\nusage: spiral metrics [--last <n>] [--by-factory]\n\nthe fleet metrics of the hill-climbing loop (issue #36) over the\nfinished runs of the trace store, as one JSON object: {\"metrics\":\n{...}}, plus {\"by_factory\": [...]} with --by-factory; --last <n>\nnarrows the window to the last n items that finished (by item); the\nnumbers are the same as GET /api/metrics reads for the same store\n\nusage: spiral update [--check]\n\ncheck for a newer release (--check prints one JSON line with `current`,\n`latest` and `update_available`) or run scripts/install.sh for the latest\nrelease; the running version is what `spiral --version` prints\n\nusage: spiral run [--once] [--interval <seconds>]\n\nthe reactor loop (ADR-0001 D5, issue #26): one pass is load (an invalid\nfactory prints the problems and exits 2), ingest the daemon log and\nGitHub, fold every item, decide, execute each action under its\ncapability's mode, and print one JSON pass line to stderr (ts, items,\nactions, done, shadow, failed); sleeps --interval seconds (default 30)\nbetween passes, or exits after one pass with --once\n\nusage: spiral release-check <owner/repo>\n\nprint the release decision of one target (ADR-0001 D7, issue #33) as\none JSON line — {\"decision\":\"ship\", tag, items, notes} or\n{\"decision\":\"hold\", reasons} — read-only: GitHub is read, and no\nrelease is created, no span is appended; a repo that is no factory\ntarget exits 2\n";
 
 /// Wall-clock seconds since the epoch — the edge-only clock: ADR-0001 D2
 /// (the pure core takes time as a parameter; `spiral-cli` owns all I/O,
@@ -718,7 +720,8 @@ fn payload_error(now: f64, err: &str) -> Value {
     })
 }
 
-/// Read the request head (request line + headers), return (method, path).
+/// Read the request head (request line + headers), return (method, raw
+/// request target — path with any `?query` on it; the route splits it).
 fn parse_request(stream: &mut TcpStream) -> Option<(String, String)> {
     let mut buf = [0u8; 8192];
     let mut head = Vec::new();
@@ -740,8 +743,7 @@ fn parse_request(stream: &mut TcpStream) -> Option<(String, String)> {
     let mut parts = text[..pos].split_whitespace();
     let method = parts.next()?.to_string();
     let raw_path = parts.next()?.to_string();
-    let path = raw_path.split('?').next().unwrap_or("").to_string();
-    Some((method, path))
+    Some((method, raw_path))
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -921,10 +923,54 @@ pub fn scorecards_payload(home: &str) -> Value {
     })
 }
 
+/// GET /api/metrics (ADR-0001 D8.2, issue #36) — never crash the server
+/// on bad data. The optional `?last=<n>` narrows the window to the n
+/// items that finished most recently; an unreadable or last value
+/// outside the store means the whole fleet, exactly as the spec's
+/// `{"metrics": {...}, "by_factory": [...]}` numbers need it.
+fn api_metrics(options: &Options, query: &str) -> Vec<u8> {
+    let last = parse_last(query);
+    let home = options.home.clone();
+    let payload = match std::panic::catch_unwind(|| metrics_payload(&home, last, true)) {
+        Ok(Ok(payload)) => payload,
+        Ok(Err(e)) => serde_json::json!({
+            "metrics": Value::Null,
+            "by_factory": [],
+            "error": e.chars().take(200).collect::<String>(),
+        }),
+        Err(_) => serde_json::json!({
+            "metrics": Value::Null,
+            "by_factory": [],
+            "error": "RuntimeError: metrics build panicked",
+        }),
+    };
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The `last` parameter of the metrics query string: the value of
+/// `last=<n>`, parsed; anything unreadable (absent, non-numeric, zero
+/// items) is no window — the whole fleet metrics.
+fn parse_last(query: &str) -> Option<usize> {
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("last="))
+        .and_then(|value| value.parse::<usize>().ok())
+}
+
 fn handle_conn(mut stream: TcpStream, options: &Options) {
-    let (method, path) = match parse_request(&mut stream) {
+    let (method, raw_path) = match parse_request(&mut stream) {
         Some(x) => x,
         None => return,
+    };
+    // The path routes, the query string parameterises (`/api/metrics`,
+    // issue #36); every other route ignores it as before.
+    let (path, query) = match raw_path.split_once('?') {
+        Some((path, query)) => (path, query),
+        None => (raw_path.as_str(), ""),
     };
     let resp = if method != "GET" {
         // Python's BaseHTTPRequestHandler: unsupported method -> 501
@@ -952,6 +998,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options) {
         api_workitems(options)
     } else if path == "/api/scorecards" {
         api_scorecards(options)
+    } else if path == "/api/metrics" {
+        api_metrics(options, query)
     } else {
         send(
             404,

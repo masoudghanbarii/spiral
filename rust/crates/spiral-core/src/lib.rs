@@ -9,6 +9,7 @@ pub mod defects;
 pub mod factory;
 pub mod ingest_daemon;
 pub mod lifecycle;
+pub mod metrics;
 pub mod release;
 pub mod scorecard;
 pub mod span;
