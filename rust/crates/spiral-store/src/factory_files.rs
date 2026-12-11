@@ -21,6 +21,10 @@ const FACTORY_TOML: &str = "factory.toml";
 /// The verifier's prompt template, relative to `factory/` (issue #29):
 /// rendered by [`spiral_exec::executor`] into the verifier prompt.
 const VERIFIER_PROMPT: &str = "prompts/verifier.md";
+/// The engine analysis's prompt template, relative to `factory/`
+/// (issue #37): rendered by spiral-cli's `analyze` into the analysis
+/// prompt.
+const ANALYSIS_PROMPT: &str = "prompts/analysis.md";
 const INVARIANTS_TOML: &str = "invariants.toml";
 
 /// Why `factory/` could not be loaded, with every problem found collected
@@ -99,6 +103,12 @@ pub fn load_factory(repo_root: &Path) -> Result<(Factory, Invariants, String), L
 /// the file.
 pub fn load_verifier_prompt(repo_root: &Path) -> io::Result<String> {
     fs::read_to_string(repo_root.join(FACTORY_DIR).join(VERIFIER_PROMPT))
+}
+
+/// The engine analysis's prompt template (issue #37), the same shape
+/// [`load_verifier_prompt`] reads the verifier's with.
+pub fn load_analysis_prompt(repo_root: &Path) -> io::Result<String> {
+    fs::read_to_string(repo_root.join(FACTORY_DIR).join(ANALYSIS_PROMPT))
 }
 
 /// Every regular file under `factory/`, recursively, as `(path relative to

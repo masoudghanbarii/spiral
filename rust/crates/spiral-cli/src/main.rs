@@ -5,9 +5,11 @@
 //! factory check` validates the factory definition of a checkout. `spiral
 //! score` prints the run scorecards (ADR-0001 F7). `spiral metrics`
 //! prints the fleet metrics (ADR-0001 D8.2). `spiral run` is the
-//! reactor loop (ADR-0001 D5, issue #26). `spiral` with no
+//! reactor loop (ADR-0001 D5, issue #26). `spiral analyze` is the engine
+//! analysis command (ADR-0001 D8, issue #37). `spiral` with no
 //! subcommand prints usage and exits 2.
 
+use spiral_cli::analyze;
 use spiral_cli::factory;
 use spiral_cli::ingest;
 use spiral_cli::metrics;
@@ -24,6 +26,7 @@ fn main() {
         Some("ingest") => std::process::exit(ingest::run(&argv[1..])),
         Some("factory") => std::process::exit(factory::run(&argv[1..])),
         Some("run") => std::process::exit(run::run(&argv[1..])),
+        Some("analyze") => std::process::exit(analyze::run(&argv[1..])),
         Some("release-check") => std::process::exit(release_check::run(&argv[1..])),
         Some("score") => std::process::exit(score::run(&argv[1..])),
         Some("metrics") => std::process::exit(metrics::run(&argv[1..])),

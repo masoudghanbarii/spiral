@@ -14,6 +14,11 @@
 //!   7. sleep `--interval` seconds and repeat; `--once` exits after one
 //!      pass.
 //!
+//! Between the execute and report steps the engine analysis starts (issue
+//! #37), at most once per `improve.every_hours`, under the improve
+//! capability's own effective mode — its rehearsal is no part of the
+//! pass's done/shadow/failed counts.
+//!
 //! An error while handling one item is logged and does not end the loop
 //! (per-item isolation); whole-pass errors — the store cannot be opened,
 //! or the items cannot even be listed — do end it.
@@ -258,6 +263,29 @@ pub fn run(flags: &[String]) -> i32 {
             );
         }
 
+        // 5d. The engine analysis (issue #37): at most once per
+        // `improve.every_hours`, read from the newest `analysis_run`
+        // span. The pass reuses the analyze command's flow, under the
+        // improve capability's effective mode; its counts ride in the
+        // pass's own `analysis_run` span only.
+        if spiral_core::signatures::analysis_due(&evidence, &now, factory.improve.every_hours) {
+            let counts = crate::analyze::analyze_pass(
+                &store,
+                &gh,
+                &agent,
+                &factory,
+                &factory_version,
+                &now,
+                false,
+            );
+            if counts.opened > 0 || counts.shadow > 0 || counts.failed > 0 {
+                eprintln!(
+                    "spiral run: analysis opened {}, shadowed {}, failed {} (unusable {}, rejected {})",
+                    counts.opened, counts.shadow, counts.failed, counts.unusable, counts.rejected
+                );
+            }
+        }
+
         // 6. One JSON pass line, to stderr (the loop's stdout stays free).
         eprintln!(
             "{}",
@@ -282,8 +310,9 @@ pub fn run(flags: &[String]) -> i32 {
 
 /// The capability's effective mode for this pass: its
 /// [`decide::base_mode`] in `factory`, reconciled with the evidence spans
-/// of the whole item history ([`decide::effective_mode`]).
-fn effective_mode(factory: &Factory, capability: Capability, evidence: &[Span]) -> Mode {
+/// of the whole item history ([`decide::effective_mode`]). The analyze
+/// command reads the improve capability's with it (issue #37).
+pub(crate) fn effective_mode(factory: &Factory, capability: Capability, evidence: &[Span]) -> Mode {
     decide::effective_mode(
         decide::base_mode(factory, capability),
         capability,

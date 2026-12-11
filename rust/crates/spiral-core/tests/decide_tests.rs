@@ -96,6 +96,9 @@ fn empty_factory() -> Factory {
         improve: spiral_core::factory::Improve {
             max_open: 5,
             trial_items: 2,
+            min_count: 3,
+            window_items: 30,
+            every_hours: 24,
         },
         frozen: spiral_core::factory::Frozen {
             paths: vec!["scripts/ci.sh".into()],

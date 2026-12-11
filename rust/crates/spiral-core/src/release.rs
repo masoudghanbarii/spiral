@@ -368,7 +368,7 @@ fn minutes(count: u64) -> i64 {
 /// `ts_key` gives the tuple). Hinnant's days-from-civil: the March-based
 /// year, its era of 400 years, and the day count within, then the day
 /// difference from 1970-01-01 times the day, plus the time of day.
-fn epoch_seconds(key: (u64, u64, u64, u64, u64, u64, u64)) -> i64 {
+pub(crate) fn epoch_seconds(key: (u64, u64, u64, u64, u64, u64, u64)) -> i64 {
     let (y, m, d, h, mi, s) = (
         key.0 as i64,
         key.1 as i64,

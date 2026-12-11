@@ -112,6 +112,33 @@ fn factory_text(trusted_authors: &str, budgets: &str, targets: &str) -> String {
     )
 }
 
+#[test]
+fn the_optional_improve_keys_default_and_overrides_parse() {
+    // The test factories omit the optional `[improve]` keys: each
+    // defaults (issue #37) — min_count 3, window_items 30, every_hours 24.
+    let factory =
+        Factory::parse(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)).expect("parses");
+    assert_eq!(factory.improve.min_count, 3);
+    assert_eq!(factory.improve.window_items, 30);
+    assert_eq!(factory.improve.every_hours, 24);
+    // Explicit values parse through.
+    let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace("[improve]\nmax_open = 3\ntrial_items = 10", "[improve]\nmax_open = 3\ntrial_items = 10\nmin_count = 2\nwindow_items = 15\nevery_hours = 6");
+    let factory = Factory::parse(&text).expect("parses");
+    assert_eq!(factory.improve.min_count, 2);
+    assert_eq!(factory.improve.window_items, 15);
+    assert_eq!(factory.improve.every_hours, 6);
+    // And an unknown key in the table is still rejected.
+    let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+        "[improve]\nmax_open = 3",
+        "[improve]\nmax_open = 3\nsample = \"no\"\n",
+    );
+    assert!(
+        Factory::parse(&text).is_err(),
+        "an unknown [improve] key is rejected"
+    );
+}
+
 const GOOD_BUDGETS: &str = "retries_per_item = 3\nrun_minutes = 60\nruns_per_hour = 10\n";
 const ONE_TARGET: &str =
     "[[target]]\nrepo = \"owner/name\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n";

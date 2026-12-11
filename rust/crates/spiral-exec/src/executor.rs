@@ -300,6 +300,15 @@ fn perform(
             .create_issue(repo, title, body, &[])
             .map(|_number: u64| ())
             .map_err(EffectError::Gh),
+        // The analysis's improvement issue (issue #37): labelled
+        // `factory-improvement`, the label the analysis reads its open
+        // issues back with.
+        Action::OpenImprovementIssue {
+            repo, title, body, ..
+        } => gh
+            .create_issue(repo, title, body, &[spiral_core::signatures::IMPROVE_LABEL])
+            .map(|_number: u64| ())
+            .map_err(EffectError::Gh),
         Action::ConfirmHealthy { repo, tag, items } => {
             for item in items {
                 append(
@@ -912,6 +921,18 @@ fn action_span(
             attrs.insert("title".into(), json!(title));
             attrs.insert("dedupe".into(), json!(dedupe));
         }
+        Action::OpenImprovementIssue {
+            repo,
+            title,
+            dedupe,
+            ..
+        } => {
+            // The same lean rule: the body (and its marker) rides in
+            // the action, not here (issue #37).
+            attrs.insert("repo".into(), json!(repo));
+            attrs.insert("title".into(), json!(title));
+            attrs.insert("dedupe".into(), json!(dedupe));
+        }
         Action::ConfirmHealthy { repo, tag, items } => {
             attrs.insert("repo".into(), json!(repo));
             attrs.insert("tag".into(), json!(tag));
@@ -922,12 +943,14 @@ fn action_span(
         }
     }
     // The release's action spans record in the release stage (issue
-    // #33); the watch's record in the deploy stage (issue #34);
-    // everything before records in the verify stage.
+    // #33); the watch's record in the deploy stage (issue #34); the
+    // analysis's in the improve stage (issue #37); everything before
+    // records in the verify stage.
     let stage = match action.capability() {
         Capability::Release => Stage::Release,
         Capability::Rollback => Stage::Deploy,
-        _ => Stage::Verify,
+        Capability::Improve => Stage::Improve,
+        Capability::Verify => Stage::Verify,
     };
     Span::new(
         span_id("spiral", &format!("{kind}:{key}:{attempt}")),

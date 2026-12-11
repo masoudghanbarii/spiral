@@ -298,6 +298,24 @@ pub enum Action {
         /// The items the watched release shipped.
         items: Vec<ItemRef>,
     },
+    /// Open one improvement issue (issue #37, ADR-0001 D8): the engine
+    /// analysis's validated proposal for a recurring failure signature,
+    /// labelled `factory-improvement`, under the improve capability.
+    /// Unlike the watcher's [`Action::OpenIssue`] it rides the improve
+    /// effective mode — a shadowed analysis records its rehearsal, an
+    /// off one acts on nothing — and never feeds the rollback's
+    /// promotion evidence. The dedupe token is the signature hash: one
+    /// issue per signature.
+    OpenImprovementIssue {
+        /// The repository, `owner/name`.
+        repo: String,
+        /// The proposal's issue title.
+        title: String,
+        /// The proposal's issue body, ending in the signature marker.
+        body: String,
+        /// The signature hash (`improve:<repo>:<hash>`).
+        dedupe: String,
+    },
 }
 
 impl Action {
@@ -322,14 +340,17 @@ impl Action {
             Action::Probe { .. }
             | Action::Rollback { .. }
             | Action::OpenIssue { .. }
-            | Action::ConfirmHealthy { .. } => None,
+            | Action::ConfirmHealthy { .. }
+            | Action::OpenImprovementIssue { .. } => None,
         }
     }
 
     /// The capability this action exercises (ADR-0001 D10): the four
     /// verify actions are part of the verify loop; the release is part
     /// of the release loop; the watch actions (issue #34) exercise the
-    /// rollback capability.
+    /// rollback capability. The improvement issue (issue #37) exercises
+    /// the improve capability — its rehearsal neither feeds nor starves
+    /// the rollback's promotion evidence.
     pub fn capability(&self) -> Capability {
         match self {
             Action::SetStatus { .. }
@@ -337,6 +358,7 @@ impl Action {
             | Action::PostComment { .. }
             | Action::Park { .. } => Capability::Verify,
             Action::PublishRelease { .. } => Capability::Release,
+            Action::OpenImprovementIssue { .. } => Capability::Improve,
             Action::Probe { .. }
             | Action::Rollback { .. }
             | Action::OpenIssue { .. }
@@ -387,6 +409,12 @@ impl Action {
             // healthy:<repo>:<tag> (issue #34): a window confirms once.
             Action::ConfirmHealthy { repo, tag, .. } => {
                 format!("healthy:{repo}:{tag}")
+            }
+            // improve:<repo>:<hash> (issue #37): one issue per failure
+            // signature; title, body and samples ride along in the
+            // spans.
+            Action::OpenImprovementIssue { repo, dedupe, .. } => {
+                format!("improve:{repo}:{dedupe}")
             }
         }
     }

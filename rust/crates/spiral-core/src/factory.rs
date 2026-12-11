@@ -123,12 +123,37 @@ fn default_watch_min_success_rate() -> f64 {
     0.8
 }
 
-/// The `[improve]` table of `factory.toml` (ADR-0001 D9).
+/// The `[improve]` table of `factory.toml` (ADR-0001 D9). The optional
+/// keys default to `3`, `30` and `24` (issue #37).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Improve {
     pub max_open: u64,
     pub trial_items: u64,
+    /// The smallest count a failure signature must reach before the
+    /// engine analysis proposes it (issue #37; default 3).
+    #[serde(default = "default_improve_min_count")]
+    pub min_count: u64,
+    /// The analysis window: the spans of the last N work items
+    /// (issue #37; default 30).
+    #[serde(default = "default_improve_window_items")]
+    pub window_items: u64,
+    /// The pause between two analysis passes, in hours (issue #37;
+    /// default 24) — `spiral run` starts an analysis at most once per
+    /// this much, read from the last `analysis_run` span.
+    #[serde(default = "default_improve_every_hours")]
+    pub every_hours: u64,
+}
+
+/// The defaults of the optional `[improve]` keys (issue #37).
+fn default_improve_min_count() -> u64 {
+    3
+}
+fn default_improve_window_items() -> u64 {
+    30
+}
+fn default_improve_every_hours() -> u64 {
+    24
 }
 
 /// The frozen paths of one file (ADR-0001 D11). `factory.toml` declares

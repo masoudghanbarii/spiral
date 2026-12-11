@@ -223,6 +223,10 @@ pub trait GitHub {
         body: &str,
         labels: &[&str],
     ) -> Result<u64, GhError>;
+    /// The open issues of `repo` carrying `label` (issue #37): the
+    /// engine analysis reads its own improvement issues back, to skip
+    /// the signatures one open issue already covers. In gh's order.
+    fn open_issues_with_label(&self, repo: &str, label: &str) -> Result<Vec<Issue>, GhError>;
     /// Post one comment on issue `number` of `repo` (issue #29): the
     /// verifier's feedback to the builder, or the park announcement.
     /// The executor performs this only in mode `On`.
@@ -512,6 +516,11 @@ pub struct IssueCall {
     pub body: String,
     /// The labels the issue was created with.
     pub labels: Vec<String>,
+    /// The number the fake answered with (`1000 + n`, issue #34).
+    pub number: u64,
+    /// The creation timestamp as the fake answers reads with (empty —
+    /// a fake takes no clock, the pattern of the default issue).
+    pub created_at: String,
 }
 
 /// The in-memory [`GitHub`] (ADR-0001 D2): the tests' fake. Everything
@@ -912,17 +921,43 @@ impl GitHub for FakeGitHub {
         labels: &[&str],
     ) -> Result<u64, GhError> {
         self.fail(repo)?;
+        // Created issues number from 1000, clear of any configured issue
+        // number; gh assigns monotonically increasing numbers as well.
+        let number = 1000 + self.next_issue.get();
+        self.next_issue.set(self.next_issue.get() + 1);
         self.issues_created.borrow_mut().push(IssueCall {
             repo: repo.into(),
             title: title.into(),
             body: body.into(),
             labels: labels.iter().map(|label| (*label).into()).collect(),
+            number,
+            created_at: String::new(),
         });
-        // Created issues number from 1000, clear of any configured issue
-        // number; gh assigns monotonically increasing numbers as well.
-        let number = 1000 + self.next_issue.get();
-        self.next_issue.set(self.next_issue.get() + 1);
         Ok(number)
+    }
+
+    /// The open issues created through this fake carrying `label`
+    /// (issue #37), newest first, as `gh issue list` orders. A created
+    /// issue is open — what closed one is a test's own business, by
+    /// reconfiguring `with_recent_issues` for the read the ingest sees.
+    fn open_issues_with_label(&self, repo: &str, label: &str) -> Result<Vec<Issue>, GhError> {
+        self.fail(repo)?;
+        let calls = self.issues_created.borrow();
+        let issues: Vec<Issue> = calls
+            .iter()
+            .filter(|call| call.repo == repo && call.labels.iter().any(|one| one == label))
+            .map(|call| Issue {
+                number: call.number,
+                state: "open".into(),
+                title: call.title.clone(),
+                body: Some(call.body.clone()),
+                created_at: call.created_at.clone(),
+                updated_at: call.created_at.clone(),
+                closed_at: None,
+                author: "spiral".into(),
+            })
+            .collect();
+        Ok(issues)
     }
 }
 
@@ -1133,6 +1168,30 @@ impl GitHub for GhCli {
         Ok(filter_after(issues, since_ts, |issue| {
             Some(issue.updated_at.clone())
         }))
+    }
+
+    /// The repo's open issues labelled `label` (issue #37): the
+    /// engine analysis's read of its own improvement issues — at most
+    /// [`RECENT_SCAN_LIMIT`], one bounded read, the same list shape
+    /// `recent_issues` asks gh for, filtered server-side by state and
+    /// label.
+    fn open_issues_with_label(&self, repo: &str, label: &str) -> Result<Vec<Issue>, GhError> {
+        let args = vec![
+            "issue".to_string(),
+            "list".to_string(),
+            "-R".into(),
+            repo.into(),
+            "--state".into(),
+            "open".into(),
+            "--label".into(),
+            label.into(),
+            "--limit".into(),
+            RECENT_SCAN_LIMIT.to_string(),
+            "--json".into(),
+            "number,state,title,body,createdAt,updatedAt,author".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        parse_issue_list(&value)
     }
 
     /// The repo's newest merged pull requests (issue #35), at most

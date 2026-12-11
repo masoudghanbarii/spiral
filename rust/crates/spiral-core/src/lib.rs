@@ -12,6 +12,7 @@ pub mod lifecycle;
 pub mod metrics;
 pub mod release;
 pub mod scorecard;
+pub mod signatures;
 pub mod span;
 pub mod state;
 pub mod transcript;
