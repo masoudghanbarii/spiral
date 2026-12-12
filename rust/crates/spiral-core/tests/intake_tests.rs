@@ -27,6 +27,7 @@ fn test_factory() -> Factory {
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".into()],
         modes: Modes {
+            delivery: spiral_core::factory::Mode::Off,
             verify: Mode::On,
             release: Mode::Shadow,
             rollback: Mode::Off,

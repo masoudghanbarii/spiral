@@ -20,3 +20,4 @@ pub mod run;
 pub mod score;
 pub mod serve;
 pub mod update;
+pub mod verify;

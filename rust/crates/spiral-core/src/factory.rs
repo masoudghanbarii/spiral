@@ -25,10 +25,11 @@ pub const SCHEMA_VERSION: u64 = 1;
 
 /// One acting capability's mode (ADR-0001 D10), parsed from the lowercase
 /// strings of `factory.toml`: `"off"`, `"shadow"`, `"on"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     /// Does nothing.
+    #[default]
     Off,
     /// Decides and records the decision as a span, with no effect.
     Shadow,
@@ -56,6 +57,10 @@ pub struct Modes {
     pub rollback: Mode,
     pub improve: Mode,
     pub intake: Mode,
+    /// The delivery-quality sweep (spiral #91): off | shadow | on. Optional
+    /// key; new factories default to off.
+    #[serde(default)]
+    pub delivery: Mode,
 }
 
 /// The `[promotion]` table of `factory.toml` (ADR-0001 D10): how many

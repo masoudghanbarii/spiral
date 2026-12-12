@@ -22,6 +22,7 @@ use spiral_cli::run;
 use spiral_cli::score;
 use spiral_cli::serve::{self, Options, StartError};
 use spiral_cli::update;
+use spiral_cli::verify;
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -37,6 +38,7 @@ fn main() {
         Some("release-check") => std::process::exit(release_check::run(&argv[1..])),
         Some("score") => std::process::exit(score::run(&argv[1..])),
         Some("metrics") => std::process::exit(metrics::run(&argv[1..])),
+        Some("verify") => std::process::exit(verify::run(&argv[2..])),
         Some("update") => std::process::exit(update::run(&argv[1..])),
         Some("--version") | Some("-V") => println!("{}", update::version_string()),
         Some("-h") | Some("--help") | Some("help") => print!("{}", serve::USAGE),

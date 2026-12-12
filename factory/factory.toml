@@ -9,6 +9,7 @@ release = "shadow"
 rollback = "shadow"
 improve = "shadow"
 intake = "off"
+delivery = "shadow"
 
 [promotion]
 after = 5

@@ -1110,7 +1110,10 @@ impl GhCli {
     /// timeout closes in. The JSON calls parse `stdout`; the write calls
     /// (`api`, issue #26) read the exit status and carry `stderr` in the
     /// error.
-    fn gh_capture(&self, args: &[String]) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), GhError> {
+    pub(crate) fn gh_capture(
+        &self,
+        args: &[String],
+    ) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), GhError> {
         let mut cmd = Command::new("gh");
         cmd.args(args)
             .stdin(Stdio::null())
