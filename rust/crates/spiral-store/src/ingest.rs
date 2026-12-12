@@ -322,7 +322,6 @@ fn write_cursors(path: &Path, offsets: &Map<String, Value>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use std::path::PathBuf;
 
     /// A v1 cursor (no schema, stale offsets) must not block the bump on
@@ -339,11 +338,9 @@ mod tests {
         let logs = daemon_dir.join("logs");
         std::fs::create_dir_all(&home).expect("home");
         std::fs::create_dir_all(&logs).expect("logs");
-        let line = format!(
-            "{{\"ts\":\"2026-12-12T21:06:24+00:00\",\"kind\":\"notify_only\",\
-              \"repo\":\"o/r\",\"issue\":50,\"action\":\"closed\"}}\n"
-        );
-        std::fs::write(logs.join("daemon.jsonl"), line.clone()).expect("log");
+        let line = "{\"ts\":\"2026-12-12T21:06:24+00:00\",\"kind\":\"notify_only\",\
+                    \"repo\":\"o/r\",\"issue\":50,\"action\":\"closed\"}\n";
+        std::fs::write(logs.join("daemon.jsonl"), line).expect("log");
 
         let store = TraceStore::open(PathBuf::from(&home).join("store")).expect("store");
         // Simulate the pre-#90 world: schema absent, live file consumed.

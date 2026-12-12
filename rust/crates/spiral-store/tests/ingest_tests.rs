@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 use spiral_core::span::{ItemRef, Stage};
-use spiral_store::ingest::{ingest_daemon, IngestReport};
+use spiral_store::ingest::{ingest_daemon, IngestReport, CURSOR_SCHEMA};
 use spiral_store::trace::TraceStore;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -287,7 +287,7 @@ fn the_cursor_file_records_one_offset_per_file() {
         fs::read_to_string(home.path.join("cursors").join("daemon.json")).expect("cursor file");
     let cursors: Value = serde_json::from_str(&text).expect("cursor JSON");
     let cursors = cursors.as_object().expect("cursor object");
-    assert_eq!(cursors.len(), 3);
+    assert_eq!(cursors.len(), 4, "three file cursors + the schema marker");
     assert_eq!(
         cursors.get("logs/daemon.jsonl.1").and_then(Value::as_u64),
         Some((RUN_STARTED_OLD.len() + 1) as u64)
@@ -295,6 +295,12 @@ fn the_cursor_file_records_one_offset_per_file() {
     assert_eq!(
         cursors.get("logs/daemon.jsonl").and_then(Value::as_u64),
         Some((SMEE_OPEN.len() + 1) as u64)
+    );
+    // Issue #90: the cursor file carries its schema so a v1 file can be
+    // detected and re-read once.
+    assert_eq!(
+        cursors.get("schema").and_then(Value::as_u64),
+        Some(CURSOR_SCHEMA)
     );
     // The ledger is re-read every pass: its cursor stays at the restart.
     assert_eq!(

@@ -126,56 +126,6 @@ pub fn daemon_line_to_span(
     )))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use serde_json::json;
-
-    /// A `notify_only` close line becomes an `issue_closed` span (issue
-    /// #90): kind folded, item routed, id distinct from the unsuffixed
-    /// id the pre-#90 pass could have stored.
-    #[test]
-    fn notify_only_close_becomes_issue_closed_span() {
-        let line = json!({
-            "ts": "2026-12-12T21:06:24+00:00",
-            "kind": "notify_only",
-            "repo": "masoudghanbarii/NyxProtocol",
-            "issue": 50,
-            "action": "closed"
-        })
-        .to_string();
-        let span = daemon_line_to_span(&line, "test")
-            .expect("parses")
-            .expect("becomes a span");
-        assert_eq!(span.kind, "issue_closed");
-        let item = span.item.expect("item routed");
-        assert_eq!(item.owner, "masoudghanbarii");
-        assert_eq!(item.repo, "NyxProtocol");
-        assert_eq!(item.issue, 50);
-        let bare = span_id(DAEMON_SOURCE, &line);
-        assert_ne!(span.id, bare, "suffixed id must differ");
-    }
-
-    /// A plain lifecycle line keeps its kind and the unsuffixed id.
-    #[test]
-    fn other_kinds_keep_their_kind_and_bare_id() {
-        let line = json!({
-            "ts": "2026-12-12T21:06:23+00:00",
-            "kind": "queued",
-            "repo": "masoudghanbarii/NyxProtocol",
-            "issue": 50,
-            "action": "created"
-        })
-        .to_string();
-        let span = daemon_line_to_span(&line, "test")
-            .expect("parses")
-            .expect("becomes a span");
-        assert_eq!(span.kind, "queued");
-        assert_eq!(span.id, span_id(DAEMON_SOURCE, &line));
-    }
-}
-
 /// One `state/ledger.json` run row → one span, or `None` when the row
 /// cannot become one: not an object, or no usable timestamp — `ts_epoch`
 /// (epoch seconds) first, then the `ts` string (ADR-0001 F3). Kind
@@ -414,5 +364,55 @@ fn issue_of(obj: &Map<String, Value>) -> Option<u64> {
         Some(Value::Number(n)) => n.as_u64(),
         Some(Value::String(text)) => text.trim().parse::<u64>().ok(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use serde_json::json;
+
+    /// A `notify_only` close line becomes an `issue_closed` span (issue
+    /// #90): kind folded, item routed, id distinct from the unsuffixed
+    /// id the pre-#90 pass could have stored.
+    #[test]
+    fn notify_only_close_becomes_issue_closed_span() {
+        let line = json!({
+            "ts": "2026-12-12T21:06:24+00:00",
+            "kind": "notify_only",
+            "repo": "masoudghanbarii/NyxProtocol",
+            "issue": 50,
+            "action": "closed"
+        })
+        .to_string();
+        let span = daemon_line_to_span(&line, "test")
+            .expect("parses")
+            .expect("becomes a span");
+        assert_eq!(span.kind, "issue_closed");
+        let item = span.item.expect("item routed");
+        assert_eq!(item.owner, "masoudghanbarii");
+        assert_eq!(item.repo, "NyxProtocol");
+        assert_eq!(item.issue, 50);
+        let bare = span_id(DAEMON_SOURCE, &line);
+        assert_ne!(span.id, bare, "suffixed id must differ");
+    }
+
+    /// A plain lifecycle line keeps its kind and the unsuffixed id.
+    #[test]
+    fn other_kinds_keep_their_kind_and_bare_id() {
+        let line = json!({
+            "ts": "2026-12-12T21:06:23+00:00",
+            "kind": "queued",
+            "repo": "masoudghanbarii/NyxProtocol",
+            "issue": 50,
+            "action": "created"
+        })
+        .to_string();
+        let span = daemon_line_to_span(&line, "test")
+            .expect("parses")
+            .expect("becomes a span");
+        assert_eq!(span.kind, "queued");
+        assert_eq!(span.id, span_id(DAEMON_SOURCE, &line));
     }
 }
