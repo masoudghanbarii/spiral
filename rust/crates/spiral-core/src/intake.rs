@@ -499,6 +499,13 @@ pub struct IntakeJob {
     pub delivery: String,
     /// The enqueue epoch — from `now` (the cooldown's key, snapshot §7).
     pub queued_epoch: f64,
+    /// The webhook body the job was queued from (issue #41): the
+    /// builder prompt's issue material (title, body, labels,
+    /// assignees, the sender's login and any triggering comment) reads
+    /// straight off it, exactly as the daemon's prompt builder did.
+    /// `None` when the body was not a JSON object — a queued job always
+    /// has one (a payload without an item cannot pass the gates).
+    pub payload: Option<Value>,
 }
 
 /// Why a gate skipped the event. Variants in gate order; `as_str` gives
@@ -557,6 +564,10 @@ impl fmt::Display for SkipReason {
 }
 
 /// What [`admit`] decided for one event.
+// `Queue` carries the event's own webhook body (issue #41's payload) —
+// the whole job rides by value through one queue push and one pop, so
+// the variant's size is deliberate, not an accident to box away.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Admit {
     /// All gates passed; the run is queued (and spanned as `queued`).
@@ -719,6 +730,7 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         action,
         delivery: event.delivery.clone(),
         queued_epoch: now,
+        payload: event.body.clone(),
     })
 }
 

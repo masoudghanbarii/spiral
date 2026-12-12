@@ -25,6 +25,7 @@ const VERIFIER_PROMPT: &str = "prompts/verifier.md";
 /// (issue #37): rendered by spiral-cli's `analyze` into the analysis
 /// prompt.
 const ANALYSIS_PROMPT: &str = "prompts/analysis.md";
+const BUILDER_PROMPT: &str = "prompts/builder.md";
 const INVARIANTS_TOML: &str = "invariants.toml";
 
 /// Why `factory/` could not be loaded, with every problem found collected
@@ -109,6 +110,12 @@ pub fn load_verifier_prompt(repo_root: &Path) -> io::Result<String> {
 /// [`load_verifier_prompt`] reads the verifier's with.
 pub fn load_analysis_prompt(repo_root: &Path) -> io::Result<String> {
     fs::read_to_string(repo_root.join(FACTORY_DIR).join(ANALYSIS_PROMPT))
+}
+
+/// The builder's prompt template (ADR-0001 Phase 5, issue #41), the
+/// same shape [`load_verifier_prompt`] reads the verifier's with.
+pub fn load_builder_prompt(repo_root: &Path) -> io::Result<String> {
+    fs::read_to_string(repo_root.join(FACTORY_DIR).join(BUILDER_PROMPT))
 }
 
 /// Every regular file under `factory/`, recursively, as `(path relative to

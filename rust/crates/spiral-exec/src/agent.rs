@@ -15,7 +15,7 @@
 
 use crate::github::wait_for;
 use serde_json::Value;
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -64,12 +64,76 @@ impl std::fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
+/// One builder run's completed outcome (issue #41): `run_build` returns
+/// this for every outcome the child reached — success, a non-zero exit,
+/// a timeout kill (exit code 124) — and errs only on spawn failure.
+/// The runner loop decides status from these fields.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AgentExit {
+    /// The child's exit code; `124` when the timeout killed it (the
+    /// daemon's rc for a timed-out run), `-1` when none was readable.
+    pub code: i64,
+    /// The stream's session id, when the run named one (`ses…`).
+    pub session: Option<String>,
+    /// The full path of the run transcript the child's output went to.
+    pub log: String,
+    /// The attempt's wall-clock seconds (spawn → reap).
+    pub duration_s: f64,
+}
+
+/// The per-run material `run_build` needs that its fixed signature does
+/// not carry (issue #41): the run's identity for the agent's
+/// environment and the transcript. The runner loop sets it before each
+/// job through [`AgentRunner::set_builder_context`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BuilderContext {
+    /// The runner's run serial (1-based; the loop owns the counter).
+    pub run: u64,
+    /// The repo full name (`owner/repo`) the run works on.
+    pub repo: String,
+    /// The issue number.
+    pub issue: u64,
+    /// The event type that queued the run.
+    pub event: String,
+    /// The subscribed action.
+    pub action: String,
+    /// The transcript's file name (the loop computed it with the same
+    /// clock the spans use).
+    pub log: String,
+    /// The reporter marker the agent's `spiral report` comments end
+    /// with.
+    pub marker: String,
+}
+
 /// One agent model behind a trait (issue #29): the prompt in, the
 /// assistant's answer text out. `timeout_s` is the enforced limit; the
 /// runner kills the run when it closes in.
+///
+/// Issue #41 adds the builder half: [`AgentRunner::run_build`] runs one
+/// model on one prompt inside a repo checkout and isolated worktree,
+/// reporting the exit rather than demanding success — the runner loop
+/// walks the model chain over these results.
 pub trait AgentRunner {
     /// Run one model on one prompt and return the assistant's text.
     fn complete(&self, prompt: &str, model: &str, timeout_s: u64) -> Result<String, AgentError>;
+
+    /// Run one model on the builder's prompt in `repo_dir`, on the
+    /// isolated worktree `worktree`, with the agent's own environment;
+    /// the outcome is [`AgentExit`] whatever the code. Only a spawn
+    /// failure errs.
+    fn run_build(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+        model: &str,
+        prompt: &str,
+        timeout_s: u64,
+    ) -> Result<AgentExit, AgentError>;
+
+    /// The builder run's context — the run's identity and transcript —
+    /// read by [`AgentRunner::run_build`]. A no-op default: callers that
+    /// never `run_build` never set it.
+    fn set_builder_context(&self, _context: BuilderContext) {}
 }
 
 /// Where the agent's binary path lives: `local.toml` under the spiral
@@ -80,16 +144,24 @@ const LOCAL_TOML: &str = "local.toml";
 const DEFAULT_BINARY: &str = "opencode";
 
 /// The `opencode` CLI implementation of [`AgentRunner`] (issue #29).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct OpenCodeRunner {
     /// The binary to run: a full path or a `PATH` name.
     binary: String,
+    /// The spiral home the builder's environment and transcripts live
+    /// under (`from_home`'s; `None` falls back to [`spiral_home`]).
+    home: Option<std::path::PathBuf>,
+    /// The current builder context, set per job (issue #41): shared by
+    /// clones through the mutex, replaced before every job.
+    context: std::sync::Mutex<Option<BuilderContext>>,
 }
 
 impl Default for OpenCodeRunner {
     fn default() -> Self {
         OpenCodeRunner {
             binary: DEFAULT_BINARY.into(),
+            home: None,
+            context: std::sync::Mutex::new(None),
         }
     }
 }
@@ -97,11 +169,19 @@ impl Default for OpenCodeRunner {
 impl OpenCodeRunner {
     /// A runner for the binary of `$SPIRAL_HOME`/`local.toml` under
     /// `home`, defaulting to `opencode` when the file or its
-    /// `opencode_path` key is missing.
+    /// `opencode_path` key is missing. `home` is also where builder
+    /// transcripts land (`<home>/runs`).
     pub fn from_home(home: &std::path::Path) -> Self {
         match opencode_path_from_local_toml(&home.join(LOCAL_TOML)) {
-            Some(path) if !path.is_empty() => OpenCodeRunner { binary: path },
-            _ => Self::default(),
+            Some(path) if !path.is_empty() => OpenCodeRunner {
+                binary: path,
+                home: Some(home.to_path_buf()),
+                context: std::sync::Mutex::new(None),
+            },
+            _ => Self {
+                home: Some(home.to_path_buf()),
+                ..Self::default()
+            },
         }
     }
 
@@ -110,6 +190,8 @@ impl OpenCodeRunner {
     pub fn with_binary(binary: impl Into<String>) -> Self {
         OpenCodeRunner {
             binary: binary.into(),
+            home: None,
+            context: std::sync::Mutex::new(None),
         }
     }
 
@@ -171,6 +253,220 @@ impl AgentRunner for OpenCodeRunner {
         let _ = std::fs::remove_dir_all(&dir);
         result
     }
+
+    fn set_builder_context(&self, context: BuilderContext) {
+        if let Ok(mut slot) = self.context.lock() {
+            *slot = Some(context);
+        }
+    }
+
+    fn run_build(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+        model: &str,
+        prompt: &str,
+        timeout_s: u64,
+    ) -> Result<AgentExit, AgentError> {
+        let context = self.builder_context()?;
+        // The transcript everything the child says lands in: the run log
+        // under `<home>/runs`, the name the loop computed for its spans.
+        let home = self
+            .home
+            .clone()
+            .unwrap_or_else(spiral_store::trace::spiral_home);
+        let runs_dir = home.join("runs");
+        std::fs::create_dir_all(&runs_dir).map_err(|e| AgentError::Spawn(e.to_string()))?;
+        let log_path = runs_dir.join(&context.log);
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .map_err(|e| AgentError::Spawn(e.to_string()))?;
+        use std::io::Write;
+        writeln!(
+            log,
+            "# run {} repo {} issue #{} event {} action {} model {}",
+            context.run, context.repo, context.issue, context.event, context.action, model
+        )
+        .map_err(|e| AgentError::Spawn(e.to_string()))?;
+
+        // The daemon's builder command, `--auto` and an isolated
+        // worktree; the prompt is the last argument. An empty chain
+        // entry runs the builder's default model (no `-m`).
+        let mut cmd = Command::new(&self.binary);
+        cmd.args(["run", "--auto", "--archived", "--format", "json"])
+            .arg("--worktree")
+            .arg(worktree)
+            .arg("--title")
+            .arg(format!("agent {} #{}", context.repo, context.issue));
+        if !model.is_empty() {
+            cmd.arg("-m").arg(model);
+        }
+        cmd.arg(prompt)
+            .current_dir(repo_dir)
+            .stdin(Stdio::null())
+            .stdout(
+                log.try_clone()
+                    .map_err(|e| AgentError::Spawn(e.to_string()))?,
+            )
+            .stderr(
+                log.try_clone()
+                    .map_err(|e| AgentError::Spawn(e.to_string()))?,
+            );
+        builder_env(&mut cmd, model, &self.binary, &context, &home);
+
+        // Own process group: the timeout kills the agent's whole tree,
+        // not just the leader (the daemon's spawn, issue #41).
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            cmd.process_group(0);
+        }
+
+        let started = std::time::Instant::now();
+        let spawn = cmd.spawn().map_err(|e| AgentError::Spawn(e.to_string()));
+        let outcome = match spawn {
+            Err(e) => Err(AgentError::Spawn(e.to_string())),
+            Ok(mut child) => {
+                let pid = child.id();
+                let finished = wait_for(
+                    Duration::from_secs(timeout_s),
+                    &mut || child.try_wait().map(|status| status.is_some()),
+                    &mut |step| std::thread::sleep(step),
+                )
+                .map_err(|e| AgentError::Spawn(e.to_string()))?;
+                if !finished {
+                    // TERM the group, one grace pause, then KILL; the
+                    // run reports 124, the daemon's timed-out rc.
+                    kill_group(pid, true);
+                    std::thread::sleep(Duration::from_secs(3));
+                    kill_group(pid, false);
+                }
+                let status = child.wait().map_err(|e| AgentError::Spawn(e.to_string()))?;
+                let code: i64 = if !finished {
+                    124
+                } else {
+                    i64::from(status.code().unwrap_or(-1))
+                };
+                Ok((
+                    code,
+                    started.elapsed().as_secs_f64(),
+                    session_from_log(&log_path),
+                ))
+            }
+        };
+        match outcome {
+            Ok((code, duration_s, session)) => Ok(AgentExit {
+                code,
+                session,
+                log: log_path.to_string_lossy().into_owned(),
+                duration_s,
+            }),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl OpenCodeRunner {
+    /// The builder context the loop set; an unset one is a spawn error —
+    /// a builder run without its run identity could not report or log.
+    fn builder_context(&self) -> Result<BuilderContext, AgentError> {
+        self.context
+            .lock()
+            .map_err(|poisoned| AgentError::Spawn(format!("builder context mutex: {poisoned}")))?
+            .clone()
+            .ok_or_else(|| {
+                AgentError::Spawn("no builder run context was set (set_builder_context)".into())
+            })
+    }
+}
+
+/// The child's environment (issue #41): the run's identity the agent's
+/// `spiral report` needs (`SPIRAL_RUN_ID`, `SPIRAL_MODEL`,
+/// `SPIRAL_REPO`), the home (`SPIRAL_HOME`) and the marker
+/// (`SPIRAL_MARKER`); `PATH` gains the binary's directory first, so a
+/// `local.toml` `opencode_path` can bring its own tools.
+fn builder_env(
+    cmd: &mut Command,
+    model: &str,
+    binary: &str,
+    context: &BuilderContext,
+    home: &std::path::Path,
+) {
+    cmd.env("SPIRAL_RUN_ID", context.run.to_string())
+        .env("SPIRAL_MODEL", model)
+        .env("SPIRAL_REPO", &context.repo)
+        .env("SPIRAL_HOME", home)
+        .env("SPIRAL_MARKER", &context.marker);
+    if let Some(dir) = std::path::Path::new(binary).parent() {
+        if !dir.as_os_str().is_empty() && binary.contains(std::path::MAIN_SEPARATOR) {
+            if let Some(path) = std::env::var_os("PATH") {
+                let mut prefixed = std::ffi::OsString::from(dir);
+                prefixed.push(":");
+                prefixed.push(path);
+                cmd.env("PATH", prefixed);
+            }
+        }
+    }
+}
+
+/// Kill the child's process group: `kill -TERM -<pid>` (or `-KILL`),
+/// the group the child leads when it spawned with
+/// [`std::os::unix::process::CommandExt::process_group`]` `(0). Outside
+/// unix: kill the child itself.
+fn kill_group(pid: u32, term: bool) {
+    #[cfg(unix)]
+    {
+        let signal = if term { "-TERM" } else { "-KILL" };
+        let kill = Command::new("kill")
+            .arg(signal)
+            .arg(format!("-{pid}"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if kill.map(|s| !s.success()).unwrap_or(true) {
+            // The group kill failed whatever the reason: still kill the
+            // leader, so the wait cannot hang on a live child.
+            let _ = std::process::Command::new("kill")
+                .arg(if term { "-TERM" } else { "-KILL" })
+                .arg(pid.to_string())
+                .status();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pid, term);
+    }
+}
+
+/// The session id out of the run transcript: its last 20000 bytes, the
+/// lines walked newest-first, the first JSON object whose
+/// `sessionID`/`session_id`/`id` value starts with `ses` wins.
+fn session_from_log(log_path: &std::path::Path) -> Option<String> {
+    let mut file = std::fs::File::open(log_path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let tail = len.min(20_000);
+    let _ = file.seek(std::io::SeekFrom::End(-(tail as i64)));
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    for line in text.lines().rev() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(object) = value.as_object() else {
+            continue;
+        };
+        for key in ["sessionID", "session_id", "id"] {
+            if let Some(id) = object.get(key).and_then(Value::as_str) {
+                if id.starts_with("ses") {
+                    return Some(id.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Wait for the child, kill it at `timeout_s`, and read the answer.
@@ -239,6 +535,26 @@ fn opencode_path_from_local_toml(path: &std::path::Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// A completed builder call, recorded by [`FakeAgentRunner`] (issue
+/// #41): the context the loop set, the prompt the loop rendered, and
+/// the arguments of the call — a test's evidence of what would have
+/// spawned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuilderCall {
+    /// The builder context the loop set for this job.
+    pub context: BuilderContext,
+    /// The model the chain picked (raw chain entry; `""` is default).
+    pub model: String,
+    /// The rendered builder prompt.
+    pub prompt: String,
+    /// The checkout the run would have worked in.
+    pub repo_dir: String,
+    /// The isolated worktree name.
+    pub worktree: String,
+    /// The enforced limit, in seconds.
+    pub timeout_s: u64,
+}
+
 /// The in-memory [`AgentRunner`] (ADR-0001 D2): the tests' fake. Answers
 /// are configured per model, with a fallthrough answer for models never
 /// configured; errors likewise. Every call is counted, so a test can
@@ -249,6 +565,18 @@ pub struct FakeAgentRunner {
     errors: std::collections::BTreeMap<String, AgentError>,
     fallthrough: Option<String>,
     calls: std::cell::Cell<u64>,
+    /// Per-model builder exit codes (issue #41): the codes `run_build`
+    /// answers with; unconfigured models exit 0.
+    build_exits: std::collections::BTreeMap<String, i64>,
+    /// Per-model builder spawn failures, checked before the exits.
+    build_errors: std::collections::BTreeMap<String, AgentError>,
+    /// Every builder call, in call order.
+    builder_calls: std::cell::RefCell<Vec<BuilderCall>>,
+    /// How many builder calls were made in total.
+    build_calls: std::cell::Cell<u64>,
+    /// The context the loop set, consumed by the next `run_build` (issue
+    /// #41): `set_builder_context` before the call, the call records it.
+    pending_context: std::cell::RefCell<Option<BuilderContext>>,
 }
 
 impl FakeAgentRunner {
@@ -279,6 +607,29 @@ impl FakeAgentRunner {
     pub fn calls(&self) -> u64 {
         self.calls.get()
     }
+
+    /// Configure the builder exit code of one model (issue #41): `124`
+    /// simulates the timeout kill, `0` the success.
+    pub fn with_build_exit(mut self, model: &str, code: i64) -> Self {
+        self.build_exits.insert(model.into(), code);
+        self
+    }
+
+    /// Configure a spawn failure of one model in `run_build`.
+    pub fn with_build_error(mut self, model: &str, error: AgentError) -> Self {
+        self.build_errors.insert(model.into(), error);
+        self
+    }
+
+    /// How many builder calls were made in total (issue #41).
+    pub fn build_calls(&self) -> u64 {
+        self.build_calls.get()
+    }
+
+    /// Every builder call recorded so far, in call order (issue #41).
+    pub fn builder_calls(&self) -> Vec<BuilderCall> {
+        self.builder_calls.borrow().clone()
+    }
 }
 
 impl AgentRunner for FakeAgentRunner {
@@ -294,5 +645,39 @@ impl AgentRunner for FakeAgentRunner {
             Some(text) => Ok(text.clone()),
             None => Ok(String::new()),
         }
+    }
+
+    fn set_builder_context(&self, context: BuilderContext) {
+        *self.pending_context.borrow_mut() = Some(context);
+    }
+
+    fn run_build(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+        model: &str,
+        prompt: &str,
+        timeout_s: u64,
+    ) -> Result<AgentExit, AgentError> {
+        self.build_calls.set(self.build_calls.get() + 1);
+        let context = self.pending_context.borrow_mut().take().unwrap_or_default();
+        self.builder_calls.borrow_mut().push(BuilderCall {
+            context,
+            model: model.into(),
+            prompt: prompt.into(),
+            repo_dir: repo_dir.to_string_lossy().into_owned(),
+            worktree: worktree.into(),
+            timeout_s,
+        });
+        if let Some(error) = self.build_errors.get(model) {
+            return Err(error.clone());
+        }
+        let code = self.build_exits.get(model).copied().unwrap_or(0);
+        Ok(AgentExit {
+            code,
+            session: (code == 0).then(|| format!("ses_fake-{model}")),
+            log: "fake-run.log".into(),
+            duration_s: 0.0,
+        })
     }
 }

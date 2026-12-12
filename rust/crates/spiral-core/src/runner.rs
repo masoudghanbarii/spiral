@@ -1,0 +1,1116 @@
+//! spiral_core::runner — the builder runner's pure half (ADR-0001 Phase 5,
+//! issue #41). The runner runs the work items the intake queues: it renders
+//! the builder prompt (`factory/prompts/builder.md`), names the isolated
+//! worktree and the run log, picks the next model of the chain, formats the
+//! reporter comments and builds the five build-stage spans. This module is
+//! that logic with data in and data out:
+//!
+//!   - [`BuilderJob`], one work item's prompt material, and
+//!     [`BuilderJob::from_payload`], the reader that builds it from a
+//!     GitHub webhook payload (the same pieces the daemon's prompt
+//!     builder read);
+//!   - [`render_builder_prompt`], the prompt text with every placeholder
+//!     filled and a hard character budget;
+//!   - [`worktree_name`], [`run_log_name`], the two names a run is
+//!     reached by (the log name matches
+//!     [`crate::transcript::run_log_name_matches`]);
+//!   - [`next_model`], the model-chain walk;
+//!   - [`Phase`] and [`report_comment`], the reporter comment bodies
+//!     (the shape `agent-report.sh` posts);
+//!   - [`RunnerHome`]/[`runner_home_config`], the `$SPIRAL_HOME`/
+//!     `local.toml` configuration the runner reads (`[repos]` checkout
+//!     paths, `agent_login`, `agent_run_label`, `marker`,
+//!     `opencode_path`);
+//!   - the five span constructors — [`run_started_span`],
+//!     [`model_retry_span`], [`agent_exit_span`], [`run_finished_span`],
+//!     [`run_elapsed_warning_span`] — routed exactly like
+//!     [`crate::ingest_daemon`] routes the daemon's records of the same
+//!     kinds, so both sources fold to the same states and scorecards
+//!     (the parity fixture in `tests/runner_tests.rs`).
+//!
+//! Wording that came from the daemon is kept verbatim: the builder
+//! prompt's rules, the comment texts and the span attribute names are
+//! the daemon's, so a run's trail reads the same whichever runner
+//! produced it.
+//!
+//! Pure: takes data and returns data — no I/O, no clock, no spawning;
+//! time is passed in (ADR-0001 D2).
+
+use crate::span::{span_id, ItemRef, Span, Stage};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+
+/// The source label of every span the Rust runner builds (ADR-0001 D3,
+/// issue #41) — the daemon's are `daemon`.
+pub const RUNNER_SOURCE: &str = "spiral";
+
+/// The anti-loop marker every reporter comment ends with
+/// (`agent-report.sh`'s default; a `local.toml` `marker` overrides).
+pub const DEFAULT_MARKER: &str = "<!-- issue-agent:autonomous-run -->";
+
+/// The label the issue carries while its run is in flight (the daemon's
+/// `agent_run_label` default).
+pub const DEFAULT_LABEL: &str = "agent-run";
+
+/// Display name of a chain entry that leaves the model to `opencode`'s
+/// default (the daemon's empty-chain-entry rendering).
+pub const DEFAULT_MODEL_NAME: &str = "opencode-default";
+
+/// The builder prompt's character budget (`agent_daemon.py`'s
+/// `PROMPT_MAX`). [`render_builder_prompt`] never returns more.
+pub const RUNNER_PROMPT_MAX_CHARS: usize = 60_000;
+
+// ------------------------------------------------------------------ job
+
+/// One work item's builder-prompt material (issue #41): what the
+/// daemon's prompt builder interpolated, named the same way. Text
+/// pieces keep the daemon's clipping — the parse clips what it got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuilderJob {
+    /// The repo full name (`owner/repo`) the issue lives in.
+    pub repo: String,
+    /// The issue number.
+    pub number: u64,
+    /// The issue title.
+    pub title: String,
+    /// The issue state (gh's, lowercase).
+    pub state: String,
+    /// The event author's login (`sender.login`).
+    pub author: String,
+    /// The issue's label names.
+    pub labels: Vec<String>,
+    /// The issue's assignee logins.
+    pub assignees: Vec<String>,
+    /// The issue body (`""` when it has none).
+    pub body: String,
+    /// The event type that queued the run (`issues`, `issue_comment`).
+    pub event: String,
+    /// The subscribed action (`opened`, `created`, …).
+    pub action: String,
+    /// The triggering comment as `(login, body)` — `None` when the
+    /// event carries no comment block; the render omits it then.
+    pub comment: Option<(String, String)>,
+}
+
+impl BuilderJob {
+    /// The prompt material behind one GitHub webhook payload: exactly
+    /// what the daemon's `build_prompt` read off `payload` — the issue's
+    /// number/title/state/labels/assignees/body, the sender's login, the
+    /// action and, when present, the triggering comment. Fields the
+    /// payload does not name fall back the way the daemon's did
+    /// (`unknown` author, `?` state; the label list falls to the
+    /// render's `none`). The title, body and comment keep the daemon's
+    /// clipping: title 200, body and comment 8000.
+    pub fn from_payload(item: &ItemRef, event: &str, payload: &Value) -> BuilderJob {
+        let repo = format!("{}/{}", item.owner, item.repo);
+        let issue = payload.get("issue");
+        let title = issue
+            .and_then(|issue| issue.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let state = issue
+            .and_then(|issue| issue.get("state"))
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let author = payload
+            .get("sender")
+            .and_then(|sender| sender.get("login"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let labels = issue
+            .and_then(|issue| issue.get("labels"))
+            .and_then(Value::as_array)
+            .map(|labels| {
+                labels
+                    .iter()
+                    .filter_map(|label| label.get("name").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let assignees = issue
+            .and_then(|issue| issue.get("assignees"))
+            .and_then(Value::as_array)
+            .map(|assignees| {
+                assignees
+                    .iter()
+                    .filter_map(|assignee| assignee.get("login").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let body = issue
+            .and_then(|issue| issue.get("body"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let action = payload
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or(event);
+        let comment = payload.get("comment").map(|comment| {
+            let login = comment
+                .get("user")
+                .and_then(|user| user.get("login"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let body = comment.get("body").and_then(Value::as_str).unwrap_or("");
+            (login.to_string(), clip(body, 8000))
+        });
+        BuilderJob {
+            repo,
+            number: item.issue,
+            title: clip(title, 200),
+            state: state.to_string(),
+            author: author.to_string(),
+            labels,
+            assignees,
+            body: clip(body, 8000),
+            event: event.to_string(),
+            action: action.to_string(),
+            comment,
+        }
+    }
+}
+
+// --------------------------------------------------------------- render
+
+/// The daemon's `_clip` (issue #41): strip the ends, and a text longer
+/// than the limit is cut with the `...(truncated)` note on its own line.
+fn clip(text: &str, limit: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() > limit {
+        let mut cut: String = text.chars().take(limit).collect();
+        cut.push_str("\n...(truncated)");
+        cut
+    } else {
+        text.to_string()
+    }
+}
+
+/// The builder prompt behind `template` and `job` (issue #41). Every
+/// placeholder the template names is filled:
+///
+///   - `{{repo}}`, `{{event}}`, `{{action}}`, `{{number}}`, `{{title}}`,
+///     `{{state}}`, `{{author}}`, `{{body}}` — the job's material;
+///   - `{{labels}}` / `{{assignees}}` — the names joined with `, `,
+///     `none` when the list is empty (the daemon's rendering);
+///   - `{{comment_block}}` — `--- TRIGGERING COMMENT BY <login> ---`
+///     with the comment, or nothing at all when the event has no
+///     comment;
+///   - `{{reporter_command}}` — `spiral report <number>`, this issue's
+///     reporter invocation, where the daemon had `agent-report.sh`
+///     (step 3 names it twice).
+///
+/// When the rendered prompt exceeds `max_chars`, it is cut so the total
+/// (including the closing `...(prompt truncated)` note) stays within
+/// `max_chars` — the daemon's cut could overshoot by the note's own
+/// length; this one counts it.
+pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize) -> String {
+    let list = |values: &[String]| {
+        if values.is_empty() {
+            "none".to_string()
+        } else {
+            values.join(", ")
+        }
+    };
+    let comment_block = match &job.comment {
+        Some((login, body)) => {
+            format!("\n--- TRIGGERING COMMENT BY {login} ---\n{body}\n")
+        }
+        None => String::new(),
+    };
+    let reporter_command = format!("spiral report {}", job.number);
+    let filled = template
+        .replace("{{repo}}", &job.repo)
+        .replace("{{event}}", &job.event)
+        .replace("{{action}}", &job.action)
+        .replace("{{number}}", &job.number.to_string())
+        .replace("{{title}}", &job.title)
+        .replace("{{state}}", &job.state)
+        .replace("{{author}}", &job.author)
+        .replace("{{labels}}", &list(&job.labels))
+        .replace("{{assignees}}", &list(&job.assignees))
+        .replace("{{body}}", &job.body)
+        .replace("{{comment_block}}", &comment_block)
+        .replace("{{reporter_command}}", &reporter_command);
+    fit(filled, max_chars)
+}
+
+/// Cut `text` to `max_chars`, the closing note counted in.
+fn fit(text: String, max_chars: usize) -> String {
+    const NOTE: &str = "\n...(prompt truncated)";
+    let note_chars = NOTE.chars().count();
+    if text.chars().count() <= max_chars {
+        return text;
+    }
+    if max_chars <= note_chars {
+        // Even the note does not fit: the budget itself is the cut.
+        return text.chars().take(max_chars).collect();
+    }
+    let cut = max_chars - note_chars;
+    let mut out: String = text.chars().take(cut).collect();
+    out.push_str(NOTE);
+    out
+}
+
+// ---------------------------------------------------------------- names
+
+/// The isolated worktree of one run on one issue (issue #41): the
+/// daemon's `issue-<num>-<yymmddHHMMSS>`, the digits read off the RFC
+/// 3339 UTC `now`. A `now` without a readable key falls back to the
+/// digits `now` carries (the last twelve, zero-padded) — a name is
+/// always produced.
+pub fn worktree_name(item: &ItemRef, now: &str) -> String {
+    format!("issue-{}-{}", item.issue, worktree_digits(now))
+}
+
+/// The run log's file name (issue #41): the daemon's
+/// `<ts>-run<id>-<slug>-i<num>.log` with the compact UTC `ts` — e.g.
+/// `20261210T205655Z-run11-spiral-i7.log`; matches
+/// [`crate::transcript::run_log_name_matches`]. The slug is the repo
+/// name part of the item's full name. A `now` without a readable key
+/// falls back the same way [`worktree_name`] does.
+pub fn run_log_name(item: &ItemRef, run: u64, now: &str) -> String {
+    format!(
+        "{}-run{run}-{}-i{}.log",
+        compact_ts(now),
+        item.repo,
+        item.issue,
+    )
+}
+
+/// The six calendar digits off an RFC 3339 UTC timestamp, as
+/// `(year, month, day, hour, minute, second)` — what
+/// [`crate::span::ts_key`] makes of it, nanoseconds dropped. `None`
+/// when `now` does not read as one.
+fn now_time(now: &str) -> Option<(u64, u64, u64, u64, u64, u64)> {
+    let (year, month, day, hour, minute, second, _) = crate::span::ts_key(now)?;
+    Some((year, month, day, hour, minute, second))
+}
+
+/// `now` as the log name's compact UTC ts (`%Y%m%dT%H%M%SZ`); an
+/// unreadable `now` degrades to a fixed-width zero ts, so the name
+/// keeps its shape.
+fn compact_ts(now: &str) -> String {
+    match now_time(now) {
+        Some((year, month, day, hour, minute, second)) => {
+            format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z")
+        }
+        None => "0000000000000Z".into(),
+    }
+}
+
+/// The worktree digits (`%y%m%d%H%M%S`), or the graceful fallback: the
+/// ASCII digits of `now`, at most the last twelve, zero-padded to
+/// twelve (deterministic width; uniqueness lives in the run's clock).
+fn worktree_digits(now: &str) -> String {
+    match now_time(now) {
+        Some((year, month, day, hour, minute, second)) => format!(
+            "{yy:02}{month:02}{day:02}{hour:02}{minute:02}{second:02}",
+            yy = year % 100,
+        ),
+        None => {
+            let digits: String = now.chars().filter(|c| c.is_ascii_digit()).collect();
+            let skip = digits.len().saturating_sub(12);
+            format!("{:0>12}", &digits[skip..])
+        }
+    }
+}
+
+// ----------------------------------------------------------------- chain
+
+/// The model to try next (issue #41): the chain entry at `attempts` —
+/// how many attempts have already been made. `None` is the chain
+/// exhausted. An entry may be `""` — the builder's default model.
+pub fn next_model(chain: &[String], attempts: usize) -> Option<&str> {
+    chain.get(attempts).map(String::as_str)
+}
+
+/// The display name of a chain entry (the daemon's rendering): `""` is
+/// [`DEFAULT_MODEL_NAME`], everything else passes through.
+pub fn display_model(model: &str) -> &str {
+    if model.is_empty() {
+        DEFAULT_MODEL_NAME
+    } else {
+        model
+    }
+}
+
+// -------------------------------------------------------------- reporter
+
+/// A reporter comment's phase (issue #41), as `agent-report.sh` names
+/// them. [`Phase::as_str`] is the spelled-out phase in the title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// The run is queued (the intake said yes).
+    Queued,
+    /// A runner picked the run up.
+    Start,
+    /// A mid-run progress line (the agent's own reports land here).
+    Progress,
+    /// A fallback warning, a delayed run, a cleanup miss.
+    Warn,
+    /// The run's final summary — what shipped or why nothing.
+    Summary,
+    /// The run finished (success shape).
+    Done,
+    /// The run failed (failure shape).
+    Fail,
+}
+
+impl Phase {
+    /// The string the comment title carries.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Phase::Queued => "queued",
+            Phase::Start => "start",
+            Phase::Progress => "progress",
+            Phase::Warn => "warn",
+            Phase::Summary => "summary",
+            Phase::Done => "done",
+            Phase::Fail => "fail",
+        }
+    }
+
+    /// The phase a reporter command was invoked with: `spiral report
+    /// <issue> <phase>` spells it as `as_str` does. `None` is not a
+    /// phase — the reporter rejects the invocation.
+    pub fn from_name(name: &str) -> Option<Phase> {
+        Some(match name {
+            "queued" => Phase::Queued,
+            "start" => Phase::Start,
+            "progress" => Phase::Progress,
+            "warn" => Phase::Warn,
+            "summary" => Phase::Summary,
+            "done" => Phase::Done,
+            "fail" => Phase::Fail,
+            _ => return None,
+        })
+    }
+
+    /// The icon the comment title opens with (the reporter's table).
+    fn icon(self) -> &'static str {
+        match self {
+            Phase::Queued => "⏭",
+            Phase::Start => "🚀",
+            Phase::Progress => "▶️",
+            Phase::Warn => "⚠️",
+            Phase::Summary => "✅",
+            Phase::Done => "🏁",
+            Phase::Fail => "❌",
+        }
+    }
+}
+
+/// One reporter comment's body (issue #41): the shape
+/// `agent-report.sh` posts —
+///
+/// ```text
+/// {icon} **Issue agent · run {run} · {phase}** · `{model}`
+///
+/// {message}
+///
+/// {marker}
+/// ```
+///
+/// The message block drops out when empty; the marker never does — every
+/// comment ends with it (the anti-loop marker the gates look for). An
+/// empty `model` reads as `auto` (the reporter's default).
+pub fn report_comment(phase: Phase, run: u64, model: &str, message: &str, marker: &str) -> String {
+    let model = if model.is_empty() { "auto" } else { model };
+    let title = format!(
+        "{} **Issue agent · run {run} · {}** · `{model}`",
+        phase.icon(),
+        phase.as_str(),
+    );
+    if message.is_empty() {
+        format!("{title}\n\n{marker}")
+    } else {
+        format!("{title}\n\n{message}\n{marker}")
+    }
+}
+
+// ------------------------------------------------------------------ home
+
+/// The runner's configuration out of `$SPIRAL_HOME`/`local.toml`
+/// (issue #41): where the checkouts live and who gets assigned. The
+/// daemon reads the same pieces; the same names, the same defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RunnerHome {
+    /// `[repos]`: full name `owner/repo` → checkout path. The runner
+    /// refuses a run whose repo has no entry.
+    pub repos: BTreeMap<String, String>,
+    /// `agent_login`: the login runs are assigned to; empty assigns
+    /// nobody (the label still goes on).
+    pub login: String,
+    /// `agent_run_label`: the in-flight label — [`DEFAULT_LABEL`]
+    /// (`agent-run`) when unnamed.
+    pub label: String,
+    /// `marker`: the reporter's marker — [`DEFAULT_MARKER`] when unnamed.
+    pub marker: String,
+    /// `opencode_path`: the builder's binary — a full path or a `PATH`
+    /// name; empty is `opencode` on `PATH`.
+    pub opencode_path: String,
+}
+
+/// The runner configuration out of a `local.toml` text (issue #41).
+/// `None` when the file does not parse; pieces not named keep the
+/// daemon's defaults (an absent `[repos]` included — nothing to run
+/// then).
+pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
+    #[derive(Debug, Default, ::serde::Deserialize)]
+    struct Local {
+        /// Only `[repos]` and the four flat keys matter here.
+        #[serde(default)]
+        repos: BTreeMap<String, String>,
+        #[serde(default)]
+        agent_login: String,
+        #[serde(default)]
+        agent_run_label: String,
+        #[serde(default)]
+        marker: String,
+        #[serde(default)]
+        opencode_path: String,
+    }
+    let table = ::toml::from_str::<Local>(text).ok()?;
+    let trim = |value: String| value.trim().to_string();
+    let or_default = |value: String, default: &str| match trim(value) {
+        filled if filled.is_empty() => default.to_string(),
+        filled => filled,
+    };
+    Some(RunnerHome {
+        repos: table
+            .repos
+            .into_iter()
+            .map(|(name, path)| (name.trim().to_string(), trim(path)))
+            .collect(),
+        login: trim(table.agent_login),
+        label: or_default(table.agent_run_label, DEFAULT_LABEL),
+        marker: or_default(table.marker, DEFAULT_MARKER),
+        opencode_path: trim(table.opencode_path),
+    })
+}
+
+// ----------------------------------------------------------------- spans
+
+/// The five build kinds' span builder: one place to hold the Rust
+/// runner's span rules (issue #41) — source [`RUNNER_SOURCE`], stage
+/// [`Stage::Build`], the id hashed from the run's own key. The attrs
+/// arrive routed already: the constructors below leave out the keys
+/// that became `item`/`run`, because those keys never enter `attrs`
+/// here — the daemon's records carry them in, and
+/// [`crate::ingest_daemon::daemon_line_to_span`] takes them out again.
+fn runner_span(
+    key: String,
+    ts: &str,
+    item: Option<ItemRef>,
+    run: Option<u64>,
+    kind: &str,
+    attrs: Map<String, Value>,
+    factory_version: &str,
+) -> Span {
+    Span::new(
+        span_id(RUNNER_SOURCE, &key),
+        ts.to_string(),
+        item,
+        run,
+        Stage::Build,
+        kind,
+        RUNNER_SOURCE,
+        factory_version,
+        attrs,
+    )
+}
+
+/// The `owner/repo#issue` an item displays as — the span-id key form.
+fn item_key(item: &ItemRef) -> String {
+    format!("{item}")
+}
+
+/// `run_started` (issue #41): the runner took a queued job. Routed like
+/// the daemon's record: `repo`/`issue` → the item, `run_id` → the run —
+/// neither stays in `attrs`. `attrs` keep `event`, `action`, the
+/// `models` chain (array; `""` is the default-model entry) and the run
+/// log's `log` name.
+#[allow(clippy::too_many_arguments)]
+pub fn run_started_span(
+    item: &ItemRef,
+    run: u64,
+    event: &str,
+    action: &str,
+    chain: &[String],
+    log_name: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("event".into(), json!(event));
+    attrs.insert("action".into(), json!(action));
+    attrs.insert("models".into(), json!(chain));
+    attrs.insert("log".into(), json!(log_name));
+    runner_span(
+        format!("run_started:{}:{run}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "run_started",
+        attrs,
+        factory_version,
+    )
+}
+
+/// `model_retry` (issue #41): one model exited non-zero (or could not
+/// spawn, exit code `-1`) and the chain moves on. Routed: `repo`/
+/// `issue` → item, `run_id` → run. `attrs` keep `model` (the display
+/// name) and `exit_code`; `attempt` is the failing attempt's index —
+/// the id's discriminator, so two retries never share a span id.
+pub fn model_retry_span(
+    item: &ItemRef,
+    run: u64,
+    attempt: usize,
+    model: &str,
+    exit_code: i64,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("model".into(), json!(model));
+    attrs.insert("exit_code".into(), json!(exit_code));
+    runner_span(
+        format!("model_retry:{}:{run}:{attempt}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "model_retry",
+        attrs,
+        factory_version,
+    )
+}
+
+/// `agent_exit` (issue #41): the `opencode` process of one attempt came
+/// back (exit code, wall seconds, the session id when the stream named
+/// one). Routed like the daemon's record — `repo`/`issue` → the item,
+/// and no `run_id`: the span carries no run number (the scorecard tie
+/// is the ts window). `attrs` keep `model`, `exit_code`, `duration_s`
+/// and `session` — absent, not `null`, when unknown, as the daemon's
+/// omission. `attempt` is the id's discriminator again: two attempts on
+/// one item never share an id.
+#[allow(clippy::too_many_arguments)]
+pub fn agent_exit_span(
+    item: &ItemRef,
+    attempt: usize,
+    model: &str,
+    exit_code: i64,
+    duration_s: f64,
+    session: Option<&str>,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("model".into(), json!(model));
+    attrs.insert("exit_code".into(), json!(exit_code));
+    attrs.insert("duration_s".into(), json!(round_tenth(duration_s)));
+    if let Some(session) = session {
+        attrs.insert("session".into(), json!(session));
+    }
+    runner_span(
+        format!("agent_exit:{}:{attempt}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        None,
+        "agent_exit",
+        attrs,
+        factory_version,
+    )
+}
+
+/// `run_finished` (issue #41): the chain is done — `attrs.status` is
+/// `success`, `failed` or `timeout` (the builder hit its limit).
+/// Routed like the daemon's record: `run_id` → the run, and no `repo`/
+/// `issue` — the span carries no item and lands in the fleet file
+/// (the item's state must not read this result as a verdict; that flip
+/// stays the verifier's). `attrs` keep `status`, `model` (the model
+/// that produced; `null` when none did), `session` and `duration_s`
+/// (queue → finish).
+pub fn run_finished_span(
+    run: u64,
+    status: &str,
+    model: Option<&str>,
+    session: Option<&str>,
+    duration_s: f64,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("status".into(), json!(status));
+    attrs.insert(
+        "model".into(),
+        match model {
+            Some(model) => json!(model),
+            None => Value::Null,
+        },
+    );
+    attrs.insert(
+        "session".into(),
+        match session {
+            Some(session) => json!(session),
+            None => Value::Null,
+        },
+    );
+    attrs.insert("duration_s".into(), json!(round_tenth(duration_s)));
+    runner_span(
+        format!("run_finished:{run}"),
+        ts,
+        None,
+        Some(run),
+        "run_finished",
+        attrs,
+        factory_version,
+    )
+}
+
+/// `run_elapsed_warning` (issue #41): a run still in flight after
+/// `minutes` whole minutes (the daemon's watchdog kind). Routed:
+/// `run_id` → run, `repo`/`issue` → item. `attrs` keep `minutes`.
+pub fn run_elapsed_warning_span(
+    item: &ItemRef,
+    run: u64,
+    minutes: u64,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("minutes".into(), json!(minutes));
+    runner_span(
+        format!("run_elapsed_warning:{}:{run}:{minutes}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "run_elapsed_warning",
+        attrs,
+        factory_version,
+    )
+}
+
+/// Seconds kept to the daemon's one-decimal rounding (`round(x, 1)`).
+fn round_tenth(seconds: f64) -> f64 {
+    (seconds * 10.0).round() / 10.0
+}
+
+// --------------------------------------------------------------- tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEMPLATE: &str = "You are the autonomous GitHub-issue agent for repo {{repo}}.\n\
+                            ISSUE #{{number}} \"{{title}}\"\n\
+                            state={{state}} | author={{author}} | labels={{labels}}\n\
+                            --- ISSUE BODY ---\n{{body}}\n{{comment_block}}\nYOUR JOB\n\
+                            bash {{reporter_command}} progress\n\
+                            bash {{reporter_command}} summary\n";
+
+    fn job() -> BuilderJob {
+        BuilderJob {
+            repo: "masoudghanbarii/spiral".into(),
+            number: 41,
+            title: "Rust runner".into(),
+            state: "open".into(),
+            author: "hmac".into(),
+            labels: vec!["rust".into(), "phase 5".into()],
+            assignees: vec!["hmac".into()],
+            body: "ship it".into(),
+            event: "issues".into(),
+            action: "opened".into(),
+            comment: None,
+        }
+    }
+
+    #[test]
+    fn render_fills_every_placeholder_and_keeps_the_rules() {
+        let text = render_builder_prompt(TEMPLATE, &job(), RUNNER_PROMPT_MAX_CHARS);
+        assert!(!text.contains("{{"), "{text}");
+        assert!(text.contains("for repo masoudghanbarii/spiral."));
+        assert!(text.contains("ISSUE #41 \"Rust runner\""));
+        assert!(text.contains("labels=rust, phase 5"));
+        assert!(text.contains("--- ISSUE BODY ---\nship it"));
+        // The reporter command appears twice, filled with the number.
+        assert_eq!(text.matches("spiral report 41").count(), 2);
+        // No comment, no block — and no hole left behind.
+        assert!(!text.contains("TRIGGERING COMMENT"));
+        assert!(text.contains("ship it\n\nYOUR JOB\n"));
+    }
+
+    #[test]
+    fn render_names_a_triggering_comment_when_the_event_carries_one() {
+        let mut with_comment = job();
+        with_comment.comment = Some(("alice".into(), "please do it".into()));
+        let text = render_builder_prompt(TEMPLATE, &with_comment, RUNNER_PROMPT_MAX_CHARS);
+        // The block sits between the body and YOUR JOB, blank lines kept.
+        assert!(
+            text.contains(
+                "ship it\n\n--- TRIGGERING COMMENT BY alice ---\nplease do it\n\nYOUR JOB"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn render_labels_read_none_when_empty() {
+        let mut bare = job();
+        bare.labels = vec![];
+        bare.assignees = vec![];
+        let text = render_builder_prompt(TEMPLATE, &bare, RUNNER_PROMPT_MAX_CHARS);
+        assert!(text.contains("labels=none"));
+    }
+
+    #[test]
+    fn render_never_exceeds_the_budget_and_says_so() {
+        let mut huge = job();
+        huge.body = "x".repeat(200_000);
+        let budget = 40_000;
+        let text = render_builder_prompt(TEMPLATE, &huge, budget);
+        assert!(text.chars().count() <= budget);
+        assert!(text.ends_with("\n...(prompt truncated)"));
+        // A budget below the note's own length is respected too.
+        let tiny = render_builder_prompt(TEMPLATE, &huge, 10);
+        assert!(tiny.chars().count() <= 10);
+    }
+
+    #[test]
+    fn render_keeps_a_fitting_prompt_unharmed() {
+        let text = render_builder_prompt(TEMPLATE, &job(), 10_000);
+        assert!(!text.contains("truncated"));
+        assert_eq!(
+            text,
+            render_builder_prompt(TEMPLATE, &job(), RUNNER_PROMPT_MAX_CHARS)
+        );
+    }
+
+    #[test]
+    fn payload_becomes_the_job_the_daemon_prompt_read() {
+        let item = ItemRef::parse("octo/spiral#7").unwrap();
+        let payload: Value = serde_json::from_str(
+            r#"{
+                "action": "created",
+                "sender": {"login": "octo"},
+                "issue": {
+                    "number": 7,
+                    "title": "  trim me  ",
+                    "state": "open",
+                    "body": "the body",
+                    "labels": [{"name": "a"}, {"name": "b"}],
+                    "assignees": [{"login": "octo"}]
+                },
+                "comment": {"user": {"login": "alice"}, "body": "go"}
+            }"#,
+        )
+        .unwrap();
+        let job = BuilderJob::from_payload(&item, "issue_comment", &payload);
+        assert_eq!(job.repo, "octo/spiral");
+        assert_eq!(job.number, 7);
+        assert_eq!(job.title, "trim me");
+        assert_eq!(job.state, "open");
+        assert_eq!(job.author, "octo");
+        assert_eq!(job.labels, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(job.assignees, vec!["octo".to_string()]);
+        assert_eq!(job.action, "created");
+        assert_eq!(job.comment, Some(("alice".into(), "go".into())));
+    }
+
+    #[test]
+    fn payload_without_comment_or_material_falls_back_like_the_daemon() {
+        let item = ItemRef::parse("octo/spiral#7").unwrap();
+        let job = BuilderJob::from_payload(&item, "issues", &serde_json::json!({}));
+        assert_eq!(job.author, "unknown");
+        assert_eq!(job.state, "?");
+        assert_eq!(job.action, "issues");
+        assert!(job.labels.is_empty());
+        assert!(job.assignees.is_empty());
+        assert_eq!(job.body, "");
+        assert_eq!(job.comment, None);
+    }
+
+    #[test]
+    fn clip_mirrors_the_daemons_clip() {
+        assert_eq!(clip("  padded  ", 8000), "padded");
+        assert_eq!(clip("", 10), "");
+        let long = clip("x".repeat(3000).as_str(), 2000);
+        assert_eq!(long.chars().count(), 2000 + "\n...(truncated)".len());
+    }
+
+    #[test]
+    fn worktree_names_match_the_daemons_shape() {
+        let item = ItemRef::parse("octo/spiral#41").unwrap();
+        assert_eq!(
+            worktree_name(&item, "2026-05-30T09:07:08Z"),
+            "issue-41-260530090708"
+        );
+        // A late-in-the-year timestamp keeps the two-digit year.
+        assert_eq!(
+            worktree_name(&item, "2026-12-31T23:59:59Z"),
+            "issue-41-261231235959"
+        );
+    }
+
+    #[test]
+    fn worktree_names_survive_an_unreadable_timestamp() {
+        let item = ItemRef::parse("octo/spiral#41").unwrap();
+        // The digits of the string, the last twelve, zero-padded.
+        assert_eq!(
+            worktree_name(&item, "not-a-time-1715301234"),
+            "issue-41-001715301234"
+        );
+        assert_eq!(worktree_name(&item, ""), "issue-41-000000000000");
+    }
+
+    #[test]
+    fn run_log_names_match_the_daemons_shape_and_the_transcripts_reader() {
+        let item = ItemRef::parse("octo/spiral#7").unwrap();
+        assert_eq!(
+            run_log_name(&item, 11, "2026-12-10T20:56:55Z"),
+            "20261210T205655Z-run11-spiral-i7.log"
+        );
+        assert!(crate::transcript::run_log_name_matches(
+            &run_log_name(&item, 11, "2026-12-10T20:56:55Z"),
+            11,
+            7
+        ));
+        assert!(!crate::transcript::run_log_name_matches(
+            &run_log_name(&item, 11, "2026-12-10T20:56:55Z"),
+            1,
+            7
+        ));
+    }
+
+    #[test]
+    fn next_model_walks_the_chain() {
+        let chain: Vec<String> = vec!["alpha".into(), "".into()];
+        assert_eq!(next_model(&chain, 0), Some("alpha"));
+        assert_eq!(next_model(&chain, 1), Some(""));
+        assert_eq!(next_model(&chain, 2), None);
+        assert_eq!(next_model(&[], 0), None);
+    }
+
+    #[test]
+    fn display_model_names_the_default_entry() {
+        assert_eq!(display_model(""), DEFAULT_MODEL_NAME);
+        assert_eq!(display_model("x"), "x");
+    }
+
+    #[test]
+    fn report_comments_match_the_reporters_shape() {
+        let marker = DEFAULT_MARKER;
+        let done = report_comment(Phase::Done, 11, "gpt-x", "Run finished", marker);
+        assert_eq!(
+            done,
+            format!("🏁 **Issue agent · run 11 · done** · `gpt-x`\n\nRun finished\n{marker}")
+        );
+        // Every comment ends with the marker, whatever the phase.
+        for phase in [
+            Phase::Queued,
+            Phase::Start,
+            Phase::Progress,
+            Phase::Warn,
+            Phase::Summary,
+            Phase::Done,
+            Phase::Fail,
+        ] {
+            let body = report_comment(phase, 3, "", "msg", marker);
+            assert!(body.starts_with(phase.icon()), "{body}");
+            assert!(body.ends_with(marker), "{body}");
+            assert!(body.contains(&format!("**Issue agent · run 3 · {}**", phase.as_str())));
+        }
+        // An empty model reads auto, an empty message drops its block.
+        let bare = report_comment(Phase::Start, 3, "", "", marker);
+        assert!(bare.contains("· `auto`"), "{bare}");
+        assert!(bare.ends_with(&format!("\n\n{marker}")), "{bare}");
+    }
+
+    #[test]
+    fn runner_home_config_reads_local_toml_with_daemon_defaults() {
+        let home = runner_home_config(
+            r#"
+            agent_login = "hmac"
+            [repos]
+            "octo/spiral" = "~/repos/spiral"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            home.repos.get("octo/spiral").map(String::as_str),
+            Some("~/repos/spiral")
+        );
+        assert_eq!(home.login, "hmac");
+        assert_eq!(home.label, "agent-run");
+        assert_eq!(home.marker, DEFAULT_MARKER);
+        assert_eq!(home.opencode_path, "");
+
+        let full = runner_home_config(
+            r#"
+            agent_login = "x"
+            agent_run_label = "agent-run-2"
+            marker = "<!-- other -->"
+            opencode_path = "/opt/oc/bin/opencode"
+            [repos]
+            "octo/spiral" = "/a/b"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(full.label, "agent-run-2");
+        assert_eq!(full.marker, "<!-- other -->");
+        assert_eq!(full.opencode_path, "/opt/oc/bin/opencode");
+    }
+
+    #[test]
+    fn runner_home_config_rejects_a_broken_file() {
+        assert!(runner_home_config("this is not toml =").is_none());
+    }
+
+    #[test]
+    fn run_started_span_routes_and_stays_build() {
+        let item = ItemRef::parse("octo/spiral#41").unwrap();
+        let span = run_started_span(
+            &item,
+            12,
+            "issues",
+            "opened",
+            &["alpha".to_string(), "".to_string()],
+            "20261210T205655Z-run12-spiral-i41.log",
+            "2026-12-10T20:56:55Z",
+            "v0.2.0",
+        );
+        assert_eq!(span.kind, "run_started");
+        assert_eq!(span.stage, Stage::Build);
+        assert_eq!(span.source, "spiral");
+        assert_eq!(span.run, Some(12));
+        assert_eq!(span.item.as_ref(), Some(&item));
+        assert_eq!(
+            span.attrs.get("event").and_then(Value::as_str),
+            Some("issues")
+        );
+        assert_eq!(
+            span.attrs.get("action").and_then(Value::as_str),
+            Some("opened")
+        );
+        assert_eq!(
+            span.attrs
+                .get("models")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(2)
+        );
+        assert!(span
+            .attrs
+            .get("log")
+            .and_then(Value::as_str)
+            .unwrap()
+            .ends_with(".log"));
+        // The routed keys are not in attrs.
+        assert!(!span.attrs.contains_key("repo"));
+        assert!(!span.attrs.contains_key("issue"));
+        assert!(!span.attrs.contains_key("run_id"));
+        span.validate().unwrap();
+    }
+
+    #[test]
+    fn model_retry_span_keeps_model_and_exit_code() {
+        let item = ItemRef::parse("octo/spiral#41").unwrap();
+        let span = model_retry_span(&item, 12, 0, "alpha", 1, "2026-12-10T21:00:00Z", "v0.2.0");
+        assert_eq!(
+            span.attrs.get("model").and_then(Value::as_str),
+            Some("alpha")
+        );
+        assert_eq!(span.attrs.get("exit_code").and_then(Value::as_i64), Some(1));
+        assert_eq!(span.run, Some(12));
+        assert_eq!(span.stage, Stage::Build);
+        span.validate().unwrap();
+    }
+
+    #[test]
+    fn agent_exit_span_carries_no_run_number() {
+        let item = ItemRef::parse("octo/spiral#41").unwrap();
+        let span = agent_exit_span(
+            &item,
+            0,
+            "alpha",
+            0,
+            12.34,
+            Some("ses_abc"),
+            "2026-12-10T21:00:00Z",
+            "v0.2.0",
+        );
+        assert_eq!(span.run, None, "the daemon's agent_exit names no run_id");
+        assert_eq!(span.item.as_ref(), Some(&item));
+        assert_eq!(
+            span.attrs.get("session").and_then(Value::as_str),
+            Some("ses_abc")
+        );
+        assert_eq!(
+            span.attrs.get("duration_s").and_then(Value::as_f64),
+            Some(12.3)
+        );
+        let silent = agent_exit_span(
+            &item,
+            1,
+            "beta",
+            0,
+            12.0,
+            None,
+            "2026-12-10T21:00:00Z",
+            "v0.2.0",
+        );
+        assert!(!silent.attrs.contains_key("session"));
+        span.validate().unwrap();
+        silent.validate().unwrap();
+    }
+
+    #[test]
+    fn run_finished_span_carries_no_item() {
+        let span = run_finished_span(
+            12,
+            "success",
+            Some("beta"),
+            Some("ses_abc"),
+            61.5,
+            "2026-12-10T22:00:00Z",
+            "v0.2.0",
+        );
+        assert_eq!(
+            span.item, None,
+            "the daemon's run_finished names no repo/issue"
+        );
+        assert_eq!(span.run, Some(12));
+        assert_eq!(
+            span.attrs.get("status").and_then(Value::as_str),
+            Some("success")
+        );
+        assert_eq!(
+            span.attrs.get("model").and_then(Value::as_str),
+            Some("beta")
+        );
+        let failed = run_finished_span(
+            12,
+            "failed",
+            None,
+            None,
+            5.0,
+            "2026-12-10T22:00:00Z",
+            "v0.2.0",
+        );
+        assert_eq!(failed.attrs.get("model"), Some(&Value::Null));
+        assert_eq!(failed.attrs.get("session"), Some(&Value::Null));
+        span.validate().unwrap();
+        failed.validate().unwrap();
+    }
+
+    #[test]
+    fn run_elapsed_warning_span_keeps_minutes_only() {
+        let item = ItemRef::parse("octo/spiral#41").unwrap();
+        let span = run_elapsed_warning_span(&item, 12, 20, "2026-12-10T21:20:00Z", "v0.2.0");
+        assert_eq!(span.attrs.get("minutes").and_then(Value::as_u64), Some(20));
+        assert_eq!(span.attrs.len(), 1);
+        assert_eq!(span.run, Some(12));
+        span.validate().unwrap();
+    }
+}

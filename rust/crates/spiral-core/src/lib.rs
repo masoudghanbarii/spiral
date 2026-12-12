@@ -13,6 +13,7 @@ pub mod intake;
 pub mod lifecycle;
 pub mod metrics;
 pub mod release;
+pub mod runner;
 pub mod scorecard;
 pub mod signatures;
 pub mod span;

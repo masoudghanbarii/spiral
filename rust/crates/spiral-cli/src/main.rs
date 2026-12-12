@@ -17,6 +17,7 @@ use spiral_cli::ingest;
 use spiral_cli::intake;
 use spiral_cli::metrics;
 use spiral_cli::release_check;
+use spiral_cli::report;
 use spiral_cli::run;
 use spiral_cli::score;
 use spiral_cli::serve::{self, Options, StartError};
@@ -28,6 +29,7 @@ fn main() {
         Some("serve") => serve_cmd(&argv[1..]),
         Some("ingest") => std::process::exit(ingest::run(&argv[1..])),
         Some("intake") => std::process::exit(intake::run(&argv[1..])),
+        Some("report") => std::process::exit(report::run(&argv[1..])),
         Some("factory") => std::process::exit(factory::run(&argv[1..])),
         Some("run") => std::process::exit(run::run(&argv[1..])),
         Some("analyze") => std::process::exit(analyze::run(&argv[1..])),

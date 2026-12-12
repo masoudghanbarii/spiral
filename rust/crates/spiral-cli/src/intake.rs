@@ -17,9 +17,15 @@
 //! printed or put in a span — an event's failure is a named reason, a
 //! stream's break is an exit-code class, nothing more.
 //!
-//! The loop runs until it is interrupted. A full queue is the intake's
-//! whole output: handing the queued jobs to the runner is D2 (ADR-0001
-//! D3), not this command.
+//! The loop runs until it is interrupted. Queued jobs are handed to the
+//! runner (issue #41): `run_with` builds the shared [`RunnerWiring`] —
+//! the queue, the queued-ack comment's facts and the runner thread —
+//! when the runner home and the builder prompt both read; a process
+//! without them still judges and queues (the spans), it just runs
+//! nothing, and says so on stderr once. The tests drive `stream_loop`
+//! with or without a wiring: with one, every admitted job takes its run
+//! id at enqueue and the ack comment lands (warn-only) through the
+//! wiring's GitHub edge.
 
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::intake::{
@@ -29,8 +35,11 @@ use spiral_core::intake::{
 };
 use spiral_core::lifecycle::iso;
 use spiral_core::span::Span;
+use spiral_exec::agent::OpenCodeRunner;
+use spiral_exec::github::{GhCli, GitHub};
+use spiral_exec::runner as builder_runner;
 use spiral_exec::stream::{reconnect_backoff_s, CurlEventSourceFactory, EventSource, SseOpener};
-use spiral_store::factory_files::load_factory;
+use spiral_store::factory_files::{load_builder_prompt, load_factory};
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::path::Path;
 
@@ -106,6 +115,12 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
     };
+    // The runner side (issue #41): built only when the runner home and
+    // the builder prompt both read — otherwise the intake still judges
+    // and queues (the spans), it just runs nothing, and the reason
+    // names itself on stderr once.
+    let gh = GhCli::new();
+    let wiring = build_runner_wiring(home, repo_root, &factory, &version, &gh, &store);
     stream_loop(
         &opener,
         &hook_secret,
@@ -113,8 +128,99 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         &factory,
         &version,
         &mut hooks,
+        wiring.as_ref(),
     );
     0
+}
+
+/// Assemble the runner side (issue #41): the runner home out of `$SPIRAL_HOME`'s
+/// `local.toml` (`[repos]` and friends), the builder prompt out of the
+/// checkout's factory, and the thread that eats the queue. `None` (with
+/// a stderr note) when a piece does not read — the wiring is all or
+/// nothing, because an ack comment that promises a run with nobody to
+/// run it would lie.
+fn build_runner_wiring<'a>(
+    home: &Path,
+    repo_root: &Path,
+    factory: &Factory,
+    version: &str,
+    github: &'a dyn GitHub,
+    store: &TraceStore,
+) -> Option<RunnerWiring<'a>> {
+    let home_file = home.join(LOCAL_TOML);
+    let Ok(home_text) = std::fs::read_to_string(&home_file) else {
+        eprintln!(
+            "spiral intake: the runner is unwired: {} reads not",
+            home_file.display()
+        );
+        return None;
+    };
+    let Some(runner_home) = spiral_core::runner::runner_home_config(&home_text) else {
+        eprintln!(
+            "spiral intake: the runner is unwired: {} parses not as a \
+             runner home ([repos] and friends)",
+            home_file.display()
+        );
+        return None;
+    };
+    if runner_home.repos.is_empty() {
+        eprintln!(
+            "spiral intake: the runner is unwired: {} names no checkout \
+             under [repos]",
+            home_file.display()
+        );
+        return None;
+    }
+    let template = match load_builder_prompt(repo_root) {
+        Ok(template) => template,
+        Err(e) => {
+            eprintln!(
+                "spiral intake: the runner is unwired: the builder prompt \
+                 reads not: {e}"
+            );
+            return None;
+        }
+    };
+    let config = builder_runner::RunnerConfig {
+        home: runner_home,
+        chain: factory.models.chain.clone(),
+        run_minutes: factory.budgets.run_minutes,
+        template,
+        factory_version: version.to_string(),
+    };
+    let queue = builder_runner::JobQueue::new();
+    let loop_queue = queue.clone();
+    let loop_store = store.clone();
+    let loop_agent = OpenCodeRunner::from_home(home);
+    let loop_config = config.clone();
+    let spinned = std::thread::Builder::new()
+        .name("spiral-runner".into())
+        .spawn(move || {
+            let gh = GhCli::new();
+            let mut stop = || false;
+            let mut now = serve::system_now_f64;
+            builder_runner::serve(
+                &loop_queue,
+                &gh,
+                &loop_agent,
+                &loop_store,
+                &loop_config,
+                &mut stop,
+                &mut now,
+                true,
+            );
+        })
+        .is_ok();
+    if !spinned {
+        eprintln!("spiral intake: the runner thread would not start");
+        return None;
+    }
+    Some(RunnerWiring {
+        queue,
+        chain: config.chain.clone(),
+        marker: config.home.marker.clone(),
+        github: Some(github),
+    })
 }
 
 /// The `local.toml` name of the relay configuration (issue #40), under
@@ -146,6 +252,24 @@ pub struct LoopHooks<'a> {
     pub stop: &'a mut dyn FnMut() -> bool,
 }
 
+/// The runner wiring (issue #41): what a queued job hands over. Built
+/// once by [`run_with`] when the runner's pieces all read; a process
+/// without one judges and queues as before — spans only, nothing runs.
+pub struct RunnerWiring<'a> {
+    /// The shared queue: a push assigns the run id (the daemon's id
+    /// fix) and the runner thread eats the job.
+    pub queue: builder_runner::JobQueue,
+    /// The factory's model chain — the queued-ack comment's model field
+    /// shows its first entry.
+    pub chain: Vec<String>,
+    /// The reporter marker (the runner home's).
+    pub marker: String,
+    /// The comment edge of the queued-ack comment — warn-only, like
+    /// every GitHub touch in the runner: a failed ack never unqueues a
+    /// job. The tests' fakes and `gh` both speak [`GitHub`].
+    pub github: Option<&'a dyn GitHub>,
+}
+
 /// The intake loop (issue #40). Until `stop`: open the stream, emit
 /// `stream_open` (the first connect) or `stream_recovered` (a reopen
 /// after a break, with the gap in seconds), frame the lines into events
@@ -161,6 +285,7 @@ pub fn stream_loop<O: SseOpener>(
     factory: &Factory,
     version: &str,
     hooks: &mut LoopHooks<'_>,
+    runner: Option<&RunnerWiring<'_>>,
 ) -> IntakeState {
     let mut state = IntakeState::default();
     let mut attempt: u64 = 0;
@@ -204,6 +329,7 @@ pub fn stream_loop<O: SseOpener>(
                                         version,
                                         &mut state,
                                         hooks,
+                                        runner,
                                     );
                                 }
                             } else {
@@ -223,6 +349,7 @@ pub fn stream_loop<O: SseOpener>(
                                     version,
                                     &mut state,
                                     hooks,
+                                    runner,
                                 );
                             }
                             let epoch = (hooks.now)();
@@ -269,6 +396,7 @@ pub fn stream_loop<O: SseOpener>(
 /// every verdict with its own span. One event's problems are never the
 /// loop's: an append that fails is a stderr line, and the stream goes
 /// on.
+#[allow(clippy::too_many_arguments)]
 fn judge_frame(
     events: &[SseEvent],
     secret: &str,
@@ -277,6 +405,7 @@ fn judge_frame(
     version: &str,
     state: &mut IntakeState,
     hooks: &mut LoopHooks<'_>,
+    runner: Option<&RunnerWiring<'_>>,
 ) {
     for sse in events {
         let webhook = WebhookEvent::parse(sse);
@@ -309,6 +438,34 @@ fn judge_frame(
                 // window).
                 state.record_queued(job.clone(), epoch);
                 append(store, &queued_span(&job, &stamp(epoch), version));
+                // The runner side (issue #41): the job takes its run id
+                // now — assigned at enqueue time, the daemon's id fix —
+                // and the ack comment names its position and the
+                // current run. Warn-only: a failed comment never
+                // unqueues a job.
+                if let Some(wiring) = runner {
+                    let (run, position) = wiring.queue.push(job.clone());
+                    if let Some(github) = wiring.github {
+                        let current = wiring.queue.current();
+                        let message = builder_runner::queue_ack_message(
+                            &job,
+                            position,
+                            current.as_ref(),
+                            epoch,
+                        );
+                        let repo_full = format!("{}/{}", job.item.owner, job.item.repo);
+                        let _ = github.comment(
+                            &repo_full,
+                            job.item.issue,
+                            &builder_runner::queued_ack_comment(
+                                run,
+                                &wiring.chain,
+                                &message,
+                                &wiring.marker,
+                            ),
+                        );
+                    }
+                }
             }
             // Full is a drop, not a skip (snapshot §9): its own kind.
             Admit::Skip(SkipReason::QueueFull) => {

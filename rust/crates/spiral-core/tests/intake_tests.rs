@@ -425,6 +425,7 @@ fn admit_skips_duplicate_delivery() {
             action: "opened".into(),
             delivery: "del-42".into(),
             queued_epoch: 0.0,
+            payload: event.body.clone(),
         })
     );
     state.record_queued(
@@ -434,6 +435,7 @@ fn admit_skips_duplicate_delivery() {
             action: "opened".into(),
             delivery: "del-42".into(),
             queued_epoch: 0.0,
+            payload: event.body.clone(),
         },
         0.0,
     );
@@ -494,6 +496,7 @@ fn admit_skips_the_daemon_marker_comment() {
             action: "created".into(),
             delivery: "del-42".into(),
             queued_epoch: 0.0,
+            payload: human.body.clone(),
         })
     );
 }
@@ -562,6 +565,7 @@ fn admit_skips_cooldown() {
             action: "opened".into(),
             delivery: "del-other".into(),
             queued_epoch: 419.0,
+            payload: other.body.clone(),
         })
     );
     // Just past the window, the same item queues again.
@@ -575,6 +579,7 @@ fn admit_skips_cooldown() {
             action: "opened".into(),
             delivery: "del-later".into(),
             queued_epoch: 420.0,
+            payload: later.body.clone(),
         })
     );
 }
@@ -597,14 +602,16 @@ fn admit_skips_hourly_cap() {
         state.run_timestamps.push(second as f64);
     }
     state.run_timestamps.push(-3601.0);
+    let event = issues_opened();
     assert_eq!(
-        admit(&issues_opened(), &state, &factory, 100.0),
+        admit(&event, &state, &factory, 100.0),
         Admit::Queue(IntakeJob {
-            item: issues_opened().item().unwrap(),
+            item: event.item().unwrap(),
             event: "issues".into(),
             action: "opened".into(),
             delivery: "del-42".into(),
             queued_epoch: 100.0,
+            payload: event.body.clone(),
         })
     );
 }
@@ -678,6 +685,7 @@ fn admit_queues_when_every_gate_passes() {
             action: "opened".into(),
             delivery: "del-42".into(),
             queued_epoch: now,
+            payload: event.body.clone(),
         })
     );
 }
@@ -820,6 +828,7 @@ fn the_event_level_spans_carry_their_facts() {
             action: "opened".into(),
             delivery: "del-42".into(),
             queued_epoch: 12.0,
+            payload: None,
         },
         TS,
         FACTORY_VERSION,

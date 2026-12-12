@@ -5,7 +5,7 @@
 //! offline-computed vectors (Python's `hmac`/`hashlib` over the exact
 //! canonical body bytes), so the loop verifies against real HMACs.
 
-use spiral_cli::intake::{run_with, stream_loop, LoopHooks};
+use spiral_cli::intake::{run_with, stream_loop, LoopHooks, RunnerWiring};
 use spiral_core::span::ItemRef;
 use spiral_exec::stream::{FakeEventSource, FakeEventSourceFactory};
 use spiral_store::trace::TraceStore;
@@ -284,6 +284,7 @@ fn the_loop_judges_events_and_lives_through_a_break() {
         &factory_of(&root),
         "loop-version",
         &mut hooks,
+        None,
     );
 
     // The queue: exactly the two signed events, in order.
@@ -448,6 +449,7 @@ fn the_loop_recovered_gap_counts_the_whole_outage() {
         &factory_of(&root),
         "gap-version",
         &mut hooks,
+        None,
     );
 
     let fleet = store.fleet_spans();
@@ -467,6 +469,150 @@ fn the_loop_recovered_gap_counts_the_whole_outage() {
         fleet[3].attrs.get("error"),
         Some(&serde_json::json!("curl_exit_28"))
     );
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// The runner wiring (issue #41): queued jobs take ids at enqueue, and
+// the queued-ack comment lands warn-only
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
+    let home = temp_dir("wired-home");
+    std::fs::create_dir_all(&home).unwrap();
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("wired-root");
+    std::fs::create_dir_all(&root).unwrap();
+    write_factory(&root, "on");
+    let store = TraceStore::open(&home).unwrap();
+
+    // One source: one signed event, then the stream breaks.
+    let source = FakeEventSource::new_broken(
+        [envelope_line("del-wired", 41, D41), String::new()],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source)]);
+    let stop_opener = opener.clone();
+
+    // The wiring: the shared queue, the factory's chain, the marker,
+    // and the recording fake as the comment edge.
+    let fake = spiral_exec::github::FakeGitHub::new();
+    let wiring = RunnerWiring {
+        queue: spiral_exec::runner::JobQueue::new(),
+        chain: vec!["test/model".to_string()],
+        marker: "<!-- probe-runner -->".to_string(),
+        github: Some(&fake),
+    };
+
+    // The clock: the open, the event's judgement, the break.
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+    };
+    let state = stream_loop(
+        &opener,
+        HOOK_SECRET,
+        &store,
+        &factory_of(&root),
+        "wire-version",
+        &mut hooks,
+        Some(&wiring),
+    );
+
+    // The intake's own ledger queued the job as before...
+    assert_eq!(state.queue.len(), 1);
+    assert_eq!(state.queue[0].item.issue, 41);
+    // ...and the wiring's queue holds it with its run id, assigned the
+    // moment it was pushed (the daemon's id fix).
+    assert_eq!(wiring.queue.len(), 1);
+    let (popped, run) = wiring.queue.try_pop().expect("the queued job pops");
+    assert_eq!(popped.item.issue, 41);
+
+    // The ack comment: the queued phase through the wiring's GitHub,
+    // the chain's first model as the model, the position, the idle
+    // current, the marker last.
+    let comments = fake.comments();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].repo, "masoudghanbarii/spiral");
+    assert_eq!(comments[0].issue, 41);
+    assert!(comments[0].body.starts_with(&format!(
+        "⏭ **Issue agent · run {run} · queued** · `test/model`"
+    )));
+    assert!(comments[0].body.contains(
+        "Queued `issues/opened` · position 1 in queue · current: idle · \
+         your run starts when the current one exits."
+    ));
+    assert!(comments[0].body.ends_with("<!-- probe-runner -->"));
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_unwired_loop_queues_without_comments() {
+    // No wiring: the intake judges and queues exactly as issue #40
+    // left it — no run id, no ack comment, no GitHub traffic.
+    let home = temp_dir("unwired-home");
+    std::fs::create_dir_all(&home).unwrap();
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("unwired-root");
+    std::fs::create_dir_all(&root).unwrap();
+    write_factory(&root, "on");
+    let store = TraceStore::open(&home).unwrap();
+
+    let source = FakeEventSource::new_broken(
+        [envelope_line("del-unwired", 41, D41), String::new()],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source)]);
+    let stop_opener = opener.clone();
+    let fake = spiral_exec::github::FakeGitHub::new();
+
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+    };
+    let state = stream_loop(
+        &opener,
+        HOOK_SECRET,
+        &store,
+        &factory_of(&root),
+        "unwire-version",
+        &mut hooks,
+        None,
+    );
+
+    assert_eq!(state.queue.len(), 1);
+    assert!(fake.comments().is_empty());
 
     std::fs::remove_dir_all(home).unwrap();
     std::fs::remove_dir_all(root).unwrap();

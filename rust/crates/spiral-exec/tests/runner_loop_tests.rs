@@ -1,0 +1,577 @@
+//! spiral-exec::runner's loop tests (issue #41): fakes only — no test
+//! spawns a process or touches the network. The assertions read the
+//! FakeGitHub's recorded comments/labels/assignees, the FakeAgentRunner's
+//! builder calls and the trace store's spans.
+
+use spiral_core::intake::IntakeJob;
+use spiral_core::lifecycle::iso;
+use spiral_core::runner::{run_log_name, worktree_name};
+use spiral_core::span::ItemRef;
+use spiral_exec::agent::{AgentError, FakeAgentRunner};
+use spiral_exec::github::{FakeGitHub, Issue};
+use spiral_exec::runner::{
+    queue_ack_message, queued_ack_comment, run_one, serve, Current, JobQueue, RunOutcome,
+    RunnerConfig,
+};
+use spiral_store::trace::TraceStore;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static N: AtomicU64 = AtomicU64::new(0);
+
+/// A unique temp path for one test's store.
+fn temp_dir(label: &str) -> PathBuf {
+    let id = N.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "spiral-runner-loop-{}-{label}-{id}",
+        std::process::id() as u64 + id * 1_000_000
+    ))
+}
+
+fn store(label: &str) -> TraceStore {
+    TraceStore::open(temp_dir(label)).expect("temp store opens")
+}
+
+const REPO: &str = "masoudghanbarii/spiral";
+const ITEM: &str = "masoudghanbarii/spiral#41";
+
+/// The item under test.
+fn item() -> ItemRef {
+    ITEM.parse().expect("owner/repo#issue")
+}
+
+/// One queued job, `payload` empty — the runner reads labels and
+/// assignees off it, but the fakes never look.
+fn job(queued_epoch: f64) -> IntakeJob {
+    IntakeJob {
+        item: item(),
+        event: "issues".into(),
+        action: "opened".into(),
+        delivery: "del-41".into(),
+        queued_epoch,
+        payload: None,
+    }
+}
+
+/// The runner home of the tests: one checkout, assignment on, the
+/// default marker and label.
+fn home() -> spiral_core::runner::RunnerHome {
+    let mut repos = BTreeMap::new();
+    repos.insert(REPO.to_string(), "/checkouts/spiral".to_string());
+    spiral_core::runner::RunnerHome {
+        repos,
+        login: "masoudghanbarii".into(),
+        label: "agent-run".into(),
+        marker: spiral_core::runner::DEFAULT_MARKER.into(),
+        opencode_path: String::new(),
+    }
+}
+
+/// A config with `chain` and the template under test.
+fn config(chain: &[&str]) -> RunnerConfig {
+    RunnerConfig {
+        home: home(),
+        chain: chain.iter().map(|m| m.to_string()).collect(),
+        run_minutes: 40,
+        template: "Ship {{issue_title}}.".into(),
+        factory_version: "test-factory".into(),
+    }
+}
+
+/// A scripted clock: `now()` pops the queue; an empty queue repeats the
+/// last value (the loop's `ts` reads all stamp the same instant).
+fn clock(steps: &[f64]) -> impl FnMut() -> f64 + '_ {
+    let queue = Rc::new(RefCell::new(steps.to_vec()));
+    let last = Rc::new(RefCell::new(0.0));
+    move || {
+        let mut q = queue.borrow_mut();
+        let value = if q.is_empty() {
+            *last.borrow()
+        } else {
+            q.remove(0)
+        };
+        *last.borrow_mut() = value;
+        value
+    }
+}
+
+/// The kinds of `item`'s spans, in append order.
+fn item_kinds(store: &TraceStore) -> Vec<String> {
+    store
+        .read_item(&item())
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect()
+}
+
+/// One span attribute, unwrapped: the tests read attrs as values, not
+/// options — a missing one names itself in the panic.
+fn attr<'a>(span: &'a spiral_core::span::Span, key: &str) -> &'a serde_json::Value {
+    span.attrs
+        .get(key)
+        .unwrap_or_else(|| panic!("attr {key} missing"))
+}
+
+// ------------------------------------------------------------- success
+
+/// The epoch under test: whatever `iso` names it (the tests never
+/// hand-write timestamps — the same rule the core's fixture keeps).
+const EPOCH: f64 = 1000.0;
+
+fn ts0() -> String {
+    iso(Some(EPOCH)).expect("the epoch stamps")
+}
+
+#[test]
+fn a_success_runs_one_attempt_and_reports_done() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("success");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    // One attempt, one session the agent named.
+    assert_eq!(agent.build_calls(), 1);
+    let call = &agent.builder_calls()[0];
+    assert_eq!(call.model, "alpha");
+    assert_eq!(call.worktree, worktree_name(&item(), &ts0()));
+    assert_eq!(call.context.run, 7);
+    assert_eq!(call.context.repo, REPO);
+    assert_eq!(call.context.issue, 41);
+    // The comments: start then done, in order. The clock is stepped so
+    // the trail's spans stamp distinctly (the store orders same-item
+    // spans by ts, then span id).
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 2);
+    let log_name = run_log_name(&item(), 7, &ts0());
+    assert!(comments[0]
+        .body
+        .contains("🚀 **Issue agent · run 7 · start** · `alpha`"));
+    assert!(comments[0].body.contains(&format!(
+        "Picked up `issues/opened` · working in isolated worktree `{wt}` · \
+         transcript `spiral/runs/{log}` (local)",
+        wt = worktree_name(&item(), &ts0()),
+        log = log_name,
+    )));
+    assert!(comments[1]
+        .body
+        .contains("🏁 **Issue agent · run 7 · done** · `alpha`"));
+    assert!(comments[1].body.contains(
+        "Run finished · queued 2.0s, ran 105.0s · session `ses_fake-alpha`. \
+         ⚠️ agent exited without a summary comment — inspect the transcript."
+    ));
+    // The marker always closes the comment.
+    assert!(comments[1]
+        .body
+        .ends_with(spiral_core::runner::DEFAULT_MARKER));
+    // The label and assignee went on before the run and came off after.
+    let labels = gh.labels();
+    assert_eq!(labels.len(), 2);
+    assert!(labels[0].added && !labels[1].added && labels[0].label == labels[1].label);
+    let assignees = gh.assignees();
+    assert_eq!(assignees.len(), 2);
+    assert_eq!(assignees[0].login, "masoudghanbarii");
+    assert!(assignees[0].added && !assignees[1].added);
+    // The trail: run_started → agent_exit; run_finished is fleet-level.
+    assert_eq!(item_kinds(&store), ["run_started", "agent_exit"]);
+    let trace = store.read_item(&item());
+    let started = &trace.spans[0];
+    assert_eq!(
+        attr(started, "log"),
+        &serde_json::json!(format!("spiral/runs/{log_name}"))
+    );
+    let exit = &trace.spans[1];
+    assert_eq!(attr(exit, "exit_code"), &serde_json::json!(0));
+    assert_eq!(attr(exit, "session"), &serde_json::json!("ses_fake-alpha"));
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(attr(finished[0], "status"), &serde_json::json!("success"));
+    assert_eq!(attr(finished[0], "model"), &serde_json::json!("alpha"));
+    assert_eq!(attr(finished[0], "duration_s"), &serde_json::json!(107.0));
+}
+
+#[test]
+fn a_summary_comment_and_a_closed_issue_colour_the_done_note() {
+    // The agent landed its summary (run 7's marker names the run), and
+    // the issue closed while the run worked.
+    let summary = "✅ **Issue agent · run 7 · summary** · `alpha`\n\nshipped via PR 99";
+    let gh = FakeGitHub::new()
+        .with_comments(REPO, 41, vec![summary.to_string()])
+        .with_issue(REPO, 41, Issue::closed("t", "a", "1970-01-01T00:00:00Z"));
+    let agent = FakeAgentRunner::new();
+    let store = store("summary-note");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1000.0, 1000.0]);
+
+    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    let comments = gh.comments();
+    assert!(comments.last().unwrap().body.contains(
+        "Run finished · queued 2.0s, ran 0.0s · session `ses_fake-alpha`. \
+         the agent's full analysis is in its `· summary` comment above. \
+         · issue closed ✅"
+    ));
+}
+
+// ------------------------------------------------------------ fallbacks
+
+#[test]
+fn a_failed_attempt_falls_back_to_the_next_chain_entry() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 1)
+        .with_build_exit("beta", 0);
+    let store = store("fallback");
+    let cfg = config(&["alpha", "beta"]);
+    // t0, attempt 1 start, its exit ts, the retry ts, attempt 2 start,
+    // its exit ts, t_end.
+    let mut now = clock(&[1000.0, 1000.0, 1001.0, 1002.0, 1003.0, 1003.0, 1004.0]);
+
+    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    // Two attempts, in chain order.
+    assert_eq!(agent.build_calls(), 2);
+    let models: Vec<_> = agent
+        .builder_calls()
+        .iter()
+        .map(|call| call.model.clone())
+        .collect();
+    assert_eq!(models, ["alpha", "beta"]);
+    // Start, warn, done.
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 3);
+    assert!(comments[1]
+        .body
+        .contains("⚠️ **Issue agent · run 7 · warn** · `alpha`"));
+    assert!(comments[1]
+        .body
+        .contains("Model `alpha` failed (exit 1) — rerunning with next in chain: `beta`."));
+    assert!(comments[2]
+        .body
+        .contains("🏁 **Issue agent · run 7 · done** · `beta`"));
+    assert!(comments[2].body.contains("session `ses_fake-beta`"));
+    // The trail: both attempts and the retry between them.
+    assert_eq!(
+        item_kinds(&store),
+        ["run_started", "agent_exit", "model_retry", "agent_exit"]
+    );
+    let spans = store.read_item(&item()).spans;
+    assert_eq!(attr(&spans[1], "exit_code"), &serde_json::json!(1));
+    assert_eq!(attr(&spans[1], "model"), &serde_json::json!("alpha"));
+    assert_eq!(attr(&spans[2], "exit_code"), &serde_json::json!(1));
+    // The finished record names the model that produced.
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(attr(finished[0], "model"), &serde_json::json!("beta"));
+}
+
+#[test]
+fn the_last_attempt_failing_is_a_timeout_on_a_limit_kill() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 124);
+    let store = store("timeout");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[EPOCH, EPOCH, 1001.0, 1002.0]);
+
+    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 9, &mut now);
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 9,
+            status: "timeout".into()
+        }
+    );
+    // The retry span still records the last (failing) attempt, but the
+    // warn comment does not: there is no next model to name.
+    assert_eq!(
+        item_kinds(&store),
+        ["run_started", "agent_exit", "model_retry"]
+    );
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 2);
+    assert!(comments[1]
+        .body
+        .starts_with("❌ **Issue agent · run 9 · fail** · `none`"));
+    let log_name = run_log_name(&item(), 9, &ts0());
+    assert!(comments[1].body.contains(&format!(
+        "All models failed: alpha (exit 124). No code or PR was produced — \
+         see transcript `spiral/runs/{log}` (local).",
+        log = log_name,
+    )));
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(attr(finished[0], "status"), &serde_json::json!("timeout"));
+    assert_eq!(attr(finished[0], "model"), &serde_json::Value::Null);
+}
+
+#[test]
+fn a_spawn_failure_records_exit_minus_one() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_error("alpha", AgentError::Spawn("binary missing".into()));
+    let store = store("spawn-error");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1000.0, 1001.0, 1002.0]);
+
+    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 9, &mut now);
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 9,
+            status: "failed".into()
+        }
+    );
+    let comments = gh.comments();
+    assert!(comments[1]
+        .body
+        .contains("All models failed: alpha (exit -1)."));
+}
+
+// --------------------------------------------------------- odd corners
+
+#[test]
+fn a_repo_without_a_checkout_never_starts() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let store = store("no-checkout");
+    let mut cfg = config(&["alpha"]);
+    cfg.home.repos.clear();
+    let mut now = clock(&[]);
+
+    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(0.0), 3, &mut now);
+
+    assert_eq!(outcome, RunOutcome::NoCheckout { repo: REPO.into() });
+    assert_eq!(gh.calls(), 0, "nothing was labelled or commented");
+    assert_eq!(agent.build_calls(), 0);
+    assert!(item_kinds(&store).is_empty());
+    assert!(store.fleet_spans().is_empty());
+}
+
+#[test]
+fn a_run_in_flight_warns_once_per_whole_ten_minutes() {
+    // 700 seconds elapsed in the attempt: the 11-minute mark names the
+    // tenth minute; the twentieth is not due yet.
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let store = store("elapsed");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1700.0, 1700.0, 1700.0, 1700.0]);
+
+    run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+
+    let spans = store.read_item(&item()).spans;
+    let warnings: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == "run_elapsed_warning")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(attr(warnings[0], "minutes"), &serde_json::json!(10));
+}
+
+#[test]
+fn the_store_failing_never_stops_the_run() {
+    // A poisoned/broken store is a stderr note: the run still comments
+    // and cleans up. A dropped store whose files were removed appends
+    // nothing, but outcome and comments stay correct — verified via a
+    // store under a deleted directory.
+    let dir = temp_dir("broken-store");
+    let store = TraceStore::open(&dir).expect("store opens");
+    std::fs::remove_dir_all(&dir).expect("the dir goes away");
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1000.0, 1000.0]);
+
+    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert_eq!(gh.comments().len(), 2);
+}
+
+// ---------------------------------------------------------------- queue
+
+#[test]
+fn the_queue_assigns_ids_at_enqueue_and_names_the_position() {
+    let queue = JobQueue::new();
+    assert!(queue.is_empty());
+    assert!(queue.current().is_none());
+
+    let (run1, position1) = queue.push(job(1.0));
+    let (run2, position2) = queue.push(job(2.0));
+    assert_eq!(position1, 1);
+    assert_eq!(position2, 2);
+    assert_ne!(run1, run2, "ids are unique per enqueue");
+    assert_eq!(queue.len(), 2);
+
+    // The ack of a queue with nothing in flight says idle.
+    assert_eq!(
+        queue_ack_message(&job(0.0), 1, None, 500.0),
+        "Queued `issues/opened` · position 1 in queue · current: idle · \
+         your run starts when the current one exits."
+    );
+    // A run in flight reads with its elapsed minutes floored; the run
+    // id is whatever the process's counter handed out.
+    let inflight = format!(
+        "Queued `issues/opened` · position 2 in queue · current: run {id} on \
+         widget#7 · elapsed ~1m · your run starts when the current one exits.",
+        id = run1
+    );
+    assert_eq!(
+        queue_ack_message(
+            &job(0.0),
+            2,
+            Some(&Current {
+                run: run1,
+                repo: "acme/widget".into(),
+                issue: 7,
+                started_epoch: 480.0,
+            }),
+            555.0
+        ),
+        inflight
+    );
+
+    // The ack comment carries the queued phase, the chain's first model
+    // and the marker — in the reporter's shape.
+    let ack = queued_ack_comment(
+        run1,
+        &["alpha".to_string()],
+        "Queued `issues/opened` · position 1 in queue",
+        spiral_core::runner::DEFAULT_MARKER,
+    );
+    assert!(ack.starts_with(&format!(
+        "⏭ **Issue agent · run {run1} · queued** · `alpha`"
+    )));
+    assert!(ack.ends_with(spiral_core::runner::DEFAULT_MARKER));
+
+    // Pops are first in, first out, and the current slot clears.
+    let popped = queue.try_pop().expect("a job waits");
+    assert_eq!(popped.1, run1);
+    assert_eq!(queue.len(), 1);
+}
+
+// ---------------------------------------------------------------- serve
+
+#[test]
+fn serve_eats_the_queue_until_stop() {
+    let queue = JobQueue::new();
+    queue.push(job(0.0));
+    queue.push(job(0.0));
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let store = store("serve");
+    let cfg = config(&["alpha"]);
+    // The first `now` call of each run; the queue empties, so stop.
+    let served_count = Rc::new(RefCell::new(0u64));
+    let counter = Rc::clone(&served_count);
+    let mut stop = move || {
+        *counter.borrow_mut() += 1;
+        *counter.borrow() > 2
+    };
+    let mut now = clock(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+
+    let served = serve(
+        &queue, &gh, &agent, &store, &cfg, &mut stop, &mut now, false,
+    );
+
+    assert_eq!(served, 2);
+    assert!(queue.is_empty());
+    assert_eq!(agent.build_calls(), 2);
+    assert_eq!(gh.comments().len(), 4);
+    // The in-flight slot is clear between runs.
+    assert!(queue.current().is_none());
+}
+
+#[test]
+fn parkless_serve_also_reports_queue_empty_without_work() {
+    let queue = JobQueue::new();
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let store = store("serve-idle");
+    let cfg = config(&["alpha"]);
+    let mut stop = || true;
+    let mut now = clock(&[]);
+
+    let served = serve(
+        &queue, &gh, &agent, &store, &cfg, &mut stop, &mut now, false,
+    );
+
+    assert_eq!(served, 0);
+    assert_eq!(agent.build_calls(), 0);
+}
+
+#[test]
+fn pop_wait_returns_the_first_job_and_none_when_empty() {
+    let queue = JobQueue::new();
+    assert!(queue
+        .pop_wait(std::time::Duration::from_millis(1))
+        .is_none());
+    let (run, _) = queue.push(job(0.0));
+    let popped = queue
+        .pop_wait(std::time::Duration::from_millis(1))
+        .expect("the pushed job pops");
+    assert_eq!(popped.1, run);
+}
+
+// ------------------------------------------------- the intake's ack side
+
+#[test]
+fn the_ack_comment_is_the_reporters_shape_for_the_queued_phase() {
+    // The intake posts exactly this body through the wiring's GitHub.
+    let ack = queued_ack_comment(
+        4,
+        &["opencode-default".to_string()],
+        "Queued `issues/opened` · position 1 in queue · current: idle",
+        "<!-- m -->",
+    );
+    assert_eq!(
+        ack,
+        "⏭ **Issue agent · run 4 · queued** · `opencode-default`\n\nQueued \
+         `issues/opened` · position 1 in queue · current: idle\n<!-- m -->"
+    );
+}

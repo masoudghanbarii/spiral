@@ -15,6 +15,7 @@ pub mod intake;
 pub mod metrics;
 pub mod page;
 pub mod release_check;
+pub mod report;
 pub mod run;
 pub mod score;
 pub mod serve;

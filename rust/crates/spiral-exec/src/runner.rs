@@ -1,0 +1,648 @@
+//! spiral-exec::runner — the builder runner's acting half (ADR-0001
+//! Phase 5, issue #41). The intake queues work items; this module runs
+//! them: one job at a time, the labels and assignee on while the run is
+//! in flight, the chain walked model by model with the fallback comment
+//! and `model_retry` after every non-zero attempt, the run's transcript
+//! under `<spiral home>/runs`, and the trail — the five build-stage
+//! spans of [`spiral_core::runner`] — appended to the trace store as it
+//! happens.
+//!
+//! The shapes the outside world sees (the start comment, the queue-ack
+//! comment, the done/fail comments) come from [`spiral_core::runner`]'s
+//! [`Phase`]/`report_comment`, worded exactly as the daemon's. The
+//! transcripts differ in one place by design: the Rust runner names its
+//! transcripts `spiral/runs/<name>` (the daemon's was
+//! `issue-agent/logs/runs/<name>`), consistently in the comments and the
+//! `run_started` span's `log` attr.
+//!
+//! External effects sit behind the [`GitHub`] and [`AgentRunner`] traits
+//! (ADR-0001 D2); the store is the trace store. The clock is passed in
+//! (`now`), so the whole loop is deterministic under tests — no test
+//! spawns a process or touches the network.
+
+use crate::agent::AgentRunner;
+use crate::github::GitHub;
+use spiral_core::intake::IntakeJob;
+use spiral_core::lifecycle::iso;
+use spiral_core::runner::{
+    agent_exit_span, display_model, model_retry_span, next_model, render_builder_prompt,
+    report_comment, run_elapsed_warning_span, run_finished_span, run_log_name, run_started_span,
+    worktree_name, BuilderJob, Phase, RunnerHome, RUNNER_PROMPT_MAX_CHARS,
+};
+use spiral_store::trace::TraceStore;
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex};
+
+/// A run's per-attempt limit and the whole run's soft-warning rhythm
+/// read `factory.budgets.run_minutes`; the daemon's shape too: each
+/// chain attempt gets the limit, and a run still in flight after whole
+/// ten-minute marks (10, 20, …) warned once each.
+const WARN_MINUTES_STEP: u64 = 10;
+
+// ------------------------------------------------------------- config
+
+/// The runner's configuration, read once per process (issue #41): the
+/// `$SPIRAL_HOME`/`local.toml` shape of [`RunnerHome`], the factory's
+/// model chain and budget, and the builder's prompt template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerConfig {
+    /// The checkouts (`[repos]`), the `agent_login`, the in-flight
+    /// label and the marker.
+    pub home: RunnerHome,
+    /// The model chain (the factory's `models.chain`); entries may be
+    /// `""` — the builder's default model. An empty chain runs nothing:
+    /// the run fails its chain with no attempt.
+    pub chain: Vec<String>,
+    /// `factory.budgets.run_minutes`: each attempt's enforced limit, in
+    /// minutes.
+    pub run_minutes: u64,
+    /// `factory/prompts/builder.md`, read by the CLI before the jobs.
+    pub template: String,
+    /// The factory version the spans stamp.
+    pub factory_version: String,
+}
+
+/// A run's completion, what [`run_one`] hands back (issue #41).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunOutcome {
+    /// The chain walked to its end: `status` is `success`, `failed` or
+    /// `timeout` (the last attempt hit its limit).
+    Finished {
+        /// The run's id (the queue's assignment).
+        run: u64,
+        /// The span status the run recorded.
+        status: String,
+    },
+    /// The repo has no checkout under `[repos]` — nothing was labelled,
+    /// commented or spanned; the run never started.
+    NoCheckout {
+        /// The repo full name that had no checkout.
+        repo: String,
+    },
+}
+
+// --------------------------------------------------------------- queue
+
+/// The runner's job queue, shared between the intake (the producer) and
+/// the runner thread (the consumer) (issue #41). A job's run id is
+/// assigned at enqueue time — the daemon's id fix: ids must be unique
+/// the moment a job is queued, not when it later records a run.
+#[derive(Debug, Clone, Default)]
+pub struct JobQueue {
+    inner: Arc<QueueInner>,
+}
+
+#[derive(Debug, Default)]
+struct QueueInner {
+    /// The waiting jobs, oldest first, each with its run id.
+    jobs: Mutex<VecDeque<(IntakeJob, u64)>>,
+    /// Signalled on every push, so the runner thread's wait ends.
+    available: Condvar,
+    /// The job being run, for the queue-ack's "current" line.
+    current: Mutex<Option<Current>>,
+}
+
+/// The run in flight (issue #41): the queue-ack comment's `current`
+/// line and nothing more — the runner keeps no other shared state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Current {
+    /// The in-flight run's id.
+    pub run: u64,
+    /// The repo full name it works on.
+    pub repo: String,
+    /// The issue number.
+    pub issue: u64,
+    /// The epoch the run started.
+    pub started_epoch: f64,
+}
+
+impl JobQueue {
+    /// An empty queue.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Enqueue one job and take its run id — assigned now, whatever
+    /// happens later (the daemon's id fix). The position the ack
+    /// comment reports is the queue's length after the push.
+    pub fn push(&self, job: IntakeJob) -> (u64, usize) {
+        let run = next_run_id();
+        let mut jobs = match self.inner.jobs.lock() {
+            Ok(jobs) => jobs,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        jobs.push_back((job, run));
+        self.inner.available.notify_one();
+        (run, jobs.len())
+    }
+
+    /// The run id of `current`, the queue's length, and whether the
+    /// runner is busy — the queue-ack comment's facts.
+    pub fn current(&self) -> Option<Current> {
+        self.inner
+            .current
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// How many jobs are waiting.
+    pub fn len(&self) -> usize {
+        self.inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The next job, or `None` when the queue is empty.
+    pub fn try_pop(&self) -> Option<(IntakeJob, u64)> {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.pop_front()
+    }
+
+    /// Wait for the next job (the shipped loop's park): blocks until a
+    /// push or `timeout_s`. `None` after the timeout — the caller
+    /// re-checks its stop condition.
+    pub fn pop_wait(&self, timeout: std::time::Duration) -> Option<(IntakeJob, u64)> {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !jobs.is_empty() {
+            return jobs.pop_front();
+        }
+        // The park: a bounded wait, re-checked against the push.
+        let (jobs_guard, _timed_out) = match self.inner.available.wait_timeout(jobs, timeout) {
+            Ok((guard, result)) => (guard, result.timed_out()),
+            Err(poisoned) => {
+                let (guard, _result) = poisoned.into_inner();
+                (guard, false)
+            }
+        };
+        let mut jobs = jobs_guard;
+        // A spurious wakeup leaves the queue empty: a push notifies
+        // after the lock is released again, so the caller re-checks.
+        jobs.pop_front()
+    }
+}
+
+/// The loop keeps the in-flight slot filled while one job runs — the
+/// queue-ack's `current` line reads it from the intake thread. Poisoned
+/// locks are tolerated: the slots are visibility aids, not contracts.
+fn set_current(queue: &JobQueue, current: Current) {
+    if let Ok(mut slot) = queue.inner.current.lock() {
+        *slot = Some(current);
+    }
+}
+
+fn clear_current(queue: &JobQueue) {
+    if let Ok(mut slot) = queue.inner.current.lock() {
+        *slot = None;
+    }
+}
+
+/// A per-process counter for run ids, seeded at 1 (`run_started`
+/// spans, the daemon's ledger seed except per process; a restarted
+/// runner reuses the store's trail and folds by time window, so an id
+/// collision across restarts does not blend two runs' spans).
+pub fn next_run_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::SeqCst)
+}
+
+// ------------------------------------------------------------- wording
+
+/// The queued comment's message (issue #41), the daemon's
+/// `_queue_ack_message`: the queue position, the current run when one
+/// is in flight, and when this run starts.
+pub fn queue_ack_message(
+    job: &IntakeJob,
+    position: usize,
+    current: Option<&Current>,
+    now: f64,
+) -> String {
+    let current = match current {
+        Some(inflight) => format!(
+            "run {r} on {repo}#{n} · elapsed ~{m}m",
+            r = inflight.run,
+            repo = inflight
+                .repo
+                .split('/')
+                .next_back()
+                .unwrap_or(&inflight.repo),
+            n = inflight.issue,
+            m = ((now - inflight.started_epoch) / 60.0).floor().max(0.0) as u64,
+        ),
+        None => "idle".to_string(),
+    };
+    format!(
+        "Queued `{event}/{action}` · position {position} in queue · current: {current} · \
+         your run starts when the current one exits.",
+        event = job.event,
+        action = job.action,
+    )
+}
+
+/// The queue-ack comment's body (issue #41): a [`Phase::Queued`]
+/// reporter comment — `spiral report`'s shape, the marker last. The
+/// model field shows the chain's first entry (the model this run will
+/// try first), the daemon's `opencode-default` shape for an empty one.
+pub fn queued_ack_comment(run: u64, chain: &[String], message: &str, marker: &str) -> String {
+    let model = chain
+        .first()
+        .map(|entry| display_model(entry))
+        .unwrap_or("");
+    report_comment(Phase::Queued, run, model, message, marker)
+}
+
+// ------------------------------------------------------------ the loop
+
+/// Run one queued job end to end (issue #41): the run-started span, the
+/// label and assignee on, the start comment, the model chain with its
+/// fallbacks, the run-finished span, the done or fail comment, the
+/// label and assignee off — in every outcome. `now` is the injected
+/// clock (epoch seconds); `job.queued_epoch` is the queue's enqueue
+/// stamp, the `duration_s` the run-finished span counts from.
+///
+/// A repo without a checkout under `[repos]` never starts: no span, no
+/// label, no comment — the outcome says so. Every GitHub failure on the
+/// way is swallowed (the daemon's warn-only posture): the run's trail
+/// is the store's, never the comments'.
+#[allow(clippy::too_many_arguments)]
+pub fn run_one(
+    github: &dyn GitHub,
+    agent: &dyn AgentRunner,
+    store: &TraceStore,
+    config: &RunnerConfig,
+    queue: Option<&JobQueue>,
+    job: &IntakeJob,
+    run: u64,
+    now: &mut dyn FnMut() -> f64,
+) -> RunOutcome {
+    let item = &job.item;
+    let repo_full = format!("{}/{}", item.owner, item.repo);
+    // The checkout: the run's working directory. Without one the run
+    // cannot start (nothing labelled, nothing spanned).
+    let Some(repo_dir) = config.home.repos.get(&repo_full) else {
+        return RunOutcome::NoCheckout { repo: repo_full };
+    };
+
+    let t0 = now();
+    let ts0 = iso(Some(t0)).unwrap_or_default();
+    let log_name = run_log_name(item, run, &ts0);
+    let wt = worktree_name(item, &ts0);
+    // The Rust runner's transcript path, in the comment and the span.
+    let transcript = format!("spiral/runs/{log_name}");
+
+    let version = &config.factory_version;
+    append(
+        store,
+        &run_started_span(
+            item,
+            run,
+            &job.event,
+            &job.action,
+            &config.chain,
+            &transcript,
+            &ts0,
+            version,
+        ),
+    );
+
+    // In-flight visibility, warn-only like the daemon's apply.
+    let _ = github.add_label(&repo_full, item.issue, &config.home.label);
+    if !config.home.login.is_empty() {
+        let _ = github.add_assignee(&repo_full, item.issue, &config.home.login);
+    }
+
+    let start_model = config
+        .chain
+        .first()
+        .map(|entry| display_model(entry))
+        .unwrap_or("")
+        .to_string();
+    let _ = github.comment(
+        &repo_full,
+        item.issue,
+        &report_comment(
+            Phase::Start,
+            run,
+            &start_model,
+            &format!(
+                "Picked up `{event}/{action}` · working in isolated worktree `{wt}` · \
+                 transcript `{transcript}` (local)",
+                event = job.event,
+                action = job.action,
+            ),
+            &config.home.marker,
+        ),
+    );
+
+    // The prompt, rendered once: the material is the event's payload.
+    let empty = serde_json::Map::new();
+    let payload = match &job.payload {
+        Some(payload) => payload,
+        None => &serde_json::Value::Object(empty),
+    };
+    let material = BuilderJob::from_payload(item, &job.event, payload);
+    let prompt = render_builder_prompt(&config.template, &material, RUNNER_PROMPT_MAX_CHARS);
+    let timeout_s = config.run_minutes.saturating_mul(60);
+
+    // The in-flight slot, for the queue-ack's `current` line, held for
+    // the whole chain (set before the comment, cleared with the
+    // cleanup below).
+    if let Some(queue) = queue {
+        set_current(
+            queue,
+            Current {
+                run,
+                repo: repo_full.clone(),
+                issue: item.issue,
+                started_epoch: t0,
+            },
+        );
+    }
+
+    // The chain walk. `attempts` counts what was tried; `tried` keeps
+    // each attempt's display name and exit code, the fail comment's
+    // list; `started` is the successful attempt.
+    let mut attempts = 0usize;
+    let mut tried: Vec<(String, i64)> = Vec::new();
+    let mut started: Option<(String, Option<String>)> = None;
+    let mut warned_minutes = 0u64;
+    while let Some(model) = next_model(&config.chain, attempts) {
+        attempts += 1;
+        let display = display_model(model).to_string();
+        agent.set_builder_context(crate::agent::BuilderContext {
+            run,
+            repo: repo_full.clone(),
+            issue: item.issue,
+            event: job.event.clone(),
+            action: job.action.clone(),
+            log: log_name.clone(),
+            marker: config.home.marker.clone(),
+        });
+        let attempt_start = now();
+        let result = agent.run_build(
+            std::path::Path::new(repo_dir),
+            &wt,
+            model,
+            &prompt,
+            timeout_s,
+        );
+        let (code, session, duration_s) = match result {
+            Ok(exit) => (exit.code, exit.session, exit.duration_s),
+            // A spawn failure is an attempt that never came back: the
+            // core's recorded exit code for one (the daemon's rc for a
+            // missing model was its chain moving on — same shape).
+            Err(_) => (-1, None, 0.0),
+        };
+        let ts = iso(Some(now())).unwrap_or_default();
+        append(
+            store,
+            &agent_exit_span(
+                item,
+                attempts - 1,
+                &display,
+                code,
+                duration_s,
+                session.as_deref(),
+                &ts,
+                version,
+            ),
+        );
+        tried.push((display.clone(), code));
+
+        // The soft watchdog, at the whole ten-minute marks the attempt
+        // crossed — stamps backdated to the moment each mark came due,
+        // the daemon's mid-flight minute read.
+        let mut mark = warned_minutes + WARN_MINUTES_STEP;
+        let attempt_seconds = (attempt_start - t0).max(0.0) + duration_s;
+        while (mark * 60) as f64 <= attempt_seconds {
+            let ts = iso(Some(t0 + (mark * 60) as f64)).unwrap_or_default();
+            append(
+                store,
+                &run_elapsed_warning_span(item, run, mark, &ts, version),
+            );
+            warned_minutes = mark;
+            mark += WARN_MINUTES_STEP;
+        }
+
+        if code == 0 {
+            started = Some((model.to_string(), session));
+            break;
+        }
+        // The chain moves on (the span is logged for every non-zero
+        // attempt, the warning only when a next model exists).
+        let ts = iso(Some(now())).unwrap_or_default();
+        append(
+            store,
+            &model_retry_span(item, run, attempts - 1, &display, code, &ts, version),
+        );
+        if attempts < config.chain.len() {
+            let next =
+                display_model(next_model(&config.chain, attempts).unwrap_or_default()).to_string();
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Warn,
+                    run,
+                    &display,
+                    &format!(
+                        "Model `{display}` failed (exit {code}) — rerunning with next in chain: `{next}`."
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+    }
+
+    let t_end = now();
+    let (status, model, session): (&str, Option<&str>, Option<&str>) = match &started {
+        Some((model, session)) => ("success", Some(model.as_str()), session.as_deref()),
+        None => {
+            // The last attempt's code decides: a limit kill is a
+            // timeout, everything else a plain failure.
+            let timed_out = tried.last().map(|(_, code)| *code == 124).unwrap_or(false);
+            (if timed_out { "timeout" } else { "failed" }, None, None)
+        }
+    };
+
+    // The run's public ending — the comments first, the run-finished
+    // record after (the daemon's ledger order). The record's fields are
+    // owned copies: the comment below reads the started model too.
+    let (status, model, session) = (
+        status.to_string(),
+        model.map(str::to_string),
+        session.map(str::to_string),
+    );
+
+    match &started {
+        Some((model, session)) => {
+            let note = match summary_posted(github, &repo_full, item.issue, run) {
+                Ok(true) => {
+                    "the agent's full analysis is in its `· summary` comment above.".to_string()
+                }
+                _ => "⚠️ agent exited without a summary comment — inspect the transcript."
+                    .to_string(),
+            } + &issue_closed_note(github, &repo_full, item.issue);
+            let display = display_model(model);
+            let queued = round1(t0 - job.queued_epoch).0;
+            let ran = round1(t_end - t0).0;
+            let session_text = session.as_deref().unwrap_or("unknown");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Done,
+                    run,
+                    display,
+                    &format!(
+                        "Run finished · queued {queued}s, ran {ran}s · \
+                         session `{session_text}`. {note}"
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+        None => {
+            let attempts_text = tried
+                .iter()
+                .map(|(model, code)| format!("{model} (exit {code})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    "none",
+                    &format!(
+                        "All models failed: {attempts_text}. No code or PR was produced — \
+                         see transcript `{transcript}` (local)."
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+    }
+
+    let ts = iso(Some(t_end)).unwrap_or_default();
+    append(
+        store,
+        &run_finished_span(
+            run,
+            &status,
+            model.as_deref(),
+            session.as_deref(),
+            t_end - job.queued_epoch,
+            &ts,
+            version,
+        ),
+    );
+
+    // The cleanup, in every outcome (the daemon's `finally`), and the
+    // in-flight slot off.
+    let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
+    if !config.home.login.is_empty() {
+        let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
+    }
+    if let Some(queue) = queue {
+        clear_current(queue);
+    }
+
+    RunOutcome::Finished {
+        run,
+        status: status.to_string(),
+    }
+}
+
+/// The daemon's `round(x, 1)`, as `(text, number)` — the done comment's
+/// seconds text and the value behind it.
+fn round1(seconds: f64) -> (String, f64) {
+    let rounded = (seconds * 10.0).round() / 10.0;
+    // The daemon formats by round(x, 1): a whole number prints without
+    // decimals through str() of round(...) — 185.0 prints as "185.0" in
+    // Python str, actually; match that: one decimal always.
+    (format!("{rounded:.1}"), rounded)
+}
+
+/// Whether the agent posted its `· summary` comment for this run (the
+/// daemon's `_summary_posted`): a comment whose body carries both the
+/// run marker `· run {id} ·` and `· summary`. An unreadable comment
+/// list reads as none.
+fn summary_posted(github: &dyn GitHub, repo: &str, issue: u64, run: u64) -> Result<bool, ()> {
+    let bodies = github.issue_comments(repo, issue).map_err(|_| ())?;
+    let needle = format!("· run {run} ·");
+    for body in bodies {
+        if body.contains(&needle) && body.contains("· summary") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The done note's lifecycle assertion (the daemon's
+/// `_issue_closed_note`): an issue closed while the run worked reads as
+/// ` · issue closed ✅`; anything unreadable reads as nothing.
+fn issue_closed_note(github: &dyn GitHub, repo: &str, issue: u64) -> String {
+    match github.issue(repo, issue) {
+        Ok(issue) if issue.state == "closed" => " · issue closed ✅".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Append a span, failing soft: a broken store line is a stderr note
+/// and the run goes on (the intake's rule; the runner's too).
+fn append(store: &TraceStore, span: &spiral_core::span::Span) {
+    if let Err(e) = store.append(span) {
+        eprintln!("spiral runner: trace store append failed: {e}");
+    }
+}
+
+// ------------------------------------------------------ the drive loop
+
+/// The runner thread's loop (issue #41): pop a job, run it, until
+/// `stop`. `now` is the injected clock; `park` is what an empty queue
+/// does — the shipped thread waits on the queue's condvar (bounded,
+/// re-checking `stop`), the tests' park is a no-op while their `stop`
+/// closes in after the last job. Returns the runs served.
+#[allow(clippy::too_many_arguments)]
+pub fn serve(
+    queue: &JobQueue,
+    github: &dyn GitHub,
+    agent: &dyn AgentRunner,
+    store: &TraceStore,
+    config: &RunnerConfig,
+    stop: &mut dyn FnMut() -> bool,
+    now: &mut dyn FnMut() -> f64,
+    park_idle: bool,
+) -> u64 {
+    let mut served = 0u64;
+    loop {
+        if stop() {
+            return served;
+        }
+        let Some((job, run)) = queue.try_pop() else {
+            if park_idle {
+                let _ = queue.pop_wait(std::time::Duration::from_secs(30));
+            }
+            continue;
+        };
+        let _ = run_one(github, agent, store, config, Some(queue), &job, run, now);
+        served += 1;
+    }
+}

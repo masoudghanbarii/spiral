@@ -239,6 +239,18 @@ pub trait GitHub {
     /// app's release-hold and retrigger actions. Removing a label the
     /// issue does not carry is not an error for gh.
     fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), GhError>;
+    /// Assign one login to issue `number` of `repo` (issue #41): the
+    /// runner's in-flight visibility, the daemon's `assignment_apply`.
+    fn add_assignee(&self, repo: &str, number: u64, login: &str) -> Result<(), GhError>;
+    /// Unassign one login from issue `number` of `repo` (issue #41):
+    /// the runner's cleanup in every outcome. Removing a login that was
+    /// not assigned is not an error for gh.
+    fn remove_assignee(&self, repo: &str, number: u64, login: &str) -> Result<(), GhError>;
+    /// The bodies of issue `number`'s comments, oldest first (issue #41):
+    /// the runner's scan for the agent's landed `· summary` comment
+    /// before it writes the done note — the daemon's `gh api …
+    /// /comments?per_page=50` read. A missing body survives as no read.
+    fn issue_comments(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError>;
     /// Set one commit status of `repo` on `sha` (ADR-0001 D6.4, issue #26):
     /// `pending` when a pull request opens, the verdict (V3) later. The
     /// executor performs this only in mode `On`.
@@ -473,6 +485,22 @@ pub struct LabelCall {
     pub added: bool,
 }
 
+/// One assignee call, recorded by [`FakeGitHub`] (issue #41): the
+/// runner's in-flight assignment and its cleanup, in the same call
+/// order as the label calls — a test can assert add-then-remove across
+/// both records together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssigneeCall {
+    /// The repository, `owner/name`.
+    pub repo: String,
+    /// The issue assigned.
+    pub issue: u64,
+    /// The login assigned or unassigned.
+    pub login: String,
+    /// `true` for an assignment, `false` for a removal.
+    pub added: bool,
+}
+
 /// One `create_release` call, recorded by [`FakeGitHub`] (issue #33):
 /// the release publish the executor asked for, exactly as the call
 /// carried it. A tag published twice is visible here as a duplicate —
@@ -555,7 +583,14 @@ pub struct FakeGitHub {
     workflows: std::collections::BTreeMap<(String, String), Vec<Run>>,
     statuses: std::cell::RefCell<Vec<StatusCall>>,
     comments: std::cell::RefCell<Vec<CommentCall>>,
+    /// Every label call, in call order (issue #31).
     labels: std::cell::RefCell<Vec<LabelCall>>,
+    /// Every assignee call, in call order (issue #41).
+    assignees: std::cell::RefCell<Vec<AssigneeCall>>,
+    /// The comment bodies per `(repo, issue)` — what `comment()` posted
+    /// plus what [`FakeGitHub::with_comments`] preset — the read side of
+    /// [`GitHub::issue_comments`] (issue #41).
+    texts: std::cell::RefCell<std::collections::BTreeMap<(String, u64), Vec<String>>>,
     releases_created: std::cell::RefCell<Vec<ReleaseCall>>,
     /// Every `run_workflow` call, in call order (issue #34).
     workflow_calls: std::cell::RefCell<Vec<WorkflowCall>>,
@@ -679,6 +714,27 @@ impl FakeGitHub {
     /// back.
     pub fn labels(&self) -> Vec<LabelCall> {
         self.labels.borrow().clone()
+    }
+
+    /// Configure the issue's comment bodies `issue_comments` answers
+    /// with (issue #41) — the agent's landed reporter comments a test
+    /// wants the runner's `· summary` scan to find.
+    pub fn with_comments(self, repo: &str, number: u64, bodies: Vec<String>) -> Self {
+        let key = (repo.to_string(), number);
+        self.texts
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .extend(bodies);
+        self
+    }
+
+    /// Every assignee call recorded so far, assignments and removals
+    /// together in call order (issue #41). The fake is read through
+    /// `&self`, so the record lives behind a `RefCell` — a clone of the
+    /// record comes back.
+    pub fn assignees(&self) -> Vec<AssigneeCall> {
+        self.assignees.borrow().clone()
     }
 
     /// Every `create_release` call recorded so far, in call order (issue
@@ -838,6 +894,12 @@ impl GitHub for FakeGitHub {
             issue: number,
             body: body.into(),
         });
+        let key = (repo.to_string(), number);
+        self.texts
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .push(body.into());
         Ok(())
     }
 
@@ -861,6 +923,34 @@ impl GitHub for FakeGitHub {
             added: false,
         });
         Ok(())
+    }
+
+    fn add_assignee(&self, repo: &str, number: u64, login: &str) -> Result<(), GhError> {
+        self.fail(repo)?;
+        self.assignees.borrow_mut().push(AssigneeCall {
+            repo: repo.into(),
+            issue: number,
+            login: login.into(),
+            added: true,
+        });
+        Ok(())
+    }
+
+    fn remove_assignee(&self, repo: &str, number: u64, login: &str) -> Result<(), GhError> {
+        self.fail(repo)?;
+        self.assignees.borrow_mut().push(AssigneeCall {
+            repo: repo.into(),
+            issue: number,
+            login: login.into(),
+            added: false,
+        });
+        Ok(())
+    }
+
+    fn issue_comments(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError> {
+        self.fail(repo)?;
+        let key = (repo.to_string(), number);
+        Ok(self.texts.borrow().get(&key).cloned().unwrap_or_default())
     }
 
     fn set_status(
@@ -1402,6 +1492,55 @@ impl GitHub for GhCli {
             label.into(),
         ];
         self.gh_run(&args)
+    }
+
+    /// Assign one login (issue #41): `gh issue edit <number>
+    /// --add-assignee <login>`.
+    fn add_assignee(&self, repo: &str, number: u64, login: &str) -> Result<(), GhError> {
+        let args = vec![
+            "issue".to_string(),
+            "edit".to_string(),
+            number.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--add-assignee".into(),
+            login.into(),
+        ];
+        self.gh_run(&args)
+    }
+
+    /// Unassign one login (issue #41): `gh issue edit <number>
+    /// --remove-assignee <login>`.
+    fn remove_assignee(&self, repo: &str, number: u64, login: &str) -> Result<(), GhError> {
+        let args = vec![
+            "issue".to_string(),
+            "edit".to_string(),
+            number.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--remove-assignee".into(),
+            login.into(),
+        ];
+        self.gh_run(&args)
+    }
+
+    /// The issue's comment bodies (issue #41): `gh api
+    /// repos/<repo>/issues/<number>/comments?per_page=50` — the same
+    /// bounded read the daemon's `_summary_posted` scan made.
+    fn issue_comments(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/issues/{number}/comments?per_page=50"),
+        ];
+        let value = self.gh_json(&args)?;
+        let Some(list) = value.as_array() else {
+            return Err(GhError::Json("issue comments: not a list".into()));
+        };
+        Ok(list
+            .iter()
+            .filter_map(|entry| entry.get("body").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect())
     }
 
     /// The deploy runs (issue #34): `gh run list --workflow <workflow>
