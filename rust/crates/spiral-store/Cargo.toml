@@ -2,7 +2,7 @@
 name = "spiral-store"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"
 description = "Trace store and file-based ingest adapters — file I/O only (ADR-0001 D2)"
 
 [dependencies]

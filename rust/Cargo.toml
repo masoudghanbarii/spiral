@@ -15,7 +15,10 @@ members = [
 [workspace.package]
 version = "1.0.0"
 edition = "2021"
-license = "MIT"
+# Product crates (spiral-cli, spiral-app) inherit AGPL-3.0-only; the reusable
+# crates (spiral-core, spiral-store, spiral-exec) override to MIT. Mirrors
+# Warp's split. See LICENSE-AGPL / LICENSE-MIT.
+license = "AGPL-3.0-only"
 
 [profile.release]
 opt-level = 2

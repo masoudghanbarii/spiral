@@ -6,7 +6,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/masoudghanbarii/spiral/actions/workflows/ci.yml"><img src="https://github.com/masoudghanbarii/spiral/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/masoudghanbarii/spiral/actions/workflows/ci.yml"><img src="https://github.com/masoudghanbarii/spiral/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI status"></a>
+  <a href="https://github.com/masoudghanbarii/spiral/actions/workflows/guard.yml"><img src="https://github.com/masoudghanbarii/spiral/actions/workflows/guard.yml/badge.svg?branch=master" alt="Frozen-path guard"></a>
+  <a href="https://github.com/masoudghanbarii/spiral/releases/latest"><img src="https://img.shields.io/badge/releases-latest-blue?style=flat-square" alt="Latest release"></a>
+  <a href="LICENSE-AGPL"><img src="https://img.shields.io/badge/license-AGPL--3.0%20%2B%20MIT-blue?style=flat-square" alt="License: AGPL-3.0 + MIT"></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-stable-orange?style=flat-square&logo=rust" alt="Rust stable"></a>
+  <a href="https://github.com/emilk/egui"><img src="https://img.shields.io/badge/UI-egui-blue?style=flat-square" alt="egui UI"></a>
+  <a href="https://github.com/masoudghanbarii/spiral/releases/latest"><img src="https://img.shields.io/badge/platform-macOS%20universal-black?style=flat-square&logo=apple" alt="macOS universal"></a>
 </p>
 
 <p align="center"><b>Spiral — the loop engine's mission control</b></p>
@@ -246,3 +252,14 @@ treats naive timestamps as UTC; non-finite epochs resolve to null instead of
 poisoning sorts. The Rust implementation is the CI-facing one: issue #56
 removed the Python reference once these Rust crates and suites carried every
 behaviour and test of the original dashboard.
+
+## Licensing
+
+Spiral's reusable crates — `spiral-core`, `spiral-store`, and `spiral-exec` —
+are licensed under the [MIT license](LICENSE-MIT).
+
+The rest of the code in this repository — the `spiral-app` desktop app and the
+`spiral-cli` binary — is licensed under the [AGPL v3](LICENSE-AGPL).
+
+Bundled fonts under `rust/crates/spiral-app/assets/fonts/` ship under the SIL
+Open Font License; their `*-OFL.txt` files are kept alongside them.

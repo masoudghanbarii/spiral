@@ -2,7 +2,7 @@
 name = "spiral-exec"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"
 description = "Everything that spawns a process: gh reads and writes, agent runs, health probes (ADR-0001 D2)"
 
 [dependencies]
