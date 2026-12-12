@@ -65,4 +65,7 @@ skips the icon steps with a warning; the `.icns` step therefore needs macOS,
 the PNGs and SVGs do not.
 
 Bundling the icon into the app bundle is issue ADR-0001 A7 (#32),
-`scripts/bundle-macos.sh` — kept out of scope here.
+`scripts/bundle-macos.sh`, which copies this `AppIcon.icns` verbatim into
+`Contents/Resources/Spiral.icns` and hard-fails the bundle step when that
+would not yield a real icon — missing assets, or an icns not larger than
+100 KB (issue #85; never silently ship a placeholder dock icon).

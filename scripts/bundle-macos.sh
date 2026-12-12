@@ -5,9 +5,14 @@
 #   scripts/bundle-macos.sh <app-binary> <version> <out-dir>
 #
 # Builds <out-dir>/Spiral.app: Contents/MacOS/Spiral (mode 0755),
-# Contents/Info.plist, and Contents/Resources/Spiral.icns assembled from
-# docs/assets/spiral-logo.png with sips + iconutil when both tools exist
-# (the icon step is skipped with a warning when they do not). When codesign
+# Contents/Info.plist, and Contents/Resources/Spiral.icns - the
+# design-system app icon (design/assets/AppIcon.icns, design system D5)
+# copied in verbatim, which works on every platform; on macOS the icns can
+# also be rebuilt from the source logo docs/assets/spiral-logo.png with
+# sips + iconutil when the prebuilt icns is missing. A bundle without a
+# real icon is a hard failure (issue #85): missing assets, or an icns not
+# larger than 100 KB (a placeholder is ~1 KB), abort the bundling step
+# rather than silently shipping a placeholder dock icon. When codesign
 # exists the bundle is signed ad hoc (`--sign -`). The bundle path is the
 # last line printed. The release workflow calls it (release.yml); it works
 # from any working directory and takes the release tag vX.Y.Z as the version.
@@ -100,26 +105,41 @@ cat > "$contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# The app icon: an icns from docs/assets/spiral-logo.png, built with sips
-# (resize) and iconutil (iconset -> icns). Both tools only exist on macOS;
-# anywhere else the bundle ships without an icon and the build continues.
+# The app icon. Preferred: the ready-made design-system AppIcon.icns
+# (design system D5), copied verbatim - a plain cp, so the real icon ships
+# on any platform, no macOS tooling needed. Fallback (macOS): rebuild the
+# icns from the source logo with sips (resize) and iconutil (iconset ->
+# icns). Anything else is a hard failure (issue #85): a bundle step that
+# would otherwise silently ship a placeholder dock icon must fail instead.
+appicon="$repo_root/design/assets/AppIcon.icns"
 logo="$repo_root/docs/assets/spiral-logo.png"
-if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
-  if [ -f "$logo" ]; then
-    iconset="$tmp/Spiral.iconset"
-    mkdir -p "$iconset"
-    # sips -z <height> <width>; the @2x names carry the doubled size.
-    for size in 16 32 128 256 512; do
-      sips -z "$size" "$size" "$logo" --out "$iconset/icon_${size}x${size}.png" >/dev/null
-      double=$((size * 2))
-      sips -z "$double" "$double" "$logo" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-    done
-    iconutil -c icns "$iconset" -o "$resources_dir/Spiral.icns"
-  else
-    warn "docs/assets/spiral-logo.png is missing; the bundle ships without an icon"
-  fi
+icns="$resources_dir/Spiral.icns"
+
+if [ -f "$appicon" ]; then
+  cp "$appicon" "$icns"
+elif [ -f "$logo" ] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+  iconset="$tmp/Spiral.iconset"
+  mkdir -p "$iconset"
+  # sips -z <height> <width>; the @2x names carry the doubled size, so the
+  # iconset covers 16/32/64/128/256/512/1024 px (the macOS slot sizes).
+  for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$logo" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -z "$double" "$double" "$logo" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$iconset" -o "$icns"
 else
-  warn "sips and/or iconutil are not installed; skipping the app icon"
+  echo "bundle-macos: no app icon: design/assets/AppIcon.icns is missing and the icns cannot be rebuilt (needs docs/assets/spiral-logo.png plus sips and iconutil); refusing to ship a bundle without a real icon" >&2
+  exit 1
+fi
+
+# Sanity check (issue #85): a placeholder icns is about 1 KB, the real
+# design-system icon is far larger. A bundle whose icon is not larger than
+# 100 KB must fail the bundle step loudly, never ship.
+icns_size="$(wc -c < "$icns" | tr -d '[:space:]')"
+if [ "$icns_size" -le 102400 ]; then
+  echo "bundle-macos: $icns is $icns_size bytes, not larger than 100 KB; that is a placeholder icon, refusing to ship it (is design/assets/AppIcon.icns the real icon?)" >&2
+  exit 1
 fi
 
 # Ad-hoc signing: no identity needed, satisfies local Gatekeeper-less runs.

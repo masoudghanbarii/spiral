@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # bundle_macos_test.sh - the script test of scripts/bundle-macos.sh
-# (issue #32, ADR-0001 D15/D16).
+# (issue #32, ADR-0001 D15/D16; icon contract from issue #85).
 #
 # Runs the bundler with a dummy executable in temporary directories and
 # checks: the usage exit (2) for missing arguments and a missing binary, the
 # bundle layout, the mode and executable bit of Contents/MacOS/Spiral, every
 # Info.plist key (with the leading v stripped from the version), the
-# bundle-path last line, and the conditional icon/signing steps. It passes
-# on both macOS and Linux: where sips, iconutil or codesign are missing the
-# icon and signing steps are skipped (and their warnings asserted).
+# bundle-path last line, the icon contract (the design-system AppIcon.icns
+# copied verbatim, a rebuild fallback from the source logo, and hard
+# failures for missing assets and placeholder-size icons), and the
+# conditional signing step. It passes on both macOS and Linux: where
+# codesign is missing that step is skipped (and its warning asserted).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -138,17 +140,16 @@ fi
 last_line="$(printf '%s\n' "$stdout" | tail -n 1)"
 assert_eq "$last_line" "$bundle" "the bundle path is the last line"
 
-# -- 3. the conditional steps: icon (sips/iconutil) and the ad-hoc signature --
+# -- 3. the icon: the design-system AppIcon.icns, always ----------------------
 
-if have sips && have iconutil; then
-  assert_file --exists "$contents/Resources/Spiral.icns" "the icon is built when sips and iconutil exist"
-else
-  assert_file --missing "$contents/Resources/Spiral.icns" "the icon is skipped without the tools"
-  case "$(cat "$work/stderr.err")" in
-    *warning*) ;;
-    *) fail "skipping the icon tools did not print a warning" ;;
-  esac
-fi
+# The repo carries design/assets/AppIcon.icns (design system D5), so the
+# bundle must always carry it verbatim - a plain cp works on macOS and
+# Linux alike - and the icon must be larger than 100 KB (issue #85).
+assert_file --exists "$contents/Resources/Spiral.icns" "the bundle carries the design-system icon"
+cmp -s "$ROOT/design/assets/AppIcon.icns" "$contents/Resources/Spiral.icns" \
+  || fail "Resources/Spiral.icns is not the design-system AppIcon.icns"
+icns_bytes="$(wc -c < "$contents/Resources/Spiral.icns" | tr -d '[:space:]')"
+[ "$icns_bytes" -gt 102400 ] || fail "Spiral.icns is $icns_bytes bytes, not larger than 100 KB"
 
 if have codesign; then
   codesign --verify "$bundle" || fail "the ad-hoc signature does not verify"
@@ -163,5 +164,64 @@ fi
 
 stdout="$(cd "$work" && "$ROOT/scripts/bundle-macos.sh" "$app_bin" v1.2.4 dist/app 2>/dev/null)"
 assert_eq "$(plist_value "$plist" CFBundleShortVersionString)" "1.2.4" "a re-bundle overwrites the plist version"
+
+# -- 5. a repo without any icon asset fails the bundle step (issue #85) -------
+
+# The script resolves its icons from its own location, so a copy of it in a
+# fake repo without design/assets and docs/assets must fail loudly instead
+# of silently shipping a placeholder.
+fake="$work/fake-no-assets"
+mkdir -p "$fake/scripts"
+cp "$ROOT/scripts/bundle-macos.sh" "$fake/scripts/bundle-macos.sh"
+rc=0
+"$fake/scripts/bundle-macos.sh" "$app_bin" v1.2.3 "$fake/out" >"$work/fake1.out" 2>"$work/fake1.err" || rc=$?
+assert_eq "$rc" "1" "missing icon assets exit 1 (never silence)"
+case "$(cat "$work/fake1.err")" in
+  *"no app icon"*) ;;
+  *) fail "the missing-assets failure did not explain the icon" ;;
+esac
+assert_file --missing "$fake/out/Spiral.app/Contents/Resources/Spiral.icns" \
+  "no bundle ships from a repo without icon assets"
+
+# -- 6. a placeholder-size icns fails the 100 KB gate (issue #85) -------------
+
+fake="$work/fake-placeholder"
+mkdir -p "$fake/scripts" "$fake/design/assets"
+cp "$ROOT/scripts/bundle-macos.sh" "$fake/scripts/bundle-macos.sh"
+printf 'a ~1 KB placeholder' > "$fake/design/assets/AppIcon.icns"
+rc=0
+"$fake/scripts/bundle-macos.sh" "$app_bin" v1.2.3 "$fake/out" >"$work/fake2.out" 2>"$work/fake2.err" || rc=$?
+assert_eq "$rc" "1" "a placeholder-size AppIcon.icns exits 1"
+case "$(cat "$work/fake2.err")" in
+  *"100 KB"*) ;;
+  *) fail "the placeholder-icon failure did not mention the 100 KB gate" ;;
+esac
+
+# -- 7. the rebuild fallback: the source logo is the icns of last resort ------
+
+fake="$work/fake-rebuild"
+mkdir -p "$fake/scripts" "$fake/docs/assets"
+cp "$ROOT/scripts/bundle-macos.sh" "$fake/scripts/bundle-macos.sh"
+cp "$ROOT/docs/assets/spiral-logo.png" "$fake/docs/assets/spiral-logo.png"
+if have sips && have iconutil; then
+  # macOS: the icns is rebuilt from the source logo and still passes the
+  # 100 KB gate (the release builds used to rely on exactly this path).
+  rc=0
+  "$fake/scripts/bundle-macos.sh" "$app_bin" v1.2.3 "$fake/out" >"$work/fake3.out" 2>"$work/fake3.err" || rc=$?
+  assert_eq "$rc" "0" "the rebuild fallback builds the bundle on macOS"
+  assert_file --exists "$fake/out/Spiral.app/Contents/Resources/Spiral.icns" "the rebuilt icns exists"
+  rebuild_bytes="$(wc -c < "$fake/out/Spiral.app/Contents/Resources/Spiral.icns" | tr -d '[:space:]')"
+  [ "$rebuild_bytes" -gt 102400 ] || fail "the rebuilt icns is $rebuild_bytes bytes, not larger than 100 KB"
+else
+  # Without sips/iconutil there is no way to produce a real icon, so the
+  # rebuild fallback is also a hard failure (never a silent placeholder).
+  rc=0
+  "$fake/scripts/bundle-macos.sh" "$app_bin" v1.2.3 "$fake/out" >"$work/fake3.out" 2>"$work/fake3.err" || rc=$?
+  assert_eq "$rc" "1" "the rebuild fallback without sips/iconutil exits 1"
+  case "$(cat "$work/fake3.err")" in
+    *"no app icon"*) ;;
+    *) fail "the rebuild fallback without tools did not explain the icon" ;;
+  esac
+fi
 
 echo "bundle_macos_test.sh: all checks passed"
