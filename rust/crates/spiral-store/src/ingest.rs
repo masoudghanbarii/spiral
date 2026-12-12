@@ -88,8 +88,22 @@ pub fn ingest_daemon(
     // -- the two JSONL logs: resume at the byte cursor --------------------
     let mut offsets = Map::new();
     for (rel, prior) in [
-        (LOG_ROTATED, if bump { 0 } else { cursor_of(&cursors, LOG_ROTATED) }),
-        (LOG_LIVE, if bump { 0 } else { cursor_of(&cursors, LOG_LIVE) }),
+        (
+            LOG_ROTATED,
+            if bump {
+                0
+            } else {
+                cursor_of(&cursors, LOG_ROTATED)
+            },
+        ),
+        (
+            LOG_LIVE,
+            if bump {
+                0
+            } else {
+                cursor_of(&cursors, LOG_LIVE)
+            },
+        ),
     ] {
         let path = daemon_dir.join(rel);
         let content = match fs::read_to_string(&path) {
@@ -320,10 +334,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let home = std::env::temp_dir()
-            .join(format!("spiral-ingest-{}", stamp));
-        let daemon_dir = std::env::temp_dir()
-            .join(format!("spiral-daemon-{}", stamp));
+        let home = std::env::temp_dir().join(format!("spiral-ingest-{}", stamp));
+        let daemon_dir = std::env::temp_dir().join(format!("spiral-daemon-{}", stamp));
         let logs = daemon_dir.join("logs");
         std::fs::create_dir_all(&home).expect("home");
         std::fs::create_dir_all(&logs).expect("logs");
@@ -331,36 +343,24 @@ mod tests {
             "{{\"ts\":\"2026-12-12T21:06:24+00:00\",\"kind\":\"notify_only\",\
               \"repo\":\"o/r\",\"issue\":50,\"action\":\"closed\"}}\n"
         );
-        std::fs::write(logs.join("daemon.jsonl"), line.clone())
-            .expect("log");
+        std::fs::write(logs.join("daemon.jsonl"), line.clone()).expect("log");
 
-        let store = TraceStore::open(
-            PathBuf::from(&home).join("store"),
-        )
-        .expect("store");
+        let store = TraceStore::open(PathBuf::from(&home).join("store")).expect("store");
         // Simulate the pre-#90 world: schema absent, live file consumed.
         std::fs::create_dir_all(home.join("cursors")).expect("cursors");
         let len = logs.join("daemon.jsonl").metadata().unwrap().len();
         std::fs::write(
             home.join("cursors").join(CURSOR_FILE),
-            format!(
-                "{{\"schema\":1,\"logs/daemon.jsonl\":{}}}", len
-            ),
+            format!("{{\"schema\":1,\"logs/daemon.jsonl\":{}}}", len),
         )
         .expect("cursor");
 
-        let first = ingest_daemon(
-            &store, &daemon_dir, "test",
-        )
-        .expect("first pass");
+        let first = ingest_daemon(&store, &daemon_dir, "test").expect("first pass");
         assert_eq!(first.read, 1, "bump must re-read from 0");
         assert_eq!(first.appended, 1, "the issue_closed span appends");
         assert_eq!(first.parse_errors, 0);
 
-        let second = ingest_daemon(
-            &store, &daemon_dir, "test",
-        )
-        .expect("second pass");
+        let second = ingest_daemon(&store, &daemon_dir, "test").expect("second pass");
         assert_eq!(second.read, 0, "cursor consumed after the bump pass");
         assert_eq!(second.appended, 0, "idempotent");
     }
