@@ -81,7 +81,12 @@ fn spiral_home_prefers_the_env_and_defaults_to_dot_spiral() {
         .map(|h| !h.is_empty())
         .unwrap_or(false)
     {
-        let expected = PathBuf::from(std::env::var("HOME").unwrap()).join(".spiral");
+        let home = std::env::var("HOME").unwrap();
+        let expected = if cfg!(target_os = "macos") {
+            PathBuf::from(home).join("Library/Application Support/spiral")
+        } else {
+            PathBuf::from(home).join(".spiral")
+        };
         assert_eq!(spiral_home(), expected);
     }
 }

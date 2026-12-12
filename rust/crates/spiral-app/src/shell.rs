@@ -32,10 +32,11 @@ struct Shell {
     effects: Sender<Effect>,
     /// The reader thread's answers.
     msgs: Receiver<Msg>,
-    /// The app's home ($SPIRAL_HOME, default `~/.spiral`): the settings
-    /// file lives here (issue #50) — the one file onboarding ever writes,
-    /// written on this thread so the reader stays read-only (ADR-0001
-    /// D15).
+    /// The app's home ($SPIRAL_HOME, on macOS the default
+    /// `~/Library/Application Support/spiral`, elsewhere `~/.spiral`):
+    /// the settings file lives here (issue #50) — the one file
+    /// onboarding ever writes, written on this thread so the reader
+    /// stays read-only (ADR-0001 D15).
     home: PathBuf,
 }
 
@@ -63,12 +64,13 @@ pub fn run() -> eframe::Result {
 
 impl Shell {
     /// The initial state plus the reader thread holding the other ends of
-    /// both channels. The thread reads `$SPIRAL_HOME` (default
-    /// `~/.spiral`); when it dies — it should not — the app keeps
-    /// running, it just stops refreshing. The settings file is read here,
-    /// once, before anything paints: `Msg::SettingsLoaded` decides
+    /// both channels. The thread reads the store home (`$SPIRAL_HOME`, on
+    /// macOS the default `~/Library/Application Support/spiral`,
+    /// elsewhere `~/.spiral`); when it dies — it should not — the app
+    /// keeps running, it just stops refreshing. The settings file is read
+    /// here, once, before anything paints: `Msg::SettingsLoaded` decides
     /// through the fold whether a first launch opens on onboarding
-    /// (issue #50) and asks for its two reads right away.
+    /// (issue #50) and asks for the shells read right away.
     fn new() -> Shell {
         let (effects, effects_rx) = mpsc::channel();
         let (msgs_tx, msgs) = mpsc::channel();

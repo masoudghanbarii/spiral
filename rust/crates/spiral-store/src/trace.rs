@@ -3,7 +3,8 @@
 //! daily file for spans that belong to no item, everything append-only,
 //! with reader-side tolerance for malformed lines.
 //!
-//! File layout under the store home (`$SPIRAL_HOME`, default `~/.spiral`):
+//! File layout under the store home (`$SPIRAL_HOME`; on macOS the default
+//! is `~/Library/Application Support/spiral`, elsewhere `~/.spiral`):
 //!
 //! ```text
 //! traces/<owner>__<repo>/<issue>.jsonl   every span for one work item
@@ -31,17 +32,28 @@ const CURSORS: &str = "cursors";
 /// The subdirectory of `traces/` holding spans that belong to no work item.
 const FLEET: &str = "_fleet";
 
-/// The store's home: `$SPIRAL_HOME` when set (and non-empty), otherwise
-/// `~/.spiral` (ADR-0001 D4).
+/// The store's home (ADR-0001 D4, issue #82): `$SPIRAL_HOME` when set
+/// (and non-empty), otherwise the platform's app-support folder — on macOS
+/// `~/Library/Application Support/spiral`, a folder a plain app reads and
+/// writes without tripping a privacy prompt (TCC guards the home folder's
+/// ordinary subfolders, not its app-support one) — and anywhere else
+/// `~/.spiral`.
 pub fn spiral_home() -> PathBuf {
-    match env::var("SPIRAL_HOME") {
-        Ok(home) if !home.is_empty() => PathBuf::from(home),
-        _ => match env::var("HOME") {
-            Ok(home) if !home.is_empty() => PathBuf::from(home).join(".spiral"),
-            // No HOME at all: stay relative rather than guess an absolute
-            // path. Callers that care always set SPIRAL_HOME.
-            _ => PathBuf::from(".spiral"),
-        },
+    if let Ok(home) = env::var("SPIRAL_HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home);
+        }
+    }
+    let leaf = if cfg!(target_os = "macos") {
+        "Library/Application Support/spiral"
+    } else {
+        ".spiral"
+    };
+    match env::var("HOME") {
+        Ok(home) if !home.is_empty() => PathBuf::from(home).join(leaf),
+        // No HOME at all: stay relative rather than guess an absolute
+        // path. Callers that care always set SPIRAL_HOME.
+        _ => PathBuf::from(".spiral"),
     }
 }
 

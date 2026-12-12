@@ -1,11 +1,11 @@
-//! Acceptance tests for the daemon run logs (issue #30, ADR-0001 A4):
-//! finding the newest log of one run of one work item under
-//! `logs/runs/`, and tailing a log in bounded reads that never return
-//! a partial line and resume exactly from the returned offset.
-//! Every fixture is written to a fresh temporary daemon home; no real
-//! run log is ever read.
+//! Acceptance tests for the agent runs' log files (issue #30, ADR-0001
+//! A4): finding the newest log of one run of one work item under
+//! `logs/runs/` of a mirrored root, and tailing a log in bounded reads
+//! that never return a partial line and resume exactly from the
+//! returned offset. Every fixture is written to a fresh temporary
+//! directory; no real run log is ever read.
 
-use spiral_store::run_logs::{daemon_home, find_run_log, tail_lines};
+use spiral_store::run_logs::{find_run_log, tail_lines};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -178,21 +178,4 @@ fn tail_lines_handles_an_empty_file_and_a_shrunk_offset() {
         tail_lines(&path, 1_000_000, 1_000).expect("tailable"),
         (vec![], 6)
     );
-}
-
-#[test]
-fn daemon_home_resolves_the_environment_override_first() {
-    // The env override wins over the conventional homes.
-    let daemon = TempDaemon::open();
-    std::env::set_var("ISSUE_AGENT_DIR", daemon.home());
-    assert_eq!(daemon_home(), Some(daemon.0.clone()));
-
-    // A pointer to nowhere falls through: whatever comes back exists
-    // as a directory (a conventional home on this machine) or nothing
-    // does at all.
-    std::env::set_var("ISSUE_AGENT_DIR", "/nonexistent-spiral-dir");
-    if let Some(found) = daemon_home() {
-        assert!(found.is_dir());
-    }
-    std::env::remove_var("ISSUE_AGENT_DIR");
 }

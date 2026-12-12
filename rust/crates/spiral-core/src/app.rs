@@ -1577,9 +1577,9 @@ impl CursorStyle {
 /// `shell`, `import_profiles`, `project`, `shell_integration` — with the
 /// discovered lists (`shells`, `projects`), the Look screen's choice
 /// (`cursor`) and the two bookkeeping flags the flow needs. Pure: the
-/// flow decides; the app paints it, asks `/etc/shells`, `$SHELL` and the
-/// home scan on its behalf, and writes [`Settings`] on the operator's
-/// confirm alone.
+/// flow decides; the app paints it, asks `/etc/shells` and `$SHELL`
+/// right at the start and the home scan when the Project screen shows
+/// (issue #82), and writes [`Settings`] on the operator's confirm alone.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct OnboardingState {
     /// Which screen shows.
@@ -1604,7 +1604,10 @@ pub struct OnboardingState {
     /// The cursor style Look holds.
     pub cursor: CursorStyle,
     /// The project scan was asked for and its answer has not arrived —
-    /// the Project screen says so instead of an empty list.
+    /// the Project screen says so instead of an empty list. Asked when
+    /// the screen is entered, not at launch (issue #82: the scan reads
+    /// home folders macOS guards with privacy prompts, so no fresh
+    /// install may begin with one).
     pub scanning: bool,
 }
 
@@ -1696,23 +1699,42 @@ fn on_off(on: bool) -> &'static str {
 
 /// Fold `Msg::OnboardingNext`: one screen forward, never two
 /// (`Continue` never skips a step, issue #50), and nothing past
-/// [`Step::Ready`].
+/// [`Step::Ready`]. Landing on [`Step::Project`] asks for the home scan
+/// ([`Effect::ScanProjects`], issue #82) — the screen needs it and it
+/// is the one pass that trips a privacy prompt, so it stays behind the
+/// operator's own step.
 fn onboarding_next(state: &mut AppState) -> Vec<Effect> {
     if let Some(onboarding) = &mut state.onboarding {
         onboarding.step = onboarding.step.next();
+        if onboarding.step == Step::Project {
+            return enter_project(onboarding);
+        }
     }
     Vec::new()
 }
 
 /// Fold `Msg::OnboardingBack`: one screen back; from [`Step::Welcome`]
-/// a no-op.
+/// a no-op. Landing on [`Step::Project`] asks for the home scan again
+/// (issue #82 — a re-entry is a fresh look at a fresh home).
 fn onboarding_back(state: &mut AppState) -> Vec<Effect> {
     if let Some(previous) = state.onboarding.as_ref().and_then(|o| o.step.previous()) {
         if let Some(onboarding) = &mut state.onboarding {
+            let scanning = previous == Step::Project;
             onboarding.step = previous;
+            if scanning {
+                return enter_project(onboarding);
+            }
         }
     }
     Vec::new()
+}
+
+/// Entering the Project screen (issue #82): its rows come from the home
+/// scan, so the flow says "scanning" and asks the reader thread for a
+/// fresh one.
+fn enter_project(onboarding: &mut OnboardingState) -> Vec<Effect> {
+    onboarding.scanning = true;
+    vec![Effect::ScanProjects]
 }
 
 /// Leave the flow, `choices` saying whether the made choices land in
@@ -2055,17 +2077,21 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::SettingsLoaded(settings) => {
             // The settings decide the window's first view (issue #50):
             // a first launch folds into the onboarding flow and asks for
-            // its two background answers at once; any later launch
-            // clears the flow right here, so the fleet is up from the
-            // first paint.
+            // the shells read at once; any later launch clears the flow
+            // right here, so the fleet is up from the first paint. The
+            // project scan is *not* asked here (issue #82): it reads the
+            // home folder's ordinary subfolders, which macOS guards with
+            // privacy prompts — and a fresh install must open without
+            // one. It is asked when the Project screen shows, which is
+            // the only pass that needs it.
             let first_launch = needs_onboarding(&settings);
             state.settings = settings;
             if first_launch && state.onboarding.is_none() {
                 state.onboarding = Some(OnboardingState {
-                    scanning: true,
+                    scanning: false,
                     ..OnboardingState::default()
                 });
-                return vec![Effect::LoadShells, Effect::ScanProjects];
+                return vec![Effect::LoadShells];
             }
             if !first_launch {
                 state.onboarding = None;
@@ -4857,24 +4883,28 @@ mod tests {
     }
 
     #[test]
-    fn settings_loaded_arms_the_flow_on_first_launch_and_lands_the_main_window_after() {
+    fn settings_loaded_arms_the_flow_and_defers_the_home_scan() {
         let mut state = AppState::default();
         assert_eq!(state.onboarding, None);
 
-        // A first launch: the flow shows and its two background reads
-        // are asked for at once.
+        // A first launch: the flow shows and only the shells read is
+        // asked for at once — the project scan stays behind the Project
+        // screen, for a fresh install must open without a prompt.
         let effects = update(&mut state, Msg::SettingsLoaded(Settings::default()));
         assert_eq!(
             effects,
-            vec![Effect::LoadShells, Effect::ScanProjects],
-            "the Shell and Project screens' answers must be asked for at once"
+            vec![Effect::LoadShells],
+            "the Shell read is asked for at once; the scan is not"
         );
         assert_eq!(
             state.onboarding.as_ref().map(|flow| flow.step),
             Some(Step::Welcome),
             "a first launch shows Welcome"
         );
-        assert!(state.onboarding.as_ref().is_some_and(|f| f.scanning));
+        assert!(
+            !state.onboarding.as_ref().is_some_and(|f| f.scanning),
+            "no scan runs before the Project screen shows"
+        );
 
         // A later launch: no flow, nothing to read on its behalf.
         let mut state = AppState::default();
@@ -4887,6 +4917,36 @@ mod tests {
         assert_eq!(effects, Vec::<Effect>::new());
         assert_eq!(state.onboarding, None, "an old hand lands on the fleet");
         assert!(state.settings.onboarding_done);
+    }
+
+    #[test]
+    fn entering_the_project_screen_asks_for_the_home_scan() {
+        let mut state = onboarding_state();
+
+        // The steps before Project ask for nothing (the shells read was
+        // answered on the way in).
+        update(&mut state, Msg::OnboardingNext);
+        assert!(state
+            .onboarding
+            .as_ref()
+            .is_some_and(|f| !f.scanning && f.step == Step::Shell));
+        let effects = update(&mut state, Msg::OnboardingNext);
+        assert_eq!(effects, Vec::<Effect>::new(), "Look needs no scan");
+
+        // Continue lands on Project: the scan is asked and the flow says
+        // it is scanning.
+        let effects = update(&mut state, Msg::OnboardingNext);
+        assert_eq!(effects, vec![Effect::ScanProjects]);
+        assert!(state.onboarding.as_ref().is_some_and(|f| f.scanning));
+        update(&mut state, Msg::ProjectsFound(vec!["~/spiral".into()]));
+        assert!(!state.onboarding.as_ref().is_some_and(|f| f.scanning));
+
+        // Leaving Project asks again on re-entry, either way in: a
+        // re-entry is a fresh look at a fresh home.
+        update(&mut state, Msg::OnboardingNext);
+        let effects = update(&mut state, Msg::OnboardingBack);
+        assert_eq!(effects, vec![Effect::ScanProjects]);
+        assert!(state.onboarding.as_ref().is_some_and(|f| f.scanning));
     }
 
     #[test]

@@ -12,12 +12,23 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 
 use spiral_app::ui;
-use spiral_core::app::{update, AppState, CursorStyle, Msg, Settings, ShellChoice, Step};
+use spiral_core::app::{update, AppState, CursorStyle, Effect, Msg, Settings, ShellChoice, Step};
 
 /// The window the flow fills: the six screens stay inside it (the list
 /// scrolls inside its own ScrollArea), so the accessibility tree is not
 /// culled below the fold.
 const SIZE: egui::Vec2 = egui::Vec2::new(1280.0, 800.0);
+
+/// The shells the fixture reader offers, its detected one and the
+/// repos the fixture scan names — what the reader thread answers in the
+/// real window, fixed here so no test reads the real disk.
+const SHELLS: &[&str] = &["/bin/zsh", "/bin/bash", "/bin/fish"];
+const DETECTED: &str = "/bin/zsh";
+const PROJECTS: &[&str] = &[
+    "/Users/hmac/repositories/spiral",
+    "/Users/hmac/repositories/dashboard",
+    "/Users/hmac/repositories/agent",
+];
 
 /// A first-launch state walked straight through the fold: the settings
 /// default (`onboarding_done` false) opens the flow, and the two
@@ -26,22 +37,30 @@ const SIZE: egui::Vec2 = egui::Vec2::new(1280.0, 800.0);
 fn onboarding_state() -> AppState {
     let mut state = AppState::default();
     let _ = update(&mut state, Msg::SettingsLoaded(Settings::default()));
+    answer_shells(&mut state);
+    answer_projects(&mut state);
+    state
+}
+
+/// Fold the shells read's answer into the state (the reader thread's
+/// [`spiral_core::app::Effect::LoadShells`]).
+fn answer_shells(state: &mut AppState) {
     let _ = update(
-        &mut state,
+        state,
         Msg::ShellsFound {
-            shells: vec!["/bin/zsh".into(), "/bin/bash".into(), "/bin/fish".into()],
-            detected: Some("/bin/zsh".into()),
+            shells: SHELLS.iter().map(|shell| shell.to_string()).collect(),
+            detected: Some(DETECTED.into()),
         },
     );
+}
+
+/// Fold the project scan's answer into the state (the reader thread's
+/// [`spiral_core::app::Effect::ScanProjects`]).
+fn answer_projects(state: &mut AppState) {
     let _ = update(
-        &mut state,
-        Msg::ProjectsFound(vec![
-            "/Users/hmac/repositories/spiral".into(),
-            "/Users/hmac/repositories/dashboard".into(),
-            "/Users/hmac/repositories/agent".into(),
-        ]),
+        state,
+        Msg::ProjectsFound(PROJECTS.iter().map(|path| path.to_string()).collect()),
     );
-    state
 }
 
 /// Paint the app exactly the way the window does, applying every message
@@ -53,10 +72,22 @@ fn harness(state: AppState) -> Harness<'static, AppState> {
         .allow_missing_glyphs()
         .build_ui_state(
             |ui, state: &mut AppState| {
+                let mut answers = Vec::new();
                 for msg in ui::paint(state, ui) {
-                    // No reader thread here: the paint's messages fold
-                    // and the effects drop — nothing persists anywhere.
-                    let _ = update(state, msg);
+                    for effect in update(state, msg) {
+                        answers.push(effect);
+                    }
+                }
+                // The effects the paint asked for are answered the way
+                // the real reader thread answers them — from the fixed
+                // fixtures, never the disk. Everything else (the
+                // settings write among them) drops, as before.
+                for effect in answers {
+                    match effect {
+                        Effect::LoadShells => answer_shells(state),
+                        Effect::ScanProjects => answer_projects(state),
+                        _ => {}
+                    }
                 }
             },
             state,

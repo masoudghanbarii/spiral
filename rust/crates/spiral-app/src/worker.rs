@@ -25,7 +25,7 @@ use spiral_core::span::{ts_key, ItemRef, Span};
 use spiral_core::state::fold;
 use spiral_exec::github::{GhCli, GhError, GitHub};
 use spiral_store::factory_files::load_factory;
-use spiral_store::run_logs::{daemon_home, find_run_log, tail_lines};
+use spiral_store::run_logs::{find_run_log, tail_lines};
 use spiral_store::trace::TraceStore;
 
 /// The reader thread's whole life: one effect per message, one answer per
@@ -52,7 +52,7 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                 let _ = out.send(load_factory_view(&home, Path::new(".")));
             }
             Effect::TailRunLog { item, run, offset } => {
-                let _ = out.send(Msg::RunTailLoaded(tail_run_log(&item, run, offset)));
+                let _ = out.send(Msg::RunTailLoaded(tail_run_log(&home, &item, run, offset)));
             }
             // The human actions ([A5], issue #31): one gh call, one
             // ActionFinished answer — the toast's words both ways.
@@ -190,14 +190,15 @@ fn read_all_spans(home: &Path) -> (Vec<Span>, Vec<Scorecard>) {
 }
 
 /// One tail read of the selected item's latest run log (ADR-0001 A4,
-/// issue #30): find the log under the daemon home the same way `spiral
-/// serve` resolves its directory, then read at most
-/// [`TAIL_MAX_BYTES`] of complete lines from `offset`. Every failure —
-/// no daemon home, no log yet, an unreadable file — becomes the honest
-/// answer (`found: false` for a missing log; an empty read with the
-/// offset held, never a move backwards, for an unreadable one), never a
-/// panic.
-fn tail_run_log(item: &ItemRef, run: u64, offset: u64) -> RunTail {
+/// issue #30): find the log under the store home — `spiral ingest`
+/// mirrors the daemon's `logs/runs/` files there (issue #82), so the
+/// app reads only its own area and never the daemon's home — then read
+/// at most [`TAIL_MAX_BYTES`] of complete lines from `offset`. Every
+/// failure — no mirror yet, no log, an unreadable file — becomes the
+/// honest answer (`found: false` for a missing log; an empty read with
+/// the offset held, never a move backwards, for an unreadable one),
+/// never a panic.
+fn tail_run_log(home: &Path, item: &ItemRef, run: u64, offset: u64) -> RunTail {
     let mut answer = RunTail {
         item: item.clone(),
         run,
@@ -205,10 +206,7 @@ fn tail_run_log(item: &ItemRef, run: u64, offset: u64) -> RunTail {
         lines: Vec::new(),
         offset,
     };
-    let Some(daemon) = daemon_home() else {
-        return answer;
-    };
-    let Some(log) = find_run_log(&daemon, run, item.issue) else {
+    let Some(log) = find_run_log(home, run, item.issue) else {
         return answer;
     };
     answer.found = true;

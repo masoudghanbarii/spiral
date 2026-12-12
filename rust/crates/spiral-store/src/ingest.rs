@@ -22,14 +22,21 @@
 //! offsets cannot resume into it: every pass re-reads the whole document
 //! (its cursor stays 0, the "restart" position) and relies on the
 //! duplicate drop for the rows it has seen before.
+//!
+//! The per-run log files (`logs/runs/`, ADR-0001 A4) are also the
+//! daemon's — but the app reads them through the store, not the daemon
+//! (issue #82: reads outside its own area are what trip macOS's privacy
+//! prompts). Every pass therefore mirrors them with
+//! [`sync_run_logs`]: a best-effort copy that can never fail the pass.
 
+use crate::run_logs::RUNS;
 use crate::trace::{AppendStatus, TraceStore};
 use serde_json::{json, Map, Value};
 use spiral_core::ingest_daemon::{daemon_line_to_span, ledger_run_to_span};
 use spiral_core::span::Span;
 use std::fs;
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 /// The per-file ingest cursor file under `cursors/` (ADR-0001 F3).
@@ -143,7 +150,61 @@ pub fn ingest_daemon(
     offsets.insert(LEDGER.to_string(), json!(0));
 
     write_cursors(&cursor_path(store), &offsets)?;
+
+    // The run logs' mirror (issue #82): the app tails the store's copy,
+    // never the daemon's own directory.
+    sync_run_logs(store, daemon_dir);
+
     Ok(report)
+}
+
+/// Mirror the daemon's per-run logs into the store home (issue #82):
+/// every file under `<daemon_dir>/logs/runs/` whose modification time is
+/// newer than its mirror's (a missing mirror is always older) is copied
+/// to `<home>/logs/runs/`, created `0700` when it does not exist yet.
+/// Best-effort and silent: an unreadable daemon run or a failed copy is
+/// skipped (the next pass retries it); the pass's verdict — the trace
+/// spans — is unaffected, so the return is only how many copies were
+/// written. A missing daemon directory copies nothing at all.
+pub fn sync_run_logs(store: &TraceStore, daemon_dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(daemon_dir.join(RUNS)) else {
+        return 0;
+    };
+    let dest_dir = store.home().join(RUNS);
+    let mut copied = 0usize;
+    for entry in entries.flatten() {
+        let Ok(source) = entry.metadata() else {
+            continue;
+        };
+        if !source.is_file() {
+            continue;
+        }
+        let dest = dest_dir.join(entry.file_name());
+        if let Ok(held) = fs::metadata(&dest) {
+            // Unwritten since the last copy: skip. A clock either side
+            // cannot tell (an unreadable time): rewrite — the copies are
+            // small and the app-side reader tail-reads whole lines anyway.
+            if let (Ok(held_time), Ok(source_time)) = (held.modified(), source.modified()) {
+                if held_time >= source_time {
+                    continue;
+                }
+            }
+        }
+        if mkdir_0700(&dest_dir).is_err() {
+            return copied;
+        }
+        if fs::copy(entry.path(), &dest).is_ok() {
+            copied += 1;
+        }
+    }
+    copied
+}
+
+/// Create `dir` (and its parents) as `0700` (ADR-0001 D12), leaving an
+/// already-existing one's mode to its owner.
+fn mkdir_0700(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 }
 
 /// Which array holds the run rows: a bare array document, or an object's

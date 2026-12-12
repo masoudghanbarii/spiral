@@ -93,6 +93,24 @@ xattr -dr com.apple.quarantine ~/Applications/Spiral.app
 Installing the CLI alongside it is [scripts/install.sh](#install-and-update)
 below; the app bundle rides on the same release.
 
+#### macOS permission prompts
+
+The app reads only its own app-support folder
+(`~/Library/Application Support/spiral/` on macOS): the trace store
+`spiral ingest` writes and the app's settings live there, so a fresh
+install plus `spiral ingest` plus opening the app needs no permission
+prompt at all — and the app never reads anything under `~/repositories/`
+(the `spiral ingest` CLI is the only thing that touches the daemon).
+
+The one prompt macOS may still show is a single descriptive dialog, on
+the first-run setup's Project screen, saying why Spiral looks in
+Desktop/Documents/Downloads there: that screen scans for your project
+folders — the only pass it needs. Grant it to let the screen list your
+projects, or press Skip. The bundle stays signed ad hoc (per ADR-0001),
+so macOS cannot pin the grant across releases and may ask again after an
+update — and always with the reason spelled out; nothing else is ever
+prompted for.
+
 ## `/api/lifecycle` contract
 
 ```json

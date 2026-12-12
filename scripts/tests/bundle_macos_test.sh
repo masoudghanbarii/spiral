@@ -124,6 +124,9 @@ assert_eq "$(plist_value "$plist" CFBundleVersion)" "1.2.3" "Info.plist CFBundle
 assert_eq "$(plist_value "$plist" CFBundleIconFile)" "Spiral" "Info.plist CFBundleIconFile"
 assert_eq "$(plist_value "$plist" LSMinimumSystemVersion)" "12.0" "Info.plist LSMinimumSystemVersion"
 assert_eq "$(plist_value "$plist" NSHighResolutionCapable)" "true" "Info.plist NSHighResolutionCapable"
+assert_eq "$(plist_value "$plist" NSDesktopFolderUsageDescription)" "Spiral looks in Desktop for your project folders while you pick one during first-run setup. Nothing there is read or changed afterwards." "Info.plist NSDesktopFolderUsageDescription"
+assert_eq "$(plist_value "$plist" NSDocumentsFolderUsageDescription)" "Spiral looks in Documents for your project folders while you pick one during first-run setup. Nothing there is read or changed afterwards." "Info.plist NSDocumentsFolderUsageDescription"
+assert_eq "$(plist_value "$plist" NSDownloadsFolderUsageDescription)" "Spiral looks in Downloads for your project folders while you pick one during first-run setup. Nothing there is read or changed afterwards." "Info.plist NSDownloadsFolderUsageDescription"
 
 if grep -q 'v1\.2\.3' "$plist"; then
   fail "the version in Info.plist still has the leading v"

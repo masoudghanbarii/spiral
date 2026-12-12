@@ -328,3 +328,72 @@ fn an_unparsable_ledger_counts_one_parse_error_and_never_stops_the_pass() {
     assert_eq!(report.read, 1);
     assert_eq!(report.appended, 1);
 }
+
+#[test]
+fn an_ingest_pass_mirrors_the_daemon_run_logs_into_the_store() {
+    // The daemon writes one run log; the pass copies it beside the
+    // traces, so the app can tail the store's own copy and never the
+    // daemon's directory (issue #82).
+    let (home, daemon) = setup("", "", "");
+    daemon.write(
+        "logs/runs/2026-12-08-224000-run7-slug-i13.log",
+        "{\"run\": 7, \"log\": true}\n",
+    );
+    let store = home.store();
+    let report = pass(&store, &daemon.path);
+    assert_eq!(report.read + report.appended, 0, "no files were ingested");
+
+    let mirrored = home
+        .path
+        .join("logs/runs/2026-12-08-224000-run7-slug-i13.log");
+    assert_eq!(
+        fs::read_to_string(&mirrored).expect("the run log is mirrored"),
+        "{\"run\": 7, \"log\": true}\n"
+    );
+
+    // The mirror keeps what it already holds: a second pass over an
+    // unchanged daemon copies nothing again.
+    let second = ingest_daemon(&store, &daemon.path, "unversioned").expect("second pass");
+    assert_eq!(second.read + second.appended, 0);
+}
+
+#[test]
+fn a_newer_run_log_is_re_mirrored_by_the_next_pass() {
+    let (home, daemon) = setup("", "", "");
+    let source = daemon
+        .path
+        .join("logs/runs/2026-12-08-224000-run7-slug-i13.log");
+    daemon.write("logs/runs/2026-12-08-224000-run7-slug-i13.log", "first\n");
+
+    let store = home.store();
+    pass(&store, &daemon.path);
+    let mirror = home
+        .path
+        .join("logs/runs/2026-12-08-224000-run7-slug-i13.log");
+    assert_eq!(fs::read_to_string(&mirror).expect("mirrored"), "first\n");
+
+    // The source grows; the mtime moves past the mirror's, so the next
+    // pass re-copies the file whole.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&source, "first\nsecond\n").expect("the source grows");
+    pass(&store, &daemon.path);
+    assert_eq!(
+        fs::read_to_string(&mirror).expect("re-mirrored"),
+        "first\nsecond\n",
+        "the mirror follows the grown source"
+    );
+}
+
+#[test]
+fn a_daemon_without_run_logs_mirrors_nothing() {
+    let (home, daemon) = setup("", "", "");
+    let store = home.store();
+    pass(&store, &daemon.path);
+    assert!(
+        !home.path.join("logs").exists()
+            || fs::read_dir(home.path.join("logs/runs"))
+                .map(|entries| entries.count() == 0)
+                .unwrap_or(true),
+        "no run logs, no mirror rows"
+    );
+}

@@ -90,6 +90,12 @@ cat > "$contents/Info.plist" <<PLIST
     <string>12.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Spiral looks in Desktop for your project folders while you pick one during first-run setup. Nothing there is read or changed afterwards.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Spiral looks in Documents for your project folders while you pick one during first-run setup. Nothing there is read or changed afterwards.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Spiral looks in Downloads for your project folders while you pick one during first-run setup. Nothing there is read or changed afterwards.</string>
   </dict>
 </plist>
 PLIST

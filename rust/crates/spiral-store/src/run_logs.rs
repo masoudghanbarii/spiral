@@ -1,35 +1,36 @@
-//! spiral_store::run_logs — the daemon's per-run log files (ADR-0001
+//! spiral_store::run_logs — the agent runs' per-run log files (ADR-0001
 //! A4, issue #30). The issue-agent daemon writes each agent run's JSON
-//! output to `<daemon_dir>/logs/runs/<timestamp>-run<run>-<slug>-i<issue>.log`.
-//! The app's Run tab reads that log through this module: find the
-//! newest log for one run of one work item ([`find_run_log`]), then
-//! tail it in bounded reads that never split a line
-//! ([`tail_lines`]). Which daemon home the app looks under it resolves
-//! itself ([`daemon_home`]), the same way `spiral serve` and
-//! `spiral ingest` resolve theirs (ADR-0001 F3).
+//! output to `<daemon_dir>/logs/runs/<timestamp>-run<run>-<slug>-i<issue>.log`;
+//! `spiral ingest` mirrors those files into the trace store's own
+//! `logs/runs/` (issue #82), and the app's Run tab tails the mirror
+//! through this module: find the newest log for one run of one work
+//! item ([`find_run_log`]), then read it in bounded reads that never
+//! split a line ([`tail_lines`]). The app reads only the store home and
+//! never the daemon directory (issue #82: reads outside it are what
+//! trip macOS's privacy prompts).
 //!
 //! File I/O only (ADR-0001 D2): bytes and names in, bytes and names
 //! out — the parsing into transcript blocks is `spiral-core`'s
 //! `transcript` module.
 
 use spiral_core::transcript::run_log_name_matches;
-use std::env;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-/// The directory under the daemon home that holds the run logs.
-const RUNS: &str = "logs/runs";
+/// The directory (under a root) that holds the run logs: the daemon's
+/// own and the store-side mirror [`crate::ingest::sync_run_logs`]
+/// writes.
+pub const RUNS: &str = "logs/runs";
 
 /// The newest run-log file for one run of one work item (ADR-0001 A4):
-/// the matching file under `logs/runs/` whose modification time is the
-/// newest, ties cut by the greater name (the daemon's names start with
-/// a timestamp, so an even tie still prefers the newer run log).
-/// `None` — also when the daemon directory or the runs directory does
-/// not exist, or when nothing matches — reads as "no transcript for
-/// this run".
-pub fn find_run_log(daemon_dir: &Path, run: u64, issue: u64) -> Option<PathBuf> {
-    let entries = fs::read_dir(daemon_dir.join(RUNS)).ok()?;
+/// the matching file under `<root>/logs/runs/` whose modification time
+/// is the newest, ties cut by the greater name (the daemon's names start
+/// with a timestamp, so an even tie still prefers the newer run log).
+/// `None` — also when the runs directory does not exist, or when
+/// nothing matches — reads as "no transcript for this run".
+pub fn find_run_log(root: &Path, run: u64, issue: u64) -> Option<PathBuf> {
+    let entries = fs::read_dir(root.join(RUNS)).ok()?;
     let mut best: Option<(fs::Metadata, PathBuf)> = None;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
@@ -101,30 +102,4 @@ pub fn tail_lines(path: &Path, from_offset: u64, max_bytes: u64) -> io::Result<(
         }
     }
     Ok((lines, from_offset + complete))
-}
-
-/// The daemon home (ADR-0001 F3): the `ISSUE_AGENT_DIR` environment
-/// override, then the conventional homes — the first candidate that
-/// exists as a directory wins. `None` when no candidate exists: the
-/// app's Run tab then reads every run as "no transcript".
-pub fn daemon_home() -> Option<PathBuf> {
-    let env = |key: &str| env::var(key).ok().filter(|value| !value.is_empty());
-    [
-        env("ISSUE_AGENT_DIR"),
-        Some(home_expand("~/repositories/issue-agent")),
-        Some(home_expand("~/issue-agent")),
-    ]
-    .into_iter()
-    .flatten()
-    .map(PathBuf::from)
-    .find(|candidate| candidate.is_dir())
-}
-
-/// `~/…` to `$HOME/…` (`ADR-0001 F3`'s home expansion, as `spiral
-/// serve` spells it). An unknown home keeps the tilde.
-fn home_expand(path: &str) -> String {
-    match (path.strip_prefix("~/"), env::var("HOME")) {
-        (Some(rest), Ok(home)) if !home.is_empty() => format!("{home}/{rest}"),
-        _ => path.to_string(),
-    }
 }
