@@ -9,3 +9,7 @@ description = "Pure lifecycle domain logic — no I/O, no clock, no process spaw
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "0.9"
+# ADR-0001 D13 Phase 5: webhook signature verification for the Rust intake
+# (issue #40) — the exact-pinned pair the ADR adds at cutover.
+hmac = "0.12"
+sha2 = "0.10"

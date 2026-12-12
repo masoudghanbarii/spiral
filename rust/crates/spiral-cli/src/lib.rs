@@ -11,6 +11,7 @@ pub mod analyze;
 pub mod experiment;
 pub mod factory;
 pub mod ingest;
+pub mod intake;
 pub mod metrics;
 pub mod page;
 pub mod release_check;

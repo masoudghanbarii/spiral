@@ -13,3 +13,4 @@ pub mod executor;
 pub mod github;
 pub mod ingest_github;
 pub mod prober;
+pub mod stream;

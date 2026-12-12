@@ -82,6 +82,8 @@ fn empty_factory() -> Factory {
             retries_per_item: 3,
             run_minutes: 60,
             runs_per_hour: 10,
+            cooldown_seconds: 420,
+            max_pending: 12,
         },
         models: spiral_core::factory::Models {
             chain: vec!["test/model".into()],

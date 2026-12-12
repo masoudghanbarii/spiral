@@ -74,6 +74,22 @@ pub struct Budgets {
     pub retries_per_item: u64,
     pub run_minutes: u64,
     pub runs_per_hour: u64,
+    /// Per-issue cooldown in seconds (issue #40 / D1: the Python daemon's
+    /// `cooldown_seconds`). Optional key; default 420.
+    #[serde(default = "default_cooldown_seconds")]
+    pub cooldown_seconds: u64,
+    /// Capacity of the pending intake queue (`max_pending`, issue #40 /
+    /// D1). Optional key; default 12.
+    #[serde(default = "default_max_pending")]
+    pub max_pending: u64,
+}
+
+fn default_cooldown_seconds() -> u64 {
+    420
+}
+
+fn default_max_pending() -> u64 {
+    12
 }
 
 /// The `[models]` table of `factory.toml`: the model chain, first usable
