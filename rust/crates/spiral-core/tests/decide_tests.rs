@@ -68,9 +68,11 @@ fn done_keys(keys: &[&str]) -> std::collections::HashSet<String> {
 /// in V2; the signature keeps the factory in, per ADR-0001 D5).
 fn empty_factory() -> Factory {
     Factory {
+        ci: spiral_core::factory::Ci::default(),
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".into()],
         modes: spiral_core::factory::Modes {
+            optimize: spiral_core::factory::Mode::Off,
             delivery: spiral_core::factory::Mode::Off,
             verify: Mode::Shadow,
             release: Mode::Shadow,

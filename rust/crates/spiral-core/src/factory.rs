@@ -62,6 +62,14 @@ pub struct Modes {
     /// key; new factories default to off.
     #[serde(default)]
     pub delivery: Mode,
+    /// The CI optimizer's ladder (issue #118): `off` runs no optimizer,
+    /// `shadow` classifies and records the selection while the daemon
+    /// still runs full CI, `on` dispatches the selected jobs. Optional
+    /// key; factories default to off. A promotion of this ladder does
+    /// not touch any other capability's mode or the `[promotion]` gate
+    /// (issue #118 pitfall 2).
+    #[serde(default)]
+    pub optimize: Mode,
 }
 
 /// The `[promotion]` table of `factory.toml` (ADR-0001 D10): how many
@@ -207,6 +215,41 @@ pub struct Frozen {
     pub paths: Vec<String>,
 }
 
+/// The `[ci]` table of `factory.toml` (issue #118): the CI optimizer's
+/// path-matching rules, versioned and auditable with the rest of the
+/// definition (ADR-0001 D9). The classifier ([`crate::ci`]) reads these
+/// globs ([`crate::ci::glob_match`]): a path matching no list is
+/// unclassified, and an unclassified path folds its diff to `mixed` —
+/// full CI (fail closed). An absent `[ci]` table means every list
+/// empty, so every diff is full CI: the optimizer can never narrow what
+/// this file's rules do not name.
+///
+/// A path two lists share answers to the stricter category: security
+/// allowlist first, then manifest, code, config.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ci {
+    /// Globs of application-code paths.
+    #[serde(default)]
+    pub code_paths: Vec<String>,
+    /// Globs of configuration paths: dependency pins, feature flags,
+    /// build settings, tokens, prompt templates.
+    #[serde(default)]
+    pub config_paths: Vec<String>,
+    /// Globs of workspace-manifest paths: the files that declare check
+    /// identifiers and build targets.
+    #[serde(default)]
+    pub manifest_paths: Vec<String>,
+    /// The security allowlist (issue #118 pitfall 1): globs of the
+    /// config paths a diff may not narrow CI around — the workflow
+    /// files, gate scripts and compliance definitions full CI runs on.
+    /// Any diff touching one classifies `mixed` and runs full CI. Not
+    /// empty when the `[ci]` table is present (checked by
+    /// [`validate`]).
+    #[serde(default)]
+    pub security_paths: Vec<String>,
+}
+
 /// One `[[target]]` of `factory.toml` (ADR-0001 D9): a repository the
 /// factory works on, `repo` in `owner/name` form.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -252,6 +295,10 @@ pub struct Factory {
     pub watch: Watch,
     pub improve: Improve,
     pub frozen: Frozen,
+    /// The `[ci]` table (issue #118): the CI optimizer's path rules.
+    /// Absent means all lists empty — full CI for every diff.
+    #[serde(default)]
+    pub ci: Ci,
     /// The `[[target]]` tables, in file order; absent means no target.
     #[serde(default)]
     pub target: Vec<Target>,
@@ -420,6 +467,36 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             errors.push(format!(
                 "invariants.toml: frozen path {path:?} is not listed in factory.toml's frozen.paths"
             ));
+        }
+    }
+
+    // The [ci] table (issue #118): glob hygiene, and the security
+    // allowlist may not be empty when the table is present — full CI
+    // must stay forceable (pitfall 1). Absent table: all lists empty,
+    // every diff full CI, nothing to check.
+    if factory.ci != Ci::default() {
+        let lists = [
+            ("ci.code_paths", &factory.ci.code_paths),
+            ("ci.config_paths", &factory.ci.config_paths),
+            ("ci.manifest_paths", &factory.ci.manifest_paths),
+            ("ci.security_paths", &factory.ci.security_paths),
+        ];
+        for (name, list) in lists {
+            let mut seen: Vec<&String> = Vec::new();
+            for glob in list {
+                if glob.trim().is_empty() {
+                    errors.push(format!("factory.toml: {name} holds an empty glob"));
+                }
+                if seen.contains(&glob) {
+                    errors.push(format!("factory.toml: {name} repeats the glob {glob:?}"));
+                }
+                seen.push(glob);
+            }
+        }
+        if factory.ci.security_paths.is_empty() {
+            errors.push(
+                "factory.toml: ci.security_paths (the security allowlist) must not be empty".into(),
+            );
         }
     }
 

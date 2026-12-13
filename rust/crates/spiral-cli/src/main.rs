@@ -6,7 +6,9 @@
 //! score` prints the run scorecards (ADR-0001 F7). `spiral metrics`
 //! prints the fleet metrics (ADR-0001 D8.2). `spiral run` is the
 //! reactor loop (ADR-0001 D5, issue #26). `spiral analyze` is the engine
-//! analysis command (ADR-0001 D8, issue #37). `spiral experiment list`
+//! analysis command (ADR-0001 D8, issue #37). `spiral ci` is the CI
+//! pipeline optimizer's plan and post-merge manifest validation
+//! (issue #118). `spiral experiment list`
 //! prints the experiment ledger (ADR-0001 D8 H3, issue #38). `spiral
 //! automation` is the declarative automation lifecycle (issue #101).
 //! `spiral verify quality` is the ratcheting code-quality budget
@@ -15,6 +17,7 @@
 use spiral_cli::analyze;
 use spiral_cli::assignment;
 use spiral_cli::automation;
+use spiral_cli::ci;
 use spiral_cli::credproxy;
 use spiral_cli::experiment;
 use spiral_cli::factory;
@@ -36,6 +39,7 @@ fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
         Some("serve") => serve_cmd(&argv[1..]),
+        Some("ci") => std::process::exit(ci::run(&argv[1..])),
         Some("assignment") => std::process::exit(assignment::run(&argv[1..])),
         Some("automation") => std::process::exit(automation::run(&argv[1..])),
         Some("credproxy") => std::process::exit(credproxy::run(&argv[1..])),

@@ -9,6 +9,7 @@ pub mod attribution;
 pub mod automation;
 pub mod automation_yaml;
 pub mod capabilities;
+pub mod ci;
 pub mod cost;
 pub mod decide;
 pub mod defects;
