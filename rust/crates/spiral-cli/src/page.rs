@@ -95,13 +95,14 @@ if(r.snapshot==='unavailable')return 'No archived summary for this run — its s
 if(r.snapshot==='complete')return '<code>'+esc(name)+'</code>'+
 (r.stage!=null?' <span class="dim">column '+esc(r.stage)+'</span>':'');
 return '';}
-function runRow(r,live){const el=live?r.elapsed_s:(r.duration_s!=null?r.duration_s:r.exit_duration_s);
+function runRow(r,live){const el=r.total_run_s!=null?r.total_run_s:(r.duration_s!=null?r.duration_s:r.exit_duration_s);
+const phases=(r.queue_s!=null&&r.execution_s!=null)?'queue '+fmtS(r.queue_s)+' · execution '+fmtS(r.execution_s)+(r.wait_s?' · wait '+fmtS(r.wait_s):''):'';
 return '<tr><td>'+runPill(r)+'</td><td>#'+esc(r.issue)+'</td><td class="dim">'+
 esc(String(r.repo||'').split('/')[1]||r.repo||'—')+'</td>'+
 '<td>'+esc(runLabel(r))+'</td><td>'+esc(r.run_id==null?'—':r.run_id)+'</td>'+
-'<td>'+shortIso(r.started_iso)+'</td><td>'+(live?'<span class="dim">elapsed '+fmtS(el)+'</span>':fmtS(el))+'</td>'+
+'<td>'+shortIso(r.started_iso)+'</td><td title="'+esc((phases?'total run time — '+phases:'').trim())+'">'+(live?'<span class="dim">total '+fmtS(el)+'</span>':fmtS(el))+'</td>'+
 '<td>'+transcriptCell(r,live)+'</td></tr>';}
-const TH='<tr><th>status</th><th>issue</th><th>repo</th><th>event</th><th>run</th><th>started</th><th>duration</th><th>transcript</th></tr>';
+const TH='<tr><th>status</th><th>issue</th><th>repo</th><th>event</th><th>run</th><th>started</th><th>total run time</th><th>transcript</th></tr>';
 async function poll(){try{const res=await fetch('/api/lifecycle',{cache:'no-store'});
 if(!res.ok)throw new Error('HTTP '+res.status);
 const d=await res.json();render(d);}catch(e){document.getElementById('refreshed').textContent='fetch failed: '+e;}}

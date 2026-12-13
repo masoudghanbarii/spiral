@@ -473,6 +473,63 @@ fn backfill_run_metadata(o: &mut Map<String, Value>, src: &Value) {
 // Run pairing
 // --------------------------------------------------------------------------
 
+/// Issue #140 — the canonical run duration, computed ONCE per fold pass in
+/// the single shared location (the trace-store fold) so the live view and
+/// the historical view display the same value for the same run:
+///
+///   total_run_s = (exit|finished|now) − (queued|started)
+///     queue_s     = started − queued                    (gaps = 0 documented)
+///     execution_s = (exit|finished|now) − started       (else 0)
+///     wait_s      = the remainder of the total
+///
+/// Inverted/equal timestamps clamp to 0 (`max(0.0)`): duplicate or
+/// out-of-order stamps yield deterministic, never-negative output. `now`
+/// is Some only on the live fold tick; a finished run's total is
+/// stamp-derived and identical in both views. Nulls on every field when
+/// no stamps exist at all.
+fn set_run_duration_fields(o: &mut serde_json::Map<String, Value>, now: Option<f64>) {
+    let queued = to_epoch_scalar(o.get("queued_ts"));
+    let started = to_epoch_scalar(o.get("started_ts"));
+    // The exit stamp: for the execution phase (agent work ends at exit; the
+    // exit→finished gap is the run's wait phase).
+    let exit = to_epoch_scalar(o.get("exit_ts"));
+    let start = queued.or(started);
+    // The terminal truth is the FINISH stamp (the exit→finished gap is the
+    // run's wait phase and part of its total); the exit alone ends the run
+    // only when no finish stamp ever arrived (exited_not_recorded).
+    let end = to_epoch_scalar(o.get("finished_ts")).or(exit).or(now);
+    let insert = |o: &mut serde_json::Map<String, Value>, k: &str, v: Option<f64>| {
+        o.insert(
+            k.into(),
+            v.map(|x| serde_json::json!(round1(x)))
+                .unwrap_or(Value::Null),
+        );
+    };
+    if let (Some(s), Some(e)) = (start, end) {
+        let total = (e - s).max(0.0);
+        let queue = match (queued, started) {
+            (Some(q), Some(x)) if x > q => x - q,
+            _ => 0.0,
+        };
+        let execution = match (started, exit, e) {
+            (Some(x), Some(ex), _) if ex > x => ex - x,
+            // No exit stamp: the execution window runs to the record's end
+            // (an in-flight run, or a finish without a captured exit).
+            (Some(x), None, _) if e > x => e - x,
+            _ => 0.0,
+        };
+        insert(o, "total_run_s", Some(total));
+        insert(o, "queue_s", Some(queue));
+        insert(o, "execution_s", Some(execution));
+        insert(o, "wait_s", Some((total - queue - execution).max(0.0)));
+    } else {
+        insert(o, "total_run_s", None);
+        insert(o, "queue_s", None);
+        insert(o, "execution_s", None);
+        insert(o, "wait_s", None);
+    }
+}
+
 fn new_run(entry: &Value) -> Value {
     let nul = Value::Null;
     let mut r = Map::new();
@@ -827,7 +884,16 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
             if cand_ts.is_none() || ts.is_none() || cand_ts.unwrap() > ts.unwrap() {
                 continue;
             }
-            if !veq(cand.get("repo"), run.get("repo")) || !veq(cand.get("issue"), run.get("issue"))
+            // Python parity (issue #140): a dict-get of an ABSENT key reads
+            // as None — the same as an explicit null. A queued/log entry
+            // without repo/issue keys must still pair with a run whose own
+            // keys are null (the fleet's oldest log lines pre-date the
+            // fields), so both sides normalise to explicit nulls here.
+            let cand_repo = cand.get("repo").cloned().unwrap_or(Value::Null);
+            let run_repo = run.get("repo").cloned().unwrap_or(Value::Null);
+            let cand_issue = cand.get("issue").cloned().unwrap_or(Value::Null);
+            let run_issue = run.get("issue").cloned().unwrap_or(Value::Null);
+            if !veq(Some(&cand_repo), Some(&run_repo)) || !veq(Some(&cand_issue), Some(&run_issue))
             {
                 continue;
             }
@@ -1003,6 +1069,14 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
         last_started_ts,
     );
     merge_ledger_only_runs(&mut runs, &ledger_runs, &by_run_id, &ledger_consumed);
+    // Issue #140: ledger-only records (and any record whose stamps a late
+    // merge amended) get the canonical duration fields here too — one pass
+    // over the final run set so every shipped record carries them.
+    for run in runs.iter_mut() {
+        if let Some(o) = run.as_object_mut() {
+            set_run_duration_fields(o, now);
+        }
+    }
     runs.sort_by(|a, b| {
         run_sort_ts(a)
             .partial_cmp(&run_sort_ts(b))
@@ -1042,6 +1116,13 @@ fn classify_runs(
 
     for run in runs.iter_mut() {
         let o = run.as_object_mut().unwrap();
+        // Issue #140: the canonical run duration settles here — after all
+        // truth (queued/started/exit/finished/status) has folded into the
+        // record and before either view reads it. Live folds pass `now`
+        // (an in-flight run's total ticks with the refresh); historical
+        // folds pass None (a finished run's total is stamp-derived, so
+        // both views read the same number for the same run).
+        set_run_duration_fields(o, now);
         if !o.get("status").map(|v| v.is_null()).unwrap_or(true) {
             o.insert("in_flight".into(), Value::Bool(false));
         } else if !o.get("exit_code").map(|v| v.is_null()).unwrap_or(true) {

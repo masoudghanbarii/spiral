@@ -1,5 +1,9 @@
 # Handoff index (newest first)
 
+- [2026-12-13 — issue #140: canonical run duration (total + phases) computed server-side per run; live and historical views share it](handoffs/2026-12-13_issue140_run_duration.md) — SHIPPED (2026-12-13)
+
+# Capability index
+
 - [2026-12-09 — agent lifecycle UI (loopback dashboard for the issue-agent fleet, incl. #38 silent-queue case)](handoffs/2026-12-09_agent_lifecycle_ui_handoff.md) — SHIPPED 15096bed (2026-12-09, v0.1.0)
 
 # Capability index
