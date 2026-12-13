@@ -1344,6 +1344,7 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         finished_ts: Some(finished_ts.to_string()),
         escaped: false,
         source_identity: None,
+        issue_url: None,
     }
 }
 

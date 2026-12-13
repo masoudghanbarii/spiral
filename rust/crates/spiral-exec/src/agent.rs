@@ -103,6 +103,15 @@ pub struct BuilderContext {
     /// The reporter marker the agent's `spiral report` comments end
     /// with.
     pub marker: String,
+    /// The external issue URL the job was queued from (issue #121) —
+    /// the originating GitHub issue, strictly apart from the run's own
+    /// identifiers (`run`, `issue` and `log`). `None` when the queued
+    /// payload carried none: the env var then stays unset, never a
+    /// placeholder.
+    pub issue_url: Option<String>,
+    /// The issue's label names, as the queued event carried them
+    /// (issue #121). Empty when the payload listed none.
+    pub labels: Vec<String>,
 }
 
 /// One agent model behind a trait (issue #29): the prompt in, the
@@ -393,7 +402,10 @@ impl OpenCodeRunner {
 /// The child's environment (issue #41): the run's identity the agent's
 /// `spiral report` needs (`SPIRAL_RUN_ID`, `SPIRAL_MODEL`,
 /// `SPIRAL_REPO`), the home (`SPIRAL_HOME`) and the marker
-/// (`SPIRAL_MARKER`); `PATH` gains the binary's directory first, so a
+/// (`SPIRAL_MARKER`); the origin's external issue URL and labels ride
+/// as `SPIRAL_ISSUE_URL` and `SPIRAL_ISSUE_LABELS` when the queued
+/// event carried them (issue #121) — unset otherwise, never a
+/// placeholder. `PATH` gains the binary's directory first, so a
 /// `local.toml` `opencode_path` can bring its own tools.
 fn builder_env(
     cmd: &mut Command,
@@ -407,6 +419,16 @@ fn builder_env(
         .env("SPIRAL_REPO", &context.repo)
         .env("SPIRAL_HOME", home)
         .env("SPIRAL_MARKER", &context.marker);
+    if let Some(url) = context
+        .issue_url
+        .as_deref()
+        .filter(|url| !url.trim().is_empty())
+    {
+        cmd.env("SPIRAL_ISSUE_URL", url);
+    }
+    if !context.labels.is_empty() {
+        cmd.env("SPIRAL_ISSUE_LABELS", context.labels.join(","));
+    }
     if let Some(dir) = std::path::Path::new(binary).parent() {
         if !dir.as_os_str().is_empty() && binary.contains(std::path::MAIN_SEPARATOR) {
             if let Some(path) = std::env::var_os("PATH") {
@@ -687,5 +709,104 @@ impl AgentRunner for FakeAgentRunner {
             log: "fake-run.log".into(),
             duration_s: 0.0,
         })
+    }
+}
+
+// ----------------------------------------------------------------- tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spiral_core::runner::DEFAULT_MARKER;
+
+    /// The context the env assertions share.
+    fn context(url: Option<String>, labels: &[&str]) -> BuilderContext {
+        BuilderContext {
+            run: 42,
+            repo: "octo/spiral".into(),
+            issue: 17,
+            event: "issues".into(),
+            action: "opened".into(),
+            log: "log-name".into(),
+            marker: DEFAULT_MARKER.into(),
+            issue_url: url,
+            labels: labels.iter().map(|l| (*l).to_string()).collect(),
+        }
+    }
+
+    /// `SPIRAL_ISSUE_URL` and `SPIRAL_ISSUE_LABELS` ride the child's
+    /// environment when the queued event carried them (issue #121).
+    #[test]
+    fn env_carries_the_url_and_the_labels_when_known() {
+        let context = context(
+            Some("https://github.com/octo/spiral/issues/17".into()),
+            &["P2-normal", "enhancement"],
+        );
+        let mut cmd = Command::new("opencode");
+        builder_env(
+            &mut cmd,
+            "m",
+            "opencode",
+            &context,
+            std::path::Path::new("/home"),
+        );
+        let envs: std::collections::BTreeMap<String, String> = cmd
+            .get_envs()
+            .filter_map(|(key, value)| {
+                value.map(|v| {
+                    (
+                        key.to_string_lossy().into_owned(),
+                        v.to_string_lossy().into_owned(),
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(
+            envs.get("SPIRAL_ISSUE_URL").map(String::as_str),
+            Some("https://github.com/octo/spiral/issues/17")
+        );
+        assert_eq!(
+            envs.get("SPIRAL_ISSUE_LABELS").map(String::as_str),
+            Some("P2-normal,enhancement")
+        );
+        // The run's own env still rides.
+        assert_eq!(envs.get("SPIRAL_RUN_ID").map(String::as_str), Some("42"));
+    }
+
+    /// No URL in the queued payload, no env var: absent, not an empty
+    /// string and not a placeholder (issue #121).
+    #[test]
+    fn env_leaves_the_url_unset_when_the_payload_had_none() {
+        let context = context(None, &[]);
+        let mut cmd = Command::new("opencode");
+        builder_env(
+            &mut cmd,
+            "m",
+            "opencode",
+            &context,
+            std::path::Path::new("/home"),
+        );
+        for (key, _) in cmd.get_envs() {
+            let key = key.to_string_lossy();
+            assert!(!key.starts_with("SPIRAL_ISSUE_"), "{key} was set");
+        }
+    }
+
+    /// An unusable URL (an empty string) is as good as none: never
+    /// handed through as a placeholder (issue #121).
+    #[test]
+    fn env_refuses_a_placeholder_url() {
+        let context = context(Some("   ".into()), &[]);
+        let mut cmd = Command::new("opencode");
+        builder_env(
+            &mut cmd,
+            "m",
+            "opencode",
+            &context,
+            std::path::Path::new("/home"),
+        );
+        assert!(cmd
+            .get_envs()
+            .all(|(key, _)| key.to_string_lossy() != "SPIRAL_ISSUE_URL"));
     }
 }

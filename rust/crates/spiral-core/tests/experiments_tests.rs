@@ -58,6 +58,7 @@ fn card(
         finished_ts: finished_ts.map(String::from),
         escaped,
         source_identity: None,
+        issue_url: None,
     }
 }
 

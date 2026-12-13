@@ -86,6 +86,9 @@ cd = false
 # issue #118: the ratchet moves for the CI optimizer's code — the new
 # spiral-core::ci module, its span builders and the `spiral ci` command
 # add 26 panicking calls; every other limit is untouched.
+# issue #121: the ratchet moves again for the origin-URL tests — the
+# external issue URL's payload, fold, scorecard, agent-env and loop
+# regressions add 11 more; every other limit is untouched.
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -93,7 +96,7 @@ limit = 32
 since = "2026-12-13T05:52:17Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 1773
+limit = 1784
 since = "2026-12-13T05:52:17Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

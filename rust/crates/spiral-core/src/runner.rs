@@ -71,6 +71,12 @@ pub struct BuilderJob {
     pub repo: String,
     /// The issue number.
     pub number: u64,
+    /// The issue's browser URL, as the event payload named it
+    /// (`issue.html_url`, issue #121) — the external origin the run is
+    /// about, kept strictly apart from the run's own identifiers. `None`
+    /// when the payload carried none: the field stays absent, never an
+    /// empty string or a placeholder.
+    pub issue_url: Option<String>,
     /// The issue title.
     pub title: String,
     /// The issue state (gh's, lowercase).
@@ -104,6 +110,12 @@ impl BuilderJob {
     pub fn from_payload(item: &ItemRef, event: &str, payload: &Value) -> BuilderJob {
         let repo = format!("{}/{}", item.owner, item.repo);
         let issue = payload.get("issue");
+        let issue_url = issue
+            .and_then(|issue| issue.get("html_url"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(str::to_string);
         let title = issue
             .and_then(|issue| issue.get("title"))
             .and_then(Value::as_str)
@@ -159,6 +171,7 @@ impl BuilderJob {
         BuilderJob {
             repo,
             number: item.issue,
+            issue_url,
             title: clip(title, 200),
             state: state.to_string(),
             author: author.to_string(),
@@ -537,8 +550,11 @@ fn item_key(item: &ItemRef) -> String {
 /// `run_started` (issue #41): the runner took a queued job. Routed like
 /// the daemon's record: `repo`/`issue` → the item, `run_id` → the run —
 /// neither stays in `attrs`. `attrs` keep `event`, `action`, the
-/// `models` chain (array; `""` is the default-model entry) and the run
-/// log's `log` name. The run record also declares the scope its usage
+/// `models` chain (array; `""` is the default-model entry), the run
+/// log's `log` name and, when the queued event carried one, the
+/// originating issue's external `issue_url` (issue #121) — absent from
+/// `attrs` when that was `None`, never an empty string or a
+/// placeholder. The run record also declares the scope its usage
 /// costs are accounted at (issue #106): `workspace`, the default — the
 /// runner's figures are the run's, never the items the run touched.
 #[allow(clippy::too_many_arguments)]
@@ -552,6 +568,7 @@ pub fn run_started_span(
     ts: &str,
     factory_version: &str,
     agent: Option<&str>,
+    issue_url: Option<&str>,
 ) -> Span {
     let mut attrs = Map::new();
     attrs.insert("event".into(), json!(event));
@@ -563,6 +580,16 @@ pub fn run_started_span(
     // an unassigned run of the single-agent fleet carried.
     if let Some(agent) = agent {
         attrs.insert("agent".into(), json!(agent));
+    }
+    // The external origin (issue #121): the URL the queued payload
+    // carried, stored strictly apart from the internal routing (the
+    // item ref, the run number and the `log` path). None, no attribute;
+    // a blank one never lands.
+    if let Some(url) = issue_url {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            attrs.insert("issue_url".into(), json!(trimmed));
+        }
     }
     let mut span = runner_span(
         format!("run_started:{}:{run}", item_key(item)),
@@ -744,6 +771,7 @@ mod tests {
         BuilderJob {
             repo: "masoudghanbarii/spiral".into(),
             number: 41,
+            issue_url: Some("https://github.com/masoudghanbarii/spiral/issues/41".into()),
             title: "Rust runner".into(),
             state: "open".into(),
             author: "hmac".into(),
@@ -829,6 +857,7 @@ mod tests {
                     "title": "  trim me  ",
                     "state": "open",
                     "body": "the body",
+                    "html_url": "https://github.com/octo/spiral/issues/7",
                     "labels": [{"name": "a"}, {"name": "b"}],
                     "assignees": [{"login": "octo"}]
                 },
@@ -839,6 +868,10 @@ mod tests {
         let job = BuilderJob::from_payload(&item, "issue_comment", &payload);
         assert_eq!(job.repo, "octo/spiral");
         assert_eq!(job.number, 7);
+        assert_eq!(
+            job.issue_url.as_deref(),
+            Some("https://github.com/octo/spiral/issues/7")
+        );
         assert_eq!(job.title, "trim me");
         assert_eq!(job.state, "open");
         assert_eq!(job.author, "octo");
@@ -859,6 +892,100 @@ mod tests {
         assert!(job.assignees.is_empty());
         assert_eq!(job.body, "");
         assert_eq!(job.comment, None);
+        // No URL in the payload: the field is absent, not a placeholder
+        // and not an empty string (issue #121).
+        assert_eq!(job.issue_url, None);
+    }
+
+    /// The external issue URL rides the queued payload alone (issue
+    /// #121): an internal task identifier (the run number) has no
+    /// bearing on it. A job queued from issue 17 with run id 42 reads
+    /// the URL off the payload — and nothing derives 17 from 42 or the
+    /// URL from the task's own names.
+    #[test]
+    fn the_url_reads_from_the_payload_never_from_the_task_number() {
+        let item = ItemRef::parse("octo/spiral#17").unwrap();
+        let run: u64 = 42;
+        let payload = serde_json::json!({
+            "action": "opened",
+            "issue": {
+                "number": 17,
+                "html_url": "https://github.com/octo/spiral/issues/17",
+            },
+        });
+        let job = BuilderJob::from_payload(&item, "issues", &payload);
+        // The payload's URL wins, whole; the run number's would-be URL
+        // is never fabricated.
+        assert_eq!(
+            job.issue_url.as_deref(),
+            Some("https://github.com/octo/spiral/issues/17")
+        );
+        assert_ne!(
+            job.issue_url.as_deref(),
+            Some(format!("https://github.com/octo/spiral/issues/{run}").as_str())
+        );
+
+        // The same queue-time payload, but the URL the issue carries
+        // was since transferred to another repo: the event is the only
+        // source — a stripped payload leaves the field absent rather
+        // than recomputing an URL from the item or the run.
+        let bare = BuilderJob::from_payload(&item, "issues", &serde_json::json!({}));
+        assert_eq!(bare.issue_url, None);
+        assert_ne!(
+            bare.issue_url.as_deref(),
+            Some(format!("https://github.com/octo/spiral/issues/{run}").as_str()),
+        );
+    }
+
+    /// The internal task URL (the run's transcript path) and the
+    /// external issue URL name different things and stay distinct
+    /// fields on the run's first span (issue #121).
+    #[test]
+    fn run_started_span_keeps_the_internal_and_external_urls_apart() {
+        let item = ItemRef::parse("octo/spiral#17").unwrap();
+        let span = run_started_span(
+            &item,
+            42,
+            "issues",
+            "opened",
+            &["".to_string()],
+            "spiral/runs/20261210T205655Z-run42-spiral-i17.log",
+            "2026-12-10T20:56:55Z",
+            "v0.2.0",
+            None,
+            Some("https://github.com/octo/spiral/issues/17"),
+        );
+        let internal = span.attrs.get("log").and_then(Value::as_str).unwrap();
+        let external = span.attrs.get("issue_url").and_then(Value::as_str).unwrap();
+        assert!(internal.starts_with("spiral/runs/"));
+        assert!(external.starts_with("https://github.com/"));
+        assert_ne!(internal, external);
+        // The internal bookkeeping stays where it was: the run attr,
+        // not a URL.
+        assert_eq!(span.run, Some(42));
+    }
+
+    /// The URL lands on the first span of the run only when the queued
+    /// event carried one; a blank or absent one leaves the attribute
+    /// out — no empty string, no placeholder (issue #121).
+    #[test]
+    fn run_started_span_drops_an_unusable_external_url() {
+        let item = ItemRef::parse("octo/spiral#41").unwrap();
+        for url in [None, Some(""), Some("   ")] {
+            let span = run_started_span(
+                &item,
+                41,
+                "issues",
+                "opened",
+                &[],
+                "20261210T205655Z-run41-spiral-i41.log",
+                "2026-12-10T20:56:55Z",
+                "v0.2.0",
+                None,
+                url,
+            );
+            assert!(span.attrs.get("issue_url").is_none(), "no attr for {url:?}");
+        }
     }
 
     #[test]
@@ -1009,6 +1136,7 @@ mod tests {
             "20261210T205655Z-run12-spiral-i41.log",
             "2026-12-10T20:56:55Z",
             "v0.2.0",
+            None,
             None,
         );
         assert_eq!(span.kind, "run_started");

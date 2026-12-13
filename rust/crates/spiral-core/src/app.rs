@@ -4645,6 +4645,7 @@ mod tests {
             finished_ts: Some(finished_ts.to_string()),
             escaped: false,
             source_identity: None,
+            issue_url: None,
         }
     }
 

@@ -345,7 +345,14 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     ui.add_space(8.0);
     if ui.button("Open on GitHub").clicked() {
-        ui.ctx().open_url(OpenUrl::new_tab(github_url(item)));
+        // The trace's external issue URL (issue #121) wins when the
+        // fold carried one; otherwise the item ref's derived URL stands
+        // in — absence degrades gracefully either way.
+        let url: String = match &detail.view.issue_url {
+            Some(url) => url.clone(),
+            None => github_url(item),
+        };
+        ui.ctx().open_url(OpenUrl::new_tab(url));
     }
 
     msgs

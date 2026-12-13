@@ -105,6 +105,7 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             TS[0],
             VERSION,
             None,
+            None,
         ),
         agent_exit_span(
             &item,
@@ -149,6 +150,7 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             "20261210T220030Z-run2-spiral-i7.log",
             TS[5],
             VERSION,
+            None,
             None,
         ),
         run_elapsed_warning_span(&item, 2, 10, TS[6], VERSION),

@@ -862,3 +862,144 @@ fn the_ack_comment_is_the_reporters_shape_for_the_queued_phase() {
          `issues/opened` · position 1 in queue · current: idle\n<!-- m -->"
     );
 }
+
+// ------------------------------------------------- the origin handoff (#121)
+
+/// The queued job's origin: a payload that names the issue's URL, a
+/// label list and one unrelated number (17) to keep the identifiers
+/// apart: the run id 42 stays internal, the issue and its URL stay
+/// external, and neither is ever derived from the other.
+fn job_with_url(queued_epoch: f64) -> IntakeJob {
+    let mut job = job(queued_epoch);
+    job.payload = Some(serde_json::json!({
+        "action": "opened",
+        "sender": {"login": "masoudghanbarii"},
+        "issue": {
+            "number": 17,
+            "title": "The origin issue",
+            "state": "open",
+            "html_url": "https://github.com/masoudghanbarii/spiral/issues/17",
+            "labels": [{"name": "P2-normal"}, {"name": "enhancement"}],
+        },
+    }));
+    job
+}
+
+#[test]
+fn a_queued_url_and_labels_reach_the_agent_context_and_the_span() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("origin-handoff");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+
+    // Run id 42 (the queue's internal serial); the payload's issue and
+    // URL name 17 — the two sequences are unrelated, and the handoff
+    // reads neither from the other.
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job_with_url(998.0),
+        42,
+        None,
+        &mut now,
+    );
+
+    // The agent's context: the queued payload's URL and labels, whole.
+    let call = &agent.builder_calls()[0];
+    assert_eq!(
+        call.context.issue_url.as_deref(),
+        Some("https://github.com/masoudghanbarii/spiral/issues/17"),
+        "the URL comes from the payload, never computed from run 42"
+    );
+    assert_eq!(
+        call.context.labels,
+        vec!["P2-normal".to_string(), "enhancement".into()]
+    );
+    assert_eq!(call.context.run, 42);
+
+    // The run's first span carries the URL; its id and run number keep
+    // the queue's bookkeeping (the internal side).
+    let spans = store.read_item(&item()).spans;
+    assert_eq!(spans[0].kind, "run_started");
+    assert_eq!(spans[0].run, Some(42));
+    assert_eq!(
+        attr(&spans[0], "issue_url").as_str().unwrap(),
+        "https://github.com/masoudghanbarii/spiral/issues/17"
+    );
+}
+
+#[test]
+fn a_payload_without_a_url_leaves_the_field_absent_everywhere() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("origin-absent");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+
+    // The bare `job()` carries `payload: None` — no URL at all.
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let call = &agent.builder_calls()[0];
+    assert_eq!(
+        call.context.issue_url, None,
+        "absent, not an empty string or a placeholder"
+    );
+    assert!(call.context.labels.is_empty());
+    let spans = store.read_item(&item()).spans;
+    assert_eq!(spans[0].kind, "run_started");
+    assert!(
+        spans[0].attrs.get("issue_url").is_none(),
+        "the span attr stays absent too, never fabricated"
+    );
+}
+
+#[test]
+fn the_internal_url_and_the_external_url_never_conflate() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("origin-apart");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job_with_url(998.0),
+        42,
+        None,
+        &mut now,
+    );
+
+    let spans = store.read_item(&item()).spans;
+    // The internal task URL is the transcript path — the run's own
+    // log, routed by the run id — the external one the queued URL.
+    // Distinct fields, distinct values, same span.
+    assert_eq!(spans[0].kind, "run_started");
+    assert_eq!(spans[0].run, Some(42));
+    let internal = attr(&spans[0], "log").as_str().unwrap();
+    let external = attr(&spans[0], "issue_url").as_str().unwrap();
+    assert!(internal.starts_with("spiral/runs/"), "{internal}");
+    assert!(external.starts_with("https://github.com/"), "{external}");
+    assert_ne!(internal, external);
+    // And the item ref stays the internal routing id the job carried
+    // (#41) — the payload's `issue.number` never rewrites it, and the
+    // URL stays its own external thing.
+    assert_eq!(spans[0].item.as_ref().unwrap().issue, 41);
+}

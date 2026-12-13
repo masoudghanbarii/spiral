@@ -610,3 +610,84 @@ fn provenance_serialises_flat_and_stays_absent_when_unset() {
     assert_eq!(json["created_by_run"], json!(452));
     assert_eq!(json["created_by_automation"], json!("issue-agent"));
 }
+
+// ------------------------------------------------- issue_url (#121)
+
+/// The fold hands the newest non-empty `run_started` `attrs.issue_url`
+/// to the view (issue #121): the run's external origin on the
+/// dashboard, never derived from the item ref or the run number.
+#[test]
+fn fold_reads_the_run_started_issue_url() {
+    let view = one(
+        "2026-12-10T09:00:00Z",
+        "run_started",
+        json!({"issue_url": "https://github.com/octo/spiral/issues/121"}),
+    );
+    assert_eq!(
+        view.issue_url.as_deref(),
+        Some("https://github.com/octo/spiral/issues/121")
+    );
+}
+
+/// A run without a URL leaves the field unset — absent, never an empty
+/// string or a placeholder, never computed from the item ref.
+#[test]
+fn fold_keeps_the_issue_url_unset_when_no_run_carries_one() {
+    let view = fold(&[sp(
+        "2026-12-10T09:00:00Z",
+        "run_started",
+        Some(6),
+        json!({}),
+    )]);
+    assert_eq!(view.issue_url, None);
+
+    // A blank one is as good as none.
+    for url in ["", "   "] {
+        let view = fold(&[sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(6),
+            json!({"issue_url": url}),
+        )]);
+        assert_eq!(view.issue_url, None, "blank {url:?} must not be taken");
+    }
+}
+
+/// The newest `run_started` that carries a URL wins; a later
+/// URL-less run does not erase the earlier carried one, and the
+/// serialisation stays absent when nothing was carried (pre-#121
+/// traces serialise exactly as before).
+#[test]
+fn fold_keeps_the_newest_carried_issue_url() {
+    let first = sp(
+        "2026-12-10T09:00:00Z",
+        "run_started",
+        Some(6),
+        json!({"issue_url": "https://github.com/octo/spiral/issues/17"}),
+    );
+    let later = sp("2026-12-10T10:00:00Z", "run_started", Some(7), json!({}));
+    let view = fold(&[first.clone(), later.clone()]);
+    assert_eq!(
+        view.issue_url.as_deref(),
+        Some("https://github.com/octo/spiral/issues/17"),
+        "the newest carried one stays"
+    );
+
+    // The JSON view omits the key when the trace carried none.
+    let bare = fold(std::slice::from_ref(&later));
+    let json = serde_json::to_value(&bare).unwrap();
+    assert!(json.get("issue_url").is_none(), "{json}");
+
+    // A URL carried by a later run replaces the earlier one.
+    let newer = sp(
+        "2026-12-10T11:00:00Z",
+        "run_started",
+        Some(8),
+        json!({"issue_url": "https://github.com/octo/spiral/issues/121"}),
+    );
+    let view = fold(&[first, later, newer]);
+    assert_eq!(
+        view.issue_url.as_deref(),
+        Some("https://github.com/octo/spiral/issues/121")
+    );
+}

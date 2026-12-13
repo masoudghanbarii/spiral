@@ -488,6 +488,15 @@ pub fn run_one(
     };
 
     let version = &config.factory_version;
+    // The prompt material, before the span: the queued payload is the
+    // snapshot the external issue URL and labels read off (issue #121)
+    // — queued data, never a fresh fetch.
+    let empty = serde_json::Map::new();
+    let payload = match &job.payload {
+        Some(payload) => payload,
+        None => &serde_json::Value::Object(empty),
+    };
+    let material = BuilderJob::from_payload(item, &job.event, payload);
     append(
         store,
         &run_started_span(
@@ -500,6 +509,7 @@ pub fn run_one(
             &ts0,
             version,
             pinned.map(|p| p.agent_id.as_str()),
+            material.issue_url.as_deref(),
         ),
     );
 
@@ -532,13 +542,8 @@ pub fn run_one(
         ),
     );
 
-    // The prompt, rendered once: the material is the event's payload.
-    let empty = serde_json::Map::new();
-    let payload = match &job.payload {
-        Some(payload) => payload,
-        None => &serde_json::Value::Object(empty),
-    };
-    let material = BuilderJob::from_payload(item, &job.event, payload);
+    // The prompt, rendered once from the material above (the queued
+    // payload — issue #121's URL and labels ride the same snapshot).
     let prompt = render_builder_prompt(&config.template, &material, RUNNER_PROMPT_MAX_CHARS);
     let timeout_s = config.run_minutes.saturating_mul(60);
 
@@ -652,6 +657,12 @@ pub fn run_one(
             action: job.action.clone(),
             log: log_name.clone(),
             marker: config.home.marker.clone(),
+            // The queued payload's origin (issue #121): the agent reads
+            // the URL and labels off its environment at startup. The
+            // URL comes only from the payload — never computed from
+            // the run id.
+            issue_url: material.issue_url.clone(),
+            labels: material.labels.clone(),
         });
         let attempt_start = now();
         let result = agent.run_build(

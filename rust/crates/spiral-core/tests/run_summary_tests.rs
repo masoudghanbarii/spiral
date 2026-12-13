@@ -368,6 +368,7 @@ fn the_timeline_group_carries_the_whole_label_and_the_header_leads_with_it() {
         finished_ts: None,
         escaped: false,
         source_identity: None,
+        issue_url: None,
     }];
     assert_eq!(
         group_header(group, &cards),

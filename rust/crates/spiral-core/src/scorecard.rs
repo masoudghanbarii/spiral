@@ -87,6 +87,12 @@ pub struct Scorecard {
     /// aggregation reads those as `unknown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_identity: Option<String>,
+    /// The external issue URL the run started from (`attrs.issue_url`
+    /// of the run's `run_started` span, issue #121) — the originating
+    /// GitHub issue, kept apart from the scorecard's own identity
+    /// (`item`, `run`, internal). `None` when the trail carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_url: Option<String>,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -214,6 +220,7 @@ fn score_run(
         finished_ts: None,
         escaped: false,
         source_identity: None,
+        issue_url: None,
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
@@ -235,6 +242,11 @@ fn score_run(
                     card.factory = span.factory.clone();
                 }
                 card.model = attr_str(&span.attrs, "model");
+                // The run's external origin (issue #121), read straight
+                // off the run's own `run_started` span — never derived
+                // from the run number or the item ref. A blank one is
+                // as good as none.
+                card.issue_url = attr_url(&span.attrs);
             }
             "model_retry" => {
                 card.fallbacks += 1;
@@ -314,4 +326,13 @@ pub(crate) fn attr_str(attrs: &serde_json::Map<String, Value>, key: &str) -> Opt
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
         .map(|text| text.to_string())
+}
+
+/// The run's external `issue_url` attribute (issue #121): a trimmed,
+/// non-empty string — blanks read as none, never as a placeholder.
+fn attr_url(attrs: &serde_json::Map<String, Value>) -> Option<String> {
+    attr_str(attrs, "issue_url").and_then(|url| {
+        let trimmed = url.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    })
 }

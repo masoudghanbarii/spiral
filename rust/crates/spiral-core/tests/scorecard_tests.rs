@@ -749,3 +749,57 @@ fn epoch_durations_survive_month_boundaries() {
     ];
     assert_eq!(scorecards(&leap)[0].duration_s, Some(7200.0));
 }
+
+// ------------------------------------------------- issue_url (#121)
+
+/// A run's scorecard carries the external issue URL the run started
+/// from — read off its own `run_started` span's `attrs.issue_url`
+/// (issue #121), kept apart from the scorecard's internal identity
+/// (`item`, `run`).
+#[test]
+fn scorecard_carries_the_run_started_issue_url() {
+    let started = sp(
+        "2026-12-10T09:00:00Z",
+        "run_started",
+        Some(9),
+        json!({"issue_url": "https://github.com/octo/spiral/issues/17"}),
+    );
+    let finished = sp(
+        "2026-12-10T09:30:00Z",
+        "run_finished",
+        Some(9),
+        json!({"status": "success"}),
+    );
+    let cards = scorecards(&[started, finished]);
+    assert_eq!(
+        cards[0].issue_url.as_deref(),
+        Some("https://github.com/octo/spiral/issues/17"),
+        "the URL the run's own span carried"
+    );
+    // The scorecard's own identity stays internal: item and run, not
+    // the URL's issue number.
+    assert_eq!(cards[0].run, 9);
+}
+
+/// The URL comes only from the `run_started` span: a run whose
+/// `run_started` carries none leaves `issue_url` unset — never an empty
+/// string, never a placeholder, never derived from the run number.
+#[test]
+fn scorecard_leaves_the_url_unset_when_the_run_carries_none() {
+    for attrs in [
+        json!({}),
+        json!({"issue_url": ""}),
+        json!({"issue_url": "   "}),
+    ] {
+        let started = sp("2026-12-10T09:00:00Z", "run_started", Some(9), attrs);
+        let cards = scorecards(&[started]);
+        assert_eq!(cards[0].issue_url, None, "absent, not inferred from run 9");
+        // And the serialisation omits the key, as with `source_identity`.
+        let as_json = serde_json::to_value(&cards[0]).unwrap();
+        assert!(
+            as_json.get("issue_url").is_none(),
+            "the key stays off the card: {}",
+            as_json
+        );
+    }
+}

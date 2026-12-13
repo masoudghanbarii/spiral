@@ -91,6 +91,13 @@ pub struct ItemView {
     pub created_by_run: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by_automation: Option<String>,
+    /// The external issue URL the latest run that carried one started
+    /// from (`attrs.issue_url` of the newest non-empty `run_started`
+    /// span, issue #121) — the originating GitHub issue, strictly
+    /// separate from the item ref, which is the internal routing
+    /// identifier. `None` when the trace carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_url: Option<String>,
 }
 
 /// Chronological sort key of a span timestamp (the tuple [`Span::ts_key`]
@@ -153,7 +160,15 @@ pub fn fold(spans: &[Span]) -> ItemView {
                     state = Some(ItemState::Queued);
                 }
             }
-            "run_started" => state = Some(ItemState::Building),
+            "run_started" => {
+                state = Some(ItemState::Building);
+                // The run's origin (issue #121): the external issue URL
+                // the newest run carried, read straight off the span —
+                // never derived from the run number or the item ref.
+                if let Some(url) = attr_url(span) {
+                    view.issue_url = Some(url);
+                }
+            }
             "ci_completed" => {
                 if let Some(sha) = attr_sha(span) {
                     view.head_sha = Some(sha);
@@ -260,4 +275,16 @@ fn attr_sha(span: &Span) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|sha| !sha.is_empty())
         .map(|sha| sha.to_string())
+}
+
+/// A span's `attrs.issue_url` as a non-empty string (issue #121): the
+/// external issue URL the run started from — never an empty string or a
+/// placeholder.
+fn attr_url(span: &Span) -> Option<String> {
+    span.attrs
+        .get("issue_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
 }
