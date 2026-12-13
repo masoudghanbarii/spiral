@@ -12,6 +12,7 @@ pub mod automation;
 pub mod credproxy;
 pub mod experiment;
 pub mod factory;
+pub mod hooks;
 pub mod ingest;
 pub mod intake;
 pub mod metrics;

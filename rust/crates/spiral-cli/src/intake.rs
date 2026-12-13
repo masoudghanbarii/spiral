@@ -451,6 +451,13 @@ fn judge_frame(
         // event's arrival span, before the read-only [`admit`].
         let epoch = (hooks.now)();
         append(store, &event_seen_span(&webhook, &stamp(epoch), version));
+        // The delivery touches the source repository's managed hook
+        // (issue #108): the readiness freshness input. Best-effort — a
+        // repository the hook ledger does not manage, or a ledger write
+        // that fails, changes nothing here: the stream's gates go on.
+        if let Some(source) = webhook.repo() {
+            let _ = spiral_store::hooks::record_delivery_for(store.home(), source, epoch);
+        }
 
         match admit(&webhook, state, factory, epoch) {
             Admit::Queue(job) => {

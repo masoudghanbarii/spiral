@@ -15,6 +15,7 @@ pub mod delivery;
 pub mod delivery_gaps;
 pub mod experiment;
 pub mod factory;
+pub mod hooks;
 pub mod ingest_daemon;
 pub mod intake;
 pub mod lifecycle;

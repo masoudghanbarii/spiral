@@ -1,0 +1,167 @@
+//! spiral_store::hooks — the file-backed ledger of the webhook hook
+//! lifecycle manager (issue #108). One JSON document,
+//! `$SPIRAL_HOME/hooks/hooks.json`, holds every managed repository's
+//! hook record: the hook id, the signing secret's at-rest ciphertext,
+//! the claim, the workspace references and the last delivery.
+//!
+//! The adapter gives the two guarantees the issue's cleanup work needs:
+//!
+//!   - **Short claim transactions.** [`HookStore::with_ledger`] is the
+//!     whole write window: load, one pure mutation, an atomic
+//!     rename-into-place — inside a process-local gate. Every
+//!     repository API call (the create, the delete) runs *between* two
+//!     `with_ledger` calls, so no ledger lock is ever held across I/O
+//!     that can be slow. The decision state itself is serialised by the
+//!     manager's claims (ADR-0001 D2's pure half, `spiral_core::hooks`).
+//!   - **Atomic documents.** A save writes a temp file and renames it,
+//!     so a reader never meets a half-written ledger, and an
+//!     interrupted writer leaves the old document entirely intact.
+//!
+//! Dirs are `0700` and files `0600` (ADR-0001 D12): the ledger holds
+//! encrypted secrets and repository facts, so it stays owner-only. A
+//! missing file is an empty ledger; a corrupt one degrades to empty and
+//! lets the lifecycle manager rebuild it.
+
+use crate::trace::spiral_home;
+use spiral_core::hooks::HookLedger;
+use std::fs;
+use std::io;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// The ledger directory under the spiral home (ADR-0001 D4 style).
+const HOOKS_DIR: &str = "hooks";
+/// The ledger document under the hooks directory.
+pub const HOOK_LEDGER: &str = "hooks/hooks.json";
+
+/// The ledger document's path under `home`.
+pub fn hook_ledger_path(home: &Path) -> PathBuf {
+    home.join(HOOK_LEDGER)
+}
+
+/// Read the ledger. A missing or corrupt document — including a newer
+/// schema — is an empty ledger at the current schema; the lifecycle
+/// rebuilds what it needs.
+pub fn load_hook_ledger(home: &Path) -> HookLedger {
+    let text = match fs::read_to_string(hook_ledger_path(home)) {
+        Ok(text) => text,
+        // A missing file is a fresh fleet.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return HookLedger::new(),
+        Err(_) => return HookLedger::new(),
+    };
+    serde_json::from_str::<HookLedger>(&text)
+        .ok()
+        .filter(|ledger| ledger.schema > 0)
+        .unwrap_or_default()
+}
+
+/// Write the ledger in one atomic move: a temp file (the same document)
+/// renamed over the target, so a reader never meets a partial ledger.
+/// Dirs are created `0700`; the document is `0600`.
+pub fn save_hook_ledger(home: &Path, ledger: &HookLedger) -> io::Result<PathBuf> {
+    let dir = home.join(HOOKS_DIR);
+    fs::create_dir_all(&dir)?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    let doc = serde_json::to_string(ledger)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let target = hook_ledger_path(home);
+    let tmp = dir.join("hooks.json.tmp");
+    {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        io::Write::write_all(&mut file, doc.as_bytes())?;
+        io::Write::write_all(&mut file, b"\n")?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp, &target)?;
+    Ok(target)
+}
+
+/// Record one delivery a hook produced (the intake's best-effort call,
+/// issue #108): load, record, save. `false` when the repository is
+/// unknown or the save failed — the intake never fails its stream over
+/// a delivery record.
+pub fn record_delivery_for(home: &Path, repo: &str, epoch_s: f64) -> bool {
+    let mut ledger = load_hook_ledger(home);
+    if !ledger.record_delivery(repo, epoch_s) {
+        return false;
+    }
+    save_hook_ledger(home, &ledger).is_ok()
+}
+
+/// The spiral home's hook ledger, from the process's edge (`spiral
+/// ingest`/`serve` read `<SPIRAL_HOME>`; an explicit home wins — the
+/// same precedence the trace store has).
+pub fn hooks_store_of(options_home: Option<&str>) -> Option<HookStore> {
+    let home = match options_home {
+        Some(home) if !home.is_empty() => PathBuf::from(home),
+        _ => spiral_home(),
+    };
+    HookStore::open(home).ok()
+}
+
+/// The transactional face of the ledger (issue #108): every
+/// read-modify-write is a *short claim transaction* — the gate is held
+/// across one load, one mutation and one atomic rename, and never
+/// across the repository API calls (`spiral-exec`'s create/delete),
+/// which the edges run between two [`HookStore::with_ledger`] calls.
+/// Cloned handles share the gate, so one process's threads queue on
+/// the ledger, not on the network.
+#[derive(Debug, Clone)]
+pub struct HookStore {
+    /// The spiral home the ledger lives under.
+    home: PathBuf,
+    /// The process-local write gate.
+    gate: Arc<Mutex<()>>,
+}
+
+impl HookStore {
+    /// A store over one spiral home.
+    pub fn open(home: impl Into<PathBuf>) -> io::Result<Self> {
+        let home = home.into();
+        fs::create_dir_all(home.join(HOOKS_DIR))?;
+        Ok(HookStore {
+            home,
+            gate: Arc::new(Mutex::new(())),
+        })
+    }
+
+    /// The home the store reads.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// One short claim transaction: load the ledger, let `f` decide and
+    /// mutate (pure functions from `spiral_core::hooks`), and save
+    /// atomically — the gate never spans anything slower than this
+    /// cycle. `f` gets the freshly loaded ledger.
+    pub fn with_ledger<T>(&self, f: impl FnOnce(&mut HookLedger) -> T) -> io::Result<T> {
+        let _gate = self
+            .gate
+            .lock()
+            .map_err(|_| io::Error::other("the ledger gate is poisoned"))?;
+        let mut ledger = load_hook_ledger(&self.home);
+        let outcome = f(&mut ledger);
+        save_hook_ledger(&self.home, &ledger)?;
+        Ok(outcome)
+    }
+
+    /// A read-only look, outside the gate: `serve`'s readiness endpoint
+    /// takes only this.
+    pub fn read(&self) -> HookLedger {
+        load_hook_ledger(&self.home)
+    }
+
+    /// Record one delivery a hook produced (the intake's call). The
+    /// outcome is `false` when the repository is unknown — no ledger
+    /// churn for unmanaged repos.
+    pub fn record_delivery(&self, repo: &str, epoch_s: f64) -> bool {
+        self.with_ledger(|ledger| ledger.record_delivery(repo, epoch_s))
+            .unwrap_or(false)
+    }
+}

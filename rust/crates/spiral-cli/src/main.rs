@@ -16,6 +16,7 @@ use spiral_cli::automation;
 use spiral_cli::credproxy;
 use spiral_cli::experiment;
 use spiral_cli::factory;
+use spiral_cli::hooks;
 use spiral_cli::ingest;
 use spiral_cli::intake;
 use spiral_cli::metrics;
@@ -39,6 +40,7 @@ fn main() {
         Some("intake") => std::process::exit(intake::run(&argv[1..])),
         Some("report") => std::process::exit(report::run(&argv[1..])),
         Some("factory") => std::process::exit(factory::run(&argv[1..])),
+        Some("hooks") => std::process::exit(hooks::run(&argv[1..])),
         Some("run") => std::process::exit(run::run(&argv[1..])),
         Some("analyze") => std::process::exit(analyze::run(&argv[1..])),
         Some("experiment") => std::process::exit(experiment::run(&argv[1..])),

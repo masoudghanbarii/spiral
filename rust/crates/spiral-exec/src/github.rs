@@ -151,6 +151,20 @@ pub struct Release {
     pub target_sha: Option<String>,
 }
 
+/// One repository webhook (issue #108), as the hooks API answers it. The
+/// secret never comes back — GitHub does not return a hook's config
+/// secret after the create, and this type carries no secret field at
+/// all, so no secret material can ride a read back into a log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoHook {
+    /// The hook's id on the repository.
+    pub id: u64,
+    /// The hook as the API answers it (`active` or not).
+    pub active: bool,
+    /// The relay URL the hook posts to.
+    pub url: String,
+}
+
 /// Read and write GitHub facts (ADR-0001 F6; the write arrives with V2,
 /// issue #26). Tests implement this with [`FakeGitHub`]; the only process
 /// ever spawned is `gh`, from [`GhCli`].
@@ -262,6 +276,30 @@ pub trait GitHub {
         state: &str,
         description: &str,
     ) -> Result<(), GhError>;
+    /// The repository webhooks of `repo` (issue #108): the hooks' ids,
+    /// activity and URLs as the hooks API answers them — the sync flow's
+    /// "what already exists on the repository" read, and the readiness
+    /// check for a hook created outside the ledger. No secret material
+    /// comes back (`RepoHook` carries none).
+    fn list_repo_hooks(&self, repo: &str) -> Result<Vec<RepoHook>, GhError>;
+    /// Create one webhook on `repo` (issue #108): post `url` with
+    /// signing `secret`, `push` events only. The secret exists only
+    /// inside this call; the answer is the created hook's shape (id).
+    fn create_repo_hook(&self, repo: &str, url: &str, secret: &str) -> Result<RepoHook, GhError>;
+    /// Update hook `hook_id`'s secret on `repo` (issue #108): the
+    /// adopted-hook path of the manual sync — the hook exists at the
+    /// right url, only its signing secret needs to match the fresh
+    /// one. The secret exists only inside this call.
+    fn update_repo_hook_secret(
+        &self,
+        repo: &str,
+        hook_id: u64,
+        secret: &str,
+    ) -> Result<(), GhError>;
+    /// Delete hook `hook_id` from `repo` (issue #108): the retirement's
+    /// repository call. Deleting an id the repository no longer has
+    /// fails with gh's own error (the sync flow reads the list first).
+    fn delete_repo_hook(&self, repo: &str, hook_id: u64) -> Result<(), GhError>;
 }
 
 /// Pull request builders, shared by [`FakeGitHub`] and tests.
@@ -551,6 +589,23 @@ pub struct IssueCall {
     pub created_at: String,
 }
 
+/// One repository-hook call, recorded by [`FakeGitHub`] (issue #108):
+/// the hook effect the sync asked for, in call order. The secret is
+/// *never* recorded — a create call's shape is the url, never the
+/// material that went with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookCall {
+    /// The repository the call went to, `owner/name`.
+    pub repo: String,
+    /// `created` for a create, `deleted` for a delete, `updated` for
+    /// a secret update on an adopted hook.
+    pub action: String,
+    /// The hook's id (the created hook's id on a create call).
+    pub hook_id: u64,
+    /// The relay url on a create call; empty on a delete.
+    pub url: String,
+}
+
 /// The in-memory [`GitHub`] (ADR-0001 D2): the tests' fake. Everything
 /// unconfigured answers read-only defaults — no PR for a branch, no checks,
 /// no releases, an `unknown` branch CI, and a default open issue for any
@@ -600,6 +655,19 @@ pub struct FakeGitHub {
     /// issue #34): created issues number from 1000, clear of any
     /// configured issue.
     next_issue: std::cell::Cell<u64>,
+    /// The repository hooks preconfigured per repo, as `gh api
+    /// repos/<repo>/hooks` answers (issue #108). Unconfigured repos
+    /// answer none.
+    repo_hooks: std::collections::BTreeMap<String, Vec<RepoHook>>,
+    /// The hooks the fake's `create_repo_hook` made live, per repo
+    /// (issue #108) — `list_repo_hooks` answers the configured ones
+    /// plus these.
+    hooks_live: std::cell::RefCell<std::collections::BTreeMap<String, Vec<RepoHook>>>,
+    /// Every hook call, in call order (issue #108).
+    hook_calls: std::cell::RefCell<Vec<HookCall>>,
+    /// The id the next created hook answers (`create_repo_hook`,
+    /// issue #108): created hooks number from 9000.
+    next_hook: std::cell::Cell<u64>,
     failing_repo: Option<String>,
     /// Total calls, `Cell` because the trait reads through `&self`.
     calls: std::cell::Cell<u64>,
@@ -681,6 +749,13 @@ impl FakeGitHub {
         self
     }
 
+    /// Configure the repository hooks of one repo (issue #108), as `gh
+    /// api repos/<repo>/hooks` answers them.
+    pub fn with_repo_hooks(mut self, repo: &str, hooks: Vec<RepoHook>) -> Self {
+        self.repo_hooks.insert(repo.into(), hooks);
+        self
+    }
+
     /// Make every call on `repo` fail — the per-item error isolation of one
     /// repo never stops the ingest pass (issue #16), and a failing
     /// `set_status` is the executor's failure path (issue #26).
@@ -749,6 +824,13 @@ impl FakeGitHub {
     /// behind a `RefCell` — a clone of the record comes back.
     pub fn workflow_calls(&self) -> Vec<WorkflowCall> {
         self.workflow_calls.borrow().clone()
+    }
+
+    /// Every hook call recorded so far, in call order (issue #108). The
+    /// fake is read through `&self`, so the record lives behind a
+    /// `RefCell` — a clone of the record comes back.
+    pub fn hook_calls(&self) -> Vec<HookCall> {
+        self.hook_calls.borrow().clone()
     }
 
     /// Every `create_issue` call recorded so far, in call order (issue
@@ -968,6 +1050,84 @@ impl GitHub for FakeGitHub {
             context: context.into(),
             state: state.into(),
             description: description.into(),
+        });
+        Ok(())
+    }
+
+    /// The repo's configured hooks plus the ones this fake created
+    /// (issue #108), in id order, as `gh api repos/<repo>/hooks` lists.
+    fn list_repo_hooks(&self, repo: &str) -> Result<Vec<RepoHook>, GhError> {
+        self.fail(repo)?;
+        let mut hooks: Vec<RepoHook> = self.repo_hooks.get(repo).cloned().unwrap_or_default();
+        hooks.extend(
+            self.hooks_live
+                .borrow()
+                .get(repo)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        hooks.sort_by_key(|hook| hook.id);
+        Ok(hooks)
+    }
+
+    /// Create the hook (issue #108): the answer is a fresh id, `active`
+    /// at the url, and the call is recorded *without* the secret.
+    fn create_repo_hook(&self, repo: &str, url: &str, _secret: &str) -> Result<RepoHook, GhError> {
+        self.fail(repo)?;
+        let id = 9000 + self.next_hook.get();
+        self.next_hook.set(self.next_hook.get() + 1);
+        self.hook_calls.borrow_mut().push(HookCall {
+            repo: repo.into(),
+            action: "created".into(),
+            hook_id: id,
+            url: url.into(),
+        });
+        self.hooks_live
+            .borrow_mut()
+            .entry(repo.to_string())
+            .or_default()
+            .push(RepoHook {
+                id,
+                active: true,
+                url: url.into(),
+            });
+        Ok(RepoHook {
+            id,
+            active: true,
+            url: url.into(),
+        })
+    }
+
+    /// Delete the hook (issue #108): the hook leaves the live list and
+    /// the delete is recorded.
+    fn delete_repo_hook(&self, repo: &str, hook_id: u64) -> Result<(), GhError> {
+        self.fail(repo)?;
+        self.hook_calls.borrow_mut().push(HookCall {
+            repo: repo.into(),
+            action: "deleted".into(),
+            hook_id,
+            url: String::new(),
+        });
+        if let Some(hooks) = self.hooks_live.borrow_mut().get_mut(repo) {
+            hooks.retain(|hook| hook.id != hook_id);
+        }
+        Ok(())
+    }
+
+    /// Update the adopted hook's secret (issue #108): the call is
+    /// recorded — never the secret itself.
+    fn update_repo_hook_secret(
+        &self,
+        repo: &str,
+        hook_id: u64,
+        _secret: &str,
+    ) -> Result<(), GhError> {
+        self.fail(repo)?;
+        self.hook_calls.borrow_mut().push(HookCall {
+            repo: repo.into(),
+            action: "updated".into(),
+            hook_id,
+            url: String::new(),
         });
         Ok(())
     }
@@ -1369,6 +1529,81 @@ impl GitHub for GhCli {
             format!("context={context}"),
             "-f".into(),
             format!("description={description}"),
+        ];
+        self.gh_run(&args)
+    }
+
+    /// The repo's hooks (issue #108): `gh api repos/<repo>/hooks` — a
+    /// bounded read, the ids and configs the sync flow reconciles.
+    fn list_repo_hooks(&self, repo: &str) -> Result<Vec<RepoHook>, GhError> {
+        let args = vec!["api".to_string(), format!("repos/{repo}/hooks?per_page=50")];
+        let value = self.gh_json(&args)?;
+        parse_repo_hooks(&value)
+    }
+
+    /// Create the hook (issue #108): `gh api repos/<repo>/hooks` with
+    /// the form fields GitHub's webhook create takes — `web` of push
+    /// events, `json` content, the url and the signing secret. The
+    /// secret lives only inside this call's arguments; the answer (a
+    /// hook object) gives the created id.
+    fn create_repo_hook(&self, repo: &str, url: &str, secret: &str) -> Result<RepoHook, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/hooks"),
+            "-f".to_string(),
+            "name=web".into(),
+            "-f".into(),
+            "active=true".into(),
+            "-f".into(),
+            "events[]=push".into(),
+            "-f".into(),
+            format!("config[url]={url}"),
+            "-f".into(),
+            "config[content_type]=json".into(),
+            "-f".into(),
+            format!("config[secret]={secret}"),
+        ];
+        let value = self.gh_json(&args)?;
+        parse_repo_hooks(&value)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| GhError::Json("hook create answered no hook".into()))
+    }
+
+    /// Delete the hook (issue #108): `gh api -X DELETE
+    /// repos/<repo>/hooks/<id>`. The response body goes unread; the
+    /// exit status answers the call.
+    fn delete_repo_hook(&self, repo: &str, hook_id: u64) -> Result<(), GhError> {
+        let args = vec![
+            "api".to_string(),
+            "-X".into(),
+            "DELETE".into(),
+            format!("repos/{repo}/hooks/{hook_id}"),
+        ];
+        self.gh_run(&args)
+    }
+
+    /// Update the hook's secret (issue #108): `gh api -X PATCH
+    /// repos/<repo>/hooks/<id>` — the config secret (and url and
+    /// content type, so the update is whole). The secret lives only
+    /// inside this call's arguments; the response body goes unread.
+    fn update_repo_hook_secret(
+        &self,
+        repo: &str,
+        hook_id: u64,
+        secret: &str,
+    ) -> Result<(), GhError> {
+        let args = vec![
+            "api".to_string(),
+            "-X".into(),
+            "PATCH".into(),
+            format!("repos/{repo}/hooks/{hook_id}"),
+            "-f".to_string(),
+            format!("config[secret]={secret}"),
+            "-f".into(),
+            "config[content_type]=json".into(),
+            "-f".into(),
+            "config[active]=true".into(),
         ];
         self.gh_run(&args)
     }
@@ -1816,6 +2051,34 @@ fn parse_release_target(value: &Value) -> Result<Option<String>, GhError> {
         .get("targetCommitish")
         .and_then(Value::as_str)
         .map(str::to_string))
+}
+
+/// The hooks API's answer (issue #108): one entry per repository
+/// webhook — `id`, `active` and `config.url`. The API never returns a
+/// hook's secret, and this parse reads no other config key, so no
+/// secret material can ride a hooks read back into the process.
+fn parse_repo_hooks(value: &Value) -> Result<Vec<RepoHook>, GhError> {
+    let entries = value
+        .as_array()
+        .ok_or_else(|| GhError::Json("hook list is not an array".into()))?;
+    entries
+        .iter()
+        .map(|entry| {
+            Ok(RepoHook {
+                id: entry
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| GhError::Json("hook id is missing".into()))?,
+                active: entry.get("active").and_then(Value::as_bool).unwrap_or(true),
+                url: entry
+                    .get("config")
+                    .and_then(|config| config.get("url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+        })
+        .collect()
 }
 
 /// gh's `run list --json headSha,headBranch,conclusion,completedAt`
