@@ -48,6 +48,7 @@ use crate::decide::{base_mode, effective_mode, Capability, ACTION_SHADOW, CONTRA
 use crate::experiment::{experiments_from_spans, Experiment};
 use crate::factory::{Budgets, Factory, Mode};
 use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
+use crate::run_summary::{self, SnapshotStatus};
 use crate::scorecard::{attr_str, scorecards, Outcome, Scorecard};
 use crate::signatures::{top_signatures, SignatureCount};
 use crate::span::{ts_key, ItemRef, Span, Stage};
@@ -379,6 +380,11 @@ pub struct TimelineGroup {
     /// The run number the group is named by; `None` for the group before
     /// the first run (and for a runless span no time window fits).
     pub run: Option<u64>,
+    /// The run's display label (issue #117): the automation's own name
+    /// when the run's `run_started` metadata carried one, `None` for the
+    /// built-in naming. The header prefers it; board placement stays
+    /// keyed by the run number and the state fold, never the label.
+    pub label: Option<String>,
     /// The group's rows, in `ts` order (ties by span `id`, the store's
     /// order).
     pub rows: Vec<TimelineRow>,
@@ -467,6 +473,7 @@ pub fn timeline(spans: &[Span]) -> Vec<TimelineGroup> {
                 key,
                 TimelineGroup {
                     run: Some(run),
+                    label: automation_label(spans, run),
                     rows,
                 },
             )
@@ -498,6 +505,7 @@ pub fn timeline(spans: &[Span]) -> Vec<TimelineGroup> {
             key,
             TimelineGroup {
                 run: None,
+                label: None,
                 rows: before,
             },
         ));
@@ -508,6 +516,7 @@ pub fn timeline(spans: &[Span]) -> Vec<TimelineGroup> {
             key,
             TimelineGroup {
                 run: Some(run),
+                label: None, // no `run_started` named this run
                 rows,
             },
         ));
@@ -578,6 +587,21 @@ pub fn summary(span: &Span) -> String {
             (None, Some(model)) => format!("run started with {model}"),
             (None, None) => "run started".to_string(),
         },
+        "run_finished" => {
+            // The finished run's own stored words (issue #117): the
+            // status and duration its metadata carried — the summary a
+            // pending-snapshot tab names instead of a partial replay.
+            let status = attr_str(&span.attrs, "status")
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "unknown".to_string());
+            let duration = span
+                .attrs
+                .get("duration_s")
+                .and_then(Value::as_f64)
+                .map(|seconds| format!("{seconds:.0}"))
+                .unwrap_or_else(|| "?".to_string());
+            format!("run finished · {status} · {duration}s")
+        }
         "ci_completed" => {
             let conclusion = attr_str(&span.attrs, "conclusion");
             let sha = attr_str(&span.attrs, "sha").map(|mut sha| {
@@ -682,13 +706,36 @@ fn latest_criteria(spans: &[Span]) -> Vec<CriterionResult> {
 /// outcome [`scorecards`] computed for it. An unstarted run (no
 /// scorecard) shows its number alone; the group before the first run
 /// says so.
+/// The automation name one run's `run_started` metadata carries
+/// (issue #117): the display label a custom automation named the run
+/// by. The span attrs copy the daemon line's keys losslessly, so any
+/// `automation` the run's metadata had lands here whole — earliest
+/// start wins when a run id was reused. Empty or blank is no name.
+fn automation_label(spans: &[Span], run: u64) -> Option<String> {
+    spans
+        .iter()
+        .filter(|s| s.run == Some(run) && s.kind == "run_started")
+        .min_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)))
+        .and_then(|s| s.attrs.get("automation").and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 pub fn group_header(group: &TimelineGroup, scorecards: &[Scorecard]) -> String {
     let Some(run) = group.run else {
         return "Before first run".to_string();
     };
+    // A custom automation's own name (issue #117) leads the header —
+    // the run's identity is the label its metadata carries; the run
+    // number and the outcome follow it.
+    let label = match group.label.as_deref() {
+        Some(label) => format!("{label} · "),
+        None => String::new(),
+    };
     match scorecards.iter().find(|card| card.run == run) {
-        Some(card) => format!("Run {run} · {}", outcome_word(card.outcome)),
-        None => format!("Run {run}"),
+        Some(card) => format!("{label}Run {run} · {}", outcome_word(card.outcome)),
+        None => format!("{label}Run {run}"),
     }
 }
 
@@ -836,6 +883,15 @@ pub struct RunView {
     /// The `now` of the last tail request (`Msg::Tick` time), so
     /// tailing stays at one read per [`TAIL_INTERVAL_SECONDS`].
     pub last_tail: u64,
+    /// The finished-run snapshot gate (issue #117): this run's derived
+    /// snapshot status — `None` while the run is live (nothing archived
+    /// to gate on), [`SnapshotStatus::Pending`] or
+    /// [`SnapshotStatus::Unavailable`] withhold the transcript behind
+    /// the skeleton / stored summary, [`SnapshotStatus::Complete`]
+    /// shows it. Fold-derived per tail from the trace truth (the run's
+    /// `run_finished`) and the store's snapshot stamp; the paint never
+    /// re-derives it.
+    pub snapshot: Option<SnapshotStatus>,
     /// Blocks the 2000 cap dropped from the front, total. Every
     /// [`run_block_id`] stays stable across the drops, so the "Show
     /// more" folds do not swap blocks underneath the viewer.
@@ -856,6 +912,7 @@ impl Default for RunView {
             found: false,
             tail_offset: 0,
             last_tail: 0,
+            snapshot: None,
             dropped: 0,
             expanded: Default::default(),
         }
@@ -890,6 +947,12 @@ pub struct RunTail {
     pub lines: Vec<String>,
     /// The new byte offset the next tail resumes from (`tail_lines`).
     pub offset: u64,
+    /// What the worker observed about the run's archived snapshot
+    /// (issue #117): the store mirror's presence and whether the
+    /// ingest stamp says it landed whole. The fold combines this with
+    /// the trace truth (the run's `run_finished`) via
+    /// `run_summary::snapshot_status` — `None` for a live run.
+    pub snapshot: run_summary::Snapshot,
 }
 
 /// The Run tab's heading (ADR-0001 A4): which run's transcript this is.
@@ -2280,10 +2343,36 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
     if state.selected.as_ref() != Some(&tail.item) || Some(tail.run) != state.run.run {
         return Vec::new();
     }
+    // The snapshot gate (issue #117), decided per tail: whether the run
+    // has finished — its trace carries the `run_finished` — and what
+    // the store observed about its archived snapshot. A live run
+    // derives no status and streams as before.
+    let status = run_summary::snapshot_status(
+        run_finished_in(state.detail.as_ref(), tail.run),
+        tail.snapshot,
+    );
+    state.run.snapshot = status;
     if !tail.found {
         return Vec::new();
     }
     state.run.found = true;
+    if run_summary::transcript_withheld(status) {
+        // Pending (or unavailable): replay nothing. Whatever was shown
+        // earlier can only be a partial transcript — drop it; the tab
+        // paints the skeleton or the stored summary instead (issue #117).
+        state.run.blocks.clear();
+        state.run.expanded.clear();
+        state.run.dropped = 0;
+        state.run.tail_offset = tail.offset;
+        return Vec::new();
+    }
+    // A withheld gate that just released: the reads that advanced the
+    // offset never installed blocks, so the tail sits past content the
+    // view never got — refetch the whole log once from the start.
+    if state.run.blocks.is_empty() && state.run.tail_offset > 0 {
+        state.run.tail_offset = 0;
+        return run_effect(state);
+    }
     let mut blocks = crate::transcript::blocks(&tail.lines);
     state.run.blocks.append(&mut blocks);
     if state.run.blocks.len() > MAX_TRANSCRIPT_BLOCKS {
@@ -2293,6 +2382,17 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
     }
     state.run.tail_offset = tail.offset;
     Vec::new()
+}
+
+/// Has the shown run finished, per the trace (issue #117)? The detail
+/// fold is the finish truth: a `run_finished` row inside the run's
+/// timeline group. Until then the run is live and its tail streams.
+fn run_finished_in(detail: Option<&ItemDetail>, run: u64) -> bool {
+    detail.is_some_and(|d| {
+        d.groups
+            .iter()
+            .any(|g| g.run == Some(run) && g.rows.iter().any(|row| row.kind == "run_finished"))
+    })
 }
 
 /// The effect a selection step owes ([A3]): when the step moved the
@@ -3534,12 +3634,14 @@ mod tests {
         // A run the scorecard does not know keeps its number alone …
         let unknown = TimelineGroup {
             run: Some(14),
+            label: None,
             rows: Vec::new(),
         };
         assert_eq!(group_header(&unknown, &cards), "Run 14");
         // … and the runless lead keeps its words.
         let before = TimelineGroup {
             run: None,
+            label: None,
             rows: Vec::new(),
         };
         assert_eq!(group_header(&before, &cards), "Before first run");
@@ -3664,6 +3766,7 @@ mod tests {
             found,
             lines: lines.iter().map(|line| line.to_string()).collect(),
             offset,
+            snapshot: run_summary::Snapshot::absent(),
         }
     }
 

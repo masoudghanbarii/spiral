@@ -6,6 +6,7 @@
 use serde_json::Value;
 use spiral_core::span::{ItemRef, Stage};
 use spiral_store::ingest::{ingest_daemon, IngestReport, CURSOR_SCHEMA};
+use spiral_store::run_logs::snapshot_for_run;
 use spiral_store::trace::TraceStore;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -387,6 +388,71 @@ fn a_newer_run_log_is_re_mirrored_by_the_next_pass() {
         fs::read_to_string(&mirror).expect("re-mirrored"),
         "first\nsecond\n",
         "the mirror follows the grown source"
+    );
+}
+
+#[test]
+fn the_mirror_pass_stamps_how_far_each_run_log_landed() {
+    // The snapshot stamp (issue #117): every pass writes, beside the
+    // traces, how many bytes of each mirrored run log have landed
+    // against the source's — the consumption truth the dashboard and
+    // the app read for the finished-run gate.
+    let (home, daemon) = setup("", "", "");
+    let source = daemon
+        .path
+        .join("logs/runs/2026-12-08-224000-run7-slug-i13.log");
+    daemon.write("logs/runs/2026-12-08-224000-run7-slug-i13.log", "whole\n");
+
+    let store = home.store();
+    pass(&store, &daemon.path);
+    let stamp_path = home.path.join("cursors").join("run_logs.json");
+    let stamp: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&stamp_path).expect("the stamp is written"))
+            .expect("the stamp parses");
+    let entry = &stamp[source.file_name().unwrap().to_str().unwrap()];
+    assert_eq!(entry["bytes"], serde_json::json!(6));
+    assert_eq!(entry["source_bytes"], serde_json::json!(6));
+
+    // A pass over a grown source re-mirrors it whole and the stamp
+    // follows: landed bytes track the copy, never a stale number.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&source, "whole\nmore\n").expect("the source grows");
+    pass(&store, &daemon.path);
+    let stamp: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&stamp_path).expect("the stamp is rewritten"))
+            .expect("the stamp parses");
+    let entry = &stamp[source.file_name().unwrap().to_str().unwrap()];
+    assert_eq!(entry["bytes"], serde_json::json!(11));
+    assert_eq!(entry["source_bytes"], serde_json::json!(11));
+}
+
+#[test]
+fn the_passes_verdict_ask_the_stamp_for_the_run_log_gate() {
+    // End to end (issue #117): after a pass that landed the whole log,
+    // the run's archived snapshot reads complete; before any pass, the
+    // same question reads unavailable — no mirror, nothing consumed.
+    let (home, daemon) = setup("", "", "");
+    daemon.write("logs/runs/2026-12-08-224000-run7-slug-i13.log", "whole\n");
+    let store = home.store();
+
+    let before = snapshot_for_run(&home.path, 7, 13);
+    assert_eq!(before, spiral_core::run_summary::Snapshot::absent());
+    assert_eq!(
+        spiral_core::run_summary::snapshot_status(true, before),
+        Some(spiral_core::run_summary::SnapshotStatus::Unavailable),
+        "no mirror: the finished run's snapshot is unavailable"
+    );
+
+    pass(&store, &daemon.path);
+    let after = snapshot_for_run(&home.path, 7, 13);
+    assert_eq!(
+        after,
+        spiral_core::run_summary::Snapshot::observed(true, true),
+        "the whole log landed whole: consumed"
+    );
+    assert_eq!(
+        spiral_core::run_summary::snapshot_status(true, after),
+        Some(spiral_core::run_summary::SnapshotStatus::Complete)
     );
 }
 

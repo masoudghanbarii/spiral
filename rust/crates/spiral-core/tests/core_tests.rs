@@ -214,6 +214,99 @@ fn test_pair_finished() {
 }
 
 #[test]
+fn a_run_row_carries_the_automations_name_and_stage_key() {
+    // Regression (issue #117): a run dispatched by a custom automation
+    // keeps the automation's own name (the display label) and its stage
+    // key (the board column) as separate fields through the lifecycle
+    // fold — pass-through only, guess-free.
+    let (t0, t2) = (100.0, 111.5);
+    let p = build(
+        vec![one_text(vec![
+            run_line_kw(
+                t0,
+                2,
+                "masoudghanbarii/R",
+                30,
+                &[
+                    ("automation", Value::String("verify-nightly-sweep".into())),
+                    ("stage", Value::String("sweep".into())),
+                ],
+            ),
+            finish_line_kw(t2, 2, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    let r = &p["recent_runs"][0];
+    assert_eq!(r["automation"], serde_json::json!("verify-nightly-sweep"));
+    assert_eq!(r["stage"], serde_json::json!("sweep"));
+
+    // The start carried no metadata: a queued-by-automation line before
+    // the start backfills it (the pass-through the pairing does), and
+    // so does a ledger row that recorded the dispatcher.
+    let (t0, t2) = (100.0, 111.5);
+    let queued = serde_json::json!({
+        "ts": ts(t0), "kind": "queued", "event": "issues",
+        "repo": "masoudghanbarii/R", "issue": 30, "action": "opened",
+        "delivery": "d1", "queue_size": 2,
+        "automation": "verify-nightly-sweep", "stage": "sweep"
+    });
+    let p = build(
+        vec![one_text(vec![
+            queued.to_string(),
+            run_line(t0 + 10.0, 3),
+            finish_line_kw(t2, 3, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    let r = &p["recent_runs"][0];
+    assert_eq!(r["automation"], serde_json::json!("verify-nightly-sweep"));
+    assert_eq!(r["stage"], serde_json::json!("sweep"));
+
+    // A ledger finish truth carries the metadata too: a run whose start
+    // line predates the naming is still labelled by the ledger row.
+    let ledger = serde_json::json!({"runs": [{"ts": ts(t2), "ts_epoch": t2, "run_id": 5,
+        "repo": "masoudghanbarii/R", "issue": 30, "status": "success",
+        "duration_s": 12.0,
+        "automation": "verify-nightly-sweep", "stage": "sweep"}]});
+    let p = build(
+        vec![one_text(vec![run_line(t0, 5)])],
+        Some(ledger),
+        Some(t2 + 1.0),
+    );
+    let r = &p["recent_runs"][0];
+    assert_eq!(r["automation"], serde_json::json!("verify-nightly-sweep"));
+    assert_eq!(r["stage"], serde_json::json!("sweep"));
+
+    // A ledger-only run (post-rotation history) keeps the names whole.
+    let ledger = serde_json::json!({"runs": [{"ts": ts(t2), "ts_epoch": t2, "run_id": 5,
+        "repo": "masoudghanbarii/R", "issue": 30, "status": "success",
+        "duration_s": 12.0,
+        "automation": "verify-nightly-sweep", "stage": "sweep"}]});
+    let p = build(vec![], Some(ledger), Some(t2 + 1.0));
+    let r = &p["recent_runs"][0];
+    assert_eq!(r["run_id"], serde_json::json!(5));
+    assert_eq!(r["automation"], serde_json::json!("verify-nightly-sweep"));
+    assert_eq!(r["stage"], serde_json::json!("sweep"));
+
+    // A plain built-in run keeps both keys present and null — the row
+    // shape is stable, and no UI can substring-match an absent name.
+    let (t0, t2) = (100.0, 111.5);
+    let p = build(
+        vec![one_text(vec![
+            run_line(t0, 4),
+            finish_line_kw(t2, 4, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    let r = &p["recent_runs"][0];
+    assert!(r["automation"].is_null());
+    assert!(r["stage"].is_null());
+}
+
+#[test]
 fn test_pair_exited_not_recorded() {
     let (t0, t1, now) = (100.0, 110.0, 200.0);
     let p = build(

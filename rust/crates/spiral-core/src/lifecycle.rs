@@ -425,6 +425,26 @@ fn entry_ts(entry: &Value) -> Option<f64> {
     }
 }
 
+/// Backfill a run row's own metadata from a paired record (issue #117):
+/// `automation` (the display label a custom automation names the run by)
+/// and `stage` (the board column key, separate from the label). A value
+/// already set wins — the run's own metadata is the authority; a record
+/// adds only a null. Empty strings are no value.
+fn backfill_run_metadata(o: &mut Map<String, Value>, src: &Value) {
+    for key in ["automation", "stage"] {
+        let set = o
+            .get(key)
+            .map(|v| !v.is_null() && v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false))
+            .unwrap_or(false);
+        if set {
+            continue;
+        }
+        if truthy(src.get(key).unwrap_or(&Value::Null)) {
+            o.insert(key.into(), src.get(key).cloned().unwrap_or(Value::Null));
+        }
+    }
+}
+
 // --------------------------------------------------------------------------
 // Run pairing
 // --------------------------------------------------------------------------
@@ -459,6 +479,18 @@ fn new_run(entry: &Value) -> Value {
     r.insert(
         "log".into(),
         entry.get("log").cloned().unwrap_or(nul.clone()),
+    );
+    // The run's own metadata (issue #117): a custom automation's name
+    // is the display label; the stage key is separate, for board
+    // placement and filtering. Both pass through only when the run's
+    // metadata carries them — the pure layer never guesses.
+    r.insert(
+        "automation".into(),
+        entry.get("automation").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "stage".into(),
+        entry.get("stage").cloned().unwrap_or(nul.clone()),
     );
     r.insert("queued_ts".into(), nul.clone());
     r.insert("queued_iso".into(), nul.clone());
@@ -563,6 +595,10 @@ fn merge_ledger_row(run: &mut Value, row: &Value) {
                 }
             }
         }
+        // The ledger row's own metadata (issue #117) backfills a run
+        // whose start line carried none — post-rotation history still
+        // names who dispatched it.
+        backfill_run_metadata(o, row);
     }
 }
 
@@ -641,6 +677,16 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
     r.insert(
         "status".into(),
         entry.get("status").cloned().unwrap_or(nul.clone()),
+    );
+    // The finish's own metadata (issue #117): an automation-dispatched
+    // finish carries the same name and stage key the run's start did.
+    r.insert(
+        "automation".into(),
+        entry.get("automation").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "stage".into(),
+        entry.get("stage").cloned().unwrap_or(nul.clone()),
     );
     r.insert("finished_ts".into(), num_or_null(ts));
     r.insert(
@@ -792,6 +838,9 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                         pair.get("seen_iso").cloned().unwrap_or(Value::Null),
                     );
                 }
+                // A queued-by-automation record's own metadata (issue
+                // #117) backfills the run's when the start carried none.
+                backfill_run_metadata(o, cand);
             }
             claimed_by_row.insert(i);
             break;
@@ -916,6 +965,9 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                             entry.get("model").cloned().unwrap_or(Value::Null),
                         );
                     }
+                    // The finish's own metadata (issue #117) backfills a
+                    // start that opened without the name.
+                    backfill_run_metadata(o, entry);
                 }
                 None => runs.push(orphan_finish(entry, ts)),
             }
@@ -1157,6 +1209,16 @@ fn ledger_only_run(row: &Value) -> Value {
     r.insert("exit_iso".into(), nul.clone());
     r.insert("exit_duration_s".into(), nul.clone());
     r.insert("status".into(), nul.clone());
+    // The ledger row's metadata (issue #117): same names, same rule —
+    // pass through what the row carries, guess nothing.
+    r.insert(
+        "automation".into(),
+        row.get("automation").cloned().unwrap_or(nul.clone()),
+    );
+    r.insert(
+        "stage".into(),
+        row.get("stage").cloned().unwrap_or(nul.clone()),
+    );
     r.insert("finished_ts".into(), num_or_null(ts));
     r.insert(
         "finished_iso".into(),

@@ -25,7 +25,7 @@ use spiral_core::span::{ts_key, ItemRef, Span};
 use spiral_core::state::fold;
 use spiral_exec::github::{GhCli, GhError, GitHub};
 use spiral_store::factory_files::load_factory;
-use spiral_store::run_logs::{find_run_log, tail_lines};
+use spiral_store::run_logs::{find_run_log, snapshot_for_run, tail_lines};
 use spiral_store::trace::TraceStore;
 
 /// The reader thread's whole life: one effect per message, one answer per
@@ -205,6 +205,10 @@ fn tail_run_log(home: &Path, item: &ItemRef, run: u64, offset: u64) -> RunTail {
         found: false,
         lines: Vec::new(),
         offset,
+        // The finished-run snapshot gate (issue #117): what the store
+        // knows about this run's archived snapshot, read here where the
+        // bytes live — the fold combines it with the trace truth.
+        snapshot: snapshot_for_run(home, run, item.issue),
     };
     let Some(log) = find_run_log(home, run, item.issue) else {
         return answer;

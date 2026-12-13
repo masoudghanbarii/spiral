@@ -78,12 +78,29 @@ const models=(r.models||[]).join(' → ');
 if(models)parts.push('<span class="dim">chain '+esc(models)+'</span>');
 if(!parts.length)parts.push('<span class="dim">(no timeline)</span>');
 return parts.join(' → ');}
+// The display label (issue #117): a custom automation's own name when
+// the run's metadata carries one, else the event/action it came in by.
+// The column key (`stage`) stays separate — it names the board column
+// this row is placed in and is never the label, never a substring match.
+function runLabel(r){if(r.automation!=null&&String(r.automation).trim()!=='')return String(r.automation);
+if(r.event||r.action)return (r.event||'—')+'/'+(r.action||'—');return '—';}
+function transcriptCell(r,live){const name=(r.log||'').split('/').pop()||'';
+if(live)return '<code>'+esc(name)+'</code>';
+if(r.snapshot==='pending')return '<span class="dim" title="archived snapshot landing">archiving…</span>';
+if(r.snapshot==='unavailable')return '<span class="dim">—</span>';
+return '<code>'+esc(name)+'</code>';}
+function runDetail(r){const name=(r.log||'').split('/').pop()||'';
+if(r.snapshot==='pending')return '⏳ summary pending — the withheld transcript shows once the archived snapshot is consumed.';
+if(r.snapshot==='unavailable')return 'No archived summary for this run — its snapshot never landed.';
+if(r.snapshot==='complete')return '<code>'+esc(name)+'</code>'+
+(r.stage!=null?' <span class="dim">column '+esc(r.stage)+'</span>':'');
+return '';}
 function runRow(r,live){const el=live?r.elapsed_s:(r.duration_s!=null?r.duration_s:r.exit_duration_s);
 return '<tr><td>'+runPill(r)+'</td><td>#'+esc(r.issue)+'</td><td class="dim">'+
 esc(String(r.repo||'').split('/')[1]||r.repo||'—')+'</td>'+
-'<td>'+esc(r.event||'')+'/'+esc(r.action||'')+'</td><td>'+esc(r.run_id==null?'—':r.run_id)+'</td>'+
+'<td>'+esc(runLabel(r))+'</td><td>'+esc(r.run_id==null?'—':r.run_id)+'</td>'+
 '<td>'+shortIso(r.started_iso)+'</td><td>'+(live?'<span class="dim">elapsed '+fmtS(el)+'</span>':fmtS(el))+'</td>'+
-'<td><code>'+esc((r.log||'').split('/').pop()||'')+'</code></td></tr>';}
+'<td>'+transcriptCell(r,live)+'</td></tr>';}
 const TH='<tr><th>status</th><th>issue</th><th>repo</th><th>event</th><th>run</th><th>started</th><th>duration</th><th>transcript</th></tr>';
 async function poll(){try{const res=await fetch('/api/lifecycle',{cache:'no-store'});
 if(!res.ok)throw new Error('HTTP '+res.status);
@@ -113,8 +130,11 @@ esc(String(qe.repo||'').split('/')[1]||'')+'</td><td>'+shortIso(qe.ts)+
 esc(d.queue_drops.length)+'</div>':'');
 const rr=document.getElementById('runs');
 if(!d.recent_runs.length)rr.innerHTML='<span class="dim">no runs recorded (empty or missing daemon log + ledger)</span>';
-else{rows='';d.recent_runs.forEach(r=>{rows+=runRow(r,false)+
-'<tr><td colspan="8" class="dim" style="font-size:11px">'+timeline(r)+'</td></tr>';});
+else{rows='';d.recent_runs.forEach(r=>{const det=runDetail(r);
+rows+=runRow(r,false)+
+'<tr><td colspan="8" class="dim" style="font-size:11px">'+
+(det?'<details class="runacc"><summary style="cursor:pointer">'+timeline(r)+'</summary>'+det+'</details>':timeline(r))+
+'</td></tr>';});
 rr.innerHTML='<table>'+TH+rows+'</table>';}
 const st=document.getElementById('stream');
 st.innerHTML='<table><tr><th>health</th><th>last open</th><th>last error</th><th>gap</th><th>last ready</th><th>reconnects</th></tr>'+

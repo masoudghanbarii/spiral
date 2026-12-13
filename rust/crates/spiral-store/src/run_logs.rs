@@ -13,6 +13,7 @@
 //! out — the parsing into transcript blocks is `spiral-core`'s
 //! `transcript` module.
 
+use spiral_core::run_summary;
 use spiral_core::transcript::run_log_name_matches;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -102,4 +103,61 @@ pub fn tail_lines(path: &Path, from_offset: u64, max_bytes: u64) -> io::Result<(
         }
     }
     Ok((lines, from_offset + complete))
+}
+
+// -----------------------------------------------------------------------
+// The finished-run snapshot gate (issue #117)
+// -----------------------------------------------------------------------
+
+/// The mirror of one run log is stamped under the store's cursors
+/// (`spiral_store::ingest::sync_run_logs` writes it every pass, issue
+/// #117): `{bytes, source_bytes}` per mirrored name — how far the
+/// archived snapshot has landed. Absent from the map (an un-migrated
+/// store, or the mirror predates the stamp): unknown, which reads as
+/// *not yet consumed* — a finished run gates on a guess only if the
+/// guess can show it a partial replay, and an unknown never does.
+fn stamp_consumed(home: &Path, name: &str) -> Option<bool> {
+    let text = fs::read_to_string(home.join("cursors").join("run_logs.json")).ok()?;
+    let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let entry = doc.get(name)?;
+    let landed = entry.get("bytes").and_then(|v| v.as_u64())?;
+    let source = entry.get("source_bytes").and_then(|v| v.as_u64())?;
+    if landed < source {
+        return Some(false);
+    }
+    // The stamp must still describe the mirror on disk: a mirror that
+    // moved past its stamp (a copy landed after a stamp write failed, or
+    // the source grew) reads pending until the next pass re-stamps it.
+    let held = fs::metadata(home.join(RUNS).join(name)).ok()?.len();
+    Some(held == landed)
+}
+
+/// One run log's archived-snapshot observations (issue #117), by file
+/// name under the store's `logs/runs/` mirror.
+pub fn snapshot_for_log(home: &Path, name: &str) -> run_summary::Snapshot {
+    if name.is_empty() {
+        return run_summary::Snapshot::absent();
+    }
+    let mirror = home.join(RUNS).join(name);
+    if !mirror.is_file() {
+        return run_summary::Snapshot::absent();
+    }
+    run_summary::Snapshot {
+        present: true,
+        consumed: stamp_consumed(home, name),
+    }
+}
+
+/// The newest archived snapshot of one run of one work item (issue
+/// #117), as the Run tab's gate reads it: the log [`find_run_log`]
+/// names, observed for stamp and presence.
+pub fn snapshot_for_run(home: &Path, run: u64, issue: u64) -> run_summary::Snapshot {
+    let Some(log) = find_run_log(home, run, issue) else {
+        return run_summary::Snapshot::absent();
+    };
+    let name = log
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    snapshot_for_log(home, &name)
 }

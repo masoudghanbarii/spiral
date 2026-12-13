@@ -476,8 +476,9 @@ fn load_json_file(path: Option<String>) -> Value {
     }
 }
 
-/// Attach transcripts/{size,mtime} info by basename (stat = I/O).
-fn enrich_run_log_stats(payload: &mut Value, options: &Options) {
+/// The daemon's run-log stats by basename (stat = I/O): `size` and
+/// `mtime` for every `.log` file of the runs directory.
+fn daemon_run_stats(options: &Options) -> std::collections::HashMap<String, Value> {
     let mut runs_dir = options.logs_dir.clone();
     if runs_dir.is_empty() {
         let dd = if !options.daemon_dir.is_empty() {
@@ -509,6 +510,11 @@ fn enrich_run_log_stats(payload: &mut Value, options: &Options) {
             }
         }
     }
+    stats
+}
+
+/// Attach transcripts/{size,mtime} info by basename (stat = I/O).
+fn enrich_run_log_stats(payload: &mut Value, stats: &std::collections::HashMap<String, Value>) {
     if stats.is_empty() {
         return;
     }
@@ -535,6 +541,81 @@ fn enrich_run_log_stats(payload: &mut Value, options: &Options) {
                         );
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Attach each finished run's snapshot status (issue #117): how ready
+/// the run's archived snapshot is, from the store mirror (its presence
+/// and the ingest stamp) and — when the daemon's runs dir answered — a
+/// direct size comparison, the freshest of the two truths. A live run
+/// streams its transcript, so it carries no snapshot key at all; a run
+/// whose mirror never landed reads `unavailable`; a mirror still
+/// landing (or unknowable — the guess can only ever withhold) reads
+/// `pending`; fully landed reads `complete`.
+fn enrich_run_snapshots(payload: &mut Value, stats: &std::collections::HashMap<String, Value>) {
+    let home = spiral_home().to_string_lossy().to_string();
+    let mirror_dir = join(&home, "logs/runs");
+    let stamps = load_json_file(Some(join(&home, "cursors/run_logs.json")));
+    let o = match payload.as_object_mut() {
+        Some(o) => o,
+        None => return,
+    };
+    if let Some(arr) = o.get_mut("recent_runs").and_then(|v| v.as_array_mut()) {
+        for run in arr.iter_mut() {
+            let in_flight = run
+                .get("in_flight")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let finished = [
+                run.get("status"),
+                run.get("finished_iso"),
+                run.get("flagged"),
+            ]
+            .iter()
+            .any(|v| {
+                v.and_then(|v| v.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
+            });
+            if in_flight || !finished {
+                continue;
+            }
+            let name = basename_of(run.get("log").and_then(|v| v.as_str()).unwrap_or(""));
+            let mirror = join(&mirror_dir, &name);
+            if !std::path::Path::new(&mirror).is_file() {
+                if let Some(ro) = run.as_object_mut() {
+                    ro.insert("snapshot".into(), Value::String("unavailable".into()));
+                }
+                continue;
+            }
+            let mirror_len = std::fs::metadata(&mirror).map(|m| m.len()).unwrap_or(0);
+            // The freshest truth is the daemon file itself; the stamp is
+            // the fallback (the daemon dir may have rotated away).
+            let consumed = {
+                let direct = stats
+                    .get(&name)
+                    .and_then(|s| s.get("size"))
+                    .and_then(|v| v.as_u64())
+                    .map(|source| mirror_len >= source);
+                let stamped = (|| {
+                    let entry = stamps.get(&name)?;
+                    let landed = entry.get("bytes").and_then(|v| v.as_u64())?;
+                    let source = entry.get("source_bytes").and_then(|v| v.as_u64())?;
+                    Some(landed >= source && mirror_len == landed)
+                })();
+                direct.or(stamped)
+            };
+            let status = spiral_core::run_summary::snapshot_status(
+                true,
+                spiral_core::run_summary::Snapshot {
+                    present: true,
+                    consumed,
+                },
+            );
+            if let (Some(ro), Some(status)) = (run.as_object_mut(), status) {
+                ro.insert("snapshot".into(), Value::String(status.as_str().into()));
             }
         }
     }
@@ -567,7 +648,11 @@ pub fn collect_payload(options: &Options) -> Value {
             Value::Array(log_paths.iter().map(|p| serde_json::json!(p)).collect()),
         );
     }
-    enrich_run_log_stats(&mut payload, options);
+    let stats = daemon_run_stats(options);
+    enrich_run_log_stats(&mut payload, &stats);
+    // The finished-run gate (issue #117): a live run has no snapshot key;
+    // a finished one says pending / complete / unavailable.
+    enrich_run_snapshots(&mut payload, &stats);
     // Issue #93: the delivery-quality rows (the verify-deliveries sweep's
     // spans) surface here — one row per shipped issue, plus the fleet
     // summary.

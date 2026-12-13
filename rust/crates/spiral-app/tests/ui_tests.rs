@@ -801,6 +801,128 @@ fn a_run_with_no_log_says_no_transcript() {
 }
 
 #[test]
+fn a_pending_finished_run_paints_the_stored_summary_and_never_the_transcript() {
+    // Regression (issue #117): the run finished, the ingest pass has
+    // not stamped the archived snapshot as consumed, and the tail still
+    // carries lines. The tab names the stored `run_finished` words and
+    // paints none of the partial transcript.
+    let mut state = state_with_detail(&[
+        sp(
+            "2026-12-01T09:00:00Z",
+            "run_started",
+            Some(11),
+            json!({ "model": "claude-3" }),
+        ),
+        sp(
+            "2026-12-01T09:05:00Z",
+            "run_finished",
+            Some(11),
+            json!({ "status": "success", "duration_s": 12.0 }),
+        ),
+    ]);
+    state.tab = InspectorTab::Run;
+    state.run = RunView {
+        run: Some(11),
+        ..RunView::default()
+    };
+    let _ = update(
+        &mut state,
+        Msg::RunTailLoaded(RunTail {
+            item: item(REF),
+            run: 11,
+            found: true,
+            lines: vec![r#"{"type":"step","text":"ls -la"}"#.to_string()],
+            offset: 120,
+            snapshot: spiral_core::run_summary::Snapshot::observed(true, false),
+        }),
+    );
+    assert_eq!(
+        state.run.snapshot,
+        Some(spiral_core::run_summary::SnapshotStatus::Pending)
+    );
+    let harness = harness(state);
+
+    // The pending words and the stored summary are on screen …
+    harness.get_by_label_contains("The final summary is landing");
+    harness.get_by_label("run finished · success · 12s");
+
+    // … and none of the withheld transcript is.
+    assert!(
+        harness
+            .query_all_by_label_contains("ls -la")
+            .next()
+            .is_none(),
+        "a pending snapshot paints no transcript block"
+    );
+}
+
+#[test]
+fn an_unavailable_snapshot_says_the_snapshot_never_landed() {
+    // The run finished but the mirror never landed: the graceful
+    // message, not an empty-looking transcript, not a partial replay.
+    let mut state = state_with_detail(&[
+        sp(
+            "2026-12-01T09:00:00Z",
+            "run_started",
+            Some(11),
+            json!({ "model": "claude-3" }),
+        ),
+        sp(
+            "2026-12-01T09:05:00Z",
+            "run_finished",
+            Some(11),
+            json!({ "status": "success", "duration_s": 12.0 }),
+        ),
+    ]);
+    state.tab = InspectorTab::Run;
+    state.run = RunView {
+        run: Some(11),
+        ..RunView::default()
+    };
+    let _ = update(
+        &mut state,
+        Msg::RunTailLoaded(RunTail {
+            item: item(REF),
+            run: 11,
+            found: true,
+            lines: vec![r#"{"type":"step","text":"ls -la"}"#.to_string()],
+            offset: 120,
+            snapshot: spiral_core::run_summary::Snapshot::absent(),
+        }),
+    );
+    let harness = harness(state);
+    harness.get_by_label_contains("No archived summary for this run");
+    assert!(
+        harness
+            .query_all_by_label_contains("ls -la")
+            .next()
+            .is_none(),
+        "an unavailable snapshot paints no transcript block"
+    );
+}
+
+#[test]
+fn a_custom_automations_name_leads_the_run_heading() {
+    // Regression (issue #117): the automation's own name is the display
+    // label of the run tab's heading — whole, never reduced to a
+    // built-in stage key.
+    let spans = vec![sp(
+        "2026-12-01T09:00:00Z",
+        "run_started",
+        Some(11),
+        json!({ "model": "claude-3", "automation": "verify-nightly-sweep", "stage": "sweep" }),
+    )];
+    let mut state = state_with_detail(&spans);
+    state.tab = InspectorTab::Run;
+    state.run = RunView {
+        run: Some(11),
+        ..RunView::default()
+    };
+    let harness = harness(state);
+    harness.get_by_label("verify-nightly-sweep · Run 11 transcript");
+}
+
+#[test]
 fn clicking_the_run_tab_opens_the_transcript() {
     // The inspector starts on the Detail tab (ADR-0001 A3) …
     let mut harness = harness(state_with_detail(&[sp(
@@ -902,6 +1024,7 @@ fn the_run_view_stays_under_the_two_thousand_block_cap() {
             found: true,
             lines,
             offset: 90_000,
+            snapshot: spiral_core::run_summary::Snapshot::absent(),
         }),
     );
     assert!(effects.is_empty());

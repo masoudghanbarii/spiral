@@ -205,6 +205,10 @@ pub fn sync_run_logs(store: &TraceStore, daemon_dir: &Path) -> usize {
     };
     let dest_dir = store.home().join(RUNS);
     let mut copied = 0usize;
+    // The snapshot stamp (issue #117): after this pass's copy decision,
+    // how far each mirrored log has landed — the one store-side truth
+    // the dashboard and the desktop app read for the finished-run gate.
+    let mut stamps = load_cursors(&run_log_stamp_path(store));
     for entry in entries.flatten() {
         let Ok(source) = entry.metadata() else {
             continue;
@@ -212,6 +216,7 @@ pub fn sync_run_logs(store: &TraceStore, daemon_dir: &Path) -> usize {
         if !source.is_file() {
             continue;
         }
+        let name = entry.file_name().to_string_lossy().to_string();
         let dest = dest_dir.join(entry.file_name());
         if let Ok(held) = fs::metadata(&dest) {
             // Unwritten since the last copy: skip. A clock either side
@@ -219,6 +224,13 @@ pub fn sync_run_logs(store: &TraceStore, daemon_dir: &Path) -> usize {
             // small and the app-side reader tail-reads whole lines anyway.
             if let (Ok(held_time), Ok(source_time)) = (held.modified(), source.modified()) {
                 if held_time >= source_time {
+                    stamps.insert(
+                        name.clone(),
+                        serde_json::json!({
+                            "bytes": held.len(),
+                            "source_bytes": source.len(),
+                        }),
+                    );
                     continue;
                 }
             }
@@ -229,8 +241,30 @@ pub fn sync_run_logs(store: &TraceStore, daemon_dir: &Path) -> usize {
         if fs::copy(entry.path(), &dest).is_ok() {
             copied += 1;
         }
+        let held_len = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+        stamps.insert(
+            name,
+            serde_json::json!({
+                "bytes": held_len,
+                "source_bytes": source.len(),
+            }),
+        );
+    }
+    // Stamp best-effort and silent, like the copies: a failed write is
+    // retried next pass (the readers answer `unknown` — pending — and
+    // finished runs stay gated meanwhile).
+    if write_cursors(&run_log_stamp_path(store), &stamps).is_err() {
+        // The cursors directory may not exist yet on a fresh store.
+        let _ = fs::create_dir_all(store.home().join("cursors"));
+        let _ = write_cursors(&run_log_stamp_path(store), &stamps);
     }
     copied
+}
+
+/// The snapshot stamp file (issue #117), under the store's cursors: the
+/// landed bytes of every mirrored run log against its source's.
+fn run_log_stamp_path(store: &TraceStore) -> std::path::PathBuf {
+    store.home().join("cursors").join("run_logs.json")
 }
 
 /// Create `dir` (and its parents) as `0700` (ADR-0001 D12), leaving an

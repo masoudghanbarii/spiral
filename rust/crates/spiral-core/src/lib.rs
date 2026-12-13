@@ -26,6 +26,7 @@ pub mod provenance;
 pub mod quality;
 pub mod release;
 pub mod retry;
+pub mod run_summary;
 pub mod runner;
 pub mod scorecard;
 pub mod signatures;

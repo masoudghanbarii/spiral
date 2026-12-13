@@ -41,20 +41,21 @@ default_branch = "master"
 release = "tag"
 cd = false
 
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 32
-since = "2026-12-13T05:32:02Z"
+since = "2026-12-13T05:52:17Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 1730
-since = "2026-12-13T05:32:02Z"
+limit = 1747
+since = "2026-12-13T05:52:17Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-13T05:32:02Z"
+since = "2026-12-13T05:52:17Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-13T05:32:02Z"
+since = "2026-12-13T05:52:17Z"

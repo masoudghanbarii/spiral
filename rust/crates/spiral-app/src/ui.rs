@@ -22,6 +22,7 @@ use spiral_core::app::{
     Screen, StateGroup,
 };
 use spiral_core::experiment::ExperimentStatus;
+use spiral_core::run_summary::SnapshotStatus;
 use spiral_core::state::ItemView;
 use spiral_core::transcript::Block;
 
@@ -350,6 +351,24 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     msgs
 }
 
+/// The pending gate's skeleton note (issue #117).
+fn pending_note() -> &'static str {
+    "The final summary is landing — the transcript stays withheld until the archived snapshot is consumed."
+}
+
+/// The stored summary of a finished run (issue #117): the trace's own
+/// `run_finished` words for the shown run — already ingested, trace
+/// truth, safe to name while the snapshot's transcript is still pending.
+fn stored_run_finished(state: &AppState, run: Option<u64>) -> Option<String> {
+    state.detail.as_ref().and_then(|d| {
+        d.groups
+            .iter()
+            .find(|g| g.run == run)
+            .and_then(|g| g.rows.iter().find(|r| r.kind == "run_finished"))
+            .map(|r| r.summary.clone())
+    })
+}
+
 /// The Run tab (ADR-0001 A4, issue #30): the latest run's transcript.
 /// The heading names the run and the Follow toggle decides whether the
 /// view stays pinned to the end; before a log is found the tab says
@@ -357,11 +376,26 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 /// block's header and its body in `block_body_view`'s words, long
 /// bodies folded to six lines behind a "Show more". Scrolling up while
 /// following pauses the follow (`Msg::ToggleFollow` resumes it).
+/// Since issue #117 a finished run's transcript waits behind its
+/// snapshot gate: the pending tab names the stored `run_finished`
+/// words instead, and the unavailable tab says the snapshot never
+/// landed.
 fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
     let run = &state.run;
+    // The display label (issue #117): a custom automation's own name
+    // leads the heading whenever the run's metadata named one.
+    let label = state
+        .detail
+        .as_ref()
+        .and_then(|d| d.groups.iter().find(|g| g.run == run.run))
+        .and_then(|g| g.label.clone());
+    let heading = match label {
+        Some(name) => format!("{name} · {}", run_heading(run.run)),
+        None => run_heading(run.run),
+    };
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.heading(run_heading(run.run));
+        ui.heading(heading);
         // The Follow toggle: the checkbox mirrors the fold's state, so
         // a click only forwards what changed.
         let mut follow = run.follow;
@@ -370,6 +404,25 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
         }
     });
 
+    // The finished-run snapshot gate (issue #117): none of a pending
+    // (or missing) snapshot's partial replay ever paints. The pending
+    // tab still names what the store already knows — the run's stored
+    // `run_finished` row, fold-computed, trace truth — as the fallback.
+    match run.snapshot {
+        Some(SnapshotStatus::Pending) => {
+            ui.label(pending_note());
+            if let Some(stored) = stored_run_finished(state, run.run) {
+                ui.add_space(4.0);
+                ui.label(stored);
+            }
+            return;
+        }
+        Some(SnapshotStatus::Unavailable) => {
+            ui.label("No archived summary for this run — its snapshot never landed in the store.");
+            return;
+        }
+        _ => {}
+    }
     if !run.found {
         ui.label("No transcript for this run.");
         return;
