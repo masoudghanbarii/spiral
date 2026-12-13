@@ -70,7 +70,8 @@ fn home() -> spiral_core::runner::RunnerHome {
     }
 }
 
-/// A config with `chain` and the template under test.
+/// A config with `chain` and the template under test, `efforts` and
+/// `catalog` the issue #105 wiring the tests spell per case.
 fn config(chain: &[&str]) -> RunnerConfig {
     RunnerConfig {
         home: home(),
@@ -79,6 +80,8 @@ fn config(chain: &[&str]) -> RunnerConfig {
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
+        catalog: None,
+        efforts: BTreeMap::new(),
     }
 }
 
@@ -298,6 +301,176 @@ fn a_failed_attempt_falls_back_to_the_next_chain_entry() {
         .filter(|span| span.kind == "run_finished")
         .collect();
     assert_eq!(attr(finished[0], "model"), &serde_json::json!("beta"));
+}
+
+// ------------------------------------------------------------- efforts
+
+#[test]
+fn an_unprovable_effort_is_warned_and_the_applied_level_is_recorded() {
+    // Issue #105 steps 5 and 7: the configured level is checked
+    // against the catalog before the run dispatches; the greatest
+    // provable level below is applied, the change is a warn comment —
+    // never silent — and the applied level rides the usage records.
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("test/alpha", 0);
+    let store = store("effort-warn");
+    let mut cfg = config(&["test/alpha"]);
+    let mut catalog = spiral_core::capabilities::ModelCatalog::new();
+    catalog.merge_insert(spiral_core::capabilities::ModelEntry {
+        efforts: spiral_core::capabilities::Presence::Value(vec![
+            spiral_core::capabilities::EffortLevel::Low,
+            spiral_core::capabilities::EffortLevel::Medium,
+        ]),
+        ..spiral_core::capabilities::ModelEntry::new("test", "alpha")
+    });
+    cfg.catalog = Some(catalog);
+    cfg.efforts.insert(
+        "test/alpha".to_string(),
+        spiral_core::capabilities::EffortLevel::High,
+    );
+    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    // The comments: start, then the effort check's warn, then done.
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 3);
+    assert!(comments[1]
+        .body
+        .contains("⚠️ **Issue agent · run 7 · warn** · `test/alpha`"));
+    assert!(comments[1].body.contains("Effort check:"));
+    assert!(comments[1]
+        .body
+        .contains("does not list the effort level `high`"));
+    assert!(comments[1].body.contains("downgraded to `medium`"));
+    // The applied level, on the agent_exit usage record…
+    let spans = store.read_item(&item()).spans;
+    let exit = spans.iter().find(|span| span.kind == "agent_exit").unwrap();
+    assert_eq!(attr(exit, "effort"), &serde_json::json!("medium"));
+    // …and on the run-finished one (the producing model's level).
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(attr(finished[0], "effort"), &serde_json::json!("medium"));
+}
+
+#[test]
+fn the_fallback_rechecks_the_model_actually_invoked() {
+    // Issue #105 step 6: after the chain moved the run to the next
+    // model, the execution-time enforcement re-checks that model
+    // against the catalog at the moment of dispatch — its own saved
+    // level, its own verdict, and its own warn when that verdict
+    // changed the request.
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("test/alpha", 1)
+        .with_build_exit("test/beta", 0);
+    let store = store("effort-fallback");
+    let mut cfg = config(&["test/alpha", "test/beta"]);
+    let mut catalog = spiral_core::capabilities::ModelCatalog::new();
+    catalog.merge_insert(spiral_core::capabilities::ModelEntry {
+        efforts: spiral_core::capabilities::Presence::Value(vec![
+            spiral_core::capabilities::EffortLevel::Medium,
+        ]),
+        ..spiral_core::capabilities::ModelEntry::new("test", "alpha")
+    });
+    catalog.merge_insert(spiral_core::capabilities::ModelEntry {
+        efforts: spiral_core::capabilities::Presence::Value(vec![
+            spiral_core::capabilities::EffortLevel::Minimal,
+        ]),
+        ..spiral_core::capabilities::ModelEntry::new("test", "beta")
+    });
+    cfg.catalog = Some(catalog);
+    cfg.efforts.insert(
+        "test/alpha".to_string(),
+        spiral_core::capabilities::EffortLevel::High,
+    );
+    cfg.efforts.insert(
+        "test/beta".to_string(),
+        spiral_core::capabilities::EffortLevel::Low,
+    );
+    // t0, attempt 1 start, its exit ts, the retry ts, attempt 2 start,
+    // its exit ts, t_end.
+    let mut now = clock(&[1000.0, 1000.0, 1001.0, 1002.0, 1003.0, 1003.0, 1004.0]);
+
+    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    // The comments, in order: start; the pre-run effort warn (alpha's
+    // `high` → `medium`); the model-failed warn; the fallback's own
+    // effort warn (beta's `low` → `minimal`); done.
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 5);
+    assert!(comments[1].body.contains("Effort check:"));
+    assert!(comments[1].body.contains("`test/alpha`"));
+    assert!(comments[2]
+        .body
+        .contains("Model `test/alpha` failed (exit 1) — rerunning with next in chain"));
+    assert!(comments[3].body.contains("Effort check on the fallback:"));
+    assert!(comments[3].body.contains("`test/beta`"));
+    assert!(comments[3].body.contains("downgraded to `minimal`"));
+    assert!(comments[4]
+        .body
+        .contains("🏁 **Issue agent · run 7 · done** · `test/beta`"));
+    // Each attempt's span records its own model's applied level.
+    let spans = store.read_item(&item()).spans;
+    let exits: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == "agent_exit")
+        .collect();
+    assert_eq!(exits.len(), 2);
+    assert_eq!(attr(exits[0], "model"), &serde_json::json!("test/alpha"));
+    assert_eq!(attr(exits[0], "effort"), &serde_json::json!("medium"));
+    assert_eq!(attr(exits[1], "model"), &serde_json::json!("test/beta"));
+    assert_eq!(attr(exits[1], "effort"), &serde_json::json!("minimal"));
+    // The producing record carries the level the fallback landed on.
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(attr(finished[0], "effort"), &serde_json::json!("minimal"));
+}
+
+#[test]
+fn a_level_free_run_stamps_no_effort_attr() {
+    // Issue #105 step 7's other face: no configured level, no applied
+    // level — the attr is absent (not null), the daemon-parity shape,
+    // and no effort comment appears at all.
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("effort-absent");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+
+    run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 2, "start and done only, no effort warn");
+    let spans = store.read_item(&item()).spans;
+    let exit = spans.iter().find(|span| span.kind == "agent_exit").unwrap();
+    assert!(!exit.attrs.contains_key("effort"));
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert!(!finished[0].attrs.contains_key("effort"));
 }
 
 #[test]

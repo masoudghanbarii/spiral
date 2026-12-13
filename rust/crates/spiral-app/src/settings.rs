@@ -94,4 +94,69 @@ mod tests {
         assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
         let _ = fs::remove_dir_all(&home);
     }
+
+    #[test]
+    fn saved_efforts_survive_the_file_and_a_model_leaving_the_listing() {
+        // Issue #105's UI persistence: the operator's effort config is
+        // settings-file state — it survives app restarts — and a model
+        // the provider's current listing no longer names keeps its row
+        // (and stays editable), never silently dropped.
+        let home = temp_home("efforts");
+        let mut model_efforts = std::collections::BTreeMap::new();
+        model_efforts.insert("p/live".to_string(), "high".to_string());
+        model_efforts.insert("p/gone".to_string(), "medium".to_string());
+        let settings = Settings {
+            onboarding_done: true,
+            model_efforts,
+            ..Settings::default()
+        };
+
+        save(&home, &settings).expect("the save must succeed");
+        let loaded = load(&home);
+        assert_eq!(loaded.model_efforts.len(), 2, "both saved configs persist");
+        assert_eq!(
+            loaded.model_efforts.get("p/gone").map(String::as_str),
+            Some("medium"),
+            "the departed model's config is intact"
+        );
+
+        // The display over the loaded state: the current listing names
+        // only `p/live`, yet both rows read back, `listed` marking the
+        // difference.
+        let mut catalog = spiral_core::capabilities::ModelCatalog::new();
+        catalog.merge_insert(spiral_core::capabilities::ModelEntry {
+            efforts: spiral_core::capabilities::Presence::Value(vec![
+                spiral_core::capabilities::EffortLevel::Medium,
+            ]),
+            ..spiral_core::capabilities::ModelEntry::new("p", "live")
+        });
+        let rows = spiral_core::capabilities::saved_effort_rows(
+            &loaded.model_efforts,
+            &catalog.model_refs(),
+        );
+        assert_eq!(rows.len(), 2, "a departed model's row is still shown");
+        // BTreeMap key order: `p/gone` first.
+        assert!(!rows[0].listed && rows[0].model == "p/gone");
+        assert_eq!(rows[0].effort_name, "medium");
+        assert!(rows[1].listed && rows[1].model == "p/live");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn an_older_settings_file_without_efforts_loads_empty() {
+        // A settings.json written before issue #105 carries no
+        // `model_efforts` at all: the serde default reads it as empty —
+        // an app upgrade never breaks on the old file.
+        let home = temp_home("no-efforts-field");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join(FILE_NAME),
+            "{\"onboarding_done\": true, \"shell\": \"/bin/zsh\"}",
+        )
+        .unwrap();
+        let loaded = load(&home);
+        assert!(loaded.onboarding_done);
+        assert!(loaded.model_efforts.is_empty());
+        let _ = fs::remove_dir_all(&home);
+    }
 }

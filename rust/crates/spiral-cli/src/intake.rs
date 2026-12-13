@@ -188,6 +188,26 @@ fn build_runner_wiring<'a>(
         template,
         factory_version: version.to_string(),
         proxy: None,
+        // The capability catalog (issue #105): the file-backed cache
+        // under the Spiral home; an unreadable store is a cold cache —
+        // the runs validate against what the catalog can prove, and a
+        // configured level the empty catalog cannot prove downgrades
+        // to level-free, never a broken intake.
+        catalog: spiral_store::catalog_store::CatalogStore::default_store()
+            .and_then(|store| store.load())
+            .ok(),
+        // The factory's requested efforts (issue #105), parsed to the
+        // level vocabulary; unparseable names are gone at the factory
+        // validation, the runner's parse here is belt and braces.
+        efforts: factory
+            .models
+            .efforts
+            .iter()
+            .filter_map(|(model, effort)| {
+                spiral_core::capabilities::EffortLevel::parse_name(effort)
+                    .map(|level| (model.clone(), level))
+            })
+            .collect(),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

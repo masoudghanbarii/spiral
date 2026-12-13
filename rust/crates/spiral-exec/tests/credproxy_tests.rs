@@ -732,6 +732,8 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
             key: KEY,
             ttl_seconds: 600,
         }),
+        catalog: None,
+        efforts: BTreeMap::new(),
     }
 }
 
@@ -743,6 +745,8 @@ fn no_proxy_config() -> RunnerConfig {
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
+        catalog: None,
+        efforts: BTreeMap::new(),
     }
 }
 

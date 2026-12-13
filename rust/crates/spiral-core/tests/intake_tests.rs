@@ -44,6 +44,7 @@ fn test_factory() -> Factory {
         },
         models: Models {
             chain: vec!["ollama-cloud/glm-5.3-flash:cloud".into()],
+            efforts: std::collections::BTreeMap::new(),
         },
         release: Release { quiet_minutes: 60 },
         watch: Watch {

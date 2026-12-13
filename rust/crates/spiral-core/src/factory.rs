@@ -12,6 +12,7 @@
 //! lives in `spiral_store::factory_files` (ADR-0001 D2).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// The FNV-1a 64-bit offset basis (the empty hash).
@@ -102,11 +103,17 @@ fn default_max_pending() -> u64 {
 }
 
 /// The `[models]` table of `factory.toml`: the model chain, first usable
-/// first (ADR-0001 D9).
+/// first (ADR-0001 D9), and the requested reasoning effort per model
+/// (issue #105) — keyed by the chain-entry text (`provider/model`),
+/// the level's name as the value. A level the catalog cannot prove for
+/// the model is never sent as named: the runner downgrades it, with
+/// the warning logged (the documented posture).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Models {
     pub chain: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub efforts: BTreeMap<String, String>,
 }
 
 /// The `[release]` table of `factory.toml`.
@@ -355,6 +362,25 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
 
     if factory.models.chain.is_empty() {
         errors.push("factory.toml: models.chain must not be empty".into());
+    }
+
+    // The requested efforts (issue #105): every key must name a chain
+    // entry (a misspelled or departed model is an error, not a silent
+    // no-op) and every value must be a level name the vocabulary
+    // carries (`minimal`/`low`/`medium`/`high`, case-insensitive). A
+    // chain without efforts stands: level-free is every run's stance.
+    for (model, effort) in &factory.models.efforts {
+        if !factory.models.chain.contains(model) {
+            errors.push(format!(
+                "factory.toml: models.efforts key {model:?} is not a models.chain entry"
+            ));
+        }
+        if crate::capabilities::EffortLevel::parse_name(effort).is_none() {
+            errors.push(format!(
+                "factory.toml: models.efforts for {model:?} is {effort:?} — one of \
+                 minimal/low/medium/high"
+            ));
+        }
     }
 
     let mut seen = Vec::new();

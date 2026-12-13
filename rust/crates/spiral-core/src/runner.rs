@@ -593,7 +593,9 @@ pub fn model_retry_span(
 /// and no `run_id`: the span carries no run number (the scorecard tie
 /// is the ts window). `attrs` keep `model`, `exit_code`, `duration_s`
 /// and `session` — absent, not `null`, when unknown, as the daemon's
-/// omission. `attempt` is the id's discriminator again: two attempts on
+/// omission. This Rust-runner attempt's applied reasoning-effort
+/// (issue #105) goes into `effort` — absent, not `null`, when none was
+/// applied; `attempt` is the id's discriminator again: two attempts on
 /// one item never share an id.
 #[allow(clippy::too_many_arguments)]
 pub fn agent_exit_span(
@@ -603,6 +605,7 @@ pub fn agent_exit_span(
     exit_code: i64,
     duration_s: f64,
     session: Option<&str>,
+    effort: Option<&str>,
     ts: &str,
     factory_version: &str,
 ) -> Span {
@@ -612,6 +615,9 @@ pub fn agent_exit_span(
     attrs.insert("duration_s".into(), json!(round_tenth(duration_s)));
     if let Some(session) = session {
         attrs.insert("session".into(), json!(session));
+    }
+    if let Some(effort) = effort {
+        attrs.insert("effort".into(), json!(effort));
     }
     runner_span(
         format!("agent_exit:{}:{attempt}", item_key(item)),
@@ -631,12 +637,15 @@ pub fn agent_exit_span(
 /// (the item's state must not read this result as a verdict; that flip
 /// stays the verifier's). `attrs` keep `status`, `model` (the model
 /// that produced; `null` when none did), `session` and `duration_s`
-/// (queue → finish).
+/// (queue → finish) — plus `effort` (issue #105), the applied
+/// reasoning-effort of the producing model, absent when none was.
+#[allow(clippy::too_many_arguments)]
 pub fn run_finished_span(
     run: u64,
     status: &str,
     model: Option<&str>,
     session: Option<&str>,
+    effort: Option<&str>,
     duration_s: f64,
     ts: &str,
     factory_version: &str,
@@ -657,6 +666,9 @@ pub fn run_finished_span(
             None => Value::Null,
         },
     );
+    if let Some(effort) = effort {
+        attrs.insert("effort".into(), json!(effort));
+    }
     attrs.insert("duration_s".into(), json!(round_tenth(duration_s)));
     runner_span(
         format!("run_finished:{run}"),
@@ -1037,6 +1049,7 @@ mod tests {
             0,
             12.34,
             Some("ses_abc"),
+            Some("medium"),
             "2026-12-10T21:00:00Z",
             "v0.2.0",
         );
@@ -1045,6 +1058,11 @@ mod tests {
         assert_eq!(
             span.attrs.get("session").and_then(Value::as_str),
             Some("ses_abc")
+        );
+        assert_eq!(
+            span.attrs.get("effort").and_then(Value::as_str),
+            Some("medium"),
+            "the applied effort rides the usage record (issue #105)"
         );
         assert_eq!(
             span.attrs.get("duration_s").and_then(Value::as_f64),
@@ -1057,10 +1075,15 @@ mod tests {
             0,
             12.0,
             None,
+            None,
             "2026-12-10T21:00:00Z",
             "v0.2.0",
         );
         assert!(!silent.attrs.contains_key("session"));
+        assert!(
+            !silent.attrs.contains_key("effort"),
+            "no effort applied — the attr stays absent"
+        );
         span.validate().unwrap();
         silent.validate().unwrap();
     }
@@ -1072,6 +1095,7 @@ mod tests {
             "success",
             Some("beta"),
             Some("ses_abc"),
+            Some("low"),
             61.5,
             "2026-12-10T22:00:00Z",
             "v0.2.0",
@@ -1089,9 +1113,15 @@ mod tests {
             span.attrs.get("model").and_then(Value::as_str),
             Some("beta")
         );
+        assert_eq!(
+            span.attrs.get("effort").and_then(Value::as_str),
+            Some("low"),
+            "the producing model's applied effort is the usage record's"
+        );
         let failed = run_finished_span(
             12,
             "failed",
+            None,
             None,
             None,
             5.0,
@@ -1100,6 +1130,7 @@ mod tests {
         );
         assert_eq!(failed.attrs.get("model"), Some(&Value::Null));
         assert_eq!(failed.attrs.get("session"), Some(&Value::Null));
+        assert!(!failed.attrs.contains_key("effort"));
         span.validate().unwrap();
         failed.validate().unwrap();
     }

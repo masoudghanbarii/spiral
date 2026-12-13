@@ -1655,6 +1655,15 @@ pub struct Settings {
     /// touched here.
     #[serde(default)]
     pub shell_integration: bool,
+    /// The operator's saved effort level per model (issue #105), keyed
+    /// by the chain-entry text (`provider/model`) with the level's name
+    /// as the value. The desktop's UI persistence: the entry survives a
+    /// model's disappearance from the provider's catalog listing — the
+    /// saved rows stay visible (and editable) through
+    /// `spiral_core::capabilities::saved_effort_rows` — and the runner
+    /// reads the same file as its pre-run validation's request.
+    #[serde(default)]
+    pub model_efforts: BTreeMap<String, String>,
 }
 
 /// The Ready screen's checklist (issue #50): the choices made, one line
@@ -5145,6 +5154,7 @@ mod tests {
                     import_profiles: true,
                     project: Some(std::path::PathBuf::from("~/spiral")),
                     shell_integration: true,
+                    model_efforts: BTreeMap::new(),
                 })]
         );
         assert_eq!(state.onboarding, None, "the flow is closed");

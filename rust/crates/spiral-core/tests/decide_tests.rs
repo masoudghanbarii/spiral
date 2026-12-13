@@ -88,6 +88,7 @@ fn empty_factory() -> Factory {
         },
         models: spiral_core::factory::Models {
             chain: vec!["test/model".into()],
+            efforts: std::collections::BTreeMap::new(),
         },
         release: spiral_core::factory::Release { quiet_minutes: 5 },
         watch: Watch {

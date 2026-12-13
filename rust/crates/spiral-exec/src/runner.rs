@@ -22,6 +22,7 @@
 
 use crate::agent::AgentRunner;
 use crate::github::GitHub;
+use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::{
@@ -30,7 +31,7 @@ use spiral_core::runner::{
     worktree_name, BuilderJob, Phase, RunnerHome, RUNNER_PROMPT_MAX_CHARS,
 };
 use spiral_store::trace::TraceStore;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// A run's per-attempt limit and the whole run's soft-warning rhythm
@@ -38,6 +39,12 @@ use std::sync::{Arc, Condvar, Mutex};
 /// chain attempt gets the limit, and a run still in flight after whole
 /// ten-minute marks (10, 20, …) warned once each.
 const WARN_MINUTES_STEP: u64 = 10;
+
+/// The runner's effort posture (issue #105): the downgrade policy — a
+/// level the catalog cannot prove is run with the greatest provable
+/// one (or none) and the warning logged, never a silent degradation
+/// and never an unproved level sent to the provider.
+const EFFORT_POLICY: EffortPolicy = EffortPolicy::Downgrade;
 
 // ------------------------------------------------------------- config
 
@@ -66,6 +73,13 @@ pub struct RunnerConfig {
     /// run goes active, and releases the lease when it finishes or is
     /// cancelled.
     pub proxy: Option<crate::credproxy::ProxyConfig>,
+    /// The capability catalog the run validates against (issue #105):
+    /// `None` is a cold cache — a configured level then reads unknown
+    /// and, under the runner's downgrade posture, runs effortless.
+    pub catalog: Option<ModelCatalog>,
+    /// The operator's saved effort per model (issue #105), keyed by the
+    /// chain-entry text (`provider/model`); empty, no run carries one.
+    pub efforts: BTreeMap<String, EffortLevel>,
 }
 
 /// A run's completion, what [`run_one`] hands back (issue #41).
@@ -421,12 +435,48 @@ pub fn run_one(
         );
     }
 
+    // The pre-run validation (issue #105): the configured effort of the
+    // chain's first model is checked against the catalog before the run
+    // dispatches — an adjusted level is warned here, and what was proven
+    // applicable is what attempt one is recorded with. (The decision is
+    // the dispatch contract: when the agent invocation surface grows a
+    // real effort knob, this is the level it sends.)
+    let first = config.chain.first().map(String::as_str).unwrap_or("");
+    let pre_decision = if config.chain.is_empty() {
+        // Nothing dispatches: no model to validate a level against.
+        spiral_core::capabilities::EffortDecision::Applied {
+            requested: None,
+            applied: None,
+        }
+    } else {
+        spiral_core::capabilities::enforce_effort(
+            config.catalog.as_ref(),
+            first,
+            config.efforts.get(first).copied(),
+            EFFORT_POLICY,
+        )
+    };
+    if let Some(warning) = pre_decision.warning() {
+        let _ = github.comment(
+            &repo_full,
+            item.issue,
+            &report_comment(
+                Phase::Warn,
+                run,
+                display_model(first),
+                &format!("Effort check: {warning}."),
+                &config.home.marker,
+            ),
+        );
+    }
+
     // The chain walk. `attempts` counts what was tried; `tried` keeps
     // each attempt's display name and exit code, the fail comment's
     // list; `started` is the successful attempt.
     let mut attempts = 0usize;
     let mut tried: Vec<(String, i64)> = Vec::new();
     let mut started: Option<(String, Option<String>)> = None;
+    let mut started_effort: Option<EffortLevel> = None;
     let mut warned_minutes = 0u64;
     while let Some(model) = next_model(&config.chain, attempts) {
         attempts += 1;
@@ -455,6 +505,37 @@ pub fn run_one(
             // missing model was its chain moving on — same shape).
             Err(_) => (-1, None, 0.0),
         };
+        // The execution-time enforcement (issue #105), the safety net:
+        // the model actually invoked — after whatever fallback-chain
+        // transition moved the run here — re-checked at the moment of
+        // dispatch. The first attempt's verdict is the pre-run one
+        // above (already warned); a fallback warns on its own change.
+        let enforced = if attempts == 1 {
+            pre_decision.clone()
+        } else {
+            let decision = spiral_core::capabilities::enforce_effort(
+                config.catalog.as_ref(),
+                model,
+                config.efforts.get(model).copied(),
+                EFFORT_POLICY,
+            );
+            if let Some(warning) = decision.warning() {
+                let _ = github.comment(
+                    &repo_full,
+                    item.issue,
+                    &report_comment(
+                        Phase::Warn,
+                        run,
+                        &display,
+                        &format!("Effort check on the fallback: {warning}."),
+                        &config.home.marker,
+                    ),
+                );
+            }
+            decision
+        };
+        let applied = enforced.applied();
+        let effort_text = applied.map(EffortLevel::as_str);
         let ts = iso(Some(now())).unwrap_or_default();
         append(
             store,
@@ -465,6 +546,7 @@ pub fn run_one(
                 code,
                 duration_s,
                 session.as_deref(),
+                effort_text,
                 &ts,
                 version,
             ),
@@ -488,6 +570,7 @@ pub fn run_one(
 
         if code == 0 {
             started = Some((model.to_string(), session));
+            started_effort = applied;
             break;
         }
         // The chain moves on (the span is logged for every non-zero
@@ -595,6 +678,7 @@ pub fn run_one(
             &status,
             model.as_deref(),
             session.as_deref(),
+            started_effort.map(EffortLevel::as_str),
             t_end - job.queued_epoch,
             &ts,
             version,

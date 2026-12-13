@@ -6,6 +6,7 @@ license = "MIT"
 description = "Trace store and file-based ingest adapters — file I/O only (ADR-0001 D2)"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spiral-core = { path = "../spiral-core" }
 

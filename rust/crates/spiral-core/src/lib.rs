@@ -6,6 +6,7 @@
 pub mod app;
 pub mod automation;
 pub mod automation_yaml;
+pub mod capabilities;
 pub mod decide;
 pub mod defects;
 pub mod delivery;
