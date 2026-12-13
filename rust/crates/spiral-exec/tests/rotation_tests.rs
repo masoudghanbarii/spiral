@@ -827,9 +827,9 @@ fn happy_run_takes_a_token_and_clears_it_at_finish() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = runner_store("run-happy");
     // The clock: t0, the token's issue stamp, the chain checkpoint
-    // (1000 < 1180 — no renewal), the attempt start, the exit stamp,
-    // the tail — the last value repeats.
-    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1000.0, 1100.0, 1105.0]);
+    // (1000 < 1180 — no renewal), the context stamp, the attempt
+    // start, the exit stamp, the tail — the last value repeats.
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1005.0, 1100.0, 1105.0]);
 
     let outcome = run_one(
         &gh,
