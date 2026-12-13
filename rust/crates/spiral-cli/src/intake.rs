@@ -229,6 +229,24 @@ fn build_runner_wiring<'a>(
     let loop_store = store.clone();
     let loop_agent = OpenCodeRunner::from_home(home);
     let loop_config = config.clone();
+    // The fleet sandbox runtime (issue #122): built off the `[fleet]`
+    // table when one is configured — and only then. A configured fleet
+    // whose credential environment variable reads not is a stderr note
+    // and a pool-less runner: the runs never depend on the pool.
+    let fleet_configured = spiral_core::runner::fleet_config(&home_text);
+    let fleet_runtime = fleet_configured.as_ref().and_then(|fleet| {
+        match builder_runner::runtime_from_fleet(fleet, store.clone(), version) {
+            Some(manager) => Some(Box::new(manager) as Box<dyn builder_runner::SandboxRuntime>),
+            None => {
+                eprintln!(
+                    "spiral intake: fleet sandbox configured but ${} reads not — \
+                     running without the pool",
+                    fleet.token_env
+                );
+                None
+            }
+        }
+    });
     let spinned = std::thread::Builder::new()
         .name("spiral-runner".into())
         .spawn(move || {
@@ -241,6 +259,7 @@ fn build_runner_wiring<'a>(
                 &loop_agent,
                 &loop_store,
                 &loop_config,
+                fleet_runtime.as_deref(),
                 &mut stop,
                 &mut now,
                 true,

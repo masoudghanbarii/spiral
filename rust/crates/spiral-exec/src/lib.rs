@@ -17,4 +17,8 @@ pub mod ingest_github;
 pub mod prober;
 pub mod rotation;
 pub mod runner;
+pub mod sandbox;
+pub mod sandbox_http;
+pub mod sandbox_manager;
+pub mod sandbox_provider;
 pub mod stream;

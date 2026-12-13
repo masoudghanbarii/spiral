@@ -1,0 +1,879 @@
+//! spiral_exec::sandbox_manager — the fleet sandbox's lifecycle manager
+//! (issue #122): it creates a sandbox before an agent run begins,
+//! monitors its health while the run works, gives it more life when the
+//! TTL closes in on a still-active run, and tears it down — success,
+//! failure or timeout — when the run is over. Every step lands in a
+//! trace span (`sandbox_created`, `sandbox_extended`, `sandbox_capped`,
+//! `sandbox_destroyed`, `sandbox_error`, source `sandbox`), and every
+//! failure degrades to running without a sandbox — the pool is a
+//! benefit, never a prerequisite.
+//!
+//! The TTL rule (issue #122's mid-task-expiration pitfall): the
+//! effective TTL is the maximum of the configured default and the
+//! expected run duration plus the safety margin, capped at the maximum
+//! lifetime; `heartbeat` extends a still-alive sandbox whose remaining
+//! time has dropped to the margin. The idempotency rule: the
+//! provision's key is tied to the run's identity and stamped, so a
+//! retried create can never provision a second sandbox.
+//!
+//! The runner (and its tests) see only the [`SandboxRuntime`] trait;
+//! [`LifecycleManager`] is the shipped implementation over any
+//! [`Provider`](crate::sandbox::Provider) — the tests use the
+//! in-memory [`crate::sandbox::FakeProvider`] and [`FakeSandboxRuntime`].
+
+use crate::sandbox::{
+    sandbox_attr, sandbox_span, Provider, ResourceDefaults, SandboxError, SandboxSpec,
+};
+use spiral_core::lifecycle::iso;
+use spiral_core::runner::FleetConfig;
+use spiral_core::span::ItemRef;
+use spiral_store::trace::TraceStore;
+use std::collections::BTreeMap;
+
+// -------------------------------------------------------------- policy
+
+/// The TTL policy out of the fleet configuration (issue #122): the
+/// default lifetime, the safety margin that guards against mid-task
+/// expiration, the extension size and the maximum lifetime the layer
+/// enforces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TtlPolicy {
+    /// `fleet.ttl_default_seconds`: the sandbox's lifetime when the
+    /// expected run duration plus margin is smaller.
+    pub default_seconds: u64,
+    /// `fleet.ttl_margin_seconds`: the slack above the expected run
+    /// duration, and the guard band a heartbeat extends at.
+    pub margin_seconds: u64,
+    /// `fleet.ttl_extend_by_seconds`: the extension a heartbeat grants.
+    pub extend_by_seconds: u64,
+    /// `fleet.max_lifetime_seconds`: the ceiling no sandbox lives
+    /// beyond, extensions included.
+    pub max_lifetime_seconds: u64,
+}
+
+impl TtlPolicy {
+    /// The policy out of a fleet configuration (issue #122's
+    /// configuration step); the manager's constructor reads it from the
+    /// same place.
+    pub fn from_fleet(fleet: &FleetConfig) -> Self {
+        TtlPolicy {
+            default_seconds: fleet.ttl_default_seconds,
+            margin_seconds: fleet.ttl_margin_seconds,
+            extend_by_seconds: fleet.ttl_extend_by_seconds,
+            max_lifetime_seconds: fleet.max_lifetime_seconds,
+        }
+    }
+
+    /// The lifespan one run's sandbox gets: the maximum of the default
+    /// and the expected run duration plus margin, capped at the maximum
+    /// lifetime (issue #122: sized against the mid-task expiration).
+    pub fn ttl_for(&self, expected_run_seconds: u64) -> u64 {
+        let asked = expected_run_seconds.saturating_add(self.margin_seconds);
+        self.default_seconds
+            .max(asked)
+            .min(self.max_lifetime_seconds)
+    }
+
+    /// Whether the manager may extend `total` (the seconds already
+    /// granted) by `add` without passing the maximum lifetime.
+    fn may_extend(&self, total: u64, add: u64) -> bool {
+        total.saturating_add(add) <= self.max_lifetime_seconds
+    }
+}
+
+impl Default for TtlPolicy {
+    /// The fleet defaults mirrored — a policy to hand-test with.
+    fn default() -> Self {
+        TtlPolicy {
+            default_seconds: 3600,
+            margin_seconds: 900,
+            extend_by_seconds: 1800,
+            max_lifetime_seconds: 21_600,
+        }
+    }
+}
+
+// --------------------------------------------------------------- lease
+
+/// One run's sandbox hold, from provision to teardown (issue #122).
+/// The lease carries everything a teardown and a heartbeat need — the
+/// sandbox id, the run's identity, the accounting — and nothing secret.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SandboxLease {
+    /// The provider's sandbox identifier.
+    pub id: String,
+    /// The work item the run serves, for the spans.
+    pub item: ItemRef,
+    /// The run id, for the spans.
+    pub run: u64,
+    /// The TTL the sandbox was granted, in seconds, at provision.
+    pub ttl_seconds: u64,
+    /// The epoch the sandbox was provisioned.
+    pub created_epoch: f64,
+    /// The epoch the TTL runs out (extensions move it forward).
+    pub expires_epoch: f64,
+    /// The seconds extensions have added so far.
+    pub extended_seconds: u64,
+    /// Whether the sandbox was found gone mid-run — heartbeats stop,
+    /// the run continues (graceful expiration, issue #122).
+    pub expired: bool,
+}
+
+impl SandboxLease {
+    /// The sandbox's own resource ask, as the provider saw it — the
+    /// rebuild a recreate would need (future use; the accounting's
+    /// source of truth).
+    pub fn spec_shape(&self, resources: ResourceDefaults) -> SandboxSpec {
+        SandboxSpec::resources(resources.cpu, resources.memory, resources.disk)
+    }
+}
+
+// -------------------------------------------------------------- runtime
+
+/// What the runner needs from the sandbox layer (issue #122's
+/// integration step): request a sandbox before dispatch, heartbeat it
+/// during the run, tear it down after — success or failure. A runtime
+/// never panics and never blocks on a run's behalf beyond its own
+/// bounds: a failing sandbox degrades to running without one.
+pub trait SandboxRuntime: Send {
+    /// Request a sandbox for one run, the TTL sized to
+    /// `expected_run_seconds`. `None` (a failed provision, recorded as
+    /// a span) means the run proceeds on the local worktree.
+    fn begin(
+        &self,
+        item: &ItemRef,
+        run: u64,
+        expected_run_seconds: u64,
+        now_epoch: f64,
+    ) -> Option<SandboxLease>;
+
+    /// Monitor and extend: called between the run's attempts. A
+    /// mid-run expiration is recorded and tolerated, never fatal.
+    fn heartbeat(&self, lease: &mut SandboxLease, now_epoch: f64);
+
+    /// Tear the sandbox down after the run (success, failure or
+    /// timeout — issue #122: reclaim in every outcome).
+    fn teardown(&self, lease: SandboxLease, status: &str, now_epoch: f64);
+}
+
+// -------------------------------------------------------------- manager
+
+/// The shipped [`SandboxRuntime`]: a provider (the remote fleet one, or
+/// the tests' fake), the TTL policy, the resource defaults, the trace
+/// store the lifecycle spans land in and the factory version they
+/// stamp. All of the run's interaction with the pool rides the trait —
+/// the runner never sees this struct.
+pub struct LifecycleManager {
+    provider: Box<dyn Provider>,
+    policy: TtlPolicy,
+    resources: ResourceDefaults,
+    store: TraceStore,
+    factory_version: String,
+}
+
+impl LifecycleManager {
+    /// A manager over any provider.
+    pub fn new(
+        provider: Box<dyn Provider>,
+        policy: TtlPolicy,
+        resources: ResourceDefaults,
+        store: TraceStore,
+        factory_version: impl Into<String>,
+    ) -> Self {
+        LifecycleManager {
+            provider,
+            policy,
+            resources,
+            store,
+            factory_version: factory_version.into(),
+        }
+    }
+
+    /// The shipped manager out of the fleet configuration (issue #122's
+    /// configuration step).
+    pub fn from_fleet(
+        provider: Box<dyn Provider>,
+        fleet: &FleetConfig,
+        store: TraceStore,
+        factory_version: impl Into<String>,
+    ) -> Self {
+        Self::new(
+            provider,
+            TtlPolicy::from_fleet(fleet),
+            ResourceDefaults {
+                cpu: fleet.cpu,
+                memory: fleet.memory,
+                disk: fleet.disk,
+            },
+            store,
+            factory_version,
+        )
+    }
+
+    /// The sandbox labels a run carries: the managed flag and the run's
+    /// identity — the listing's server-side filter vocabulary (issue
+    /// #122) and the fleet janitor's search key.
+    fn labels(&self, item: &ItemRef, run: u64) -> BTreeMap<String, String> {
+        let mut labels = BTreeMap::new();
+        labels.insert("spiral".to_string(), "true".to_string());
+        labels.insert("spiral-run".to_string(), run.to_string());
+        labels.insert("spiral-item".to_string(), format!("{item}"));
+        labels
+    }
+
+    /// The idempotency key: tied to the run (issue #122) and stamped
+    /// with the provision moment, so a restart's fresh run cannot
+    /// collide. All configuration-controlled characters — no encoding
+    /// traps.
+    fn idempotency_key(item: &ItemRef, run: u64, now_epoch: f64) -> String {
+        let ts = iso(Some(now_epoch)).unwrap_or_default();
+        let stamp: String = ts.chars().filter(char::is_ascii_digit).collect();
+        format!("sandbox-{}-r{}-{stamp}", item, run)
+    }
+
+    /// Record a span, failing soft exactly like the runner's own
+    /// appends (a broken store is a stderr note, the run goes on).
+    fn record(&self, span: &spiral_core::span::Span) {
+        if let Err(e) = self.store.append(span) {
+            eprintln!("spiral sandbox: trace store append failed: {e}");
+        }
+    }
+
+    /// One lifecycle step's span, item-and-run routed, the factory
+    /// version stamped.
+    fn span(
+        &self,
+        kind: &str,
+        discriminator: &str,
+        item: &ItemRef,
+        run: u64,
+        ts: &str,
+        attrs: &[(&str, serde_json::Value)],
+    ) {
+        self.record(&sandbox_span(
+            kind,
+            discriminator,
+            ts,
+            Some(item),
+            Some(run),
+            attrs,
+            &self.factory_version,
+        ));
+    }
+
+    /// An error span: `sandbox_error` with the sanitized Display —
+    /// `SandboxError` is safe by construction, the token never rides.
+    fn error_span(
+        &self,
+        item: &ItemRef,
+        run: u64,
+        attempt: usize,
+        what: &str,
+        error: &SandboxError,
+        ts: &str,
+    ) {
+        self.span(
+            "sandbox_error",
+            &format!("{attempt}"),
+            item,
+            run,
+            ts,
+            &[
+                ("sandbox", serde_json::Value::Null),
+                ("error", serde_json::json!(error.to_string())),
+                ("where", serde_json::json!(what)),
+            ],
+        );
+    }
+}
+
+impl SandboxRuntime for LifecycleManager {
+    /// Provision the run's sandbox: TTL sized to the expected run, the
+    /// idempotency key tied to the run, labels for the fleet janitor —
+    /// then one `sandbox_created` span. A failure is one
+    /// `sandbox_error` span and a `None`: the run proceeds on the local
+    /// worktree (the pool is a benefit, never a prerequisite).
+    fn begin(
+        &self,
+        item: &ItemRef,
+        run: u64,
+        expected_run_seconds: u64,
+        now_epoch: f64,
+    ) -> Option<SandboxLease> {
+        let ttl = self.policy.ttl_for(expected_run_seconds);
+        let spec = SandboxSpec::resources(
+            self.resources.cpu,
+            self.resources.memory,
+            self.resources.disk,
+        )
+        .for_run(
+            ttl,
+            self.labels(item, run),
+            Self::idempotency_key(item, run, now_epoch),
+        );
+        let ts = iso(Some(now_epoch)).unwrap_or_default();
+        match self.provider.create(&spec) {
+            Ok(status) => {
+                self.span(
+                    "sandbox_created",
+                    "0",
+                    item,
+                    run,
+                    &ts,
+                    &[
+                        ("sandbox", sandbox_attr(&status.id)),
+                        ("state", serde_json::json!(status.state)),
+                        ("ttl_seconds", serde_json::json!(ttl)),
+                    ],
+                );
+                Some(SandboxLease {
+                    id: status.id,
+                    item: item.clone(),
+                    run,
+                    ttl_seconds: ttl,
+                    created_epoch: now_epoch,
+                    expires_epoch: now_epoch + ttl as f64,
+                    extended_seconds: 0,
+                    expired: false,
+                })
+            }
+            Err(e) => {
+                self.error_span(item, run, 0, "provision", &e, &ts);
+                None
+            }
+        }
+    }
+
+    /// Monitor (issue #122): a gone sandbox is recorded and tolerated;
+    /// a still-alive one inside the margin band gets
+    /// `extend_ttl` — until the maximum lifetime caps further
+    /// extensions (`sandbox_capped`).
+    fn heartbeat(&self, lease: &mut SandboxLease, now_epoch: f64) {
+        if lease.expired {
+            return;
+        }
+        let ts = iso(Some(now_epoch)).unwrap_or_default();
+        let status = match self.provider.status(&lease.id) {
+            Ok(status) => status,
+            Err(e) => {
+                let attempt = lease.extended_seconds as usize + 1;
+                self.error_span(&lease.item, lease.run, attempt, "monitor", &e, &ts);
+                return;
+            }
+        };
+        if !status.alive() {
+            // The sandbox was gone before the run was: record it and
+            // carry the run gracefully (issue #122).
+            let attempt = lease.extended_seconds as usize + 1;
+            self.error_span(
+                &lease.item,
+                lease.run,
+                attempt,
+                "monitor",
+                &SandboxError::Expired {
+                    id: lease.id.clone(),
+                },
+                &ts,
+            );
+            lease.expired = true;
+            return;
+        }
+        if status.ttl_remaining_seconds > self.policy.margin_seconds {
+            return;
+        }
+        let total = lease.ttl_seconds + lease.extended_seconds;
+        if !self.policy.may_extend(total, self.policy.extend_by_seconds) {
+            self.span(
+                "sandbox_capped",
+                &format!("{}", lease.extended_seconds + 1),
+                &lease.item,
+                lease.run,
+                &ts,
+                &[
+                    ("sandbox", sandbox_attr(&lease.id)),
+                    (
+                        "error",
+                        serde_json::json!(SandboxError::MaxLifetime {
+                            id: lease.id.clone()
+                        }
+                        .to_string()),
+                    ),
+                ],
+            );
+            return;
+        }
+        match self
+            .provider
+            .extend_ttl(&lease.id, self.policy.extend_by_seconds)
+        {
+            Ok(extended) => {
+                lease.extended_seconds += self.policy.extend_by_seconds;
+                lease.expires_epoch = now_epoch
+                    + extended
+                        .ttl_remaining_seconds
+                        .max(self.policy.extend_by_seconds) as f64;
+                self.span(
+                    "sandbox_extended",
+                    &format!("{}", lease.extended_seconds),
+                    &lease.item,
+                    lease.run,
+                    &ts,
+                    &[
+                        ("sandbox", sandbox_attr(&lease.id)),
+                        (
+                            "add_seconds",
+                            serde_json::json!(self.policy.extend_by_seconds),
+                        ),
+                        (
+                            "ttl_remaining_seconds",
+                            serde_json::json!(extended.ttl_remaining_seconds),
+                        ),
+                    ],
+                );
+            }
+            Err(e) => {
+                let attempt = lease.extended_seconds as usize + 2;
+                self.error_span(&lease.item, lease.run, attempt, "extend", &e, &ts);
+            }
+        }
+    }
+
+    /// Teardown — success, failure or timeout (issue #122: reclaim in
+    /// every outcome): one destroy, one `sandbox_destroyed` span, the
+    /// destroy failure recorded and tolerated.
+    fn teardown(&self, lease: SandboxLease, status: &str, now_epoch: f64) {
+        let ts = iso(Some(now_epoch)).unwrap_or_default();
+        if let Err(e) = self.provider.destroy(&lease.id) {
+            let attempt = lease.extended_seconds as usize + 3;
+            self.error_span(&lease.item, lease.run, attempt, "destroy", &e, &ts);
+        }
+        self.span(
+            "sandbox_destroyed",
+            "0",
+            &lease.item,
+            lease.run,
+            &ts,
+            &[
+                ("sandbox", sandbox_attr(&lease.id)),
+                ("run_status", serde_json::json!(status)),
+                ("expired", serde_json::Value::Bool(lease.expired)),
+            ],
+        );
+    }
+}
+
+// ----------------------------------------------------- shipped runtime
+
+/// The shipped runtime out of the fleet configuration: a remote
+/// provider over curl with the config's credential from the environment
+/// (issue #122: credentials stored securely — the token never lands in
+/// the configuration file, the ledger or a log). `None` when the fleet
+/// is not configured or the credential environment variable is unset or
+/// empty — the runs then proceed exactly as before.
+pub fn runtime_from_fleet(
+    fleet: &FleetConfig,
+    store: TraceStore,
+    factory_version: &str,
+) -> Option<LifecycleManager> {
+    let token = std::env::var(&fleet.token_env).ok()?;
+    if token.trim().is_empty() {
+        return None;
+    }
+    let provider = Box::new(crate::sandbox_provider::RemoteProvider::new(
+        fleet.endpoint.clone(),
+        token,
+        Box::new(crate::sandbox_http::CurlTransport::new()),
+    ));
+    Some(LifecycleManager::from_fleet(
+        provider,
+        fleet,
+        store,
+        factory_version,
+    ))
+}
+
+// --------------------------------------------------------- fake (tests)
+
+/// The in-memory [`SandboxRuntime`] (ADR-0001 D2): records every call
+/// in order, fails provisionings on demand, never touches a network.
+/// The runner's tests drive the whole loop through this fake.
+#[derive(Debug, Default)]
+pub struct FakeSandboxRuntime {
+    /// Every call, in order: `begin`, `heartbeat`, `teardown:<status>`.
+    events: std::sync::Mutex<Vec<String>>,
+    /// Whether `begin` should fail (a pool outage).
+    fail_provision: bool,
+}
+
+impl FakeSandboxRuntime {
+    /// A healthy, recording fake.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A fake whose pool cannot provision — the runs go on without one.
+    pub fn failing() -> Self {
+        FakeSandboxRuntime {
+            events: std::sync::Mutex::new(Vec::new()),
+            fail_provision: true,
+        }
+    }
+
+    /// The recorded calls, in order.
+    pub fn events(&self) -> Vec<String> {
+        self.events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The sandbox id the last begin leased, if any.
+    pub fn leased_id(&self) -> Option<String> {
+        self.events()
+            .iter()
+            .rev()
+            .find_map(|e| e.strip_prefix("lease:").map(str::to_string))
+    }
+}
+
+impl SandboxRuntime for FakeSandboxRuntime {
+    fn begin(
+        &self,
+        _item: &ItemRef,
+        _run: u64,
+        expected_run_seconds: u64,
+        _now_epoch: f64,
+    ) -> Option<SandboxLease> {
+        let mut events = self
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        events.push("begin".into());
+        if self.fail_provision {
+            return None;
+        }
+        let id = format!("sb-fake-{}", events.len());
+        events.push(format!("lease:{id}"));
+        Some(SandboxLease {
+            id,
+            item: ItemRef {
+                owner: "octo".into(),
+                repo: "spiral".into(),
+                issue: 122,
+            },
+            run: 7,
+            ttl_seconds: expected_run_seconds.max(1),
+            created_epoch: _now_epoch,
+            expires_epoch: _now_epoch + expected_run_seconds.max(1) as f64,
+            extended_seconds: 0,
+            expired: false,
+        })
+    }
+
+    fn heartbeat(&self, _lease: &mut SandboxLease, _now_epoch: f64) {
+        self.events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push("heartbeat".into());
+    }
+
+    fn teardown(&self, lease: SandboxLease, status: &str, _now_epoch: f64) {
+        self.events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(format!("teardown:{status}"));
+        let _ = format!("{lease:?}"); // the fake records nothing else
+    }
+}
+
+/// The manager's unit tests: TTL sizing, the idempotency key, the
+/// heartbeat's extend band, and the graceful-expiration rule.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandbox::SandboxStatus;
+    use crate::sandbox::SANDBOX_SOURCE;
+
+    /// The item of these tests.
+    fn item() -> ItemRef {
+        "octo/spiral#122".parse().unwrap()
+    }
+
+    /// A manager over a fallback-minting fake, with a temp store.
+    fn with_manager(
+        provider: crate::sandbox::FakeProvider,
+        policy: TtlPolicy,
+    ) -> (LifecycleManager, TraceStore) {
+        let store = temp_store();
+        (
+            LifecycleManager::new(
+                Box::new(provider),
+                policy,
+                ResourceDefaults {
+                    cpu: 2,
+                    memory: 4096,
+                    disk: 20,
+                },
+                store.clone(),
+                "test-factory",
+            ),
+            store,
+        )
+    }
+
+    /// A unique temp store per test.
+    fn temp_store() -> TraceStore {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "spiral-sandbox-mgr-{}-{id}",
+            std::process::id() as u64
+        ));
+        TraceStore::open(dir).expect("temp store opens")
+    }
+
+    /// The sandbox ids of one run's spans of a kind.
+    fn span_ids(store: &TraceStore, item: &ItemRef, kind: &str) -> Vec<serde_json::Value> {
+        store
+            .read_item(item)
+            .spans
+            .iter()
+            .filter(|span| span.kind == kind)
+            .map(|span| span.attrs["sandbox"].clone())
+            .collect()
+    }
+
+    /// The kinds of one run's spans, in append order.
+    fn span_kinds(store: &TraceStore, item: &ItemRef) -> Vec<String> {
+        store
+            .read_item(item)
+            .spans
+            .iter()
+            .filter(|s| s.source == SANDBOX_SOURCE)
+            .map(|s| s.kind.clone())
+            .collect()
+    }
+
+    /// TTL sizing: the expected run plus margin beats the default; the
+    /// maximum lifetime caps everything.
+    #[test]
+    fn ttl_sizing_gives_the_run_room_and_respects_the_cap() {
+        let policy = TtlPolicy {
+            default_seconds: 3600,
+            margin_seconds: 900,
+            extend_by_seconds: 1800,
+            max_lifetime_seconds: 7200,
+        };
+        // A short run: the default stands.
+        assert_eq!(policy.ttl_for(1200), 3600);
+        // A long run: expected + margin wins, even over the default.
+        assert_eq!(policy.ttl_for(5400), 6300, "5400 + 900");
+        // Sanity: the ask can never exceed the cap.
+        assert_eq!(policy.ttl_for(1_000_000), 7200);
+    }
+
+    /// The idempotency key ties to the run and stamps the moment — two
+    /// provisions of one run at one instant share nothing, run id and
+    /// issue both appear.
+    #[test]
+    fn the_idempotency_key_is_tied_to_the_run() {
+        let a = LifecycleManager::idempotency_key(&item(), 5, 1_765_000_000.0);
+        let b = LifecycleManager::idempotency_key(&item(), 6, 1_765_000_000.0);
+        assert_ne!(a, b, "a different run is a different key");
+        assert!(a.contains("octo/spiral#122"), "{a}");
+        assert!(a.contains("r5"), "{a}");
+        assert!(
+            a.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '#' || c == '-' || c == '/'),
+            "{a}"
+        );
+    }
+
+    /// Provision → healthy heartbeat far from the margin (no extend) →
+    /// heartbeat inside the margin band (extend) → teardown. The spans
+    /// tell the story in order, one sandbox end to end.
+    #[test]
+    fn the_lifecycle_provisions_extends_and_reclaims() {
+        let item = item();
+        // The fallback create mints `sb-life-1`; its statuses come
+        // scripted: first far from the margin, then inside it, and the
+        // extension answers with the new remaining seconds.
+        let fake = crate::sandbox::FakeProvider::new()
+            .with_create_fallback("sb-life")
+            .with_status(
+                "sb-life-1",
+                vec![
+                    Ok(SandboxStatus {
+                        id: "sb-life-1".into(),
+                        state: "running".into(),
+                        ttl_remaining_seconds: 3000,
+                    }),
+                    Ok(SandboxStatus {
+                        id: "sb-life-1".into(),
+                        state: "running".into(),
+                        ttl_remaining_seconds: 800,
+                    }),
+                ],
+            )
+            .with_extend(
+                "sb-life-1",
+                vec![Ok(SandboxStatus {
+                    id: "sb-life-1".into(),
+                    state: "running".into(),
+                    ttl_remaining_seconds: 2600,
+                })],
+            );
+        let (manager, store) = with_manager(fake, TtlPolicy::default());
+        let now = 1_765_000_000.0;
+
+        let Some(mut lease) = manager.begin(&item, 9, 2400, now) else {
+            panic!("a fallback provision works");
+        };
+        assert_eq!(lease.ttl_seconds, 3600, "the default ttl, run 40m");
+        // Healthy, far from the margin: no extend.
+        manager.heartbeat(&mut lease, now + 300.0);
+        // Inside the margin: the extend.
+        manager.heartbeat(&mut lease, now + 400.0);
+        manager.teardown(lease.clone(), "success", now + 2400.0);
+
+        assert_eq!(
+            span_kinds(&store, &item),
+            vec!["sandbox_created", "sandbox_extended", "sandbox_destroyed",]
+        );
+        let created = span_ids(&store, &item, "sandbox_created");
+        let destroyed = span_ids(&store, &item, "sandbox_destroyed");
+        assert_eq!(
+            created[0], destroyed[0],
+            "one sandbox, created and reclaimed"
+        );
+        assert_eq!(created[0].as_str().unwrap_or(""), "sb-life-1");
+    }
+
+    /// A sandbox gone mid-run reads as an error span, sets the lease
+    /// expired, and no extension rides a dead sandbox; the run (the
+    /// test) carries on and the teardown still records.
+    #[test]
+    fn a_mid_run_expiration_is_recorded_and_tolerated() {
+        let item = item();
+        let fake = crate::sandbox::FakeProvider::new()
+            .with_create_fallback("sb-dead")
+            .with_status(
+                "sb-dead-1",
+                vec![Ok(SandboxStatus {
+                    id: "sb-dead-1".into(),
+                    state: "expired".into(),
+                    ttl_remaining_seconds: 0,
+                })],
+            );
+        let (manager, store) = with_manager(fake, TtlPolicy::default());
+        let now = 1_765_000_000.0;
+        let Some(mut lease) = manager.begin(&item, 11, 600, now) else {
+            panic!("a fallback provision works");
+        };
+        manager.heartbeat(&mut lease, now + 1.0);
+        assert!(lease.expired);
+        manager.teardown(lease, "failed", now + 2.0);
+        let kinds = span_kinds(&store, &item);
+        assert_eq!(
+            kinds,
+            vec![
+                "sandbox_created".to_string(),
+                "sandbox_error".to_string(),
+                "sandbox_destroyed".to_string(),
+            ],
+            "{kinds:?}"
+        );
+    }
+
+    /// The max lifetime caps extensions: no extend past the ceiling.
+    #[test]
+    fn the_maximum_lifetime_caps_the_extensions() {
+        let item = item();
+        // 60s lifetime, 0 margin — a heartbeat hits the band at once.
+        let policy = TtlPolicy {
+            default_seconds: 60,
+            margin_seconds: 30,
+            extend_by_seconds: 45,
+            max_lifetime_seconds: 100,
+        };
+        let fake = crate::sandbox::FakeProvider::new()
+            .with_create_fallback("sb-cap")
+            .with_status(
+                "sb-cap-1",
+                vec![Ok(SandboxStatus {
+                    id: "sb-cap-1".into(),
+                    state: "running".into(),
+                    ttl_remaining_seconds: 5,
+                })],
+            )
+            .with_extend(
+                "sb-cap-1",
+                vec![Ok(SandboxStatus {
+                    id: "sb-cap-1".into(),
+                    state: "running".into(),
+                    ttl_remaining_seconds: 50,
+                })],
+            );
+        let (manager, store) = with_manager(fake, policy);
+        let now = 1_765_000_000.0;
+        let Some(mut lease) = manager.begin(&item, 12, 0, now) else {
+            panic!("a fallback provision works");
+        };
+        // 60 + 45 = 105 > 100: the first heartbeat is capped.
+        manager.heartbeat(&mut lease, now + 1.0);
+        let kinds = span_kinds(&store, &item);
+        assert!(kinds.contains(&"sandbox_capped".to_string()), "{kinds:?}");
+        assert!(
+            !kinds.contains(&"sandbox_extended".to_string()),
+            "{kinds:?}"
+        );
+    }
+
+    /// A failed provision is one `sandbox_error` span and a `None` —
+    /// the run goes on without a sandbox.
+    #[test]
+    fn a_failed_provision_degrades_to_none() {
+        let item = item();
+        let fake = crate::sandbox::FakeProvider::new().with_create(vec![Err(
+            SandboxError::Transport("connection refused".into()),
+        )]);
+        let (manager, store) = with_manager(fake, TtlPolicy::default());
+        let now = 1_765_000_000.0;
+        let lease = manager.begin(&item, 13, 600, now);
+        assert!(lease.is_none());
+        assert_eq!(
+            span_kinds(&store, &item),
+            vec!["sandbox_error"],
+            "exactly one recorded failure"
+        );
+    }
+
+    /// No provider body — sanitized or not — can carry the token: the
+    /// whole run's trail is credential-free.
+    #[test]
+    fn no_span_carries_a_credential() {
+        let item = item();
+        let secret = "sk-live-secret-42";
+        // A provider whose errors echo the credential (issue #122's
+        // pitfall): the spans must still come out clean.
+        let fake =
+            crate::sandbox::FakeProvider::new().with_create(vec![Err(SandboxError::Status {
+                code: 500,
+                detail: crate::sandbox::sanitize_error_body(
+                    "boom: Authorization: Bearer sk-live-secret-42",
+                    secret,
+                ),
+            })]);
+        let (manager, store) = with_manager(fake, TtlPolicy::default());
+        let _ = manager.begin(&item, 14, 600, 1_765_000_000.0);
+        let all = store
+            .read_item(&item)
+            .spans
+            .iter()
+            .map(|s| format!("{s:?}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!all.contains(secret), "{all}");
+        assert!(!all.contains("sk-live"), "{all}");
+    }
+}

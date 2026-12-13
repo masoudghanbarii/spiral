@@ -787,6 +787,7 @@ fn run_one_leases_releases_and_reports() {
         &trace,
         &cfg,
         None,
+        None,
         &job(998.0),
         102,
         None,
@@ -845,6 +846,7 @@ fn run_one_refused_credential_never_starts_the_run() {
         &trace,
         &cfg,
         None,
+        None,
         &job(998.0),
         103,
         None,
@@ -887,6 +889,7 @@ fn proxy_none_keeps_the_old_path() {
         &agent,
         &trace,
         &cfg,
+        None,
         None,
         &job(998.0),
         104,
@@ -970,6 +973,7 @@ fn run_one_pins_the_lease_and_span_to_the_rotation_member() {
         &agent,
         &trace,
         &cfg,
+        None,
         None,
         &job(998.0),
         102,
@@ -1089,7 +1093,7 @@ fn serve_pins_each_dispatch_and_skips_a_duplicate_delivery() {
     let mut now = clock(&curve);
 
     let served = serve(
-        &queue, &gh, &agent, &trace, &cfg, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &trace, &cfg, None, &mut stop, &mut now, false,
     );
 
     assert_eq!(served, 3, "every job ran, pinned or not");

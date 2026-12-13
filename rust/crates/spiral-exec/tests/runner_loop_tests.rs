@@ -146,6 +146,7 @@ fn a_success_runs_one_attempt_and_reports_done() {
         &store,
         &cfg,
         None,
+        None,
         &job(998.0),
         7,
         None,
@@ -242,6 +243,7 @@ fn a_summary_comment_and_a_closed_issue_colour_the_done_note() {
         &store,
         &cfg,
         None,
+        None,
         &job(998.0),
         7,
         None,
@@ -282,6 +284,7 @@ fn a_failed_attempt_falls_back_to_the_next_chain_entry() {
         &agent,
         &store,
         &cfg,
+        None,
         None,
         &job(998.0),
         7,
@@ -368,6 +371,7 @@ fn an_unprovable_effort_is_warned_and_the_applied_level_is_recorded() {
         &store,
         &cfg,
         None,
+        None,
         &job(998.0),
         7,
         None,
@@ -450,6 +454,7 @@ fn the_fallback_rechecks_the_model_actually_invoked() {
         &store,
         &cfg,
         None,
+        None,
         &job(998.0),
         7,
         None,
@@ -516,6 +521,7 @@ fn a_level_free_run_stamps_no_effort_attr() {
         &store,
         &cfg,
         None,
+        None,
         &job(998.0),
         7,
         None,
@@ -548,6 +554,7 @@ fn the_last_attempt_failing_is_a_timeout_on_a_limit_kill() {
         &agent,
         &store,
         &cfg,
+        None,
         None,
         &job(998.0),
         9,
@@ -603,6 +610,7 @@ fn a_spawn_failure_records_exit_minus_one() {
         &store,
         &cfg,
         None,
+        None,
         &job(998.0),
         9,
         None,
@@ -639,6 +647,7 @@ fn a_repo_without_a_checkout_never_starts() {
         &store,
         &cfg,
         None,
+        None,
         &job(0.0),
         3,
         None,
@@ -667,6 +676,7 @@ fn a_run_in_flight_warns_once_per_whole_ten_minutes() {
         &agent,
         &store,
         &cfg,
+        None,
         None,
         &job(998.0),
         7,
@@ -702,6 +712,7 @@ fn the_store_failing_never_stops_the_run() {
         &agent,
         &store,
         &cfg,
+        None,
         None,
         &job(998.0),
         7,
@@ -803,7 +814,7 @@ fn serve_eats_the_queue_until_stop() {
     let mut now = clock(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
     );
 
     assert_eq!(served, 2);
@@ -825,7 +836,7 @@ fn parkless_serve_also_reports_queue_empty_without_work() {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
     );
 
     assert_eq!(served, 0);
@@ -902,6 +913,7 @@ fn a_queued_url_and_labels_reach_the_agent_context_and_the_span() {
         &store,
         &cfg,
         None,
+        None,
         &job_with_url(998.0),
         42,
         None,
@@ -947,6 +959,7 @@ fn a_payload_without_a_url_leaves_the_field_absent_everywhere() {
         &store,
         &cfg,
         None,
+        None,
         &job(998.0),
         7,
         None,
@@ -980,6 +993,7 @@ fn the_internal_url_and_the_external_url_never_conflate() {
         &agent,
         &store,
         &cfg,
+        None,
         None,
         &job_with_url(998.0),
         42,

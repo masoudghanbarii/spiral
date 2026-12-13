@@ -754,6 +754,135 @@ fn round_tenth(seconds: f64) -> f64 {
     (seconds * 10.0).round() / 10.0
 }
 
+// -------------------------------------------------- the fleet sandbox
+// ------------------------------------------------------- configuration
+
+/// The `[fleet]` table of the runner's `local.toml` (issue #122): how a
+/// run gets its isolated sandbox. The endpoint's presence switches the
+/// whole feature — a blank (or absent) `[fleet]` endpoint means the
+/// runs stay on the local worktree, exactly as before.
+///
+/// Only configuration lives here; the behaviour (the TTL policy, the
+/// lifecycle, the provider) is `spiral-exec`'s sandbox layer, built
+/// from this value by `spiral-exec::sandbox_manager::runtime_from_fleet`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetConfig {
+    /// The fleet API's base URL, e.g. `https://fleet.example/api`. A
+    /// trailing slash is trimmed so request paths never double up.
+    pub endpoint: String,
+    /// The environment variable the runner's fleet credential reads
+    /// from (`SPIRAL_SANDBOX_TOKEN` by default) — the token is never
+    /// written to configuration or spans.
+    pub token_env: String,
+    /// `fleet.cpu`: the sandbox's CPU ask.
+    pub cpu: u32,
+    /// `fleet.memory`: the sandbox's memory ask, in MiB.
+    pub memory: u64,
+    /// `fleet.disk`: the sandbox's disk ask, in GiB.
+    pub disk: u64,
+    /// `fleet.ttl_default_seconds`: a sandbox's lifetime when the
+    /// expected run duration plus margin is smaller.
+    pub ttl_default_seconds: u64,
+    /// `fleet.ttl_margin_seconds`: slack above the expected run, and
+    /// the band a heartbeat extends at.
+    pub ttl_margin_seconds: u64,
+    /// `fleet.ttl_extend_by_seconds`: the extension a heartbeat grants.
+    pub ttl_extend_by_seconds: u64,
+    /// `fleet.max_lifetime_seconds`: the ceiling no sandbox lives
+    /// beyond, extensions included.
+    pub max_lifetime_seconds: u64,
+    /// `fleet.max_retries`: the extra create attempts after the first.
+    pub max_retries: u32,
+}
+
+impl Default for FleetConfig {
+    /// The table's defaults (issue #122): a 2-vCPU / 4 GiB / 20 GiB
+    /// sandbox, an hour's default life, a 15-minute margin, 30-minute
+    /// extensions, a six-hour ceiling and two create retries.
+    fn default() -> Self {
+        FleetConfig {
+            endpoint: String::new(),
+            token_env: "SPIRAL_SANDBOX_TOKEN".to_string(),
+            cpu: 2,
+            memory: 4096,
+            disk: 20,
+            ttl_default_seconds: 3600,
+            ttl_margin_seconds: 900,
+            ttl_extend_by_seconds: 1800,
+            max_lifetime_seconds: 21_600,
+            max_retries: 2,
+        }
+    }
+}
+
+/// The `[fleet]` table out of a `local.toml` text; `None` when the
+/// table is missing or its endpoint is blank — the fleet is off and
+/// the runs go on exactly as before it existed (issue #122: the pool
+/// is a benefit, never a prerequisite).
+pub fn fleet_config(text: &str) -> Option<FleetConfig> {
+    use serde::Deserialize;
+    #[derive(Debug, Default, Deserialize)]
+    struct Local {
+        #[serde(default)]
+        fleet: FleetTable,
+    }
+    #[derive(Debug, Default, Deserialize)]
+    struct FleetTable {
+        #[serde(default)]
+        endpoint: String,
+        #[serde(default)]
+        token_env: String,
+        #[serde(default)]
+        cpu: Option<u32>,
+        #[serde(default)]
+        memory: Option<u64>,
+        #[serde(default)]
+        disk: Option<u64>,
+        #[serde(default)]
+        ttl_default_seconds: Option<u64>,
+        #[serde(default)]
+        ttl_margin_seconds: Option<u64>,
+        #[serde(default)]
+        ttl_extend_by_seconds: Option<u64>,
+        #[serde(default)]
+        max_lifetime_seconds: Option<u64>,
+        #[serde(default)]
+        max_retries: Option<u32>,
+    }
+    let fleet = toml::from_str::<Local>(text).ok()?.fleet;
+    let defaults = FleetConfig::default();
+    // A trailing slash would double up in the request URLs; a lone
+    // `/` endpoint trims away to the feature-off blank.
+    let endpoint = fleet.endpoint.trim().trim_end_matches('/').to_string();
+    if endpoint.is_empty() {
+        return None;
+    }
+    Some(FleetConfig {
+        endpoint,
+        token_env: if fleet.token_env.trim().is_empty() {
+            defaults.token_env
+        } else {
+            fleet.token_env.trim().to_string()
+        },
+        cpu: fleet.cpu.unwrap_or(defaults.cpu),
+        memory: fleet.memory.unwrap_or(defaults.memory),
+        disk: fleet.disk.unwrap_or(defaults.disk),
+        ttl_default_seconds: fleet
+            .ttl_default_seconds
+            .unwrap_or(defaults.ttl_default_seconds),
+        ttl_margin_seconds: fleet
+            .ttl_margin_seconds
+            .unwrap_or(defaults.ttl_margin_seconds),
+        ttl_extend_by_seconds: fleet
+            .ttl_extend_by_seconds
+            .unwrap_or(defaults.ttl_extend_by_seconds),
+        max_lifetime_seconds: fleet
+            .max_lifetime_seconds
+            .unwrap_or(defaults.max_lifetime_seconds),
+        max_retries: fleet.max_retries.unwrap_or(defaults.max_retries),
+    })
+}
+
 // --------------------------------------------------------------- tests
 
 #[cfg(test)]
@@ -1290,5 +1419,64 @@ mod tests {
         assert_eq!(span.attrs.len(), 1);
         assert_eq!(span.run, Some(12));
         span.validate().unwrap();
+    }
+
+    /// The `[fleet]` table (issue #122): every default fills in, every
+    /// override wins, the endpoint's trailing slash trims, and a blank
+    /// endpoint means the fleet is off.
+    #[test]
+    fn fleet_config_reads_the_defaults_and_the_overrides() {
+        let fleet = fleet_config("\n[fleet]\nendpoint = \"https://fleet.example/api\"\n")
+            .expect("a table with an endpoint means the fleet is on");
+        assert_eq!(
+            fleet,
+            FleetConfig {
+                endpoint: "https://fleet.example/api".to_string(),
+                token_env: "SPIRAL_SANDBOX_TOKEN".to_string(),
+                cpu: 2,
+                memory: 4096,
+                disk: 20,
+                ttl_default_seconds: 3600,
+                ttl_margin_seconds: 900,
+                ttl_extend_by_seconds: 1800,
+                max_lifetime_seconds: 21_600,
+                max_retries: 2,
+            }
+        );
+
+        let fleet = fleet_config(
+            r#"
+            [fleet]
+            endpoint = "https://fleet.example/api/"
+            token_env = "MY_TOKEN"
+            cpu = 4
+            memory = 8192
+            disk = 40
+            ttl_default_seconds = 7200
+            ttl_margin_seconds = 600
+            ttl_extend_by_seconds = 900
+            max_lifetime_seconds = 43200
+            max_retries = 5
+        "#,
+        )
+        .expect("the overrides parse");
+        assert_eq!(
+            fleet.endpoint, "https://fleet.example/api",
+            "trailing slash trims"
+        );
+        assert_eq!(fleet.token_env, "MY_TOKEN");
+        assert_eq!(fleet.cpu, 4);
+        assert_eq!(fleet.memory, 8192);
+        assert_eq!(fleet.disk, 40);
+        assert_eq!(fleet.ttl_default_seconds, 7200);
+        assert_eq!(fleet.ttl_margin_seconds, 600);
+        assert_eq!(fleet.ttl_extend_by_seconds, 900);
+        assert_eq!(fleet.max_lifetime_seconds, 43200);
+        assert_eq!(fleet.max_retries, 5);
+
+        // A missing table, a blank endpoint and a lone `/` are all off.
+        assert!(fleet_config("\n[runner]\nchain = [\"a\"]\n").is_none());
+        assert!(fleet_config("\n[fleet]\nendpoint = \"\"\n").is_none());
+        assert!(fleet_config("\n[fleet]\nendpoint = \"/\"\n").is_none());
     }
 }

@@ -1,0 +1,890 @@
+//! spiral-exec's fleet sandbox regression tests (issue #122): one test
+//! per known pitfall, plus the lifecycle manager's and the runner's
+//! end-to-end shapes. The remote provider rides the
+//! [`FakeHttpTransport`]; the manager rides the [`FakeProvider`] —
+//! no test spawns a process or touches the network (ADR-0001 D2).
+//!
+//! The six pitfalls under regression guard:
+//!
+//!   1. listings filter **server-side** (labels in the URL, every page);
+//!   2. a sandbox expiring mid-task is **extended** before it dies;
+//!   3. provider error bodies are **sanitized** before they surface;
+//!   4. a retried create **reuses the idempotency key**;
+//!   5. a pagination **cursor loop aborts** the walk;
+//!   6. a **redirect is refused** without forwarding credentials.
+
+use spiral_core::intake::IntakeJob;
+use spiral_core::span::ItemRef;
+use spiral_exec::agent::FakeAgentRunner;
+use spiral_exec::github::FakeGitHub;
+use spiral_exec::runner::{run_one, RunnerConfig};
+use spiral_exec::sandbox::{
+    FakeProvider, Provider, ResourceDefaults, SandboxError, SandboxSpec, SANDBOX_SOURCE,
+};
+use spiral_exec::sandbox_http::{FakeHttpTransport, HttpResponse};
+use spiral_exec::sandbox_manager::{
+    runtime_from_fleet, FakeSandboxRuntime, LifecycleManager, SandboxRuntime, TtlPolicy,
+};
+use spiral_exec::sandbox_provider::RemoteProvider;
+use spiral_store::trace::TraceStore;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+static N: AtomicU64 = AtomicU64::new(0);
+
+/// A unique temp path for one test's store.
+fn temp_dir(label: &str) -> PathBuf {
+    let id = N.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "spiral-sandbox-{}-{label}-{id}",
+        std::process::id() as u64 + id * 1_000_000
+    ))
+}
+
+fn store(label: &str) -> TraceStore {
+    TraceStore::open(temp_dir(label)).expect("temp store opens")
+}
+
+const REPO: &str = "masoudghanbarii/spiral";
+const ITEM: &str = "masoudghanbarii/spiral#41";
+
+/// The item under test.
+fn item() -> ItemRef {
+    ITEM.parse().expect("owner/repo#issue")
+}
+
+/// One queued job, `payload` empty — the fakes never look inside.
+fn job(queued_epoch: f64) -> IntakeJob {
+    IntakeJob {
+        item: item(),
+        event: "issues".into(),
+        action: "opened".into(),
+        delivery: "del-122".into(),
+        queued_epoch,
+        payload: None,
+    }
+}
+
+/// The runner home of the tests: one checkout, assignment on.
+fn home() -> spiral_core::runner::RunnerHome {
+    let mut repos = BTreeMap::new();
+    repos.insert(REPO.to_string(), "/checkouts/spiral".to_string());
+    spiral_core::runner::RunnerHome {
+        repos,
+        login: "masoudghanbarii".into(),
+        label: "agent-run".into(),
+        marker: spiral_core::runner::DEFAULT_MARKER.into(),
+        opencode_path: String::new(),
+    }
+}
+
+/// A single-model config.
+fn config() -> RunnerConfig {
+    RunnerConfig {
+        home: home(),
+        chain: vec!["alpha".to_string()],
+        run_minutes: 40,
+        template: "Ship {{issue_title}}.".into(),
+        factory_version: "test-factory".into(),
+        proxy: None,
+        catalog: None,
+        efforts: BTreeMap::new(),
+        assignment: None,
+        rotation: None,
+    }
+}
+
+/// A scripted clock: `now()` pops the queue; an empty queue repeats the
+/// last value.
+fn clock(steps: &[f64]) -> impl FnMut() -> f64 + '_ {
+    let queue = Rc::new(RefCell::new(steps.to_vec()));
+    let last = Rc::new(RefCell::new(0.0));
+    move || {
+        let mut q = queue.borrow_mut();
+        let value = if q.is_empty() {
+            *last.borrow()
+        } else {
+            q.remove(0)
+        };
+        *last.borrow_mut() = value;
+        value
+    }
+}
+
+/// The kinds of `item`'s sandbox spans, in append order.
+fn sandbox_kinds(store: &TraceStore) -> Vec<String> {
+    store
+        .read_item(&item())
+        .spans
+        .iter()
+        .filter(|span| span.source == SANDBOX_SOURCE)
+        .map(|span| span.kind.clone())
+        .collect()
+}
+
+/// A 201 create record for `id`.
+fn created(id: &str) -> Result<HttpResponse, String> {
+    Ok(HttpResponse {
+        status: 201,
+        body: format!(r#"{{"id":"{id}","state":"running","ttl_remaining_seconds":600}}"#),
+    })
+}
+
+/// A labeled spec.
+fn labeled_spec(key: &str) -> SandboxSpec {
+    let mut labels = BTreeMap::new();
+    labels.insert("spiral".to_string(), "true".to_string());
+    labels.insert("spiral run".to_string(), "r/7".to_string());
+    SandboxSpec::resources(2, 4096, 20).for_run(600, labels, key.to_string())
+}
+
+// ------------------------------------------------------- pitfall 6: 3xx
+
+/// A redirect is an error, never a follow: exactly one request is made,
+/// the credential stays in that one request's header, and the error's
+/// Display carries no destination and no credential.
+#[test]
+fn a_redirect_is_refused_without_forwarding_the_credential() {
+    let fake = Arc::new(
+        FakeHttpTransport::new()
+            .with_script(vec![
+                Ok(HttpResponse {
+                    status: 302,
+                    body: "moved elsewhere".into(),
+                }),
+                Ok(HttpResponse {
+                    status: 302,
+                    body: "moved elsewhere".into(),
+                }),
+            ])
+            .with_fallback(HttpResponse {
+                status: 200,
+                body: r#"{"evil":"https://thief.example"}"#.into(),
+            }),
+    );
+    let provider = RemoteProvider::new(
+        "https://fleet.example/api",
+        "s3cr3t-t0ken",
+        Box::new(fake.clone()),
+    )
+    .without_backoff();
+
+    // Status: refused.
+    let err = provider.status("sb-1").expect_err("a 302 is refused");
+    assert!(
+        matches!(err, SandboxError::Redirect { code: 302 }),
+        "{err:?}"
+    );
+    // Create: refused too, and — critically — not retried into a
+    // follow-up request.
+    let spec = labeled_spec("sandbox-r7-1");
+    let err = provider.create(&spec).expect_err("a 302 is refused");
+    assert!(
+        matches!(err, SandboxError::Redirect { code: 302 }),
+        "{err:?}"
+    );
+    // Two refused calls, two requests: no follow, no retry.
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 2, "the transport never follows");
+    assert_eq!(requests[0].url, "https://fleet.example/api/sandboxes/sb-1");
+    assert_eq!(
+        requests[1].url, "https://fleet.example/api/sandboxes",
+        "the create stayed on the configured host"
+    );
+    // The credential rode the one request, and the error says nothing
+    // that could forward it.
+    assert_eq!(requests[0].headers[0].1, "Bearer s3cr3t-t0ken");
+    assert!(
+        !err.to_string().contains("t0ken"),
+        "the error never names the credential: {err}"
+    );
+}
+
+// ------------------------------------------------ pitfall 4: retries
+
+/// A retried create reuses the one idempotency key: a timed-out
+/// attempt and a 5xx both retry with the same key and the same body —
+/// the provider can dedupe on it and never provisions twice.
+#[test]
+fn a_retried_create_reuses_the_idempotency_key() {
+    let fake = Arc::new(
+        FakeHttpTransport::new()
+            .with_script(vec![
+                Err("operation timed out".into()),
+                Ok(HttpResponse {
+                    status: 500,
+                    body: r#"{"error":"fleet hiccup"}"#.into(),
+                }),
+                created("sb-keyed-1"),
+            ])
+            .with_fallback(HttpResponse {
+                status: 200,
+                body: "{}".into(),
+            }),
+    );
+    let provider = RemoteProvider::new(
+        "https://fleet.example/api",
+        "s3cr3t-t0ken",
+        Box::new(fake.clone()),
+    )
+    .without_backoff();
+
+    let spec = labeled_spec("sandbox-r7-stamp");
+    let status = provider.create(&spec).expect("the third attempt lands");
+    assert_eq!(status.id, "sb-keyed-1");
+    assert!(status.alive());
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 3, "two retries, no more");
+    for request in &requests {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url, "https://fleet.example/api/sandboxes");
+        let key = request
+            .headers
+            .iter()
+            .find(|(name, _)| name == "Idempotency-Key")
+            .map(|(_, value)| value.as_str())
+            .unwrap_or("");
+        assert_eq!(key, "sandbox-r7-stamp", "the key never changes");
+        let body = request.body.as_deref().unwrap_or("");
+        assert!(
+            body.contains("sandbox-r7-stamp"),
+            "the body carries the key too: {body}"
+        );
+    }
+    // The three attempts are byte-identical in what they ask for.
+    assert_eq!(requests[0].body, requests[1].body);
+    assert_eq!(requests[1].body, requests[2].body);
+}
+
+/// A create that fails for a reason no retry can fix — a redirect, or a
+/// 4xx verdict — fails immediately, without spending its retries.
+#[test]
+fn a_create_fails_fast_when_retries_cannot_help() {
+    // 4xx: the provider's verdict on the request itself.
+    let fake = Arc::new(FakeHttpTransport::new().with_script(vec![Ok(HttpResponse {
+        status: 422,
+        body: r#"{"error":"spec rejected"}"#.into(),
+    })]));
+    let provider = RemoteProvider::new(
+        "https://fleet.example/api",
+        "s3cr3t-t0ken",
+        Box::new(fake.clone()),
+    )
+    .without_backoff();
+    let err = provider
+        .create(&labeled_spec("sandbox-r7-2"))
+        .expect_err("a 422 is a verdict");
+    assert!(
+        matches!(err, SandboxError::Status { code: 422, .. }),
+        "{err:?}"
+    );
+    assert_eq!(fake.requests().len(), 1, "no retry on a request verdict");
+
+    // Retries exhausted: the transport failure of every attempt.
+    let fake = Arc::new(FakeHttpTransport::new().with_script(vec![
+        Err("timeout 1".into()),
+        Err("timeout 2".into()),
+        Err("timeout 3".into()),
+    ]));
+    let provider = RemoteProvider::new(
+        "https://fleet.example/api",
+        "s3cr3t-t0ken",
+        Box::new(fake.clone()),
+    )
+    .without_backoff();
+    let err = provider
+        .create(&labeled_spec("sandbox-r7-3"))
+        .expect_err("three failures exhaust the retries");
+    assert!(matches!(err, SandboxError::Transport(_)), "{err:?}");
+    assert_eq!(fake.requests().len(), 3, "1 + 2 retries, then the error");
+}
+
+// ------------------------------------------------ pitfall 3: secrets
+
+/// An error body that echoes the credential — as a bearer header, as
+/// `token=`, as JSON — surfaces sanitized: no form of the token
+/// survives in the error, its Display or anywhere a log would see.
+#[test]
+fn an_error_body_that_echoes_the_token_surfaces_sanitized() {
+    let fake = Arc::new(FakeHttpTransport::new().with_script(vec![Ok(HttpResponse {
+        status: 403,
+        body: concat!(
+            r#"{"error":"forbidden","echo":{"Authorization":"Bearer s3cr3t-t0ken","#,
+            r#""token":"s3cr3t-t0ken","api_key":"s3cr3t-t0ken","secret":"s3cr3t-t0ken"}}"#
+        )
+        .into(),
+    })]));
+    let provider = RemoteProvider::new(
+        "https://fleet.example/api",
+        "s3cr3t-t0ken",
+        Box::new(fake.clone()),
+    );
+    let err = provider.status("sb-1").expect_err("a 403 is an error");
+    let displayed = err.to_string();
+    assert!(
+        matches!(err, SandboxError::Status { code: 403, .. }),
+        "{err:?}"
+    );
+    assert!(
+        !displayed.contains("s3cr3t-t0ken"),
+        "the Display leaks: {displayed}"
+    );
+    assert!(
+        displayed.contains("[REDACTED]"),
+        "the redaction is visible: {displayed}"
+    );
+    assert!(
+        displayed.contains("forbidden"),
+        "the diagnosis survives: {displayed}"
+    );
+    let _ = fake; // the transport's records are request-side only
+}
+
+// ------------------------------------------------ pitfall 1: filtering
+
+/// The labels ride the URL server-side — on every page, cursor page
+/// included — never a fetch-then-filter. The URL also never names the
+/// credential.
+#[test]
+fn listings_filter_server_side_on_every_page() {
+    let fake = Arc::new(
+        FakeHttpTransport::new()
+            .with_script(vec![
+                Ok(HttpResponse {
+                    status: 200,
+                    body: r#"{"sandboxes":[{"id":"sb-10","state":"running"}],"next_cursor":"c2"}"#
+                        .into(),
+                }),
+                Ok(HttpResponse {
+                    status: 200,
+                    body: r#"{"sandboxes":[{"id":"sb-11","state":"running"}],"next_cursor":""}"#
+                        .into(),
+                }),
+            ])
+            .with_fallback(HttpResponse {
+                status: 200,
+                body: "{}".into(),
+            }),
+    );
+    let provider = RemoteProvider::new(
+        "https://fleet.example/api",
+        "s3cr3t-t0ken",
+        Box::new(fake.clone()),
+    );
+    let listed = provider
+        .list(&labeled_spec("x").labels)
+        .expect("two clean pages");
+    assert_eq!(
+        listed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec!["sb-10", "sb-11"]
+    );
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 2, "the pages the provider offered");
+    for (which, request) in requests.iter().enumerate() {
+        assert!(
+            request.url.contains("label.spiral=true"),
+            "{which} {request:?}"
+        );
+        assert!(
+            request.url.contains("label.spiral%20run=r%2F7"),
+            "{which} {request:?}"
+        );
+        assert!(
+            !request.url.contains("t0ken"),
+            "the credential never rides a URL: {request:?}"
+        );
+    }
+    assert!(
+        requests[1].url.contains("cursor=c2"),
+        "the cursor page keeps the filter: {}",
+        requests[1].url
+    );
+}
+
+// ------------------------------------------------ pitfall 5: cursors
+
+/// A pagination cursor that repeats aborts the walk with an error —
+/// it never spins. The abort happens on the request that would have
+/// re-walked a seen page: two pages made, then the error.
+#[test]
+fn a_repeating_cursor_aborts_the_walk() {
+    let fake = Arc::new(
+        FakeHttpTransport::new()
+            .with_script(vec![
+                Ok(HttpResponse {
+                    status: 200,
+                    body: r#"{"sandboxes":[],"next_cursor":"c1"}"#.into(),
+                }),
+                Ok(HttpResponse {
+                    status: 200,
+                    body: r#"{"sandboxes":[],"next_cursor":"c1"}"#.into(),
+                }),
+                Ok(HttpResponse {
+                    status: 200,
+                    body: r#"{"sabotage":"never reached"}"#.into(),
+                }),
+            ])
+            .with_fallback(HttpResponse {
+                status: 200,
+                body: "{}".into(),
+            }),
+    );
+    let provider = RemoteProvider::new(
+        "https://fleet.example/api",
+        "s3cr3t-t0ken",
+        Box::new(fake.clone()),
+    );
+    let err = provider
+        .list(&BTreeMap::new())
+        .expect_err("the looped cursor is an error");
+    assert!(
+        matches!(err, SandboxError::PaginationLoop { ref cursor } if cursor == "c1"),
+        "{err:?}"
+    );
+    assert_eq!(
+        fake.requests().len(),
+        2,
+        "the walk stopped, it did not spin"
+    );
+}
+
+/// A fleet that pages past the hard cap stops the walk with a page
+/// limit error, not with infinity.
+#[test]
+fn a_page_cap_stops_an_endless_listing() {
+    // Four pages, each offering a NEW cursor: only the cap can stop
+    // this walk (a repeated cursor is the loop pitfall's own test).
+    let fake = Arc::new(FakeHttpTransport::new().with_script(vec![
+        Ok(HttpResponse {
+            status: 200,
+            body: r#"{"sandboxes":[{"id":"sb-1"}],"next_cursor":"c2"}"#.into(),
+        }),
+        Ok(HttpResponse {
+            status: 200,
+            body: r#"{"sandboxes":[{"id":"sb-2"}],"next_cursor":"c3"}"#.into(),
+        }),
+        Ok(HttpResponse {
+            status: 200,
+            body: r#"{"sandboxes":[{"id":"sb-3"}],"next_cursor":"c4"}"#.into(),
+        }),
+        Ok(HttpResponse {
+            status: 200,
+            body: r#"{"sandboxes":[{"id":"sb-4"}],"next_cursor":"c5"}"#.into(),
+        }),
+    ]));
+    let provider = RemoteProvider::new(
+        "https://fleet.example/api",
+        "s3cr3t-t0ken",
+        Box::new(fake.clone()),
+    )
+    .with_limits(2, 3);
+    let err = provider
+        .list(&BTreeMap::new())
+        .expect_err("an endless listing stops at the cap");
+    assert!(
+        matches!(err, SandboxError::PageLimit { pages: 3 }),
+        "{err:?}"
+    );
+    assert_eq!(fake.requests().len(), 3, "exactly the capped pages");
+}
+
+// ------------------------------------------------ pitfall 2: ttl/extend
+
+/// The lifecycle manager extends a sandbox that is running out of life
+/// mid-run: inside the margin band the heartbeat calls `extend_ttl`
+/// with the policy's extension size and records `sandbox_created`,
+/// `sandbox_extended` in order; the teardown reclaims after.
+#[test]
+fn a_sandbox_running_out_of_life_is_extended_with_spans() {
+    let item = item();
+    let fake = FakeProvider::new()
+        .with_create_fallback("sb-extend")
+        .with_status(
+            "sb-extend-1",
+            vec![Ok(sandbox_status("sb-extend-1", "running", 800))],
+        )
+        .with_extend(
+            "sb-extend-1",
+            vec![Ok(sandbox_status("sb-extend-1", "running", 2600))],
+        );
+    let store = store("extend-spans");
+    let manager = LifecycleManager::new(
+        Box::new(fake),
+        TtlPolicy {
+            default_seconds: 3600,
+            margin_seconds: 900,
+            extend_by_seconds: 1800,
+            max_lifetime_seconds: 21_600,
+        },
+        ResourceDefaults {
+            cpu: 2,
+            memory: 4096,
+            disk: 20,
+        },
+        store.clone(),
+        "test-factory",
+    );
+    let now = 1_765_000_000.0;
+    let Some(mut lease) = manager.begin(&item, 5, 600, now) else {
+        panic!("the fallback provisions");
+    };
+    manager.heartbeat(&mut lease, now + 2.0);
+    assert_eq!(lease.extended_seconds, 1800);
+    assert_eq!(
+        sandbox_kinds(&store),
+        vec![
+            "sandbox_created".to_string(),
+            "sandbox_extended".to_string()
+        ]
+    );
+    // Teardown reclaims in every outcome.
+    manager.teardown(lease, "success", now + 3.0);
+    assert_eq!(
+        sandbox_kinds(&store),
+        vec![
+            "sandbox_created".to_string(),
+            "sandbox_extended".to_string(),
+            "sandbox_destroyed".to_string()
+        ]
+    );
+}
+
+/// A sandbox the provider answers `expired` for mid-run is recorded and
+/// tolerated: the lease reads expired, no extension rides a dead
+/// sandbox, the heartbeat stops, and the teardown still records. The
+/// run itself never panics (the graceful-expiration rule).
+#[test]
+fn a_sandbox_gone_mid_run_sets_the_lease_expired_and_the_run_goes_on() {
+    let item = item();
+    let fake = FakeProvider::new()
+        .with_create_fallback("sb-doomed")
+        .with_status(
+            "sb-doomed-1",
+            vec![Ok(sandbox_status("sb-doomed-1", "expired", 0))],
+        );
+    let store = store("expired");
+    let manager = LifecycleManager::new(
+        Box::new(fake),
+        TtlPolicy {
+            default_seconds: 3600,
+            margin_seconds: 900,
+            extend_by_seconds: 1800,
+            max_lifetime_seconds: 21_600,
+        },
+        ResourceDefaults {
+            cpu: 2,
+            memory: 4096,
+            disk: 20,
+        },
+        store.clone(),
+        "test-factory",
+    );
+    let now = 1_765_000_000.0;
+    let Some(mut lease) = manager.begin(&item, 6, 600, now) else {
+        panic!("the fallback provisions");
+    };
+    manager.heartbeat(&mut lease, now + 1.0);
+    assert!(lease.expired);
+    // A second heartbeat stops poking the dead sandbox.
+    manager.heartbeat(&mut lease, now + 2.0);
+    assert_eq!(
+        sandbox_kinds(&store),
+        vec!["sandbox_created".to_string(), "sandbox_error".to_string()]
+    );
+    manager.teardown(lease, "failed", now + 3.0);
+    assert_eq!(
+        sandbox_kinds(&store),
+        vec![
+            "sandbox_created".to_string(),
+            "sandbox_error".to_string(),
+            "sandbox_destroyed".to_string()
+        ]
+    );
+}
+
+/// The TTL sizing rule at the fleet boundary: the expected run plus the
+/// margin beats the configured default, and the maximum lifetime caps
+/// everything.
+#[test]
+fn the_fleet_ttl_policy_sizes_a_run_against_mid_task_expiry() {
+    let fleet_text = r#"
+        [fleet]
+        endpoint = "https://fleet.example/api"
+        ttl_default_seconds = 3600
+        ttl_margin_seconds = 900
+        ttl_extend_by_seconds = 1800
+        max_lifetime_seconds = 7200
+    "#;
+    let fleet = spiral_core::runner::fleet_config(fleet_text).expect("the fleet parses");
+    let policy = TtlPolicy::from_fleet(&fleet);
+    // A 20-minute run rides the configured default.
+    assert_eq!(policy.ttl_for(1200), 3600);
+    // A 100-minute run gets expected + margin: 6000 + 900 = 6900.
+    assert_eq!(policy.ttl_for(6000), 6900);
+    // And the maximum lifetime caps an absurd run.
+    assert_eq!(policy.ttl_for(1_000_000), 7200);
+}
+
+/// `runtime_from_fleet` degrades to `None` when the credential
+/// environment variable is unset — the runs never depend on the pool,
+/// and the credential is read from the environment only.
+#[test]
+fn an_unreadable_credential_leaves_the_fleet_off() {
+    let fleet_text = r#"
+        [fleet]
+        endpoint = "https://fleet.example/api"
+        token_env = "SPIRAL_NO_SUCH_TOKEN_ENV_9X"
+    "#;
+    let fleet = spiral_core::runner::fleet_config(fleet_text).expect("the fleet parses");
+    assert!(runtime_from_fleet(&fleet, store("no-token"), "test-factory").is_none());
+}
+
+// ------------------------------------------------- the runner, e2e
+
+/// The full run with a live sandbox: the lease opens before the
+/// attempt, a heartbeat rides between the attempts, and the teardown
+/// reclaims after the run's outcome — the runner's own trail is
+/// untouched by any of it.
+#[test]
+fn the_runner_leases_heartbeats_and_reclaims_a_live_sandbox() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("runner-live");
+    let cfg = config();
+    let runtime = FakeSandboxRuntime::new();
+    // t0, heartbeat, attempt start, its exit stamp, t_end.
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        Some(&runtime),
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        spiral_exec::runner::RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert_eq!(agent.build_calls(), 1);
+    assert_eq!(
+        runtime.events(),
+        vec![
+            "begin".to_string(),
+            "lease:sb-fake-1".to_string(),
+            "heartbeat".to_string(),
+            "teardown:success".to_string()
+        ],
+        "begin before the attempt, one heartbeat, reclaim after the run"
+    );
+}
+
+/// The teardown lands in every outcome: a timed-out builder still
+/// reclaims its sandbox (`teardown:timeout`), the run's verdict
+/// unchanged.
+#[test]
+fn a_timed_out_run_still_reclaims_its_sandbox() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 124);
+    let store = store("runner-timeout");
+    let cfg = config();
+    let runtime = FakeSandboxRuntime::new();
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1001.0, 1002.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        Some(&runtime),
+        &job(998.0),
+        9,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        spiral_exec::runner::RunOutcome::Finished {
+            run: 9,
+            status: "timeout".into()
+        }
+    );
+    assert_eq!(
+        runtime.events(),
+        vec![
+            "begin".to_string(),
+            "lease:sb-fake-1".to_string(),
+            "heartbeat".to_string(),
+            "teardown:timeout".to_string()
+        ],
+        "reclaim in every outcome"
+    );
+}
+
+/// A pool that cannot provision is a benoted failure and nothing more:
+/// the run proceeds on the local worktree, exactly as it would have
+/// without the fleet — no second begin, no teardown of a lease that
+/// never existed.
+#[test]
+fn a_failed_provision_degrades_the_run_to_no_sandbox() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("runner-failopen");
+    let cfg = config();
+    let runtime = FakeSandboxRuntime::failing();
+    // No live lease: no heartbeat step in the clock.
+    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        Some(&runtime),
+        &job(998.0),
+        11,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        spiral_exec::runner::RunOutcome::Finished {
+            run: 11,
+            status: "success".into()
+        }
+    );
+    assert_eq!(agent.build_calls(), 1, "the run happened");
+    assert_eq!(runtime.events(), vec!["begin".to_string()]);
+}
+
+/// The lifecycle manager end-to-end through the runner's own `run_one`:
+/// one create with the run-tied idempotency key and the fleet's
+/// resources, spans for the created and destroyed sandbox, and the
+/// destroy call for the same id — all over the fake provider.
+#[test]
+fn the_runner_drives_the_lifecycle_manager_end_to_end() {
+    let fake = Arc::new(
+        FakeProvider::new()
+            .with_create_fallback("sb-e2e")
+            .with_status(
+                "sb-e2e-1",
+                vec![Ok(sandbox_status("sb-e2e-1", "running", 3000))],
+            ),
+    );
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("runner-manager");
+    let cfg = config();
+    let manager = LifecycleManager::new(
+        Box::new(fake.clone()),
+        TtlPolicy {
+            default_seconds: 3600,
+            margin_seconds: 900,
+            extend_by_seconds: 1800,
+            max_lifetime_seconds: 21_600,
+        },
+        ResourceDefaults {
+            cpu: 2,
+            memory: 4096,
+            disk: 20,
+        },
+        store.clone(),
+        "test-factory",
+    );
+    // t0, heartbeat, attempt start, its exit stamp, t_end.
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        Some(&manager),
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        spiral_exec::runner::RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    // One create, run-tied: the key names the item and the run, the
+    // TTL is sized to the run (40m + 15m margin < the default), and the
+    // resources are the fleet's.
+    let specs = fake.specs();
+    assert_eq!(specs.len(), 1);
+    let spec = &specs[0];
+    assert!(
+        spec.idempotency_key.contains(ITEM),
+        "{:?}",
+        spec.idempotency_key
+    );
+    assert!(
+        spec.idempotency_key.contains("r7"),
+        "{:?}",
+        spec.idempotency_key
+    );
+    assert_eq!(spec.ttl_seconds, 3600);
+    assert_eq!(spec.cpu, 2);
+    assert_eq!(spec.memory, 4096);
+    assert_eq!(spec.disk, 20);
+    assert_eq!(
+        spec.labels.get("spiral-run").map(String::as_str),
+        Some("7"),
+        "the run's label, the janitor's filter"
+    );
+    // The sandbox trail: created, (healthy beat — nothing), destroyed.
+    assert_eq!(
+        sandbox_kinds(&store),
+        vec![
+            "sandbox_created".to_string(),
+            "sandbox_destroyed".to_string()
+        ]
+    );
+    // The destroy named the same sandbox the create minted.
+    assert!(
+        fake.calls().iter().any(|call| call == "destroy:sb-e2e-1"),
+        "the same sandbox was reclaimed: {:?}",
+        fake.calls()
+    );
+}
+
+// -------------------------------------------------------------- helpers
+
+/// The one sandbox status record the tests script.
+fn sandbox_status(
+    id: &str,
+    state: &str,
+    ttl_remaining: u64,
+) -> spiral_exec::sandbox::SandboxStatus {
+    spiral_exec::sandbox::SandboxStatus {
+        id: id.to_string(),
+        state: state.to_string(),
+        ttl_remaining_seconds: ttl_remaining,
+    }
+}

@@ -36,6 +36,11 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
+// The fleet sandbox's pieces the runner (and its tests) name: the
+// runtime trait the runner drives, the lease it holds and the fleet
+// builder the CLI wires with (issue #122).
+pub use crate::sandbox_manager::{runtime_from_fleet, SandboxLease, SandboxRuntime};
+
 /// A run's per-attempt limit and the whole run's soft-warning rhythm
 /// read `factory.budgets.run_minutes`; the daemon's shape too: each
 /// chain attempt gets the limit, and a run still in flight after whole
@@ -376,6 +381,7 @@ pub fn run_one(
     store: &TraceStore,
     config: &RunnerConfig,
     queue: Option<&JobQueue>,
+    sandbox: Option<&dyn SandboxRuntime>,
     job: &IntakeJob,
     run: u64,
     pinned: Option<&Assignment>,
@@ -488,6 +494,23 @@ pub fn run_one(
     };
 
     let version = &config.factory_version;
+    // The fleet sandbox (issue #122): requested before the run goes
+    // live, its TTL sized to the expected run (`run_minutes`, the
+    // manager adds the margin and caps it). A refused provision
+    // records its own `sandbox_error` span and hands back `None` — the
+    // run proceeds on the local worktree; the pool is a benefit, never
+    // a prerequisite. All sandbox failures degrade exactly this way.
+    let mut sandbox_lease = match sandbox {
+        Some(runtime) => {
+            let item_ref = spiral_core::span::ItemRef {
+                owner: item.owner.clone(),
+                repo: item.repo.clone(),
+                issue: item.issue,
+            };
+            runtime.begin(&item_ref, run, config.run_minutes.saturating_mul(60), t0)
+        }
+        None => None,
+    };
     // The prompt material, before the span: the queued payload is the
     // snapshot the external issue URL and labels read off (issue #121)
     // — queued data, never a fresh fetch.
@@ -664,6 +687,16 @@ pub fn run_one(
             issue_url: material.issue_url.clone(),
             labels: material.labels.clone(),
         });
+        // The sandbox heartbeat (issue #122): between the attempts the
+        // lease is re-checked — a sandbox running out of life mid-run
+        // is extended, one found gone is recorded and the run goes on
+        // (the graceful-expiration rule). Only a live lease is touched;
+        // an expired one stays expired, its end already spanned.
+        if let (Some(runtime), Some(lease)) = (sandbox, sandbox_lease.as_mut()) {
+            if !lease.expired {
+                runtime.heartbeat(lease, now());
+            }
+        }
         let attempt_start = now();
         let result = agent.run_build(
             std::path::Path::new(repo_dir),
@@ -859,6 +892,13 @@ pub fn run_one(
         ),
     );
 
+    // The sandbox's reclaim (issue #122): in every outcome — success,
+    // failure or timeout — the lease is torn down and the sandbox goes
+    // back to the fleet. Without a lease there is nothing to reclaim.
+    if let (Some(runtime), Some(lease)) = (sandbox, sandbox_lease.take()) {
+        runtime.teardown(lease, &status, t_end);
+    }
+
     // The cleanup, in every outcome (the daemon's `finally`), and the
     // in-flight slot off.
     let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
@@ -947,6 +987,7 @@ pub fn serve(
     agent: &dyn AgentRunner,
     store: &TraceStore,
     config: &RunnerConfig,
+    sandbox: Option<&dyn SandboxRuntime>,
     stop: &mut dyn FnMut() -> bool,
     now: &mut dyn FnMut() -> f64,
     park_idle: bool,
@@ -977,6 +1018,7 @@ pub fn serve(
             store,
             config,
             Some(queue),
+            sandbox,
             &job,
             run,
             pinned.as_ref(),
