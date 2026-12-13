@@ -21,6 +21,7 @@ pub mod runner;
 pub mod scorecard;
 pub mod signatures;
 pub mod span;
+pub mod stage_history;
 pub mod state;
 pub mod transcript;
 pub mod verify;

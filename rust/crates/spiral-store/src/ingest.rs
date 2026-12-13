@@ -182,6 +182,12 @@ pub fn ingest_daemon(
     // never the daemon's own directory.
     sync_run_logs(store, daemon_dir);
 
+    // The stage-context index (issue #103) is refreshed when the
+    // migration's up path created it — a down-migrated store stays down.
+    if crate::stage_index::present(store.home()) {
+        let _ = crate::stage_index::migrate_up(store);
+    }
+
     Ok(report)
 }
 

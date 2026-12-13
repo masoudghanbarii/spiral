@@ -3,11 +3,13 @@
 //! CLI/env options plumbing, loopback-only binding (foreign binds refuse
 //! with exit 2), source discovery + tail reads, and the GET routes
 //! (`/`, `/favicon.png`, `/api/lifecycle`, `/api/workitems`,
-//! `/api/scorecards`, `/api/metrics`, `/api/experiments`). The pure logic lives in
+//! `/api/scorecards`, `/api/metrics`, `/api/experiments`,
+//! `/api/stage_history`). The pure logic lives in
 //! `spiral-core::lifecycle`, `spiral-core::state`,
-//! `spiral-core::scorecard` and `spiral-core::metrics` (ADR-0001 D2).
-//! Written for issue #7 as the port of the original Python dashboard that
-//! issue #56 removed once this server took over.
+//! `spiral-core::scorecard`, `spiral-core::metrics` and
+//! `spiral-core::stage_history` (ADR-0001 D2). Written for issue #7 as
+//! the port of the original Python dashboard that issue #56 removed
+//! once this server took over.
 
 use crate::metrics::metrics_payload;
 use serde_json::json;
@@ -15,7 +17,9 @@ use serde_json::Value;
 use spiral_core::lifecycle;
 use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
 use spiral_core::span::ts_key;
+use spiral_core::stage_history::{latest_run_status, parse_stage, RunStatus, CHAIN_DEPTH};
 use spiral_core::state::{self, ItemView};
+use spiral_store::stage_history as stage_store;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::io::{Read, Seek, Write};
 use std::net::{TcpListener, TcpStream};
@@ -27,7 +31,7 @@ pub const LOOPBACK_HOSTS: [&str; 4] = ["", "127.0.0.1", "localhost", "::ffff:127
 pub const READ_TAIL_BYTES: u64 = 2 * 1024 * 1024; // per-source read cap (logs rotate at 5 MiB)
 pub const SERVER_VERSION: &str = "agent-dashboard/1.0";
 
-pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n\nusage: spiral intake\n\nthe relay intake (ADR-0001 D1, issue #40): subscribe to the smee.io\nrelay of the GitHub webhook, verify every event's signature, run the\ndeduplicate / trusted-author / anti-loop / cooldown / hourly-cap / queue\ngates and append one span per verdict (event_seen, queued, skipped,\nnotify_only, queue_full_drop; the connection lifecycle as stream_*\nspans); exits 2 unless [modes] intake = \"on\", and takes the relay URL\nand hook secret from [intake] in the spiral home's local.toml (neither\nis ever printed); the capability is off by default\n\nusage: spiral report <issue-number> <phase> [message...]\n\nthe builder's issue comment (issue #41): posts one comment of the\n**Issue agent · run N · phase** shape with the anti-loop marker; the\nrun id, model, repository and marker come from the environment the\nrunner hands the builder (SPIRAL_RUN_ID / SPIRAL_MODEL / SPIRAL_REPO /\nSPIRAL_MARKER, with the daemon's ISSUE_AGENT_* spellings as fallbacks);\nphase is one of queued, start, progress, warn, summary, done, fail;\nexits 0 on a posted comment, otherwise 2\n\nusage: spiral factory check [--root <dir>]\n\nvalidate factory/factory.toml against factory/invariants.toml under <dir>\n(default: the current directory) and print one JSON line: {\"ok\": true,\n\"version\"} with exit 0, or {\"ok\": false, \"errors\"} with exit 2\n\nusage: spiral score [--item owner/repo#n]\n\nprint one JSON line per run scorecard (ADR-0001 F7) — for one item with\n--item, or for every item of the trace store; finished scorecards are\nalso recorded as scorecard spans, and running the command again appends\nnothing\n\nusage: spiral metrics [--last <n>] [--by-factory]\n\nthe fleet metrics of the hill-climbing loop (issue #36) over the\nfinished runs of the trace store, as one JSON object: {\"metrics\":\n{...}}, plus {\"by_factory\": [...]} with --by-factory; --last <n>\nnarrows the window to the last n items that finished (by item); the\nnumbers are the same as GET /api/metrics reads for the same store\n\nusage: spiral experiment list\n\nthe experiment ledger of the hill-climbing loop (issue #38) as one JSON\nline: {\"experiments\": [...]}, in started_ts order — the same list GET\n/api/experiments returns for the same store (issue #38)\n\nusage: spiral update [--check]\n\ncheck for a newer release (--check prints one JSON line with `current`,\n`latest` and `update_available`) or run scripts/install.sh for the latest\nrelease; the running version is what `spiral --version` prints\n\nusage: spiral run [--once] [--interval <seconds>]\n\nthe reactor loop (ADR-0001 D5, issue #26): one pass is load (an invalid\nfactory prints the problems and exits 2), ingest the daemon log and\nGitHub, fold every item, decide, execute each action under its\ncapability's mode, and print one JSON pass line to stderr (ts, items,\nactions, done, shadow, failed); sleeps --interval seconds (default 30)\nbetween passes, or exits after one pass with --once\n\nusage: spiral analyze [--dry-run]\n\none pass of the engine analysis (ADR-0001 D8, issue #37): the failure\nsignatures of the last improve.window_items items (default 30) counted,\nthe candidates under improve.min_count and improve.max_open proposed by\nthe agent chain, and each validated proposal opened as one\nfactory-improvement-labelled issue (or rehearsed, when the improve mode\nis shadow); appends one analysis_run span, the mark spiral run reads —\nanalysis starts at most once per improve.every_hours (default 24);\n--dry-run performs no effect and appends no span\n\nusage: spiral release-check <owner/repo>\n\nprint the release decision of one target (ADR-0001 D7, issue #33) as\none JSON line — {\"decision\":\"ship\", tag, items, notes} or\n{\"decision\":\"hold\", reasons} — read-only: GitHub is read, and no\nrelease is created, no span is appended; a repo that is no factory\ntarget exits 2\n\nusage: spiral automation <verb> [...]\n\nthe declarative automation lifecycle (issue #101): validate a YAML\nautomation document (`validate <file>`), print the plan the document\nwould apply (`plan <file>`, one JSON line with the plan token), apply\nit under that token (`apply <file> --token <token>` — the token is\nre-derived at apply time, so any drift between plan and apply is\nrefused), show the live state (`show`), batch-validate or rotate\ncredentials (`credentials-validate <ref>...` reads the index once for\nany number of refs; `credentials-rotate <id> --fingerprint <f>`\nbumps the credential epoch, never the revision, so in-flight plans\nstay valid), reverse an ownership migration\n(`reverse-owner <name>`), merge freshly-discovered bindings\n(`refresh <file>` — a pinned binding is never touched), or fold an\napi-side view sync (`sync-views <view> <automation>...` — a change\nthe YAML schema cannot express is refused, never dropped); exits 0 on\nsuccess, 1 on I/O or a held row lock, 2 on usage or validation\nfailures, 3 on a refused fold\n\nusage: spiral credproxy add-token <member> <provider> <token> [--key-file <path>]\n       spiral credproxy status\n       spiral credproxy bump <credential-id> <new-token> [--key-file <path>]\n       spiral credproxy revoke <credential-id>\n       spiral credproxy rotate-owner <credential-id> <new-member>\n       spiral credproxy serve <credential-id> [--port <port>] [--key-file <path>]\n\nthe subscription credential proxy (issue #102): add or rotate a\nmember's subscription token in the sealed credential store (at-rest:\nAES-like keystream seal over SHA-256; the key never touches the\ndisk), revoke it (open leases are reclaimed), rotate the credential's\nowner (open leases move to revalidating), print the store's status,\nor serve the loopback proxy the leased agent runs send their provider\ntraffic through (bound to 127.0.0.1 only; the lease id arrives in the\nX-Spiral-Lease header; redirects are refused, bodies are capped, and\nevery response is redacted of the leased token). The master key comes\nfrom SPIRAL_CREDPROXY_KEY or --key-file <path>; it is never printed\nor stored\n";
+pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n\nusage: spiral intake\n\nthe relay intake (ADR-0001 D1, issue #40): subscribe to the smee.io\nrelay of the GitHub webhook, verify every event's signature, run the\ndeduplicate / trusted-author / anti-loop / cooldown / hourly-cap / queue\ngates and append one span per verdict (event_seen, queued, skipped,\nnotify_only, queue_full_drop; the connection lifecycle as stream_*\nspans); exits 2 unless [modes] intake = \"on\", and takes the relay URL\nand hook secret from [intake] in the spiral home's local.toml (neither\nis ever printed); the capability is off by default\n\nusage: spiral report <issue-number> <phase> [message...]\n\nthe builder's issue comment (issue #41): posts one comment of the\n**Issue agent · run N · phase** shape with the anti-loop marker; the\nrun id, model, repository and marker come from the environment the\nrunner hands the builder (SPIRAL_RUN_ID / SPIRAL_MODEL / SPIRAL_REPO /\nSPIRAL_MARKER, with the daemon's ISSUE_AGENT_* spellings as fallbacks);\nphase is one of queued, start, progress, warn, summary, done, fail;\nexits 0 on a posted comment, otherwise 2\n\nusage: spiral factory check [--root <dir>]\n\nvalidate factory/factory.toml against factory/invariants.toml under <dir>\n(default: the current directory) and print one JSON line: {\"ok\": true,\n\"version\"} with exit 0, or {\"ok\": false, \"errors\"} with exit 2\n\nusage: spiral score [--item owner/repo#n]\n\nprint one JSON line per run scorecard (ADR-0001 F7) — for one item with\n--item, or for every item of the trace store; finished scorecards are\nalso recorded as scorecard spans, and running the command again appends\nnothing\n\nusage: spiral stage-index up|down [--home <dir>]\n\nthe stage-context\nmigration of the trace store (issue #103): up creates or refreshes the\nstage_index artifact of the store home (schema declaration + one index\nfile per pipeline stage), down removes the artifact whole — no orphaned\nschema after a rollback; both print one JSON line\n\nusage: spiral metrics [--last <n>] [--by-factory]\n\nthe fleet metrics of the hill-climbing loop (issue #36) over the\nfinished runs of the trace store, as one JSON object: {\"metrics\":\n{...}}, plus {\"by_factory\": [...]} with --by-factory; --last <n>\nnarrows the window to the last n items that finished (by item); the\nnumbers are the same as GET /api/metrics reads for the same store\n\nusage: spiral experiment list\n\nthe experiment ledger of the hill-climbing loop (issue #38) as one JSON\nline: {\"experiments\": [...]}, in started_ts order — the same list GET\n/api/experiments returns for the same store (issue #38)\n\nusage: spiral update [--check]\n\ncheck for a newer release (--check prints one JSON line with `current`,\n`latest` and `update_available`) or run scripts/install.sh for the latest\nrelease; the running version is what `spiral --version` prints\n\nusage: spiral run [--once] [--interval <seconds>]\n\nthe reactor loop (ADR-0001 D5, issue #26): one pass is load (an invalid\nfactory prints the problems and exits 2), ingest the daemon log and\nGitHub, fold every item, decide, execute each action under its\ncapability's mode, and print one JSON pass line to stderr (ts, items,\nactions, done, shadow, failed); sleeps --interval seconds (default 30)\nbetween passes, or exits after one pass with --once\n\nusage: spiral analyze [--dry-run]\n\none pass of the engine analysis (ADR-0001 D8, issue #37): the failure\nsignatures of the last improve.window_items items (default 30) counted,\nthe candidates under improve.min_count and improve.max_open proposed by\nthe agent chain, and each validated proposal opened as one\nfactory-improvement-labelled issue (or rehearsed, when the improve mode\nis shadow); appends one analysis_run span, the mark spiral run reads —\nanalysis starts at most once per improve.every_hours (default 24);\n--dry-run performs no effect and appends no span\n\nusage: spiral release-check <owner/repo>\n\nprint the release decision of one target (ADR-0001 D7, issue #33) as\none JSON line — {\"decision\":\"ship\", tag, items, notes} or\n{\"decision\":\"hold\", reasons} — read-only: GitHub is read, and no\nrelease is created, no span is appended; a repo that is no factory\ntarget exits 2\n\nusage: spiral automation <verb> [...]\n\nthe declarative automation lifecycle (issue #101): validate a YAML\nautomation document (`validate <file>`), print the plan the document\nwould apply (`plan <file>`, one JSON line with the plan token), apply\nit under that token (`apply <file> --token <token>` — the token is\nre-derived at apply time, so any drift between plan and apply is\nrefused), show the live state (`show`), batch-validate or rotate\ncredentials (`credentials-validate <ref>...` reads the index once for\nany number of refs; `credentials-rotate <id> --fingerprint <f>`\nbumps the credential epoch, never the revision, so in-flight plans\nstay valid), reverse an ownership migration\n(`reverse-owner <name>`), merge freshly-discovered bindings\n(`refresh <file>` — a pinned binding is never touched), or fold an\napi-side view sync (`sync-views <view> <automation>...` — a change\nthe YAML schema cannot express is refused, never dropped); exits 0 on\nsuccess, 1 on I/O or a held row lock, 2 on usage or validation\nfailures, 3 on a refused fold\n\nusage: spiral credproxy add-token <member> <provider> <token> [--key-file <path>]\n       spiral credproxy status\n       spiral credproxy bump <credential-id> <new-token> [--key-file <path>]\n       spiral credproxy revoke <credential-id>\n       spiral credproxy rotate-owner <credential-id> <new-member>\n       spiral credproxy serve <credential-id> [--port <port>] [--key-file <path>]\n\nthe subscription credential proxy (issue #102): add or rotate a\nmember's subscription token in the sealed credential store (at-rest:\nAES-like keystream seal over SHA-256; the key never touches the\ndisk), revoke it (open leases are reclaimed), rotate the credential's\nowner (open leases move to revalidating), print the store's status,\nor serve the loopback proxy the leased agent runs send their provider\ntraffic through (bound to 127.0.0.1 only; the lease id arrives in the\nX-Spiral-Lease header; redirects are refused, bodies are capped, and\nevery response is redacted of the leased token). The master key comes\nfrom SPIRAL_CREDPROXY_KEY or --key-file <path>; it is never printed\nor stored\n";
 
 /// Wall-clock seconds since the epoch — the edge-only clock: ADR-0001 D2
 /// (the pure core takes time as a parameter; `spiral-cli` owns all I/O,
@@ -840,16 +844,51 @@ pub fn workitems_payload(home: &str) -> Value {
         if view.item.is_none() {
             view.item = Some(item); // the store file's item ref is authoritative
         }
+        // The pipeline-board card context (issue #103): run count,
+        // latest run status and the last finished run's outcome —
+        // additive keys on the folded view.
+        let latest = latest_run_status(&trace.spans);
+        let mut last_outcome: Option<Outcome> = None;
+        let mut last_finished: Option<TsKey> = None;
+        for card in scorecards(&trace.spans) {
+            if card.outcome == Outcome::InFlight {
+                continue;
+            }
+            let finished = card.finished_ts.as_deref().and_then(ts_key);
+            let newer = match last_finished {
+                None => true,
+                Some(prev) => match finished {
+                    Some(key) => key >= prev,
+                    None => false,
+                },
+            };
+            if newer {
+                last_finished = finished;
+                last_outcome = Some(card.outcome);
+            }
+        }
         let label = view
             .item
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_default();
-        rows.push((
-            view.last_ts.as_deref().and_then(ts_key),
-            label,
-            serde_json::to_value(&view).unwrap_or_default(),
-        ));
+        let mut row = serde_json::to_value(&view).unwrap_or_default();
+        if let Some(obj) = row.as_object_mut() {
+            obj.insert("run_count".into(), serde_json::json!(view.runs.len()));
+            obj.insert(
+                "latest_run_status".into(),
+                latest
+                    .map(|(_, status)| serde_json::to_value(status).unwrap_or_default())
+                    .unwrap_or(Value::Null),
+            );
+            obj.insert(
+                "last_outcome".into(),
+                last_outcome
+                    .map(|outcome| serde_json::to_value(outcome).unwrap_or_default())
+                    .unwrap_or(Value::Null),
+            );
+        }
+        rows.push((view.last_ts.as_deref().and_then(ts_key), label, row));
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let items: Vec<Value> = rows.into_iter().map(|(_, _, view)| view).collect();
@@ -999,6 +1038,142 @@ fn parse_last(query: &str) -> Option<usize> {
         .and_then(|value| value.parse::<usize>().ok())
 }
 
+/// GET /api/stage_history (issue #103) — stage-scoped run visibility:
+/// never crash the server on bad data, like every other route.
+fn api_stage_history(options: &Options, query: &str) -> Vec<u8> {
+    let home = options.home.clone();
+    let payload = match std::panic::catch_unwind(|| stage_history_payload(&home, query)) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({
+            "stage": Value::Null,
+            "runs": [],
+            "error": "RuntimeError: stage history build panicked",
+        }),
+    };
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The query string as key/value pairs; a key without `=` carries an
+/// empty value. No percent-decoding — the stage and status vocabulary is
+/// punctuation-free, and `stageq` values are percent-encoded by the page.
+fn parse_query(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| match pair.split_once('=') {
+            Some((key, value)) => (key.to_string(), value.to_string()),
+            None => (pair.to_string(), String::new()),
+        })
+        .collect()
+}
+
+fn query_param(params: &[(String, String)], key: &str) -> Option<String> {
+    params
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.clone())
+}
+
+/// The stage-history query's limits: page bound and chain depth.
+const STAGE_HISTORY_LIMIT: usize = 20;
+const STAGE_HISTORY_MAX_LIMIT: usize = 200;
+const STAGE_HISTORY_MAX_CHAIN: usize = 50;
+
+/// Every stage-scoped run of one stage: reads the trace store live, and
+/// answers `{"stage", "status", "filter", "limit", "total",
+/// "next_cursor", "parse_errors", "runs"}` — the runs newest first with
+/// their predecessor chains. A missing or unreadable `stage` parameter
+/// answers with an `error` and no runs; a corrupt cursor restarts page
+/// 1 (pagination restarts, never errors).
+pub fn stage_history_payload(home: &str, query: &str) -> Value {
+    let params = parse_query(query);
+    let stage = query_param(&params, "stage").and_then(|s| parse_stage(&s));
+    let Some(stage) = stage else {
+        return serde_json::json!({
+            "stage": Value::Null,
+            "runs": [],
+            "total": 0,
+            "next_cursor": Value::Null,
+            "error": "stage parameter is required — one of intake, plan, \
+                      build, verify, merge, release, deploy, run, improve",
+        });
+    };
+    let status = query_param(&params, "status")
+        .filter(|s| !s.is_empty())
+        .map(|s| (s.clone(), RunStatus::parse(&s)));
+    let status = match status {
+        Some((_, Some(status))) => Some(status),
+        Some((text, None)) => {
+            return serde_json::json!({
+                "stage": stage,
+                "runs": [],
+                "total": 0,
+                "next_cursor": Value::Null,
+                "error": format!("unknown status filter {text:?} — one of in_flight, success, failed"),
+            })
+        }
+        None => None,
+    };
+    let limit = query_param(&params, "limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|l| *l > 0)
+        .unwrap_or(STAGE_HISTORY_LIMIT)
+        .min(STAGE_HISTORY_MAX_LIMIT);
+    let chain_depth = query_param(&params, "chain_depth")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(CHAIN_DEPTH)
+        .min(STAGE_HISTORY_MAX_CHAIN);
+    let cursor = query_param(&params, "cursor").filter(|c| !c.is_empty());
+    let filter = query_param(&params, "filter");
+
+    let home = if home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(home)
+    };
+    let on_error = |message: String| {
+        serde_json::json!({
+            "stage": stage,
+            "runs": [],
+            "total": 0,
+            "next_cursor": Value::Null,
+            "error": message.chars().take(200).collect::<String>(),
+        })
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => return on_error(format!("trace store: {e}")),
+    };
+    match stage_store::stage_history(
+        &store,
+        stage,
+        status,
+        filter.as_deref(),
+        cursor.as_deref(),
+        limit,
+        chain_depth,
+    ) {
+        Ok(page) => serde_json::json!({
+            "stage": serde_json::to_value(page.stage).unwrap_or_default(),
+            "status": page
+                .status_filter
+                .map(|s| serde_json::to_value(s).unwrap_or_default())
+                .unwrap_or(Value::Null),
+            "filter": page.query,
+            "limit": page.limit,
+            "total": page.total,
+            "next_cursor": page.next_cursor,
+            "parse_errors": page.parse_errors,
+            "runs": page.runs,
+        }),
+        Err(e) => on_error(format!("trace store listing: {e}")),
+    }
+}
+
 fn handle_conn(mut stream: TcpStream, options: &Options) {
     let (method, raw_path) = match parse_request(&mut stream) {
         Some(x) => x,
@@ -1040,6 +1215,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options) {
         api_experiments(options)
     } else if path == "/api/metrics" {
         api_metrics(options, query)
+    } else if path == "/api/stage_history" {
+        api_stage_history(options, query)
     } else {
         send(
             404,

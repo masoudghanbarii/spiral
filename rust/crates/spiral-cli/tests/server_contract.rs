@@ -519,3 +519,308 @@ fn test_workitems_lists_items_newest_first_with_counts() {
     assert!(text.contains("/api/workitems"));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// ------------------------------------------------- stage history (issue #103)
+
+/// A stage-tagged span of `(run, ts, kind)` for the item — the
+/// stage field is what the stage-scoped queries slice by.
+fn stage_span(
+    item: &str,
+    run: Option<u64>,
+    ts: &str,
+    kind: &str,
+    stage: Stage,
+    attrs: serde_json::Value,
+) -> Span {
+    Span::new(
+        span_id("daemon", &format!("{item}/{run:?}/{ts}/{kind}/{stage:?}")),
+        ts.into(),
+        Some(item.parse().unwrap()),
+        run,
+        stage,
+        kind,
+        "daemon",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+fn serve_home(home: &str) -> u16 {
+    let mut options = make_options(None, None);
+    options.home = home.to_string();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    port
+}
+
+/// The `/api/stage_history` GET as a parsed JSON payload.
+fn stage_history(port: u16, query: &str) -> (u16, Value) {
+    let (status, body, headers) = get(port, &format!("/api/stage_history?{query}"));
+    assert!(headers["content-type"].starts_with("application/json"));
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+#[test]
+fn test_stage_history_empty_store_is_200_with_empty_runs() {
+    let home = tmp_path("stage-empty");
+    let port = serve_home(&home);
+    let (status, payload) = stage_history(port, "stage=build");
+    assert_eq!(status, 200);
+    assert_eq!(payload["stage"], serde_json::json!("build"));
+    assert!(payload["runs"].as_array().unwrap().is_empty());
+    assert_eq!(payload["total"], serde_json::json!(0));
+    assert!(payload["next_cursor"].is_null());
+    // A missing stage parameter names the vocabulary in its error.
+    let (status, payload) = stage_history(port, "");
+    assert_eq!(status, 200);
+    assert!(payload["error"].as_str().unwrap().contains("stage"));
+    assert!(payload["runs"].as_array().unwrap().is_empty());
+    // An unknown stage too.
+    let (_, payload) = stage_history(port, "stage=warp");
+    assert!(payload["error"].as_str().unwrap().contains("stage"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Five runs of one item all stamped with the same timestamp — the
+/// keyset hazard the issue names — walked two per page: every run
+/// exactly once, no skips, no duplicates.
+#[test]
+fn test_stage_history_pagination_walks_every_run_exactly_once() {
+    let home = tmp_path("stage-pagination");
+    let item = "masoudghanbarii/spiral#103";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let ts = "2026-12-13T10:00:00Z";
+        for run in 1..=5u64 {
+            store
+                .append(&stage_span(
+                    item,
+                    Some(run),
+                    ts,
+                    "run_started",
+                    Stage::Build,
+                    serde_json::json!({}),
+                ))
+                .unwrap();
+        }
+    }
+    let port = serve_home(&home);
+    let mut seen: Vec<u64> = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..10 {
+        let query = match &cursor {
+            None => "stage=build&limit=2".to_string(),
+            Some(token) => format!("stage=build&limit=2&cursor={token}"),
+        };
+        let (status, payload) = stage_history(port, &query);
+        assert_eq!(status, 200);
+        for entry in payload["runs"].as_array().unwrap() {
+            seen.push(entry["run"].as_u64().unwrap());
+        }
+        match payload["next_cursor"].as_str() {
+            Some(next) => cursor = Some(next.to_string()),
+            None => break,
+        }
+    }
+    let mut sorted = seen.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(seen.len(), 5, "every run exactly once: {seen:?}");
+    assert_eq!(sorted.len(), 5, "no duplicates across pages: {seen:?}");
+    assert_eq!(
+        seen.iter().sum::<u64>(),
+        1 + 2 + 3 + 4 + 5,
+        "no skips: every run number walked"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn test_stage_history_status_filter_and_run_context() {
+    let home = tmp_path("stage-status");
+    let item = "masoudghanbarii/spiral#103";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let ts = "2026-12-13T10:00:00Z";
+        for (run, kind, attrs) in [
+            (1u64, "run_started", serde_json::json!({})),
+            (1, "run_finished", serde_json::json!({"status": "success"})),
+            (2, "run_started", serde_json::json!({})),
+            (2, "run_finished", serde_json::json!({"status": "failed"})),
+            (3, "run_started", serde_json::json!({})),
+        ] {
+            store
+                .append(&stage_span(item, Some(run), ts, kind, Stage::Build, attrs))
+                .unwrap();
+        }
+    }
+    let port = serve_home(&home);
+    // status=failed returns only the failed run.
+    let (status, payload) = stage_history(port, "stage=build&status=failed");
+    assert_eq!(status, 200);
+    let runs = payload["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["run"], serde_json::json!(2));
+    assert_eq!(runs[0]["status"], serde_json::json!("failed"));
+    assert_eq!(payload["status"], serde_json::json!("failed"));
+    assert_eq!(payload["total"], serde_json::json!(1));
+    // status=success likewise.
+    let (_, payload) = stage_history(port, "stage=build&status=success");
+    let runs = payload["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["run"], serde_json::json!(1));
+    // No filter: every run, newest first, each with its chain.
+    let (_, payload) = stage_history(port, "stage=build");
+    let runs = payload["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 3);
+    assert_eq!(runs[2]["status"], serde_json::json!("in_flight"));
+    assert_eq!(runs[2]["chain"], serde_json::json!([2, 1]));
+    assert_eq!(runs[2]["chain_truncated"], serde_json::json!(false));
+    // `in-flight` is an accepted alias spelling.
+    let (status, payload) = stage_history(port, "stage=build&status=in_flight");
+    assert_eq!(status, 200);
+    assert_eq!(payload["runs"].as_array().unwrap().len(), 1);
+    // An unknown status names the vocabulary in its error, HTTP 200.
+    let (status, payload) = stage_history(port, "stage=build&status=done");
+    assert_eq!(status, 200);
+    assert!(payload["error"].as_str().unwrap().contains("status"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Twelve runs of one item: the newest run's predecessor chain is cut at
+/// the default depth and says so with `chain_truncated` — the truncation
+/// is explicit, never silent (issue #103).
+#[test]
+fn test_stage_history_chain_truncation_is_explicit() {
+    let home = tmp_path("stage-chain");
+    let item = "masoudghanbarii/spiral#103";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let ts = "2026-12-13T10:00:00Z";
+        for run in 1..=12u64 {
+            store
+                .append(&stage_span(
+                    item,
+                    Some(run),
+                    ts,
+                    "run_started",
+                    Stage::Build,
+                    serde_json::json!({}),
+                ))
+                .unwrap();
+        }
+    }
+    let port = serve_home(&home);
+    let (_, payload) = stage_history(port, "stage=build&limit=200");
+    let runs = payload["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 12);
+    let by_run: HashMap<u64, &Value> = runs
+        .iter()
+        .map(|r| (r["run"].as_u64().unwrap(), r))
+        .collect();
+    // Within one identical timestamp the row-id tiebreaker orders the
+    // runs; the chain is keyed by run number, so look the ends up.
+    let newest = by_run[&12];
+    let chain: Vec<u64> = newest["chain"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_u64().unwrap())
+        .collect();
+    assert_eq!(chain.len(), 8, "the default depth: {chain:?}");
+    assert_eq!(chain[0], 11, "newest predecessor first: {chain:?}");
+    assert_eq!(newest["chain_truncated"], serde_json::json!(true));
+    // The oldest run has no predecessors and no truncation flag.
+    let oldest = by_run[&1];
+    assert!(oldest["chain"].as_array().unwrap().is_empty());
+    assert_eq!(oldest["chain_truncated"], serde_json::json!(false));
+    // A deeper chain_depth request walks further, to the actual end.
+    let (_, payload) = stage_history(port, "stage=build&limit=200&chain_depth=11");
+    let by_run: HashMap<u64, &Value> = payload["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["run"].as_u64().unwrap(), r))
+        .collect();
+    let newest = by_run[&12];
+    assert_eq!(newest["chain"].as_array().unwrap().len(), 11);
+    assert_eq!(newest["chain_truncated"], serde_json::json!(false));
+    let (status, _) = stage_history(port, "stage=build&limit=200&chain_depth=11");
+    assert_eq!(status, 200);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The workitems payload carries the pipeline-board card context:
+/// `run_count`, `latest_run_status` and `last_outcome` (issue #103).
+#[test]
+fn test_workitems_cards_carry_run_context() {
+    let home = tmp_path("stage-cards");
+    let item = "masoudghanbarii/spiral#103";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let ts = "2026-12-13T10:00:00Z";
+        for (run, kind, attrs) in [
+            (1u64, "run_started", serde_json::json!({})),
+            (1, "run_finished", serde_json::json!({"status": "failed"})),
+            (2, "run_started", serde_json::json!({})),
+        ] {
+            store
+                .append(&stage_span(item, Some(run), ts, kind, Stage::Build, attrs))
+                .unwrap();
+        }
+    }
+    let port = serve_home(&home);
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    let card = &items[0];
+    assert_eq!(card["run_count"], serde_json::json!(2));
+    assert_eq!(card["latest_run_status"], serde_json::json!("in_flight"));
+    assert_eq!(card["last_outcome"], serde_json::json!("failed"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Page contract (issue #103): the pipeline board, the debounced stage
+/// filter and the stage-history wiring are present in the served page.
+#[test]
+fn test_page_contract_board_and_debounced_stage_filter() {
+    // The page constant itself — this is a static contract test in the
+    // suite's style.
+    let text = spiral_cli::page::PAGE;
+    for needle in [
+        "Pipeline board",
+        "function debounce(",
+        "STAGE_DEBOUNCE_MS=300",
+        "stageFilter",
+        "stageStatus",
+        "/api/stage_history",
+        "next_cursor",
+        "chain_truncated",
+        "openStageDrawer",
+        "intake",
+        "plan",
+        "build",
+        "verify",
+        "merge",
+        "release",
+        "deploy",
+        "improve",
+    ] {
+        assert!(text.contains(needle), "page misses {needle}");
+    }
+    // The debounce constant is wired: the stage filter's input listener
+    // routes through the debounced reload built with STAGE_DEBOUNCE_MS.
+    assert!(
+        text.contains("const stageFilterChanged=debounce(function(){"),
+        "debounced reload built"
+    );
+    assert!(
+        text.contains("},STAGE_DEBOUNCE_MS);"),
+        "constant passed to debounce"
+    );
+    let filter_listener = text.find("input.addEventListener('input',function(){stageState.filter=input.value.trim();stageFilterChanged();})");
+    assert!(filter_listener.is_some(), "filter input is debounced");
+}

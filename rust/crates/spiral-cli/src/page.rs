@@ -26,6 +26,10 @@ code{font-family:var(--mono);font-size:11px;color:var(--acc)}
 .warn{background:rgba(210,153,34,.15);color:var(--warn)}
 .dim{color:var(--dim)} .panel{background:var(--panel);border:1px solid var(--line);
 border-radius:8px;padding:10px 6px}
+.card{background:var(--bg);border:1px solid var(--line);border-radius:6px;
+padding:5px 6px;margin:3px 2px;font-size:11px}
+.lens{cursor:pointer}
+.lens:hover{color:var(--acc)}
 #refreshed{color:var(--dim);font-size:10px}
 .warnbar{border:1px solid var(--warn);border-radius:8px;padding:6px 10px;margin-bottom:10px;color:var(--warn)}
 a{color:var(--acc);text-decoration:none}
@@ -37,6 +41,14 @@ timeline{font-size:11px}
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
 <h2>Work items</h2><div class="panel" id="workitems"></div>
+<h2>Pipeline board</h2><div class="panel" id="board"></div>
+<div id="stageBox" class="panel" style="display:none;margin-top:6px">
+<div><b id="stageTitle"></b> <span class="dim" id="stageMeta"></span>
+<select id="stageStatus"><option value="">all</option><option value="in_flight">in flight</option><option value="success">success</option><option value="failed">failed</option></select>
+<input id="stageFilter" placeholder="filter item or run" style="margin-left:4px">
+<span class="lens" id="stageClose">✕ close</span></div>
+<div id="stageRows" style="margin-top:4px"></div>
+<div class="lens" id="stageMore" style="display:none;margin-top:4px">load more…</div></div>
 <h2>Run scorecards</h2><div class="panel" id="scorecards"></div>
 <h2>Factory metrics</h2><div class="panel" id="metrics"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
@@ -128,7 +140,69 @@ if(!items.length){el.innerHTML='<span class="dim">no work items in the trace sto
 rows='';items.forEach(it=>{rows+='<tr><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+
 '</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td>'+shortIso(it.last_ts)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>runs</th><th>retries</th><th>last activity</th></tr>'+rows+'</table>'+
-'<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';}
+'<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';
+renderBoard(d);}
+const BOARD=['intake','plan','build','verify','merge','release','deploy','failed','improve'];
+const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'verify',merged:'merge',released:'release',live:'deploy',failed:'failed',parked:'failed',rolled_back:'failed',closed:'improve',answered:'improve'};
+const STAGE_DEBOUNCE_MS=300;
+function debounce(fn,ms){let timer=null;return function(){clearTimeout(timer);const self=this,args=arguments;timer=setTimeout(function(){fn.apply(self,args);},ms);};}
+function runStatusPill(s){const cls=s==='success'?'ok':(s==='failed'?'bad':'warn');return pill(cls,esc(s==null?'in flight':String(s).replace('_',' ')));}
+function stageRunRow(r){return '<div class="card">'+runStatusPill(r.status)+' <b>run '+esc(r.run)+'</b>'+
+(r.item?' <code>'+esc(r.item)+'</code>':'')+' <span class="dim">'+shortIso(r.first_ts)+' → '+
+shortIso(r.last_ts)+' · '+esc(r.touches)+' span(s) · kind '+esc(r.last_kind||'')+
+' · chain '+(r.chain&&r.chain.length?esc(r.chain.join(', ')):'—')+
+(r.chain_truncated?' <span class="warn">… truncated</span>':'')+'</span></div>';}
+const stageState={stage:null,status:'',filter:'',cursor:null,items:[]};
+function stageParams(reset){const p=['stage='+encodeURIComponent(stageState.stage)];
+if(stageState.status)p.push('status='+encodeURIComponent(stageState.status));
+if(stageState.filter)p.push('filter='+encodeURIComponent(stageState.filter));
+if(stageState.cursor&&!reset)p.push('cursor='+encodeURIComponent(stageState.cursor));
+return p.join('&');}
+async function loadStage(reset){if(!stageState.stage)return;
+try{const res=await fetch('/api/stage_history?'+stageParams(reset),{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);const d=await res.json();
+if(reset)stageState.items=[];
+stageState.items=stageState.items.concat(d.runs||[]);
+stageState.cursor=d.next_cursor||null;renderStage(d);}catch(e){
+document.getElementById('stageRows').innerHTML='<span class="dim">stage history fetch failed: '+esc(String(e))+'</span>';}}
+function renderStage(d){document.getElementById('stageMeta').textContent=
+(d.total==null?'—':d.total)+' run(s)'+(d.parse_errors?', parse_errors='+d.parse_errors:'');
+document.getElementById('stageRows').innerHTML=stageState.items.map(stageRunRow).join('')||
+'<span class="dim">no runs recorded for this stage (empty trace store?)</span>';
+document.getElementById('stageMore').style.display=d.next_cursor?'':'none';}
+function openStageDrawer(stage,status){stageState.stage=stage;stageState.status=status||'';
+stageState.filter='';stageState.cursor=null;stageState.items=[];
+document.getElementById('stageFilter').value='';document.getElementById('stageStatus').value=stageState.status;
+document.getElementById('stageTitle').textContent='stage · '+stage;
+document.getElementById('stageRows').innerHTML='<span class="dim">loading…</span>';
+document.getElementById('stageMore').style.display='none';
+document.getElementById('stageBox').style.display='';loadStage(true);}
+const stageFilterChanged=debounce(function(){stageState.cursor=null;stageState.items=[];loadStage(true);},STAGE_DEBOUNCE_MS);
+function initStageEvents(){
+const input=document.getElementById('stageFilter');
+input.addEventListener('input',function(){stageState.filter=input.value.trim();stageFilterChanged();});
+const select=document.getElementById('stageStatus');
+select.addEventListener('change',function(){stageState.status=select.value;stageState.cursor=null;stageState.items=[];loadStage(true);});
+document.getElementById('stageClose').addEventListener('click',function(){
+document.getElementById('stageBox').style.display='none';stageState.stage=null;stageState.items=[];});
+document.getElementById('stageMore').addEventListener('click',function(){loadStage(false);});}
+function renderBoard(d){const items=d.items||[];const cols={};
+BOARD.forEach(function(stage){cols[stage]=[];});
+items.forEach(function(it){cols[STATE_TO_STAGE[String(it.state||'')]||'intake'].push(it);});
+let out='<table style="table-layout:fixed"><tr>';
+BOARD.forEach(function(stage){const clickable=stage!=='failed';
+out+='<th'+(clickable?' class="lens" onclick="openStageDrawer(\''+stage+'\')" title="open stage history"':'')+'>'+
+stage+' <span class="dim">'+cols[stage].length+'</span></th>';});
+out+='</tr></table><table style="table-layout:fixed"><tr>';
+BOARD.forEach(function(stage){out+='<td style="vertical-align:top">';
+cols[stage].forEach(function(it){out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+
+'<div class="dim">runs '+esc(it.run_count==null?(it.runs||[]).length:it.run_count)+
+(it.latest_run_status==null?'':' · latest '+runStatusPill(it.latest_run_status))+
+(it.last_outcome==null?'':' · outcome '+cardOutcomePill(it.last_outcome))+'</div></div>';});
+if(!cols[stage].length)out+='<span class="dim">—</span>';
+out+='</td>';});
+out+='</tr></table><div class="dim" style="padding:4px 8px 0">a stage column header opens that stage\'s run history (issue #103); task cards carry run context</div>';
+document.getElementById('board').innerHTML=out;}
 async function pollItems(){try{const res=await fetch('/api/workitems',{cache:'no-store'});
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderItems(await res.json());}catch(e){document.getElementById('workitems').innerHTML=
@@ -170,6 +244,7 @@ renderMetrics(await res.json());}catch(e){document.getElementById('metrics').inn
 '<span class="dim">metrics fetch failed: '+esc(String(e))+'</span>';}}
 poll();setInterval(poll,5000);
 pollItems();setInterval(pollItems,5000);
+initStageEvents();
 pollScorecards();setInterval(pollScorecards,5000);
 pollMetrics();setInterval(pollMetrics,5000);
 </script></body></html>

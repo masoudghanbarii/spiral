@@ -237,6 +237,28 @@ impl TraceStore {
         spans
     }
 
+    /// Every fleet day the store holds, as the `yyyy-mm-dd` stem of its
+    /// `traces/_fleet/` file, sorted. Odd entries are skipped, never
+    /// fatal; readers use it to walk the item-less spans day by day
+    /// with [`Self::read_fleet`].
+    pub fn fleet_dates(&self) -> Vec<String> {
+        let mut dates = Vec::new();
+        let Ok(entries) = fs::read_dir(self.home.join(TRACES).join(FLEET)) else {
+            return dates;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(date) = name.strip_suffix(".jsonl") else {
+                continue;
+            };
+            if date_of(date).is_ok() {
+                dates.push(date.to_string());
+            }
+        }
+        dates.sort();
+        dates
+    }
+
     /// Every work item that has a trace file, sorted owner, repo, issue.
     /// Unreadable or odd entries are skipped, never fatal.
     pub fn list_items(&self) -> io::Result<Vec<ItemRef>> {
