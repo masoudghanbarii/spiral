@@ -1474,6 +1474,367 @@ fn test_page_contract_retry_button() {
     }
 }
 
+// ----------------------------------------------------- force-start (#141)
+
+/// An owner dashboard with its own trace store, serving on a loopback
+/// port; the item sits **seen** (one `event_seen` span, the work item
+/// issue #141 names: one that would fail pre-analysis) and, when
+/// `with_trigger` stands, one enabled trigger rule covers its repo —
+/// the same rules table `GET /api/triggers` serves.
+fn force_start_dashboard(home: String, with_trigger: bool) -> u16 {
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let item = "masoudghanbarii/spiral#141";
+        store
+            .append(&work_span(
+                item,
+                None,
+                "2026-12-10T21:00:00Z",
+                "event_seen",
+                serde_json::json!({"event": "issues", "action": "opened"}),
+            ))
+            .unwrap();
+    }
+    if with_trigger {
+        spiral_store::trigger_state::add_rule(
+            std::path::Path::new(&home),
+            &spiral_core::trigger_engine::TriggerRule::validated(
+                "fleet-wide",
+                spiral_core::trigger_engine::EventKind::Queued,
+                None,
+                None,
+                None,
+                None,
+                spiral_core::trigger_engine::TriggerAction::RecordOnly,
+                true,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    port
+}
+
+/// The endpoint path for the fixture item, URL-encoded the way the
+/// dashboard's `encodeURIComponent` spells it.
+const FORCE_START_PATH: &str = "/api/runs/masoudghanbarii%2Fspiral%23141/force-start";
+
+/// A manual run of a seen item past the pre-analysis gates is accepted,
+/// appends one `force_started` span carrying the manual origin, the
+/// operator identity and the force-start flag with the elevated
+/// priority, and the re-queue shows up in the served work items: state
+/// `queued`, the view's force-start flag on, the button pending until
+/// the attempt links.
+#[test]
+fn test_force_start_endpoint_queues_a_manual_run() {
+    let home = tmp_path("force-start-accept");
+    let port = force_start_dashboard(home.clone(), true);
+    let (status, body, _) = post(port, FORCE_START_PATH, br#"{"note": "critical bug"}"#);
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(
+        payload["item"],
+        serde_json::json!("masoudghanbarii/spiral#141")
+    );
+    assert_eq!(payload["state"], serde_json::json!("queued"));
+
+    // The appended span: same work item, the manual vocabulary on its
+    // attrs, nothing else on the trace touched.
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&"masoudghanbarii/spiral#141".parse().unwrap());
+    assert_eq!(trace.spans.len(), 2);
+    let span = trace
+        .spans
+        .iter()
+        .find(|s| s.kind == "force_started")
+        .unwrap();
+    assert_eq!(span.run, None, "the span is linked, not run-scoped");
+    assert_eq!(span.attrs["origin"], serde_json::json!("manual"));
+    assert_eq!(span.attrs["force_start"], serde_json::json!(true));
+    assert_eq!(span.attrs["priority"], serde_json::json!("elevated"));
+    assert_eq!(span.attrs["operator"], serde_json::json!("operator"));
+    assert_eq!(span.attrs["note"], serde_json::json!("critical bug"));
+
+    // The work items payload reflects the queue signal: state queued,
+    // the manual origin readable, the manual run pending (no attempt
+    // linked yet), the button still rendered and not allowed.
+    let (status, items_body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let items: Value = serde_json::from_slice(&items_body).unwrap();
+    let row = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#141"))
+        .expect("the forced item")
+        .clone();
+    assert_eq!(row["state"], serde_json::json!("queued"));
+    assert_eq!(row["force_started"], serde_json::json!(true));
+    assert_eq!(row["manual_run"]["visible"], serde_json::json!(true));
+    assert_eq!(row["manual_run"]["allowed"], serde_json::json!(false));
+    assert_eq!(
+        row["manual_run"]["reason"],
+        serde_json::json!("run_already_pending")
+    );
+    assert_eq!(row["manual_run"]["pending"], serde_json::json!(true));
+    assert_eq!(row["manual_run"]["attempt_run"], serde_json::Value::Null);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Every refusal of the gate vocabulary, over the same endpoint: an
+/// unconfigured trigger, a state outside the invokable window, and the
+/// double submit inside the guard window — each 409 with its reason,
+/// and a refused request never wedges the slot (the reason repeats).
+#[test]
+fn test_force_start_refuses_per_the_gate_vocabulary() {
+    // No rules artifact: the trigger is not configured, the manual path
+    // does not exist (the pre-analysis-gate bypass is the trigger's
+    // capability, not a free-for-all).
+    let home = tmp_path("force-start-unnetworked");
+    let port = force_start_dashboard(home.clone(), false);
+    for _ in 0..2 {
+        let (status, body, _) = post(port, FORCE_START_PATH, b"{}");
+        assert_eq!(status, 409);
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            payload["error"],
+            serde_json::json!("trigger_not_configured")
+        );
+    }
+    let _ = std::fs::remove_dir_all(&home);
+
+    // A merged item: outside the invokable window even with the
+    // trigger standing.
+    let home = tmp_path("force-start-merged");
+    let port = force_start_dashboard(home.clone(), true);
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let item = "masoudghanbarii/spiral#141";
+        for (ts, kind, attrs) in [
+            ("2026-12-10T21:30:00Z", "run_started", serde_json::json!({})),
+            (
+                "2026-12-10T21:40:00Z",
+                "run_finished",
+                serde_json::json!({"status": "success"}),
+            ),
+            ("2026-12-10T22:00:00Z", "pr_merged", serde_json::json!({})),
+        ] {
+            store
+                .append(&work_span(item, Some(9), ts, kind, attrs))
+                .unwrap();
+        }
+    }
+    let (status, body, _) = post(port, FORCE_START_PATH, b"{}");
+    assert_eq!(status, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("not_invokable"));
+
+    // The refusal released the slot: the same refusal answers again —
+    // never a stale `run_already_pending` from a refused accept.
+    let (again, _, _) = post(port, FORCE_START_PATH, b"{}");
+    assert_eq!(again, 409);
+    let _ = std::fs::remove_dir_all(&home);
+
+    // A second POST inside the guard window of an accepted one is the
+    // pending conflict, and appends nothing twice.
+    let home = tmp_path("force-start-double");
+    let port = force_start_dashboard(home.clone(), true);
+    let (first, _, _) = post(port, FORCE_START_PATH, b"{}");
+    assert_eq!(first, 200);
+    let (second, body, _) = post(port, FORCE_START_PATH, b"{}");
+    assert_eq!(second, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("run_already_pending"));
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&"masoudghanbarii/spiral#141".parse().unwrap());
+    assert_eq!(
+        trace
+            .spans
+            .iter()
+            .filter(|s| s.kind == "force_started")
+            .count(),
+        1
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A run in flight is refused — and the in-flight moment keeps the
+/// button **rendered but disabled** in the work items payload (the
+/// acceptance criterion's disabled state), never blanked away.
+#[test]
+fn test_force_start_refuses_an_in_flight_run_but_keeps_the_button() {
+    let home = tmp_path("force-start-flight");
+    let port = force_start_dashboard(home.clone(), true);
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let item = "masoudghanbarii/spiral#141";
+        for (ts, kind, attrs) in [
+            ("2026-12-10T21:30:00Z", "run_started", serde_json::json!({})),
+            ("2026-12-10T21:35:00Z", "progress", serde_json::json!({})),
+        ] {
+            store
+                .append(&work_span(item, Some(9), ts, kind, attrs))
+                .unwrap();
+        }
+    }
+    // The endpoint refuses the collision.
+    let (status, body, _) = post(port, FORCE_START_PATH, b"{}");
+    assert_eq!(status, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("attempt_in_flight"));
+
+    // The payload keeps the button honest: visible (building is the
+    // disabled in-flight moment), not allowed, the reason spelled.
+    let (status, items_body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let items: Value = serde_json::from_slice(&items_body).unwrap();
+    let row = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#141"))
+        .expect("the building item")
+        .clone();
+    assert_eq!(row["state"], serde_json::json!("building"));
+    assert_eq!(row["manual_run"]["visible"], serde_json::json!(true));
+    assert_eq!(row["manual_run"]["allowed"], serde_json::json!(false));
+    assert_eq!(
+        row["manual_run"]["reason"],
+        serde_json::json!("attempt_in_flight")
+    );
+    // The linkage field stays empty: this is the automatic run's
+    // flight, no manual run was issued and nothing is linked.
+    assert_eq!(row["manual_run"]["attempt_run"], serde_json::Value::Null);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Pitfall two, served: the manual-run button renders exactly when an
+/// enabled trigger covers the item — only the configuration's enabled
+/// flag moves it, and a toggling sequence (off, on, off) lands it back
+/// where it was, with the spans never consulted twice differently.
+#[test]
+fn test_workitems_manual_run_follows_the_trigger_toggle() {
+    let home = tmp_path("force-start-toggle");
+    let port = force_start_dashboard(home.clone(), false);
+    let manual_run = |port: u16| -> Value {
+        let (status, body, _) = get(port, "/api/workitems");
+        assert_eq!(status, 200);
+        let items: Value = serde_json::from_slice(&body).unwrap();
+        items["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#141"))
+            .expect("the seen item")["manual_run"]
+            .clone()
+    };
+    // The trigger is off: the button does not render.
+    let run = manual_run(port);
+    assert_eq!(run["visible"], serde_json::json!(false));
+    // Toggled on: rendered, allowed.
+    spiral_store::trigger_state::add_rule(
+        std::path::Path::new(&home),
+        &spiral_core::trigger_engine::TriggerRule::validated(
+            "fleet-wide",
+            spiral_core::trigger_engine::EventKind::Queued,
+            None,
+            None,
+            None,
+            None,
+            spiral_core::trigger_engine::TriggerAction::RecordOnly,
+            true,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let run = manual_run(port);
+    assert_eq!(run["visible"], serde_json::json!(true));
+    assert_eq!(run["allowed"], serde_json::json!(true));
+    assert_eq!(run["reason"], serde_json::json!(""));
+    // Toggled off again: gone — no wedged rendering.
+    spiral_store::trigger_state::delete_rule(std::path::Path::new(&home), "fleet-wide").unwrap();
+    let run = manual_run(port);
+    assert_eq!(run["visible"], serde_json::json!(false));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The gate the endpoint serves: bad bodies and bad items are 400s, an
+/// oversized body is 413, and the `/api/v1/runs/{item}/force-start`
+/// alias of the issue's spelling reaches the same endpoint.
+#[test]
+fn test_force_start_contract_shapes() {
+    let home = tmp_path("force-start-shapes");
+    let port = force_start_dashboard(home.clone(), true);
+    // Unparsable body refused before any effect.
+    let (status, body, _) = post(port, FORCE_START_PATH, b"not json");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    // A body that is not an object is refused the same way.
+    let (status, body, _) = post(port, FORCE_START_PATH, b"[1,2]");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    // A non-item path segment is a bad item.
+    let (status, body, _) = post(port, "/api/runs/not-an-item/force-start", b"{}");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_item"));
+    // The issue's `/api/v1/runs/{item}/force-start` spelling: accepted
+    // and guarded like the canonical path.
+    let (status, body, _) = post(
+        port,
+        "/api/v1/runs/masoudghanbarii%2Fspiral%23141/force-start",
+        b"{}",
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    let (status, _, _) = post(
+        port,
+        "/api/v1/runs/masoudghanbarii%2Fspiral%23141/force-start",
+        b"{}",
+    );
+    assert_eq!(status, 409, "the alias shares the guard window");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The manual-run route permissions (issue #141): the POST needs
+/// `write:runs` on the named item — the same write resource the retry
+/// names — and an item-scoped credential is checked against it.
+#[test]
+fn test_force_start_route_permission() {
+    let permission = server::route_permission(
+        "POST",
+        "/api/runs/masoudghanbarii%2Fspiral%23141/force-start",
+        "",
+    )
+    .expect("the manual-run route routes");
+    assert_eq!(permission.action, "write");
+    assert_eq!(permission.resource, "runs");
+    assert_eq!(
+        permission.item.as_deref(),
+        Some("masoudghanbarii/spiral#141")
+    );
+    // The alias routes identically.
+    let permission = server::route_permission(
+        "POST",
+        "/api/v1/runs/masoudghanbarii%2Fspiral%23141/force-start",
+        "",
+    )
+    .expect("the alias routes");
+    assert_eq!(
+        permission.item.as_deref(),
+        Some("masoudghanbarii/spiral#141")
+    );
+}
+
 // ------------------------------------------------------------ reviews (#129)
 
 /// The served review route permissions (issue #129): reads need

@@ -4,14 +4,18 @@
 //! with exit 2), source discovery + tail reads, the GET routes
 //! (`/`, `/favicon.png`, `/api/lifecycle`, `/api/workitems`,
 //! `/api/scorecards`, `/api/metrics`, `/api/experiments`,
-//! `/api/stage_history`, `/api/hooks`), and the one write route of
-//! issue #115: `POST /api/runs/{item}/retry` (the `/api/v1/runs/{item}/
-//! retry` spelling of the issue is an alias) — re-queues a failed run,
-//! guarded against double submissions by an in-memory pending-event
+//! `/api/stage_history`, `/api/hooks`), and the write routes of
+//! issues #115 and #141: `POST /api/runs/{item}/retry` (the
+//! `/api/v1/runs/{item}/retry` spelling of the issue is an alias) —
+//! re-queues a failed run, and `POST /api/runs/{item}/force-start`
+//! (the alias spelling likewise) — queues a manual run of an invokable
+//! item past the pre-analysis gates, guarded against double
+//! submissions by an in-memory pending-event
 //! set. The pure logic lives in
 //! `spiral-core::lifecycle`, `spiral-core::state`,
 //! `spiral-core::scorecard`, `spiral-core::metrics`,
-//! `spiral-core::stage_history` and `spiral-core::retry` (ADR-0001 D2).
+//! `spiral-core::stage_history`, `spiral-core::retry` and
+//! `spiral-core::force_start` (ADR-0001 D2).
 //! Written for issue #7 as
 //! the port of the original Python dashboard that issue #56 removed
 //! once this server took over.
@@ -55,6 +59,16 @@ pub const RETRY_GUARD_WINDOW_S: f64 = 300.0;
 /// The POST-body cap of the retry endpoint (a note, at most — anything
 /// larger is refused without reading it).
 pub const RETRY_BODY_CAP: usize = 64 * 1024;
+
+// -------------------------------------------------------- force-start (#141)
+
+/// The double-submit guard window of the manual-run endpoint (issue
+/// #141): a work item's accepted force-start keeps its pending slot
+/// this long and a second POST inside the window is refused with a
+/// conflict instead of queueing a duplicate attempt — the process-
+/// memory belt under the span-level `run_already_pending` check, which
+/// holds across restarts and processes.
+pub const FORCE_START_GUARD_WINDOW_S: f64 = 300.0;
 
 pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n\nusage: spiral intake\n\nthe relay intake (ADR-0001 D1, issue #40): subscribe to the smee.io\nrelay of the GitHub webhook, verify every event's signature, run the\ndeduplicate / loop-guard / trusted-author / anti-loop / count-ceiling /\ncooldown / hourly-cap / queue gates and append one span per verdict\n(event_seen, queued, skipped, notify_only, queue_full_drop,\nloop_guard_rejection, unmatched_webhook; the connection lifecycle as\nstream_* spans); exits 2 unless [modes] intake = \"on\", and takes the\nrelay URL and hook secret from [intake] in the spiral home's local.toml\n(neither is ever printed); the capability is off by default\n\nusage: spiral owner add <email> --id <opaque-id> [--name <display-name>]\n           [--type human|bot|service] [--status active|inactive]\n           [--disconnected] [--home <dir>]\n       spiral owner remove <email> [--home <dir>]\n       spiral owner show [--home <dir>]\n\nthe account directory of the owner identity resolution (issue #126): the\naccounts a target's `owner` validates against — one row per account,\nkeyed by the email the factory speaks (the portable spelling; an opaque\ninternal id is never accepted as an owner, by add, export or intake).\n`add` records one account (a duplicate email or id is refused) with its\ntype (default human; only a human may own work), its membership (default\nactive) and its subscription connection (default connected;\n--disconnected records it unconnected); `remove` takes one out by email;\n`show` prints the directory as one JSON line. The directory lives in the\nspiral home's owner_directory/ (--home redirects it); a target whose\nowner is missing, not active, not human or disconnected fails the intake\nwith the named reason — the other targets' events queue unaffected.\nExits 0 on success, 1 on I/O or a held row lock (busy is retryable), 2\non usage or validation failures\n\nusage: spiral report <issue-number> <phase> [message...]\n\nthe builder's issue comment (issue #41): posts one comment of the\n**Issue agent · run N · phase** shape with the anti-loop marker; the\nrun id, model, repository and marker come from the environment the\nrunner hands the builder (SPIRAL_RUN_ID / SPIRAL_MODEL / SPIRAL_REPO /\nSPIRAL_MARKER, with the daemon's ISSUE_AGENT_* spellings as fallbacks);\nphase is one of queued, start, progress, warn, summary, done, fail;\nexits 0 on a posted comment, otherwise 2\n\nusage: spiral factory check [--root <dir>]\n\nvalidate factory/factory.toml against factory/invariants.toml under <dir>\n(default: the current directory) and print one JSON line: {\"ok\": true,\n\"version\"} with exit 0, or {\"ok\": false, \"errors\"} with exit 2; a\ndeclared target owner (issue #126) must also resolve against the\naccount directory of the spiral home (active membership, a human\naccount, a connected subscription) — every unresolved target is one\nerror; a target with no owner is never checked\n\nusage: spiral factory export [--root <dir>]\n\nthe factory definition under <dir> (default: the current directory)\nserialised back to factory.toml text on stdout (issue #126): the\nemail-only round-trip — a target's owner serialises as the email the\nfactory carries, never an opaque account id, and an owner-less target\ncarries no owner line; exit 0 with the text, 2 when the definition\ndoes not load\n\nusage: spiral score [--item owner/repo#n]\n\nprint one JSON line per run scorecard (ADR-0001 F7) — for one item with\n--item, or for every item of the trace store; finished scorecards are\nalso recorded as scorecard spans, and running the command again appends\nnothing\n\nusage: spiral stage-index up|down [--home <dir>]\n\nthe stage-context\nmigration of the trace store (issue #103): up creates or refreshes the\nstage_index artifact of the store home (schema declaration + one index\nfile per pipeline stage), down removes the artifact whole — no orphaned\nschema after a rollback; both print one JSON line\n\nusage: spiral metrics [--last <n>] [--by-factory]\n\nthe fleet metrics of the hill-climbing loop (issue #36) over the\nfinished runs of the trace store, as one JSON object: {\"metrics\":\n{...}}, plus {\"by_factory\": [...]} with --by-factory, the always-on\nintake-source segmentation of issue #106, {\"by_source\": [...]}, and\nthe delivery quality of issue #93; --last <n>\nnarrows the window to the last n items that finished (by item); the\nnumbers are the same as GET /api/metrics reads for the same store\n\nusage: spiral migrate --forward | --reverse\n\nthe store migrations of issue #106, applied to the trace store at\n$SPIRAL_HOME; --forward backfills every span that carries no\nsource_identity with \"unknown\" (historical data classifies under it,\ncreator_identity and origin_ticket stay unset); --reverse strips the\nattribution and cost_scope fields again, including any incorrectly\nassociated records, the data repair a rollback needs; both passes are\nidempotent, rewrite files atomically, never touch span ids or lines\nthey cannot parse, and print one JSON report (mode, files, spans,\nchanged, parse_errors, errors)\n\nusage: spiral experiment list\n\nthe experiment ledger of the hill-climbing loop (issue #38) as one JSON\nline: {\"experiments\": [...]}, in started_ts order — the same list GET\n/api/experiments returns for the same store (issue #38)\n\nusage: spiral update [--check]\n\ncheck for a newer release (--check prints one JSON line with `current`,\n`latest` and `update_available`) or run scripts/install.sh for the latest\nrelease; the running version is what `spiral --version` prints\n\nusage: spiral run [--once] [--interval <seconds>]\n\nthe reactor loop (ADR-0001 D5, issue #26): one pass is load (an invalid\nfactory prints the problems and exits 2), ingest the daemon log and\nGitHub, fold every item, decide, execute each action under its\ncapability's mode, and print one JSON pass line to stderr (ts, items,\nactions, done, shadow, failed); sleeps --interval seconds (default 30)\nbetween passes, or exits after one pass with --once\n\nusage: spiral analyze [--dry-run]\n\none pass of the engine analysis (ADR-0001 D8, issue #37): the failure\nsignatures of the last improve.window_items items (default 30) counted,\nthe candidates under improve.min_count and improve.max_open proposed by\nthe agent chain, and each validated proposal opened as one\nfactory-improvement-labelled issue (or rehearsed, when the improve mode\nis shadow); appends one analysis_run span, the mark spiral run reads —\nanalysis starts at most once per improve.every_hours (default 24);\n--dry-run performs no effect and appends no span\n\nusage: spiral release-check <owner/repo>\n\nprint the release decision of one target (ADR-0001 D7, issue #33) as\none JSON line — {\"decision\":\"ship\", tag, items, notes} or\n{\"decision\":\"hold\", reasons} — read-only: GitHub is read, and no\nrelease is created, no span is appended; a repo that is no factory\ntarget exits 2\n\nusage: spiral automation <verb> [...]\n\nthe declarative automation lifecycle (issue #101): validate a YAML\nautomation document (`validate <file>`), print the plan the document\nwould apply (`plan <file>`, one JSON line with the plan token), apply\nit under that token (`apply <file> --token <token>` — the token is\nre-derived at apply time, so any drift between plan and apply is\nrefused), show the live state (`show`), batch-validate or rotate\ncredentials (`credentials-validate <ref>...` reads the index once for\nany number of refs; `credentials-rotate <id> --fingerprint <f>`\nbumps the credential epoch, never the revision, so in-flight plans\nstay valid), reverse an ownership migration\n(`reverse-owner <name>`), merge freshly-discovered bindings\n(`refresh <file>` — a pinned binding is never touched), or fold an\napi-side view sync (`sync-views <view> <automation>...` — a change\nthe YAML schema cannot express is refused, never dropped); exits 0 on\nsuccess, 1 on I/O or a held row lock, 2 on usage or validation\nfailures, 3 on a refused fold\n\nusage: spiral hooks status
        spiral hooks sync <owner/repo> [--force] [--workspace <id>]\n\nthe webhook lifecycle (issue #108): `status` prints one JSON line\n{\"hooks\": {\"schema\", \"fresh_window_s\", \"repos\": [...]}} — the\nreadiness projection of the hook ledger (state, hook-exists,\nsecret-configured, workspaces, last-delivery freshness of every\nmanaged repository; no secret material anywhere, the boolean only).\n`sync` ensures the workspace's hook on the repository: it shares the\nprovisioned one, adopts a same-url hook GitHub already carries\n(updating its secret), or creates a fresh hook with a fresh signing\nsecret (held encrypted at rest, printed nowhere); --force takes the\nslot past a stale or stuck claim (the manual sync fallback — the\ndisplaced holder is what the sync reports), --workspace <id> names\nthe claiming workspace (default local); failures print a kind name\nonly (gh stderr and every secret stay out of the process's output);\nGET /api/hooks serves the same projection, ?fresh_s=<seconds> is the\ndelivery-freshness window\n\nusage: spiral credproxy add-token <member> <provider> <token> [--key-file <path>]\n       spiral credproxy status\n       spiral credproxy bump <credential-id> <new-token> [--key-file <path>]\n       spiral credproxy revoke <credential-id>\n       spiral credproxy rotate-owner <credential-id> <new-member>\n       spiral credproxy serve <credential-id> [--port <port>] [--key-file <path>]\n\nthe subscription credential proxy (issue #102): add or rotate a\nmember's subscription token in the sealed credential store (at-rest:\nAES-like keystream seal over SHA-256; the key never touches the\ndisk), revoke it (open leases are reclaimed), rotate the credential's\nowner (open leases move to revalidating), print the store's status,\nor serve the loopback proxy the leased agent runs send their provider\ntraffic through (bound to 127.0.0.1 only; the lease id arrives in the\nX-Spiral-Lease header; redirects are refused, bodies are capped, and\nevery response is redacted of the leased token). The master key comes\nfrom SPIRAL_CREDPROXY_KEY or --key-file <path>; it is never printed\nor stored\n\nusage: spiral assignment add <agent-id> --credential <credential-id> [--home <dir>]\n       spiral assignment remove <agent-id> [--home <dir>]\n       spiral assignment reorder <agent-1> <agent-2> ... [--home <dir>]\n       spiral assignment show [--home <dir>]\n\nthe agent-assignment rotation (issue #107): add a member (its\nsubscription must be connected; the credential id is required and\nunique per member), remove one (the roster never empties — the last\nmember stays), reorder the whole roster (the order names every member\nexactly once), or show the state as one JSON line. The runner pins\nevery dequeued run to the rotation's next eligible agent, round-robin,\nand the run's credential lease rides that agent's credential; taskless\nruns reserve the next turn instead of consuming one, and duplicate\ndeliveries never spend a second one. Exits 0 on success, 1 on I/O or\na held row lock (busy is retryable), 2 on usage or validation failures\n\nusage: spiral verify quality capture|check|propose [--root <dir>]\n\nthe ratcheting code-quality budget (issue #116): capture measures the\ncodebase once and writes the `[quality_budget]` into\nfactory/factory.toml — the baseline, lowered but never raised unless\n--allow-raise is given, and every overridden raise is logged as a\nquality_budget_raised span with the old value, the new value and the\ntimestamp; check measures the same way and enforces the budget as one\nJSON report (pass/fail per metric with the value, the budget and the\ndelta; exit 1 on any regression, a skipped pass with no budget), and\nis what `factory check` runs inside CI so regressing a metric fails\nthe factory step; propose is the drift guard — the limits the improved\ncodebase calls for, with the exact section text to capture\n\nusage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue]\n           [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nthe CI pipeline optimizer's plan (issue #118): the changed file paths\nof a pull request classified with the committed [ci] rules and one\nJSON line printed ({\"classification\", \"full_ci\", \"selected\", \"skipped\",\n\"post_merge_manifest_validation\", \"allowlist_hits\", \"mode\",\n\"spans_recorded\"}); config-only changes keep the build and the\nsecurity scans and skip the integration and e2e suites, a workspace\nmanifest touch arms the post-merge manifest validation, and every\nsecurity-allowlist or unclassified path folds to full CI; with --item\nand --record the ci_classified and ci_jobs_selected spans are appended\nto the trace store (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record]\n           [--root <dir>] [--store <dir>] [--run <n>]\n\nthe post-merge manifest validation (issue #118): the declared check\nidentifiers of the checkout (rust/Cargo.toml workspace members plus\nthe factory definition's frozen paths) resolved against the files that\nexist; prints {\"ok\", \"declared\", \"unresolved\", \"mode\"} and exits 0\nwhen every identifier resolves, 1 with the unresolved list otherwise;\nwith --item and --record the ci_postmerge_verified or\nci_postmerge_failed span is appended (only under [modes] optimize !=\noff)\n";
@@ -1102,6 +1116,12 @@ pub fn workitems_payload(home: &str) -> Value {
         Ok(list) => list,
         Err(e) => return on_error(format!("trace store listing: {e}")),
     };
+    // The trigger rules table (issue #141): loaded once, the same read
+    // the manual-run endpoint makes — every row's `manual_run` field
+    // folds the same configuration the backend acts on.
+    let trigger_rules = trigger_state::list_rules(&home)
+        .map(|read| read.rules)
+        .unwrap_or_default();
     /// Chronological sort key of a span timestamp — the tuple
     /// [`spiral_core::span::ts_key`] returns (an alias for bookkeeping).
     type TsKey = (u64, u64, u64, u64, u64, u64, u64);
@@ -1164,6 +1184,17 @@ pub fn workitems_payload(home: &str) -> Value {
             obj.insert(
                 "retry".into(),
                 serde_json::to_value(retry).unwrap_or(Value::Null),
+            );
+            // The manual-run button's state (issue #141): the same pure
+            // read the desktop button takes — visibility, allowance,
+            // reason, and the pending/attempt linkage of a manual run.
+            let configured = view.item.as_ref().is_some_and(|item_ref| {
+                spiral_core::force_start::trigger_configured(&trigger_rules, item_ref)
+            });
+            let manual_run = spiral_core::force_start::status(&trace.spans, configured);
+            obj.insert(
+                "manual_run".into(),
+                serde_json::to_value(manual_run).unwrap_or(Value::Null),
             );
         }
         rows.push((view.last_ts.as_deref().and_then(ts_key), label, row));
@@ -2004,6 +2035,17 @@ fn retry_item(path: &str) -> Option<String> {
     (!encoded.is_empty()).then(|| percent_decode(encoded))
 }
 
+/// The work item a manual-run POST path names (`/api/runs/{item}/
+/// force-start`, and the issue's `/api/v1/runs/{item}/force-start`
+/// spelling), percent-decoded; `None` for any other POST path.
+fn force_start_item(path: &str) -> Option<String> {
+    let rest = path
+        .strip_prefix("/api/v1/runs/")
+        .or_else(|| path.strip_prefix("/api/runs/"))?;
+    let encoded = rest.strip_suffix("/force-start")?;
+    (!encoded.is_empty()).then(|| percent_decode(encoded))
+}
+
 /// Percent-decode a request-target fragment (the dashboard sends the item
 /// ref encoded: `owner%2Frepo%23115`). Invalid escapes keep their text —
 /// the item parser rejects the mess with 400.
@@ -2188,6 +2230,160 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
             };
             refused(code, value)
         }
+    }
+}
+
+// -------------------------------------------- manual-run API (#141)
+
+/// The manual-run endpoint of issue #141: `POST /api/runs/{item}/
+/// force-start` bypasses the pre-analysis gates and queues a manual run
+/// of the work item — the operator's own way into the queue. The checks
+/// are the pure `spiral_core::force_start::plan`: an enabled trigger
+/// must cover the item (the manual path is the trigger's capability —
+/// the same rules table `GET /api/triggers` serves, so the endpoint and
+/// the button cannot drift apart), no run of it may be in flight, no
+/// manual run may be already queued without its attempt linking, and
+/// the item must be seen, queued or parked. The effect is one
+/// `force_started` span appended to the store, linked to the same work
+/// item — origin `manual`, the operator identity and the force-start
+/// flag with the elevated priority on its attrs; the state fold reads
+/// it back as a re-queue, and the runner's queue takes the job ahead of
+/// the waiting automatic ones. The failed-run spans a retry re-queues
+/// are never touched, and no gate verdict is rewritten — append-only.
+///
+/// Body: empty, or one JSON object — an object's string `note` and
+/// `operator` ride the span's attrs (the operator defaults to
+/// [`spiral_core::force_start::DEFAULT_OPERATOR`]), anything else is
+/// refused. Responses are one JSON object with `ok` (accepted) or
+/// `error` + `message` (refused): 200 accepted, 400 bad item/body,
+/// 409 trigger not configured / in flight / already pending / not
+/// invokable, 413 oversized body, 500 the store failed.
+fn api_force_start(
+    options: &Options,
+    guard: &RetryGuard,
+    item_text: &str,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    // Body shape: a JSON object at most; an oversized one is refused
+    // unread, an unparsable one refused before any effect.
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the force-start endpoint's size cap"}),
+        );
+    }
+    let body: Option<serde_json::Map<String, Value>> = if request.body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(&request.body) {
+            Ok(Value::Object(map)) => Some(map),
+            Ok(_) | Err(_) => {
+                return json(
+                    400,
+                    serde_json::json!({"error": "bad_body",
+                        "message": "the force-start body must be empty or one JSON object"}),
+                )
+            }
+        }
+    };
+    let note = body
+        .as_ref()
+        .and_then(|map| map.get("note"))
+        .and_then(Value::as_str)
+        .filter(|note| !note.trim().is_empty())
+        .map(|note| note.trim().chars().take(200).collect::<String>());
+    let operator = body
+        .as_ref()
+        .and_then(|map| map.get("operator"))
+        .and_then(Value::as_str)
+        .unwrap_or(spiral_core::force_start::DEFAULT_OPERATOR);
+    // The item ref in canonical spelling governs (the same text decodes
+    // to one store item, whatever the request spelled).
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let key = item.to_string();
+    // Double-submit guard (the TTL window), namespaced away from the
+    // retry endpoint's keys — the two write actions of one item are
+    // independent.
+    let guard_key = format!("force-start:{key}");
+    let now = system_now_f64();
+    if let Some(wait_s) = guard.admit(&guard_key, now, FORCE_START_GUARD_WINDOW_S) {
+        return json(
+            409,
+            serde_json::json!({"error": "run_already_pending",
+                "message": "a manual run of this work item was already accepted — wait for it to be picked up",
+                "retry_in_s": wait_s.round()}),
+        );
+    }
+    let refused = |code: u16, value: Value| {
+        guard.release(&guard_key);
+        json(code, value)
+    };
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return refused(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let trace = store.read_item(&item);
+    // The trigger rules table — the same artifact `GET /api/triggers`
+    // serves. A store hiccup reads as no enabled rules, which the plan
+    // refuses honestly: a manual run never starts off an unreadable
+    // configuration.
+    let rules = trigger_state::list_rules(&home)
+        .map(|read| read.rules)
+        .unwrap_or_default();
+    match spiral_core::force_start::plan(
+        &trace.spans,
+        spiral_core::force_start::trigger_configured(&rules, &item),
+    ) {
+        Ok(()) => {
+            // The queue signal: one new span, linked to the same work
+            // item — nothing on file is rewritten.
+            let span =
+                spiral_core::force_start::force_start_span(&item, now, operator, note.as_deref());
+            match store.append(&span) {
+                Ok(_) => json(
+                    200,
+                    serde_json::json!({"ok": true, "item": key,
+                        "span": span.id, "state": "queued"}),
+                ),
+                Err(e) => refused(
+                    500,
+                    serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                ),
+            }
+        }
+        Err(rejection) => refused(
+            // Every refusal is a conflict: the item, the trigger table
+            // or the queue is already in the state the request would
+            // fight with.
+            409,
+            serde_json::json!({"error": rejection.code(), "message": rejection.message()}),
+        ),
     }
 }
 
@@ -2692,6 +2888,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The manual-run route (issue #141): the same write
+                // resource the retry names — one work item's queue.
+                if let Some(item) = force_start_item(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "runs",
+                        item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 return None;
             }
             if method != "GET" {
@@ -3169,23 +3376,34 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         credential = Some(resolved);
     }
     let resp = if request.method == "POST" {
-        // The write routes (issues #115, #129 and #131): the retry of
-        // a failed run, the review decision write, and the trigger
-        // rules' CRUD. Any other POST is Python-parity 501.
-        match retry_item(&path) {
-            Some(item) => api_retry(options, retry_guard, &item, &request),
-            // The review decision write (issue #129): the body carries
-            // the item, the store dedupes repeats by span id.
-            None if path == "/api/reviews" => api_review_decision(options, &request),
-            // The trigger rules' CRUD (issue #131).
-            None if path == "/api/triggers" => api_trigger_create(options, &request),
-            None if path == "/api/triggers/update" => api_trigger_update(options, &request),
-            None if path == "/api/triggers/delete" => api_trigger_delete(options, &request),
-            None => send(
+        // The write routes (issues #115, #129, #131 and #141): the retry
+        // of a failed run, the manual force-start of an invokable item,
+        // the review decision write, and the trigger rules' CRUD. Any
+        // other POST is Python-parity 501.
+        if let Some(item) = retry_item(&path) {
+            api_retry(options, retry_guard, &item, &request)
+        } else if let Some(item) = force_start_item(&path) {
+            // The manual-run write (issue #141).
+            api_force_start(options, retry_guard, &item, &request)
+        }
+        // The review decision write (issue #129): the body carries
+        // the item, the store dedupes repeats by span id.
+        else if path == "/api/reviews" {
+            api_review_decision(options, &request)
+        }
+        // The trigger rules' CRUD (issue #131).
+        else if path == "/api/triggers" {
+            api_trigger_create(options, &request)
+        } else if path == "/api/triggers/update" {
+            api_trigger_update(options, &request)
+        } else if path == "/api/triggers/delete" {
+            api_trigger_delete(options, &request)
+        } else {
+            send(
                 501,
                 b"{\"error\": \"unsupported method\"}",
                 "application/json; charset=utf-8",
-            ),
+            )
         }
     } else if request.method != "GET" {
         // Python's BaseHTTPRequestHandler: unsupported method -> 501

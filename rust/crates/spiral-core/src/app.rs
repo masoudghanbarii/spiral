@@ -410,6 +410,11 @@ pub struct ItemDetail {
     /// section's source. Empty when the trace holds no verdict; the
     /// inspector paints "No verdict yet." for it.
     pub criteria_results: Vec<CriterionResult>,
+    /// The trace's raw spans ([A3]'s read): the manual-run button's
+    /// source (issue #141) — the desktop asks the very
+    /// `force_start::status` read the JSON API answers over the very
+    /// spans the store holds, so button and backend cannot disagree.
+    pub spans: Vec<Span>,
 }
 
 /// The item's trace timeline (ADR-0001 A3): one [`TimelineGroup`] per
@@ -684,6 +689,7 @@ pub fn detail(item: &ItemRef, spans: &[Span]) -> ItemDetail {
         groups: timeline(spans),
         scorecards: scorecards(spans),
         criteria_results: latest_criteria(spans),
+        spans: spans.to_vec(),
     }
 }
 
@@ -1250,6 +1256,13 @@ pub struct Toast {
 /// then the next `Msg::Tick` clears it.
 pub const TOAST_SECONDS: u64 = 5;
 
+/// How long the manual-run button's press pulse stands (issue #141):
+/// four seconds, then the next `Msg::Tick` ages it out — long enough to
+/// read "`Force-started` ✓", short enough to never stand in for the
+/// trace's own record (the reloaded detail shows the queued manual run
+/// sooner).
+pub const FORCE_START_ACK_SECONDS: u64 = 4;
+
 /// Which central panel the window shows (ADR-0001 A6, issue #39).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Screen {
@@ -1375,6 +1388,13 @@ pub struct AppState {
     /// The trigger rules view (issue #131), once `Msg::TriggersLoaded`
     /// delivered it; `None` until the first load — the screen says so.
     pub triggers: Option<TriggersView>,
+    /// The selected item's manual-run press (issue #141), still in its
+    /// brief confirmation window: the item pressed and the tick it was
+    /// pressed at. The button pulses for [`FORCE_START_ACK_SECONDS`]
+    /// and the next ticks age it out — instant press feedback until the
+    /// reloaded trace shows the queued manual run; an errored press
+    /// clears it at once.
+    pub force_start_sent: Option<(ItemRef, u64)>,
     /// The triggers screen's rule-creation draft (issue #131): what the
     /// operator has typed so far in the create form.
     pub trigger_draft: TriggerDraft,
@@ -1492,6 +1512,20 @@ pub enum Msg {
     /// `Effect::CreateTrigger`/`Effect::DeleteTrigger` finished: the
     /// toast's words both ways, then a fresh `Effect::LoadTriggers`.
     TriggersWritten(Result<String, String>),
+    /// The operator pressed the manual-run button (issue #141): the
+    /// fold checks the same `force_start::status` the button renders
+    /// from and lets only an allowed press out, as
+    /// [`Effect::ForceStart`].
+    ForceStart(ItemRef),
+    /// [`Effect::ForceStart`] finished: the JSON API's answer as the
+    /// toast's words both ways — a success also asks for the item's
+    /// detail re-read, so the button's queued state shows at once; a
+    /// failure clears the press pulse, so the button is pressable
+    /// again.
+    ForceStartFinished {
+        item: ItemRef,
+        result: Result<String, String>,
+    },
     // -- First-run onboarding (design system D6, issue #50) ---------------
     // -- First-run onboarding (design system D6, issue #50) ---------------
     /// The operator pressed Continue: one screen forward, never two —
@@ -1569,6 +1603,15 @@ pub enum Effect {
     /// Delete one trigger rule by id (issue #131), answered with
     /// `Msg::TriggersWritten`.
     DeleteTrigger(String),
+    /// Force-start one work item through the serve process's JSON API
+    /// (issue #141): the app performs the manual run the way it
+    /// performs every other human action — through a subprocess edge,
+    /// here `curl` against `spiral serve` — and never writes the trace
+    /// store itself (ADR-0001 D15). The span the endpoint appends is
+    /// the trace's record; the intake reconcile (issue #141) turns it
+    /// into the elevated queue entry. Answered with
+    /// `Msg::ForceStartFinished`.
+    ForceStart { item: ItemRef },
     /// Read the latest run's log from `offset`: `find_run_log` and
     /// `tail_lines` in spiral-store ([A4], issue #30), answered with
     /// `Msg::RunTailLoaded`. At most [`TAIL_MAX_BYTES`] per read.
@@ -2314,6 +2357,60 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 Vec::new()
             }
         },
+        // The manual-run button (issue #141): the press folds through
+        // the very `force_start::status` read the JSON API answers
+        // with, over the very spans the detail holds — trigger rules
+        // from the loaded triggers view — so the fold refuses exactly
+        // what the endpoint would refuse and the button's press is
+        // only ever a request the backend accepts. A refused press is
+        // a no-op (the disabled button never sends it anyway).
+        Msg::ForceStart(item) => {
+            let configured = state
+                .triggers
+                .as_ref()
+                .map(|view| crate::force_start::trigger_configured(&view.rules, &item))
+                .unwrap_or(false);
+            let allowed = state
+                .detail
+                .as_ref()
+                .filter(|detail| detail.view.item.as_ref() == Some(&item))
+                .map(|detail| crate::force_start::status(&detail.spans, configured).allowed)
+                .unwrap_or(false);
+            if allowed {
+                // The instant press feedback: the button pulses until
+                // the reloaded trace shows the queued manual run — or
+                // an error clears it (the msg below).
+                state.force_start_sent = Some((item.clone(), state.now));
+                vec![Effect::ForceStart { item }]
+            } else {
+                Vec::new()
+            }
+        }
+        Msg::ForceStartFinished { item, result } => match result {
+            Ok(text) => {
+                state.toast = Some(Toast {
+                    ok: true,
+                    text,
+                    since: state.now,
+                });
+                // The span landed in the store: ask for the item's
+                // detail re-read now, so the button's queued state (and
+                // the trace's force-start record) show right away.
+                vec![Effect::LoadDetail(item)]
+            }
+            Err(text) => {
+                // The errored press: the pulse clears — the button is
+                // pressable again — and the toast carries the API's
+                // words.
+                state.force_start_sent = None;
+                state.toast = Some(Toast {
+                    ok: false,
+                    text,
+                    since: state.now,
+                });
+                Vec::new()
+            }
+        },
         // -- First-run onboarding (design system D6, issue #50) -----------
         Msg::OnboardingNext => onboarding_next(state),
         Msg::OnboardingBack => onboarding_back(state),
@@ -2421,18 +2518,28 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             if now >= state.last_load + LOAD_INTERVAL_SECONDS {
                 state.last_load = now;
-                effects.extend([Effect::LoadItems, Effect::LoadHealth]);
+                effects.extend([Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]);
                 // The factory screen refreshes with the rest ([A6],
                 // issue #39): its view folds the whole trace store, so
                 // it re-reads on the same cadence. The triggers screen
-                // follows (issue #131): its view re-reads on the same
-                // cadence too.
+                // shows its own view (issue #131). The rules table
+                // reads unconditionally since issue #141: the manual-run
+                // button's visibility folds from the same rules the
+                // backend reads, so it must be loaded wherever an
+                // inspector may paint.
                 if state.screen == Screen::Factory {
                     effects.push(Effect::LoadFactory);
                 }
-                if state.screen == Screen::Triggers {
-                    effects.push(Effect::LoadTriggers);
-                }
+            }
+            // The manual-run press pulse (issue #141) ages out like the
+            // toast does: a short confirmation, then the reloaded trace
+            // state alone governs the button.
+            if state
+                .force_start_sent
+                .as_ref()
+                .is_some_and(|(_, since)| now >= since + FORCE_START_ACK_SECONDS)
+            {
+                state.force_start_sent = None;
             }
             // Tailing the run (ADR-0001 A4): once a second, while the
             // Run tab is open and the item builds or verifies.
@@ -2534,9 +2641,11 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
                 Vec::new()
             }
             // Fresh reads of everything the app shows: the fleet, the
-            // health and, when one is open, the selected item's detail.
+            // health, the trigger rules (they feed the manual-run
+            // row's visibility wherever the inspector paints, issue
+            // #141) and, when one is open, the selected item's detail.
             "refresh" => {
-                let mut effects = vec![Effect::LoadItems, Effect::LoadHealth];
+                let mut effects = vec![Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers];
                 if let Some(item) = &state.selected {
                     effects.push(Effect::LoadDetail(item.clone()));
                 }
@@ -2972,7 +3081,7 @@ mod tests {
         // and records `now`.
         assert_eq!(
             update(&mut state, Msg::Tick(1_800_000_000)),
-            vec![Effect::LoadItems, Effect::LoadHealth]
+            vec![Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
         );
         assert_eq!(state.now, 1_800_000_000);
     }
@@ -2988,7 +3097,7 @@ mod tests {
         // Two whole seconds: both load effects, in this order.
         assert_eq!(
             update(&mut state, Msg::Tick(2)),
-            vec![Effect::LoadItems, Effect::LoadHealth]
+            vec![Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
         );
         // …and the next tick inside the window is quiet again.
         assert_eq!(update(&mut state, Msg::Tick(3)), Vec::<Effect>::new());
@@ -2996,7 +3105,7 @@ mod tests {
         // Two more seconds: loads again, then quiet.
         assert_eq!(
             update(&mut state, Msg::Tick(4)),
-            vec![Effect::LoadItems, Effect::LoadHealth]
+            vec![Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
         );
         assert_eq!(update(&mut state, Msg::Tick(5)), Vec::<Effect>::new());
     }
@@ -4142,6 +4251,7 @@ mod tests {
             [
                 Effect::LoadItems,
                 Effect::LoadHealth,
+                Effect::LoadTriggers,
                 Effect::TailRunLog {
                     item: subject.clone(),
                     run: 11,
@@ -4170,6 +4280,7 @@ mod tests {
             [
                 Effect::LoadItems,
                 Effect::LoadHealth,
+                Effect::LoadTriggers,
                 Effect::TailRunLog {
                     item: subject.clone(),
                     run: 11,
@@ -4187,8 +4298,8 @@ mod tests {
         state.run.last_tail = 0;
         assert_eq!(
             update(&mut state, Msg::Tick(10)).len(),
-            2,
-            "the store loads only"
+            3,
+            "the store and rules load only"
         );
 
         // The item left its live states: no tail either.
@@ -4197,7 +4308,7 @@ mod tests {
         let effects = update(&mut state, Msg::Tick(20));
         assert!(matches!(
             effects.as_slice(),
-            [Effect::LoadItems, Effect::LoadHealth]
+            [Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
         ));
 
         // No known run (a trace without runs): nothing to tail.
@@ -4206,7 +4317,7 @@ mod tests {
         let effects = update(&mut state, Msg::Tick(30));
         assert!(matches!(
             effects.as_slice(),
-            [Effect::LoadItems, Effect::LoadHealth]
+            [Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
         ));
     }
 
@@ -4697,7 +4808,7 @@ mod tests {
         assert!(state.selected.is_none());
         assert_eq!(
             run_first(&mut state, "refresh"),
-            vec![Effect::LoadItems, Effect::LoadHealth]
+            vec![Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
         );
 
         // With one selected, its detail reloads with them.
@@ -4707,6 +4818,7 @@ mod tests {
             vec![
                 Effect::LoadItems,
                 Effect::LoadHealth,
+                Effect::LoadTriggers,
                 Effect::LoadDetail(subject),
             ]
         );
@@ -5173,7 +5285,12 @@ mod tests {
         let effects = update(&mut state, Msg::Tick(2));
         assert_eq!(
             effects,
-            [Effect::LoadItems, Effect::LoadHealth, Effect::LoadFactory]
+            [
+                Effect::LoadItems,
+                Effect::LoadHealth,
+                Effect::LoadTriggers,
+                Effect::LoadFactory
+            ]
         );
 
         // Back to the work items: no factory load on the ticks any more.
@@ -5184,7 +5301,7 @@ mod tests {
         assert_eq!(state.screen, Screen::WorkItems);
         assert_eq!(
             update(&mut state, Msg::Tick(4)),
-            [Effect::LoadItems, Effect::LoadHealth]
+            [Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
         );
     }
 

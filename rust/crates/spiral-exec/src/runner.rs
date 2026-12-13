@@ -33,6 +33,7 @@ use spiral_core::runner::{
     run_log_name, run_started_span, worktree_name, BuilderJob, Phase, RunnerHome,
     RUNNER_PROMPT_MAX_CHARS,
 };
+use spiral_core::span::ItemRef;
 use spiral_store::trace::TraceStore;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -222,6 +223,38 @@ impl JobQueue {
         jobs.push_back((job, run));
         self.inner.available.notify_one();
         (run, jobs.len())
+    }
+
+    /// Enqueue one job at the head of the queue — the manual
+    /// force-start's elevated priority (issue #141): the runner takes
+    /// it with the next dequeue, ahead of every automatically queued
+    /// job (a run already in flight still finishes first; the queue is
+    /// the runner's waiting line, not a preemption). The run id is
+    /// assigned the same rising way, so the manual run's number is
+    /// still the newest one.
+    pub fn push_elevated(&self, job: IntakeJob) -> (u64, usize) {
+        let run = next_run_id();
+        let mut jobs = match self.inner.jobs.lock() {
+            Ok(jobs) => jobs,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        jobs.push_front((job, run));
+        self.inner.available.notify_one();
+        (run, jobs.len())
+    }
+
+    /// Whether one work item waits in the queue (issue #141): the
+    /// force-start reconcile's dedupe — a manual run whose job is
+    /// already in this waiting line never enqueues twice. The item
+    /// being run right now reads through [`JobQueue::current`], not
+    /// here: the queue is the waiting jobs, nothing else.
+    pub fn contains_item(&self, item: &ItemRef) -> bool {
+        let jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.iter().any(|(job, _)| job.item == *item)
     }
 
     /// The run id of `current`, the queue's length, and whether the
@@ -1133,6 +1166,87 @@ fn append(store: &TraceStore, span: &spiral_core::span::Span) {
 
 // ------------------------------------------------------ the drive loop
 
+/// How often the drive loop re-reads the store for un-served manual-run
+/// tickets (issue #141) while the queue idles: the same bound the
+/// empty-queue wait uses, so a re-read costs one pass at most once per
+/// idle window.
+pub const FORCE_START_RECONCILE_INTERVAL_S: f64 = 30.0;
+
+/// The force-start reconcile (issue #141): the runner queue lives in
+/// this process, while the manual-run invocations — the JSON API, the
+/// desktop button, a later CLI — only ever append the `force_started`
+/// span to the trace store. The span is the cross-process queue
+/// ticket, and this read is what turns it into one elevated queue
+/// entry: an un-served span (`force_start::pickup` — no later
+/// `run_started` or `queued` span names it served), whose item neither
+/// waits in this queue nor runs right now. The enqueue is the gate's
+/// enqueue shape: the queue's head slot, the `queued` span that makes
+/// the ticket served forever (an intake restart re-serves only a
+/// ticket whose job died with it), and the queue-ack comment —
+/// warn-only: a failed comment never unqueues the job. Each pass
+/// returns the entries it enqueued; callers decide what reporting
+/// reads.
+pub fn reconcile_manual_runs(
+    queue: &JobQueue,
+    github: &dyn GitHub,
+    store: &TraceStore,
+    config: &RunnerConfig,
+    now: f64,
+) -> usize {
+    let items = match store.list_items() {
+        Ok(items) => items,
+        Err(e) => {
+            eprintln!("spiral runner: could not list work items for manual runs: {e}");
+            return 0;
+        }
+    };
+    let mut enqueued = 0usize;
+    for item in items {
+        let spans = store.read_item(&item).spans;
+        let Some(force_span) = spiral_core::force_start::pickup(&spans) else {
+            continue;
+        };
+        // Already waiting in the queue: the ticket is being served; the
+        // run's spans answer the pickup from here.
+        if queue.contains_item(&item) {
+            continue;
+        }
+        // In flight right now: a second manual run would collide; the
+        // ticket waits for a later pass, when the queue is free.
+        if queue.current().is_some_and(|current| {
+            current.repo == format!("{}/{}", item.owner, item.repo) && current.issue == item.issue
+        }) {
+            continue;
+        }
+        let job = spiral_core::force_start::job(&item, &force_span.id, now);
+        let (run, position) = queue.push_elevated(job.clone());
+        append(
+            store,
+            &spiral_core::force_start::queued_span(
+                &item,
+                run,
+                force_span,
+                now,
+                &config.factory_version,
+            ),
+        );
+        // The ack comment (issue #41's shape), warn-only: the operator
+        // sees the elevated position and the current run, the run takes
+        // the queue's front when the current one exits.
+        let current = queue.current();
+        let message = queue_ack_message(&job, position, current.as_ref(), now);
+        let repo_full = format!("{}/{}", job.item.owner, job.item.repo);
+        let _ = github.comment(
+            &repo_full,
+            job.item.issue,
+            &queued_ack_comment(run, &config.chain, &message, &config.home.marker),
+        );
+        enqueued += 1;
+        eprintln!("spiral runner: manual run {item} enqueued (run {run}, position {position})");
+    }
+    enqueued
+}
+
 /// The runner thread's loop (issue #41): pop a job, run it, until
 /// `stop`. `now` is the injected clock; `park` is what an empty queue
 /// does — the shipped thread waits on the queue's condvar (bounded,
@@ -1151,11 +1265,23 @@ pub fn serve(
     park_idle: bool,
 ) -> u64 {
     let mut served = 0u64;
+    // The manual-run reconcile's last look (issue #141): bounded like
+    // the empty-queue wait, so an idle loop never spins on the store.
+    let mut last_reconcile = f64::NEG_INFINITY;
     loop {
         if stop() {
             return served;
         }
         let Some((job, run)) = queue.try_pop() else {
+            // The queue is empty: the force-start reconcile looks once
+            // per idle window (issue #141) — the manual-run spans land
+            // in the store while nothing runs, and this pass turns
+            // them into elevated entries the next pop takes.
+            let tick = now();
+            if tick >= last_reconcile + FORCE_START_RECONCILE_INTERVAL_S {
+                last_reconcile = tick;
+                reconcile_manual_runs(queue, github, store, config, tick);
+            }
             if park_idle {
                 let _ = queue.pop_wait(std::time::Duration::from_secs(30));
             }

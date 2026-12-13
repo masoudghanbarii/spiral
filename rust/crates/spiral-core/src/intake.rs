@@ -577,6 +577,12 @@ pub struct IntakeJob {
     /// wired); the queued span carries it as `attrs.owner`, the run
     /// spans inherit it.
     pub owner: Option<String>,
+    /// The manual force-start flag (issue #141): the run was invoked by
+    /// an operator, not by a gate — the pre-analysis checks never ran
+    /// for it, and the enqueue went out with elevated priority. The
+    /// automatic path never sets it: every `IntakeJob` the gate
+    /// pipeline queues carries `false`.
+    pub force_start: bool,
 }
 
 /// Why a gate skipped the event. Variants in gate order; `as_str` gives
@@ -932,7 +938,13 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         // An owner-less target needs no resolution; a target with one
         // has it resolved by the intake (the directory-dependent gate)
         // before the job is queued.
+        // An owner-less target needs no resolution; a target with one
+        // has it resolved by the intake (the directory-dependent gate)
+        // before the job is queued.
         owner: None,
+        // The gate pipeline's queue is the automatic path: no manual
+        // force-start flag on any job it queues.
+        force_start: false,
     })
 }
 

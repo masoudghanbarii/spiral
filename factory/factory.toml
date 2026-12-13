@@ -150,6 +150,15 @@ reviewers = []
 # the unmatched-sha record) add 32 panicking calls (test verdicts
 # only; the guard's verdicts are fail-soft skips). Every other limit
 # is untouched.
+# issue #141: the ratchet moves for the force-start manual-run path —
+# the core `force_start` module's unit regressions (status, pickup,
+# the served marker's strict-after stamp), the fold arms and the
+# app/UI/worker regressions, the server endpoint's contract tests and
+# the runner's reconcile regressions add 58 panicking calls (test
+# verdicts and pure-status assertions; every production write stays
+# fail-soft — the endpoint answer, the reconcile append and the worker
+# curl edge all degrade to words, never a panic). Every other limit is
+# untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -158,8 +167,8 @@ limit = 34
 since = "2026-12-13T10:51:59Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2274
-since = "2026-12-13T14:16:26Z"
+limit = 2332
+since = "2026-12-13T16:29:06Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

@@ -10,10 +10,16 @@
 //! ADR-0001 D15). The trigger rules are the one exception (issue #131):
 //! they are configuration, not spans — creating and deleting rules
 //! writes only the `triggers/` artifact's own tables, never the trace
-//! files. Every failure — a missing store, an unreadable directory, a
-//! vanished item file, a failed gh call — becomes an answer the app can
-//! show (an empty read, an error toast), never a panic: the app shows
-//! "No traces yet. Run `spiral ingest`." and nothing fails.
+//! files. The manual run (issue #141) takes a third road that keeps the
+//! letter of D15: a POST against the serve process's JSON API through
+//! `curl` — the endpoint appends the `force_started` span, the intake
+//! reconcile turns it into the elevated queue entry, and this thread
+//! never writes a store file. Every failure — a missing store, an
+//! unreadable directory, a vanished item file, a failed gh call, a
+//! serve process that is not up or answers a refusal — becomes an
+//! answer the app can show (an empty read, an error toast), never a
+//! panic: the app shows "No traces yet. Run `spiral ingest`." and
+//! nothing fails.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -77,6 +83,18 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     let _ = out.send(answer);
                 }
             }
+            // The manual run (issue #141): one POST against the serve
+            // process's force-start endpoint — the app performs it the
+            // way it performs every human action, through a subprocess
+            // edge (`curl`), and the trace store is never touched from
+            // here. One ForceStartFinished answer, the toast's words
+            // both ways.
+            Effect::ForceStart { item } => {
+                let _ = out.send(Msg::ForceStartFinished {
+                    result: force_start(serve_base().as_str(), &item),
+                    item,
+                });
+            }
             // Never reaches this thread: the shell opens the browser from
             // the paint pass ([A5], issue #31).
             Effect::OpenUrl(_) => {}
@@ -137,6 +155,97 @@ fn action_answer(result: Result<(), GhError>, ok_text: String) -> Msg {
 /// The `owner/name` of a work item, how every gh call names a repository.
 fn repo_full(item: &ItemRef) -> String {
     format!("{}/{}", item.owner, item.repo)
+}
+
+/// The serve process's URL for manual runs (issue #141): the lifecycle
+/// server's loopback default, overridable with [`SERVE_URL_VAR`] when
+/// the operator runs `spiral serve` on another port or host.
+pub const SERVE_URL: &str = "http://127.0.0.1:8321";
+pub const SERVE_URL_VAR: &str = "SPIRAL_SERVE_URL";
+
+fn serve_base() -> String {
+    match std::env::var(SERVE_URL_VAR) {
+        Ok(url) if !url.trim().is_empty() => url.trim().to_string(),
+        _ => SERVE_URL.to_string(),
+    }
+}
+
+/// One manual-run request (issue #141): POST the item to the serve
+/// process's force-start endpoint with `curl`, the way the gh actions
+/// ride a subprocess edge — no credential headers, exactly the loopback
+/// trust the shipped dashboard keeps (serve's anonymous-loopback
+/// credential carries `write:runs`). The answer goes to the toast's
+/// words both ways: a queued run names the item, a refusal carries the
+/// API's own message, an unreachable serve (no `spiral serve` running,
+/// no `curl` on PATH) says so in plain text.
+fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
+    let url = format!("{}/api/runs/{item}/force-start", base.trim_end_matches('/'));
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            "{}",
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the manual run: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    // `curl -w` appends the status as the last line; the body is all
+    // before it. No line that parses means the POST never reached HTTP —
+    // the stderr text is the honest words.
+    let (body, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) => force_start_answer(status, body),
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// The POST's (status, body) pair as the toast's answer (issue #141):
+/// 200 names the item the manual run queued; every other status carries
+/// the endpoint's own `message` — the gate refusals' words among them —
+/// and a body without one falls back to the bare HTTP status. Pure, so
+/// the tests can cover the words without a server.
+fn force_start_answer(status: u16, body: &str) -> Result<String, String> {
+    let value: spiral_core::serde_json::Value =
+        spiral_core::serde_json::from_str(body).unwrap_or_default();
+    match status {
+        200 => {
+            let item = value
+                .get("item")
+                .and_then(|item| item.as_str())
+                .unwrap_or("");
+            Ok(format!("Force-started {item} — the manual run is queued."))
+        }
+        _ => {
+            let message = value
+                .get("message")
+                .and_then(|message| message.as_str())
+                .unwrap_or("")
+                .to_string();
+            if message.is_empty() {
+                Err(format!("the force-start request failed (HTTP {status})"))
+            } else {
+                Err(message)
+            }
+        }
+    }
 }
 
 /// Fold every item the store holds, in the store's order (owner, repo,
@@ -398,5 +507,60 @@ fn takes_over(candidate: &str, incumbent: Option<&str>) -> bool {
         (Some(a), Some(Some(b))) => a > b,
         (Some(_), _) => true,
         (None, _) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The queued answer the endpoint sends, as the toast's ok line.
+    #[test]
+    fn a_queued_answer_names_the_item() {
+        assert_eq!(
+            force_start_answer(
+                200,
+                r#"{"ok":true,"item":"octo/widget#7","span":"s1","state":"queued"}"#,
+            ),
+            Ok("Force-started octo/widget#7 — the manual run is queued.".into()),
+        );
+    }
+
+    /// A gate refusal carries the endpoint's own words, not a bare code.
+    #[test]
+    fn a_refusal_carries_the_apis_words() {
+        assert_eq!(
+            force_start_answer(
+                409,
+                r#"{"error":"attempt_in_flight","message":"run 9 is still in flight — a manual run would collide with it"}"#,
+            ),
+            Err("run 9 is still in flight — a manual run would collide with it".into()),
+        );
+    }
+
+    /// A body without the envelope (an unexpected proxy page) falls back
+    /// to the bare HTTP status: the words stay honest.
+    #[test]
+    fn an_unknown_body_reads_as_the_bare_status() {
+        assert_eq!(
+            force_start_answer(502, "<html>bad gateway</html>"),
+            Err("the force-start request failed (HTTP 502)".into()),
+        );
+    }
+
+    /// The base URL: the loopback default, the variable's non-blank
+    /// value over it.
+    #[test]
+    fn the_serve_base_holds_the_variable_over_the_default() {
+        // The default is what a machine without the variable spells.
+        let url = if std::env::var(SERVE_URL_VAR).is_ok() {
+            std::env::remove_var(SERVE_URL_VAR);
+            let url = serve_base();
+            std::env::set_var(SERVE_URL_VAR, "left-over");
+            url
+        } else {
+            serve_base()
+        };
+        assert_eq!(url, SERVE_URL);
     }
 }

@@ -439,6 +439,7 @@ fn admit_skips_duplicate_delivery() {
             queued_epoch: 0.0,
             payload: event.body.clone(),
             owner: None,
+            force_start: false,
         })
     );
     state.record_queued(
@@ -450,6 +451,7 @@ fn admit_skips_duplicate_delivery() {
             queued_epoch: 0.0,
             payload: event.body.clone(),
             owner: None,
+            force_start: false,
         },
         0.0,
     );
@@ -512,6 +514,7 @@ fn admit_skips_the_daemon_marker_comment() {
             queued_epoch: 0.0,
             payload: human.body.clone(),
             owner: None,
+            force_start: false,
         })
     );
 }
@@ -582,6 +585,7 @@ fn admit_skips_cooldown() {
             queued_epoch: 419.0,
             payload: other.body.clone(),
             owner: None,
+            force_start: false,
         })
     );
     // Just past the window, the same item queues again.
@@ -597,6 +601,7 @@ fn admit_skips_cooldown() {
             queued_epoch: 420.0,
             payload: later.body.clone(),
             owner: None,
+            force_start: false,
         })
     );
 }
@@ -630,6 +635,7 @@ fn admit_skips_hourly_cap() {
             queued_epoch: 100.0,
             payload: event.body.clone(),
             owner: None,
+            force_start: false,
         })
     );
 }
@@ -706,6 +712,7 @@ fn admit_queues_when_every_gate_passes() {
             queued_epoch: now,
             payload: event.body.clone(),
             owner: None,
+            force_start: false,
         })
     );
 }
@@ -850,6 +857,7 @@ fn the_event_level_spans_carry_their_facts() {
             queued_epoch: 12.0,
             payload: None,
             owner: None,
+            force_start: false,
         },
         TS,
         FACTORY_VERSION,
@@ -1050,6 +1058,7 @@ fn the_queued_span_carries_the_owner_when_the_job_has_one() {
         queued_epoch: 12.0,
         payload: None,
         owner: owner.map(str::to_string),
+        force_start: false,
     };
     let with = queued_span(&job(Some("who@example.com")), TS, FACTORY_VERSION);
     assert_eq!(
@@ -1238,6 +1247,7 @@ fn the_count_ledger_is_windowed_and_pruned() {
         queued_epoch: now,
         payload: None,
         owner: None,
+        force_start: false,
     };
     state.record_queued(job("del-w1", 100.0), 100.0);
     state.record_queued(job("del-w2", 200.0), 200.0);

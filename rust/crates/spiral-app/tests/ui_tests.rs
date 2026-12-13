@@ -22,9 +22,9 @@ use spiral_core::transcript::parse_transcript_line;
 use spiral_core::trigger_engine::{EventKind, HandoffPointer, TriggerAction, TriggerRule};
 use spiral_core::{
     app::{
-        detail, factory_view, glyph, update, AppState, FactoryView, Filter, InspectorTab, Msg,
-        PaletteState, ReactorHealth, RunTail, RunView, Screen, StateGroup, StreamHealth, Toast,
-        TriggerDraft, TriggersCounts, TriggersView,
+        detail, factory_view, glyph, update, AppState, Effect, FactoryView, Filter, InspectorTab,
+        Msg, PaletteState, ReactorHealth, RunTail, RunView, Screen, StateGroup, StreamHealth,
+        Toast, TriggerDraft, TriggersCounts, TriggersView,
     },
     factory::Factory,
     scorecard::{Outcome, Scorecard},
@@ -136,6 +136,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         triggers: None,
         trigger_draft: TriggerDraft::default(),
         toast: None,
+        force_start_sent: None,
     }
 }
 
@@ -1666,4 +1667,202 @@ fn typing_an_invalid_draft_refuses_the_submit_with_the_reason() {
     harness.get_by_label_contains(
         "rule id \"not a slug\" is not a 1-64 character slug of a-z, 0-9, '.', '_' or '-'",
     );
+}
+
+// -- The manual-run button (issue #141) --------------------------------
+
+/// One trace span in the fixture shape the fold reads: intake-stage,
+/// daemon-sourced, on the work item named.
+fn work_span(
+    item: &str,
+    run: Option<u64>,
+    ts: &str,
+    kind: &str,
+    attrs: spiral_core::serde_json::Value,
+) -> Span {
+    Span::new(
+        span_id("daemon", &format!("{item}{ts}{kind}")),
+        ts.into(),
+        Some(item.parse().unwrap()),
+        run,
+        Stage::Intake,
+        kind,
+        "daemon",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+/// The triggers view with exactly these rules — the same table the
+/// backend reads, here staged for the button's visibility fold.
+fn trigger_view(rules: Vec<TriggerRule>) -> TriggersView {
+    TriggersView {
+        present: true,
+        rules,
+        handoffs: Vec::new(),
+        counts: TriggersCounts::default(),
+    }
+}
+
+/// One enabled trigger rule whose repo scope names the fixture repo.
+fn widget_trigger() -> TriggerRule {
+    TriggerRule::validated(
+        "manual-run",
+        EventKind::Queued,
+        Some("octo/widget".into()),
+        None,
+        None,
+        None,
+        TriggerAction::RecordOnly,
+        true,
+    )
+    .unwrap()
+}
+
+/// The app holding the `octo/widget#7` item (folded from the given
+/// spans), selected, with the given trigger rules loaded — everything
+/// the inspector's manual-run row folds from.
+fn force_start_state(spans: Vec<Span>, rules: Vec<TriggerRule>) -> AppState {
+    let selected = item("octo/widget#7");
+    let mut state = state_with(
+        vec![view("octo/widget#7", ItemState::Queued)],
+        Some(selected.clone()),
+    );
+    state.detail = Some(detail(&selected, &spans));
+    state.triggers = Some(trigger_view(rules));
+    state
+}
+
+/// The queued item's trace: one `queued` span, the fold's way into
+/// `Queued`.
+fn queued_spans() -> Vec<Span> {
+    vec![work_span(
+        "octo/widget#7",
+        None,
+        TS,
+        "queued",
+        json!({"queued_epoch": 0.0}),
+    )]
+}
+
+#[test]
+fn the_manual_run_button_renders_for_a_triggered_invokable_item_and_survives_the_toggle() {
+    // The item is queued, the trigger covers its repo: the button is
+    // rendered and enabled — no pulse, no disabled note under it.
+    let first = harness(force_start_state(queued_spans(), vec![widget_trigger()]));
+    assert!(first.query_all(By::new().label("Force start")).count() == 1);
+
+    // The trigger goes away (the artifact edits between passes): the
+    // button goes away with it — the trigger state governs, both ways.
+    let second = harness(force_start_state(queued_spans(), Vec::new()));
+    assert!(second.query_all(By::new().label("Force start")).count() == 0);
+    assert!(
+        second
+            .query_all(By::new().label_contains("Manual run"))
+            .count()
+            == 0
+    );
+
+    // It comes back the moment the trigger stands again (pitfall 2):
+    // toggling never leaves the button missing while the trigger is on.
+    let third = harness(force_start_state(queued_spans(), vec![widget_trigger()]));
+    assert!(third.query_all(By::new().label("Force start")).count() == 1);
+}
+
+#[test]
+fn the_manual_run_button_holds_for_the_other_invokable_states() {
+    for (state, kind, attrs) in [
+        (ItemState::Seen, "event_seen", json!({"epoch": 0.0})),
+        (
+            ItemState::Parked,
+            "parked",
+            json!({"epoch": 0.0, "reason": "hand"}),
+        ),
+    ] {
+        let mut app = force_start_state(
+            vec![work_span("octo/widget#7", None, TS, kind, attrs)],
+            vec![widget_trigger()],
+        );
+        app.items[0].state = Some(state);
+        let harness = harness(app);
+        assert!(
+            harness.query_all(By::new().label("Force start")).count() == 1,
+            "the button renders for the {kind} state"
+        );
+    }
+}
+
+#[test]
+fn the_button_waits_disabled_while_a_run_is_in_flight() {
+    // The item is building: the button still renders (pitfall 2) but is
+    // disabled, with the collision words under it — the API would
+    // refuse the press anyway, so none reaches it.
+    let spans = vec![
+        work_span(
+            "octo/widget#7",
+            None,
+            TS,
+            "queued",
+            json!({"queued_epoch": 0.0}),
+        ),
+        work_span(
+            "octo/widget#7",
+            Some(9),
+            TS,
+            "run_started",
+            json!({"branch": "agent/x"}),
+        ),
+    ];
+    let mut app = force_start_state(spans.clone(), vec![widget_trigger()]);
+    app.items[0].state = Some(ItemState::Building);
+
+    let harness = harness(app);
+    assert!(harness.query_all(By::new().label("Force start")).count() == 1);
+    harness.get_by_label("A run is in flight — the manual run would collide with it.");
+
+    // The disabled button's click folds to nothing: no pulse label ever
+    // shows. The fold guard is asserted directly — a refusal emits
+    // nothing.
+    let pressed = {
+        let mut guard = force_start_state(spans, vec![widget_trigger()]);
+        update(&mut guard, Msg::ForceStart(item("octo/widget#7")))
+    };
+    assert!(pressed.is_empty());
+}
+
+#[test]
+fn a_pressed_button_pulses_until_the_trace_answers() {
+    // The press folds like the API would answer: an allowed press sends
+    // the effect and leaves the press pulse in the state.
+    let item = item("octo/widget#7");
+    let mut ok_state = force_start_state(queued_spans(), vec![widget_trigger()]);
+    let effects = update(&mut ok_state, Msg::ForceStart(item.clone()));
+    assert_eq!(effects, vec![Effect::ForceStart { item: item.clone() }]);
+
+    // The paint shows the press: the pulse label, unclickable, with the
+    // queue words under it — until the reloaded trace's record arrives.
+    let pulse = harness(ok_state);
+    pulse.get_by_label("Force-started ✓");
+    pulse.get_by_label("Queued — the intake picks this run up ahead of the line.");
+
+    // An errored answer clears the pulse at once (the fold of
+    // ForceStartFinished(Err)): the toast carries the API's words.
+    let err_state = force_start_state(queued_spans(), vec![widget_trigger()]);
+    let err_state = {
+        let mut state = err_state;
+        update(
+            &mut state,
+            Msg::ForceStartFinished {
+                item,
+                result: Err("spiral serve is not reachable".into()),
+            },
+        );
+        state
+    };
+    assert_eq!(err_state.force_start_sent, None);
+    assert_eq!(
+        err_state.toast.as_ref().map(|toast| toast.text.clone()),
+        Some("spiral serve is not reachable".into())
+    );
+    assert_eq!(err_state.toast.as_ref().map(|toast| toast.ok), Some(false));
 }

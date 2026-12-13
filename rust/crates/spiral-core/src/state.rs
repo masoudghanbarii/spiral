@@ -74,6 +74,10 @@ pub struct ItemView {
     pub unreleased: bool,
     /// An `issue_reopened` span exists.
     pub reopened: bool,
+    /// A `force_started` span exists (issue #141): the operator's
+    /// manual run trigger fired on this item at least once — the
+    /// force-start flag of the state model, on for every later fold.
+    pub force_started: bool,
     /// Intake source attribution (issue #106): the item's first-carried
     /// spellings (see `attribution::first_in`), flat under the same
     /// names the span schema and JSON API use. Unset fields stay unset:
@@ -263,6 +267,22 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 // to the same work item, and every span of the failed
                 // run stays readable in place (the store is append-only).
                 if state == Some(ItemState::Failed) {
+                    state = Some(ItemState::Queued);
+                }
+            }
+            "force_started" => {
+                // The operator's manual run trigger (issue #141): the
+                // pre-analysis gates were bypassed at the endpoint, and
+                // the appended span is the queue signal — seen, queued
+                // or parked items move to `Queued` (the same append-only
+                // re-queue shape the retry reads); every other state
+                // stays as it is. The flag rides the view, so the
+                // inspector and the API can read the manual origin back.
+                view.force_started = true;
+                if matches!(
+                    state,
+                    Some(ItemState::Seen) | Some(ItemState::Queued) | Some(ItemState::Parked)
+                ) {
                     state = Some(ItemState::Queued);
                 }
             }
