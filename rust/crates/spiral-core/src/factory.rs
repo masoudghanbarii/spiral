@@ -472,6 +472,11 @@ pub struct Factory {
     /// enqueues per item inside the count window.
     #[serde(default)]
     pub loop_guard: LoopGuardConfig,
+    /// The `[stuck]` table (issue #241): the stuck-work-item detector's
+    /// per-state thresholds, staleness window and alert cooldown. Absent
+    /// keeps the module defaults.
+    #[serde(default)]
+    pub stuck: Option<crate::stuck::StuckConfig>,
     /// The `[quality_budget]` table (spiral #116): the ratcheting
     /// baseline of static quality metrics — `capture` measures the
     /// codebase into it, `factory check` (the CI gate) enforces it,

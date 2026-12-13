@@ -27,6 +27,7 @@ fn test_factory() -> Factory {
     Factory {
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
+        stuck: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
