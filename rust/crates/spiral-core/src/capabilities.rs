@@ -1068,6 +1068,10 @@ mod tests {
             catalog, before,
             "an incomplete response never replaces the cache"
         );
+        // Still readable: the failed refresh never blanked the state,
+        // the next successful cycle could merge over it (issue #123).
+        let cached = catalog.get("p", "m").expect("the cached entry survives");
+        assert_eq!(cached.model, "m", "the last known good state stays usable");
     }
 
     #[test]

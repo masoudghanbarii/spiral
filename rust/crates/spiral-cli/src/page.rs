@@ -139,7 +139,7 @@ rr.innerHTML='<table>'+TH+rows+'</table>';}
 const st=document.getElementById('stream');
 st.innerHTML='<table><tr><th>health</th><th>last open</th><th>last error</th><th>gap</th><th>last ready</th><th>reconnects</th></tr>'+
 '<tr><td>'+(s.health==='down'?pill('bad','down'):(s.health==='up'?pill('ok','up'):pill('warn',s.health||'no-data')))+'</td>'+
-'<td>'+shortIso(s.last_open)+'</td><td>'+(s.last_error?shortIso(s.last_error)+' <span class="bad">'+esc((s.last_error_detail||{}).error||'')+'</span>':'<span class="dim">—</span>')+
+'<td>'+shortIso(s.last_open)+'</td><td>'+(s.last_error?shortIso(s.last_error)+' <span class="bad">'+esc(((s.last_error_detail||{}).message)||(s.last_error_detail||{}).error||'')+(s.last_error_detail&&s.last_error_detail.class?' '+pill('warn',s.last_error_detail.class):'')+'</span>':'<span class="dim">—</span>')+
 '</td><td>'+fmtS(s.gap_s)+(s.missed_window?' <span class="dim">'+esc(s.missed_window)+'</span>':'')+
 '</td><td>'+shortIso(s.last_ready)+'</td><td>'+esc(s.reconnects==null?'—':s.reconnects)+'</td></tr></table>';
 const dd=d.daemon;const dm=document.getElementById('daemon');

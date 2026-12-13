@@ -1396,11 +1396,25 @@ pub fn stream_health(entries: &[Value], now: Option<f64>) -> Value {
             };
             if is_newer {
                 last_error = ts;
-                last_error_detail = Some(serde_json::json!({
+                let mut detail = serde_json::json!({
                     "kind": entry.get("kind").cloned().unwrap_or(Value::Null),
                     "error": entry.get("error").cloned().unwrap_or(Value::Null),
                     "retry_in": entry.get("retry_in").cloned().unwrap_or(Value::Null),
-                }));
+                });
+                // The classified fields when the emitting edge carried
+                // them (issue #123): the class variant name, the status
+                // code and the concise message — the dashboard renders
+                // the classification, never a raw error body.
+                if let Some(detail_obj) = detail.as_object_mut() {
+                    for key in ["class", "status", "message"] {
+                        if let Some(value) = entry.get(key) {
+                            if !value.is_null() {
+                                detail_obj.insert(key.into(), value.clone());
+                            }
+                        }
+                    }
+                }
+                last_error_detail = Some(detail);
             }
         } else if kind == Some(SMEE_RECOVERED_KIND) && ts.is_some() {
             last_recovered = Some(serde_json::json!({

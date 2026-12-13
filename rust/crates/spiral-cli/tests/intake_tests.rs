@@ -346,6 +346,29 @@ fn the_loop_judges_events_and_lives_through_a_break() {
         fleet[3].attrs.get("error"),
         Some(&serde_json::json!("curl_exit_28"))
     );
+    // The break classes, classified (issue #123): the structured
+    // class/status/message name the failure — the dashboard renders
+    // the classification, and no relay URL or body rides anywhere.
+    assert_eq!(
+        fleet[1].attrs.get("class"),
+        Some(&serde_json::json!("connection_refused"))
+    );
+    assert_eq!(fleet[1].attrs.get("status"), Some(&serde_json::json!(0)));
+    let message = fleet[1]
+        .attrs
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    assert!(message.contains("connection refused"), "message={message}");
+    assert_eq!(
+        fleet[3].attrs.get("class"),
+        Some(&serde_json::json!("timeout"))
+    );
+    let line = serde_json::to_string(&fleet[3]).unwrap();
+    assert!(
+        !line.contains('<'),
+        "no raw error text may reach a span: {line}"
+    );
     assert_eq!(fleet[2].attrs.get("gap_s"), Some(&serde_json::json!(3.0)));
 
     // The backoffs: 1, 2 across the first outage, 1 after the reopen,

@@ -27,10 +27,11 @@
 //! id at enqueue and the ack comment lands (warn-only) through the
 //! wiring's GitHub edge.
 
+use spiral_core::error_classification::classify_transport;
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::intake::{
     admit, event_seen_span, notify_only_span, parse_sse, queue_full_drop_span, queued_span,
-    skipped_span, stream_error_span, stream_open_span, stream_recovered_span,
+    skipped_span, stream_error_classified_span, stream_open_span, stream_recovered_span,
     verify_signature_relayed, Admit, IntakeState, SkipReason, SseEvent, WebhookEvent,
 };
 use spiral_core::lifecycle::iso;
@@ -417,7 +418,21 @@ pub fn stream_loop<O: SseOpener>(
                             let class = source
                                 .last_error()
                                 .unwrap_or_else(|| "stream_closed".into());
-                            append(store, &stream_error_span(&class, &stamp(epoch), version));
+                            // The break, classified (issue #123): the
+                            // transport class stays in `error`; the
+                            // structured class/status/message name why
+                            // it broke — never the relay URL, never a
+                            // body.
+                            let classified = classify_transport(&class, None);
+                            append(
+                                store,
+                                &stream_error_classified_span(
+                                    &class,
+                                    &classified,
+                                    &stamp(epoch),
+                                    version,
+                                ),
+                            );
                             break;
                         }
                     }
@@ -425,16 +440,15 @@ pub fn stream_loop<O: SseOpener>(
             }
             None => {
                 // The open failed before any stream existed; the first
-                // failures carry `stream_error` too.
+                // failures carry `stream_error` too — classified as
+                // well (issue #123).
                 if !ever_opened {
                     let epoch = (hooks.now)();
+                    let error = opener.open_error().unwrap_or_else(|| "open_failed".into());
+                    let classified = classify_transport(&error, None);
                     append(
                         store,
-                        &stream_error_span(
-                            &opener.open_error().unwrap_or_else(|| "open_failed".into()),
-                            &stamp(epoch),
-                            version,
-                        ),
+                        &stream_error_classified_span(&error, &classified, &stamp(epoch), version),
                     );
                 }
             }

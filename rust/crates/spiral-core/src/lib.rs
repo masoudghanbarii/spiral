@@ -15,6 +15,7 @@ pub mod decide;
 pub mod defects;
 pub mod delivery;
 pub mod delivery_gaps;
+pub mod error_classification;
 pub mod experiment;
 pub mod factory;
 pub mod hooks;

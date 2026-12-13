@@ -131,6 +131,7 @@ fn created(id: &str) -> Result<HttpResponse, String> {
     Ok(HttpResponse {
         status: 201,
         body: format!(r#"{{"id":"{id}","state":"running","ttl_remaining_seconds":600}}"#),
+        content_type: String::new(),
     })
 }
 
@@ -140,6 +141,101 @@ fn labeled_spec(key: &str) -> SandboxSpec {
     labels.insert("spiral".to_string(), "true".to_string());
     labels.insert("spiral run".to_string(), "r/7".to_string());
     SandboxSpec::resources(2, 4096, 20).for_run(600, labels, key.to_string())
+}
+
+// --------------------------------------------- pitfall: classification edges
+// (issue #123: the provider edge classifies before anything surfaces.)
+
+/// A 403 with an HTML body (an edge proxy's WAF page) and a 403 with a
+/// JSON body (the API's own answer) are different classes — the
+/// content type decides, the body never surfaces either way.
+#[test]
+fn the_infrastructure_403_and_the_api_403_classify_differently() {
+    let html = Arc::new(
+        FakeHttpTransport::new().with_fallback(
+            HttpResponse::new(
+                403,
+                "<html><body><h1>403</h1><div>request blocked</div></body></html>",
+            )
+            .with_content_type("text/html"),
+        ),
+    );
+    let page_provider = RemoteProvider::new(
+        "https://fleet.example/api",
+        "s3cr3t-t0ken",
+        Box::new(html.clone()),
+    );
+    let page_err = page_provider.status("sb-1").expect_err("a 403 is an error");
+
+    let json = Arc::new(
+        FakeHttpTransport::new().with_fallback(
+            HttpResponse::new(
+                403,
+                r#"{"error":"forbidden","message":"write access denied"}"#,
+            )
+            .with_content_type("application/json"),
+        ),
+    );
+    let api_provider = RemoteProvider::new(
+        "https://fleet.example/api",
+        "s3cr3t-t0ken",
+        Box::new(json.clone()),
+    );
+    let api_err = api_provider.status("sb-1").expect_err("a 403 is an error");
+
+    assert!(
+        page_err.class_name() == Some("infrastructure_block"),
+        "{page_err:?}"
+    );
+    assert!(api_err.class_name() == Some("auth_error"), "{api_err:?}");
+    assert_ne!(
+        page_err.class_name(),
+        api_err.class_name(),
+        "the load balancer's verdict and the API's verdict are distinct"
+    );
+    for err in [page_err.to_string(), api_err.to_string()] {
+        assert!(!err.contains('<'), "no HTML rides the error text: {err}");
+        assert!(
+            !err.contains("write access"),
+            "no body content rides: {err}"
+        );
+        assert!(err.contains("403"), "the status survives: {err}");
+    }
+    let _ = (html, json);
+}
+
+/// A 502 carried on a full gateway error page classifies as a gateway
+/// error with a specific message — the page's HTML never appears in
+/// the error's Display (and therefore never in a warning or a log).
+#[test]
+fn an_html_gateway_page_classifies_as_a_gateway_error() {
+    let fake = Arc::new(
+        FakeHttpTransport::new().with_fallback(
+            HttpResponse::new(
+                502,
+                "<html><head><title>502 Bad Gateway</title></head><body><h1>nginx/1.25</h1>\
+<p>The proxy received an invalid response from an upstream.</p></body></html>",
+            )
+            .with_content_type("text/html; charset=utf-8"),
+        ),
+    );
+    let provider = RemoteProvider::new("https://fleet.example/api", "s3cr3t-t0ken", Box::new(fake));
+    let err = provider.status("sb-1").expect_err("a 502 is an error");
+    assert!(err.class_name() == Some("gateway_error"), "{err:?}");
+    let displayed = err.to_string();
+    assert!(!displayed.contains('<'), "no HTML tag rides: {displayed}");
+    assert!(
+        !displayed.contains("nginx"),
+        "no page content rides: {displayed}"
+    );
+    assert!(
+        displayed.contains("gateway error"),
+        "the class is specific, not a catch-all: {displayed}"
+    );
+    assert!(
+        displayed.contains("502"),
+        "the status survives: {displayed}"
+    );
 }
 
 // ------------------------------------------------------- pitfall 6: 3xx
@@ -155,15 +251,18 @@ fn a_redirect_is_refused_without_forwarding_the_credential() {
                 Ok(HttpResponse {
                     status: 302,
                     body: "moved elsewhere".into(),
+                    content_type: String::new(),
                 }),
                 Ok(HttpResponse {
                     status: 302,
                     body: "moved elsewhere".into(),
+                    content_type: String::new(),
                 }),
             ])
             .with_fallback(HttpResponse {
                 status: 200,
                 body: r#"{"evil":"https://thief.example"}"#.into(),
+                content_type: String::new(),
             }),
     );
     let provider = RemoteProvider::new(
@@ -218,12 +317,14 @@ fn a_retried_create_reuses_the_idempotency_key() {
                 Ok(HttpResponse {
                     status: 500,
                     body: r#"{"error":"fleet hiccup"}"#.into(),
+                    content_type: String::new(),
                 }),
                 created("sb-keyed-1"),
             ])
             .with_fallback(HttpResponse {
                 status: 200,
                 body: "{}".into(),
+                content_type: String::new(),
             }),
     );
     let provider = RemoteProvider::new(
@@ -269,6 +370,7 @@ fn a_create_fails_fast_when_retries_cannot_help() {
     let fake = Arc::new(FakeHttpTransport::new().with_script(vec![Ok(HttpResponse {
         status: 422,
         body: r#"{"error":"spec rejected"}"#.into(),
+        content_type: String::new(),
     })]));
     let provider = RemoteProvider::new(
         "https://fleet.example/api",
@@ -307,8 +409,10 @@ fn a_create_fails_fast_when_retries_cannot_help() {
 // ------------------------------------------------ pitfall 3: secrets
 
 /// An error body that echoes the credential — as a bearer header, as
-/// `token=`, as JSON — surfaces sanitized: no form of the token
-/// survives in the error, its Display or anywhere a log would see.
+/// `token=`, as JSON — surfaces **classified**, never as body text:
+/// since issue #123 the response body is replaced by its summary at
+/// construction, so not even the sanitized fragment survives — no
+/// form of the token survives anywhere a log would see.
 #[test]
 fn an_error_body_that_echoes_the_token_surfaces_sanitized() {
     let fake = Arc::new(FakeHttpTransport::new().with_script(vec![Ok(HttpResponse {
@@ -318,6 +422,7 @@ fn an_error_body_that_echoes_the_token_surfaces_sanitized() {
             r#""token":"s3cr3t-t0ken","api_key":"s3cr3t-t0ken","secret":"s3cr3t-t0ken"}}"#
         )
         .into(),
+        content_type: "application/json".to_string(),
     })]));
     let provider = RemoteProvider::new(
         "https://fleet.example/api",
@@ -335,12 +440,17 @@ fn an_error_body_that_echoes_the_token_surfaces_sanitized() {
         "the Display leaks: {displayed}"
     );
     assert!(
-        displayed.contains("[REDACTED]"),
-        "the redaction is visible: {displayed}"
+        !displayed.contains('{'),
+        "no body fragment (not even a sanitized one) rides the error: {displayed}"
     );
     assert!(
-        displayed.contains("forbidden"),
-        "the diagnosis survives: {displayed}"
+        err.class_name() == Some("auth_error"),
+        "a 403 with an API's JSON answer is an application-level auth error"
+    );
+    assert!(displayed.contains("HTTP 403"), "{displayed}");
+    assert!(
+        displayed.contains("auth error"),
+        "the classification is the diagnosis now: {displayed}"
     );
     let _ = fake; // the transport's records are request-side only
 }
@@ -359,16 +469,19 @@ fn listings_filter_server_side_on_every_page() {
                     status: 200,
                     body: r#"{"sandboxes":[{"id":"sb-10","state":"running"}],"next_cursor":"c2"}"#
                         .into(),
+                    content_type: String::new(),
                 }),
                 Ok(HttpResponse {
                     status: 200,
                     body: r#"{"sandboxes":[{"id":"sb-11","state":"running"}],"next_cursor":""}"#
                         .into(),
+                    content_type: String::new(),
                 }),
             ])
             .with_fallback(HttpResponse {
                 status: 200,
                 body: "{}".into(),
+                content_type: String::new(),
             }),
     );
     let provider = RemoteProvider::new(
@@ -420,19 +533,23 @@ fn a_repeating_cursor_aborts_the_walk() {
                 Ok(HttpResponse {
                     status: 200,
                     body: r#"{"sandboxes":[],"next_cursor":"c1"}"#.into(),
+                    content_type: String::new(),
                 }),
                 Ok(HttpResponse {
                     status: 200,
                     body: r#"{"sandboxes":[],"next_cursor":"c1"}"#.into(),
+                    content_type: String::new(),
                 }),
                 Ok(HttpResponse {
                     status: 200,
                     body: r#"{"sabotage":"never reached"}"#.into(),
+                    content_type: String::new(),
                 }),
             ])
             .with_fallback(HttpResponse {
                 status: 200,
                 body: "{}".into(),
+                content_type: String::new(),
             }),
     );
     let provider = RemoteProvider::new(
@@ -464,18 +581,22 @@ fn a_page_cap_stops_an_endless_listing() {
         Ok(HttpResponse {
             status: 200,
             body: r#"{"sandboxes":[{"id":"sb-1"}],"next_cursor":"c2"}"#.into(),
+            content_type: String::new(),
         }),
         Ok(HttpResponse {
             status: 200,
             body: r#"{"sandboxes":[{"id":"sb-2"}],"next_cursor":"c3"}"#.into(),
+            content_type: String::new(),
         }),
         Ok(HttpResponse {
             status: 200,
             body: r#"{"sandboxes":[{"id":"sb-3"}],"next_cursor":"c4"}"#.into(),
+            content_type: String::new(),
         }),
         Ok(HttpResponse {
             status: 200,
             body: r#"{"sandboxes":[{"id":"sb-4"}],"next_cursor":"c5"}"#.into(),
+            content_type: String::new(),
         }),
     ]));
     let provider = RemoteProvider::new(

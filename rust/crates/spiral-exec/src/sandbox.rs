@@ -14,6 +14,7 @@
 //! #122's token-leak pitfall).
 
 use serde_json::{json, Map, Value};
+use spiral_core::error_classification::classify;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -109,20 +110,27 @@ impl SandboxStatus {
 
 // ------------------------------------------------------------- errors
 
-/// Why a provider call failed. Text fields are sanitized at
-/// construction — `SandboxError` is safe to log, store or span as is
-/// (issue #122: error bodies may echo credentials).
+/// Why a provider call failed. Text fields are classified at
+/// construction and carry no response body — `SandboxError` is safe to
+/// log, store or span as is (issues #122 and #123: an error body may
+/// echo credentials, and an edge proxy's HTML page may bury the root
+/// cause; the classifier replaces the body with its summary).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SandboxError {
     /// The request never produced an HTTP answer (a connect failure or
     /// a timeout, the transport's own words).
     Transport(String),
-    /// The provider answered with a status outside 2xx. `detail` is the
-    /// response body, sanitized.
+    /// The provider answered with a status outside 2xx. `class` is the
+    /// structured classification's variant name (issue #123), `detail`
+    /// the classified message — never the response body.
     Status {
         /// The HTTP status code.
         code: u16,
-        /// The sanitized body.
+        /// The [`spiral_core::error_classification::ErrorClass`] name
+        /// (`infrastructure_block`, `gateway_error`, …); `""` when the
+        /// error was built by hand in the tests.
+        class: &'static str,
+        /// The classified summary message.
         detail: String,
     },
     /// The provider answered a redirect (3xx). Refused without
@@ -147,16 +155,61 @@ pub enum SandboxError {
 
 impl SandboxError {
     /// The error for one provider response: 2xx never yields one —
-    /// callers check status bands first. The body is sanitized here, at
-    /// the only place a provider body becomes an error (issue #122).
-    pub fn from_response(status: u16, body: &str, secret: &str) -> SandboxError {
+    /// callers check status bands first. The response is classified at
+    /// the only place a provider body could become an error (issues
+    /// #122, #123): the classified summary replaces the body, so no
+    /// credential echo, WAF page or gateway HTML survives.
+    pub fn from_response(status: u16, content_type: &str, body: &str) -> SandboxError {
         if (300..400).contains(&status) {
             return SandboxError::Redirect { code: status };
         }
+        let classified = classify(
+            status,
+            opt_content_type(content_type),
+            body.as_bytes(),
+            None,
+        );
         SandboxError::Status {
             code: status,
-            detail: sanitize_error_body(body, secret),
+            class: classified.class.name(),
+            detail: classified.message,
         }
+    }
+
+    /// The structured classification's variant name, when the error
+    /// carries one (`Status` errors classified in [`SandboxError::
+    /// from_response`]); `None` for the variants with no HTTP answer
+    /// and the test-built `Status` errors.
+    pub fn class_name(&self) -> Option<&'static str> {
+        match self {
+            SandboxError::Status { class, .. } => {
+                if class.is_empty() {
+                    None
+                } else {
+                    Some(class)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The HTTP status the error came from, when it has one.
+    pub fn http_code(&self) -> Option<u16> {
+        match self {
+            SandboxError::Status { code, .. } | SandboxError::Redirect { code } => Some(*code),
+            _ => None,
+        }
+    }
+}
+
+/// `""` (or any non-media-type text) never names a content type: the
+/// classifier then trusts only the body's bounded prefix.
+fn opt_content_type(content_type: &str) -> Option<&str> {
+    let trimmed = content_type.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
     }
 }
 
@@ -164,7 +217,7 @@ impl std::fmt::Display for SandboxError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SandboxError::Transport(detail) => write!(f, "transport failed: {detail}"),
-            SandboxError::Status { code, detail } => {
+            SandboxError::Status { code, detail, .. } => {
                 write!(f, "provider answered HTTP {code}: {detail}")
             }
             SandboxError::Redirect { code } => write!(

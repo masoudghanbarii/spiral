@@ -131,10 +131,13 @@ impl RemoteProvider {
                         });
                     }
                     if !accept.contains(&response.status) {
+                        // Classified at the error's construction (issue
+                        // #123): the class name and the status ride the
+                        // error, the body never does.
                         return Err(SandboxError::from_response(
                             response.status,
+                            &response.content_type,
                             &response.body,
-                            &self.token,
                         ));
                     }
                 }
@@ -369,6 +372,7 @@ mod tests {
         let fake = std::sync::Arc::new(FakeHttpTransport::new().with_fallback(HttpResponse {
             status: 200,
             body: json!({"sandboxes": [], "next_cursor": null}).to_string(),
+            content_type: String::new(),
         }));
         let provider = inspecting_provider(&fake);
         let mut labels = BTreeMap::new();
@@ -411,6 +415,7 @@ mod tests {
         let fake = std::sync::Arc::new(FakeHttpTransport::new().with_fallback(HttpResponse {
             status: 200,
             body: "{\"id\":\"sb-3\",\"state\":\"running\"}".into(),
+            content_type: String::new(),
         }));
         let provider = inspecting_provider(&fake);
         let status = provider.status("sb-3").expect("the record parses");

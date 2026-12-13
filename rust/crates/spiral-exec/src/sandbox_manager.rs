@@ -261,8 +261,11 @@ impl LifecycleManager {
         ));
     }
 
-    /// An error span: `sandbox_error` with the sanitized Display —
-    /// `SandboxError` is safe by construction, the token never rides.
+    /// An error span: `sandbox_error` with the classified Display —
+    /// `SandboxError` is safe by construction (issues #122, #123: the
+    /// token never rides and a provider body is replaced by its
+    /// classification), plus the structured `class` and `status`
+    /// fields when the error carries an HTTP answer.
     fn error_span(
         &self,
         item: &ItemRef,
@@ -272,17 +275,24 @@ impl LifecycleManager {
         error: &SandboxError,
         ts: &str,
     ) {
+        let mut attrs: Vec<(&str, serde_json::Value)> = vec![
+            ("sandbox", serde_json::Value::Null),
+            ("error", serde_json::json!(error.to_string())),
+            ("where", serde_json::json!(what)),
+        ];
+        if let Some(class) = error.class_name() {
+            attrs.push(("class", serde_json::json!(class)));
+        }
+        if let Some(code) = error.http_code() {
+            attrs.push(("status", serde_json::json!(code)));
+        }
         self.span(
             "sandbox_error",
             &format!("{attempt}"),
             item,
             run,
             ts,
-            &[
-                ("sandbox", serde_json::Value::Null),
-                ("error", serde_json::json!(error.to_string())),
-                ("where", serde_json::json!(what)),
-            ],
+            &attrs,
         );
     }
 }
@@ -859,6 +869,7 @@ mod tests {
         let fake =
             crate::sandbox::FakeProvider::new().with_create(vec![Err(SandboxError::Status {
                 code: 500,
+                class: "server_internal",
                 detail: crate::sandbox::sanitize_error_body(
                     "boom: Authorization: Bearer sk-live-secret-42",
                     secret,
@@ -875,5 +886,52 @@ mod tests {
             .join("\n");
         assert!(!all.contains(secret), "{all}");
         assert!(!all.contains("sk-live"), "{all}");
+    }
+
+    /// No provider body — an edge proxy's WAF page in particular
+    /// (issue #123) — can reach a span's error fields: the sandbox
+    /// error surfaces classified (`class`, `status`, the concise
+    /// message), the page's HTML is discarded at the classification
+    /// boundary.
+    #[test]
+    fn no_span_carries_html_from_a_provider_error() {
+        let item = item();
+        // A provider whose 403 error body is a full WAF page, the
+        // content type naming it (issue #123's pitfall): the span
+        // path must show the classification only.
+        let fake =
+            crate::sandbox::FakeProvider::new().with_create(vec![Err(SandboxError::Status {
+                code: 403,
+                class: "infrastructure_block",
+                detail: spiral_core::error_classification::classify(
+                    403,
+                    Some("text/html"),
+                    b"<html><body><h1>403</h1><div>request blocked by rule 7</div></body></html>",
+                    None,
+                )
+                .message,
+            })]);
+        let (manager, store) = with_manager(fake, TtlPolicy::default());
+        let _ = manager.begin(&item, 15, 600, 1_765_000_000.0);
+        let all = store
+            .read_item(&item)
+            .spans
+            .iter()
+            .map(|s| format!("{s:?}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!all.contains('<'), "raw HTML may never reach a span: {all}");
+        assert!(
+            !all.contains("rule 7"),
+            "page content may never reach a span: {all}"
+        );
+        assert!(
+            all.contains("infrastructure_block"),
+            "the class is the structured field: {all}"
+        );
+        assert!(
+            all.contains("firewall"),
+            "the message names the block: {all}"
+        );
     }
 }

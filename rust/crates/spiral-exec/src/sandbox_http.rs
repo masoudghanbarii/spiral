@@ -38,11 +38,13 @@ pub struct HttpRequest {
 }
 
 impl Default for HttpResponse {
-    /// The nominal ok answer: `200`, an empty body — fakes and tests.
+    /// The nominal ok answer: `200`, an empty body, JSON content —
+    /// fakes and tests.
     fn default() -> Self {
         HttpResponse {
             status: 200,
             body: String::new(),
+            content_type: "application/json".to_string(),
         }
     }
 }
@@ -78,15 +80,40 @@ impl HttpRequest {
     }
 }
 
-/// One provider response: the status and the raw body. Redirects ride
-/// through as ordinary responses — the caller refuses them (issue
-/// #122), the transport itself never follows.
+impl HttpResponse {
+    /// An error body, as the content type names it (`""` when the
+    /// content type never arrived — the classifier then trusts only
+    /// the body's bounded prefix).
+    pub fn new(status: u16, body: impl Into<String>) -> Self {
+        HttpResponse {
+            status,
+            body: body.into(),
+            content_type: String::new(),
+        }
+    }
+
+    /// A different content type (`text/html` matters: issue #123's
+    /// classifier distinguishes an infrastructure page from an API
+    /// answer by it).
+    pub fn with_content_type(mut self, content_type: impl Into<String>) -> Self {
+        self.content_type = content_type.into();
+        self
+    }
+}
+
+/// One provider response: the status, the content type and the raw
+/// body. Redirects ride through as ordinary responses — the caller
+/// refuses them (issue #122), the transport itself never follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     /// The HTTP status code.
     pub status: u16,
     /// The response body, raw.
     pub body: String,
+    /// The `Content-Type` header's media type as the response named it
+    /// (issue #123: the HTML pages of an edge proxy are separated from
+    /// an API's own answers by it). `""` when the header never arrived.
+    pub content_type: String,
 }
 
 /// Why a transport call failed before any HTTP answer existed: curl
@@ -157,7 +184,7 @@ impl HttpTransport for CurlTransport {
             .arg("-o")
             .arg("-")
             .arg("-w")
-            .arg("\n%{http_code}");
+            .arg("\n%{http_code}\n%{content_type}");
         for (name, value) in &request.headers {
             command.arg("-H").arg(format!("{name}: {value}"));
         }
@@ -190,12 +217,23 @@ impl HttpTransport for CurlTransport {
                 ),
             });
         }
-        // The `-w` line: the last line of stdout is the status code,
-        // everything in front of it is the body.
+        // The `-w` lines: the last line of stdout is the content type,
+        // the one before it the status code, everything in front of
+        // both is the body (issue #123: the classifier sees the
+        // content type; issue #122's one-curl shape is otherwise
+        // unchanged).
         let text = String::from_utf8_lossy(&stdout);
-        let (body, code) = match text.rfind('\n') {
-            Some(at) => (&text[..at], &text[at + 1..]),
-            None => ("", text.as_ref()),
+        let (before_type, content_type_raw) = match text.rsplit_once('\n') {
+            Some(parts) => parts,
+            None => {
+                return Err(TransportError {
+                    detail: "no HTTP code came back".into(),
+                })
+            }
+        };
+        let (body, code) = match before_type.rsplit_once('\n') {
+            Some(parts) => parts,
+            None => ("", before_type),
         };
         let status = code.trim().parse::<u16>().unwrap_or(0);
         if status == 0 {
@@ -203,9 +241,15 @@ impl HttpTransport for CurlTransport {
                 detail: "no HTTP code came back".into(),
             });
         }
+        // curl hands `-` (not `""`) when the header was absent.
+        let content_type = match content_type_raw.trim() {
+            "" | "-" => String::new(),
+            other => other.to_string(),
+        };
         Ok(HttpResponse {
             status,
             body: body.to_string(),
+            content_type,
         })
     }
 }
@@ -312,10 +356,12 @@ mod tests {
             .with_script(vec![Ok(HttpResponse {
                 status: 201,
                 body: "{\"id\":\"sb-1\"}".into(),
+                content_type: String::new(),
             })])
             .with_fallback(HttpResponse {
                 status: 200,
                 body: "{}".into(),
+                content_type: String::new(),
             });
         let first = HttpRequest::new("GET", "http://fleet/sandboxes?label.a=b");
         let second = HttpRequest::new("DELETE", "http://fleet/sandboxes/sb-1");

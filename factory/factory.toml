@@ -92,6 +92,9 @@ cd = false
 # issue #122: the ratchet moves once more for the fleet sandbox — the
 # sandbox provider/manager modules and the CLI wiring add 19 panicking
 # calls (fail-soft guards); every other limit is untouched.
+# issue #123: the ratchet moves for the error classification — two
+# more panicking calls, the regression tests' `expect_err` verdicts
+# over the classified provider errors; every other limit is untouched.
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -99,7 +102,7 @@ limit = 32
 since = "2026-12-13T05:52:17Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 1803
+limit = 1805
 since = "2026-12-13T05:52:17Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

@@ -900,6 +900,31 @@ pub fn stream_error_span(error: &str, ts: &str, factory: &str) -> Span {
     )
 }
 
+/// `stream_error` with the classified failure (issue #123): the safe
+/// class stays in `error`; the classifier's variant name, the status
+/// code and the concise message ride beside it as structured fields —
+/// `class`, `status`, `message` — and never a raw body or a relay URL.
+pub fn stream_error_classified_span(
+    error: &str,
+    classified: &crate::error_classification::ClassifiedError,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("error".into(), json!(error));
+    for (key, value) in classified.to_attrs() {
+        attrs.insert(key, value);
+    }
+    intake_span(
+        format!("stream_error|{ts}|{error}"),
+        ts,
+        None,
+        "stream_error",
+        attrs,
+        factory,
+    )
+}
+
 /// `stream_recovered`: after a stream error and the reopen, the gap it
 /// took, in seconds (the issue's acceptance item). Fleet-level.
 pub fn stream_recovered_span(gap_s: f64, ts: &str, factory: &str) -> Span {
