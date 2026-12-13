@@ -9,6 +9,7 @@
 
 pub mod analyze;
 pub mod automation;
+pub mod credproxy;
 pub mod experiment;
 pub mod factory;
 pub mod ingest;

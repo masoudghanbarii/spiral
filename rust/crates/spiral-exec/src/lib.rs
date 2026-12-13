@@ -9,6 +9,7 @@
 //! below this crate.
 
 pub mod agent;
+pub mod credproxy;
 pub mod deliveries;
 pub mod executor;
 pub mod github;

@@ -78,6 +78,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         run_minutes: 40,
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
+        proxy: None,
     }
 }
 

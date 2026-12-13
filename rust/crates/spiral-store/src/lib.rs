@@ -4,6 +4,7 @@
 //! depends on it). Process spawning lives in `spiral-exec`, never here.
 
 pub mod automation_store;
+pub mod credentials;
 pub mod factory_files;
 pub mod health;
 pub mod ingest;

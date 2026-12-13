@@ -13,6 +13,7 @@
 
 use spiral_cli::analyze;
 use spiral_cli::automation;
+use spiral_cli::credproxy;
 use spiral_cli::experiment;
 use spiral_cli::factory;
 use spiral_cli::ingest;
@@ -31,6 +32,7 @@ fn main() {
     match argv.first().map(String::as_str) {
         Some("serve") => serve_cmd(&argv[1..]),
         Some("automation") => std::process::exit(automation::run(&argv[1..])),
+        Some("credproxy") => std::process::exit(credproxy::run(&argv[1..])),
         Some("ingest") => std::process::exit(ingest::run(&argv[1..])),
         Some("intake") => std::process::exit(intake::run(&argv[1..])),
         Some("report") => std::process::exit(report::run(&argv[1..])),

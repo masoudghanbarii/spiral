@@ -187,6 +187,7 @@ fn build_runner_wiring<'a>(
         run_minutes: factory.budgets.run_minutes,
         template,
         factory_version: version.to_string(),
+        proxy: None,
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

@@ -246,6 +246,10 @@ impl AgentRunner for OpenCodeRunner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Issue #102: OAuth tokens never appear in the agent's
+        // environment — the parent's credential-shaped variables are
+        // stripped before the spawn, on both run kinds.
+        crate::credproxy::strip_credential_env(&mut cmd);
         let spawn = cmd.spawn().map_err(|e| AgentError::Spawn(e.to_string()));
         let result = spawn.and_then(|child| run_child(child, timeout_s));
         // The scratch directory goes away either way; a left-over on a
@@ -315,6 +319,10 @@ impl AgentRunner for OpenCodeRunner {
                     .map_err(|e| AgentError::Spawn(e.to_string()))?,
             );
         builder_env(&mut cmd, model, &self.binary, &context, &home);
+        // Issue #102: the builder's child never inherits the parent's
+        // credential-shaped variables (OAuth tokens, key vars, master
+        // keys) — the runner sanitizes before spawning.
+        crate::credproxy::strip_credential_env(&mut cmd);
 
         // Own process group: the timeout kills the agent's whole tree,
         // not just the leader (the daemon's spawn, issue #41).

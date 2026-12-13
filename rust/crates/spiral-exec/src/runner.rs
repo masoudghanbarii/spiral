@@ -60,6 +60,12 @@ pub struct RunnerConfig {
     pub template: String,
     /// The factory version the spans stamp.
     pub factory_version: String,
+    /// The credential proxy (issue #102), off by default: when set,
+    /// every run leases a short-lived credential of this proxy
+    /// configuration before it starts, sends its receipt before the
+    /// run goes active, and releases the lease when it finishes or is
+    /// cancelled.
+    pub proxy: Option<crate::credproxy::ProxyConfig>,
 }
 
 /// A run's completion, what [`run_one`] hands back (issue #41).
@@ -78,6 +84,16 @@ pub enum RunOutcome {
     NoCheckout {
         /// The repo full name that had no checkout.
         repo: String,
+    },
+    /// The credential proxy refused the run's lease (issue #102): the
+    /// credential is revoked, the store is broken or the receipt was
+    /// refused. No span was appended, the labels and comments were
+    /// never set, and no lease was left orphaned.
+    LeaseRefused {
+        /// The repo full name the run was for.
+        repo: String,
+        /// Why the run's credential lease was refused.
+        reason: String,
     },
 }
 
@@ -298,12 +314,43 @@ pub fn run_one(
         return RunOutcome::NoCheckout { repo: repo_full };
     };
 
+    // The credential lease (issue #102): each agent run requests a
+    // lease before starting. A refused lease never starts the run —
+    // no span, no label, no comment, and nothing orphaned (the
+    // acquiring ticket releases on the way out).
+    let mut lease = match &config.proxy {
+        Some(proxy) => match crate::credproxy::LeaseTicket::acquire(proxy, run, now()) {
+            Ok(ticket) => Some(ticket),
+            Err(fail) => {
+                return RunOutcome::LeaseRefused {
+                    repo: repo_full,
+                    reason: fail.reason(),
+                };
+            }
+        },
+        None => None,
+    };
+
     let t0 = now();
     let ts0 = iso(Some(t0)).unwrap_or_default();
     let log_name = run_log_name(item, run, &ts0);
     let wt = worktree_name(item, &ts0);
     // The Rust runner's transcript path, in the comment and the span.
     let transcript = format!("spiral/runs/{log_name}");
+
+    // The receipt handshake: the run confirms it is about to go live
+    // before the run-started span records it — the store's state is
+    // ahead of the trail, never behind. A refused receipt releases the
+    // lease and never starts the span.
+    if let Some(ticket) = lease.as_mut() {
+        if let Err(fail) = ticket.receipt(t0) {
+            ticket.release(t0);
+            return RunOutcome::LeaseRefused {
+                repo: repo_full,
+                reason: fail.reason(),
+            };
+        }
+    }
 
     let version = &config.factory_version;
     append(
@@ -562,6 +609,12 @@ pub fn run_one(
     }
     if let Some(queue) = queue {
         clear_current(queue);
+    }
+
+    // The lease release (issue #102): the run is over either way — the
+    // lease is reclaimed before the outcome returns, never orphaned.
+    if let Some(ticket) = lease.take() {
+        ticket.finish(t_end);
     }
 
     RunOutcome::Finished {
