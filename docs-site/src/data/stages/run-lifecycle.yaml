@@ -1,0 +1,12 @@
+- stage: event_seen
+  description: A webhook delivery was seen
+- stage: queued
+  description: Admitted into the pending queue
+- stage: run_started
+  description: The headless agent spawn began
+- stage: model_retry
+  description: A failed model was retried down the chain
+- stage: agent_exit
+  description: The agent process exited
+- stage: run_finished
+  description: The run completed; the reporter posted the verdict

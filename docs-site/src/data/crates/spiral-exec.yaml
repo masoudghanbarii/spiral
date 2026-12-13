@@ -1,0 +1,2 @@
+name: spiral-exec
+purpose: "Everything that spawns a process (ADR-0001 D2): gh reads/writes, the agent runner, health probes, the SSE edge stream. External effects sit behind traits."

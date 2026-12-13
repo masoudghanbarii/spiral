@@ -1,0 +1,2 @@
+name: spiral-store
+purpose: "The append-only JSONL trace store (ADR-0001 D4): one file per work item, the fleet day file, cursors. Depends on spiral-core."

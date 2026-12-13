@@ -1,0 +1,2 @@
+name: spiral-app
+purpose: "The desktop application shell (ADR-0001 A1): eframe/egui UI over the pure core, headless UI tests."

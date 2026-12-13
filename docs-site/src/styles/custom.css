@@ -1,0 +1,7 @@
+/* Design tokens — all visual rules live here (methodology §1.3). */
+:root {
+  --spiral-accent: #58a6ff;
+  --spiral-ok: #3fb950;
+  --spiral-warn: #d29922;
+  --spiral-bad: #f85149;
+}

@@ -1,0 +1,22 @@
+{
+  "name": "spiral-docs-site",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "validate": "node scripts/validate.mjs",
+    "test": "node --test tests/docs-guards.mjs",
+    "checks": "npm run validate && npm test && astro build && node scripts/check_links.mjs"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.32.6",
+    "astro": "^4.16.18"
+  },
+  "devDependencies": {
+    "yaml": "^2.5.0",
+    "zod": "^3.23.8"
+  }
+}
