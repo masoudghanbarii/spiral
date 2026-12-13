@@ -2,7 +2,10 @@
 //! of the `FleetMetrics` table, the null rules, the in-flight exclusion,
 //! the even-count median, and the window/group helpers.
 
-use spiral_core::metrics::{by_factory, factory_entry, fleet_metrics, last_n_items};
+use spiral_core::attribution::SOURCE_UNKNOWN;
+use spiral_core::metrics::{
+    by_factory, by_source, factory_entry, fleet_metrics, last_n_items, source_entry,
+};
 use spiral_core::scorecard::{Outcome, Scorecard};
 use spiral_core::span::ItemRef;
 
@@ -40,6 +43,7 @@ fn card(
         outcome,
         finished_ts: finished_ts.map(String::from),
         escaped,
+        source_identity: None,
     }
 }
 
@@ -521,6 +525,126 @@ fn factory_entry_flattens_the_metrics_after_the_factory() {
     assert_eq!(keys[0], "factory");
     assert_eq!(entry["factory"], serde_json::json!("F1"));
     assert_eq!(keys[1..3], ["runs", "items"][..]);
+    assert_eq!(entry["runs"], serde_json::json!(0));
+    assert_eq!(entry["median_duration_s"], serde_json::json!(null));
+}
+
+// ------------------------------------------------- by_source (#106)
+
+/// A synthetic scorecard carrying the intake identity its item's spans
+/// first carried (issue #106); everything else like [`card`].
+fn sourced_card(
+    item_ref: &str,
+    source: Option<&str>,
+    outcome: Outcome,
+    finished_ts: Option<&str>,
+) -> Scorecard {
+    let mut one = card(
+        item_ref,
+        "F1",
+        outcome,
+        finished_ts,
+        Some(true),
+        0,
+        false,
+        Some(1.0),
+    );
+    one.source_identity = source.map(String::from);
+    one
+}
+
+/// Finished runs group by the item's `source_identity`; every
+/// unattributed run (pre-#106 history the migration has not touched)
+/// lands in the migration's `unknown` bucket, so the query answers the
+/// same over raw and backfilled stores.
+#[test]
+fn by_source_groups_by_identity_and_buckets_the_rest_under_unknown() {
+    let cards = vec![
+        sourced_card(
+            "a/sp#1",
+            Some("github-bot-42"),
+            Outcome::Shipped,
+            Some("2026-12-01T10:00:00Z"),
+        ),
+        sourced_card(
+            "b/sp#2",
+            None,
+            Outcome::Failed,
+            Some("2026-12-01T11:00:00Z"),
+        ),
+        sourced_card(
+            "b/sp#3",
+            None,
+            Outcome::Shipped,
+            Some("2026-12-01T12:00:00Z"),
+        ),
+    ];
+    let pairs = by_source(&cards);
+    assert_eq!(pairs.len(), 2, "one bucket per distinct identity");
+    assert_eq!(
+        pairs[0].0, "github-bot-42",
+        "identity first by its earliest finish"
+    );
+    assert_eq!(pairs[1].0, SOURCE_UNKNOWN);
+    assert_eq!(pairs[0].1.runs, 1);
+    assert_eq!(pairs[0].1.items_shipped, 1);
+    assert_eq!(pairs[1].1.runs, 2, "both unattributed runs under `unknown`");
+    assert_eq!(pairs[1].1.fail_rate, Some(0.5));
+}
+
+/// A card whose runs are all in flight gets no entry, exactly like
+/// `by_factory` (issue #36): the source dimension adds no row for a
+/// group with nothing finished to measure.
+#[test]
+fn by_source_in_flight_only_group_has_no_entry() {
+    let cards = vec![
+        sourced_card("a/sp#1", None, Outcome::InFlight, None),
+        sourced_card("b/sp#2", Some("github-user-7"), Outcome::InFlight, None),
+    ];
+    assert_eq!(
+        by_source(&cards),
+        vec![] as Vec<(String, spiral_core::metrics::FleetMetrics)>
+    );
+}
+
+/// The rename regression at the segmentation level (issue #106): a
+/// renamed automation keeps classifying under the same stable identity —
+/// its runs (old and post-rename) land in one bucket, though any label
+/// the identity may have carried at ingestion never names the bucket.
+#[test]
+fn by_source_keeps_a_renamed_automation_in_one_bucket() {
+    let cards = vec![
+        sourced_card(
+            "a/sp#1",
+            Some("github-bot-42"),
+            Outcome::Shipped,
+            Some("2026-12-01T10:00:00Z"),
+        ),
+        sourced_card(
+            "a/sp#2",
+            Some("github-bot-42"),
+            Outcome::Shipped,
+            Some("2026-12-02T10:00:00Z"),
+        ),
+    ];
+    let pairs = by_source(&cards);
+    assert_eq!(pairs.len(), 1, "one identity before and after the rename");
+    assert_eq!(pairs[0].0, "github-bot-42");
+    assert_eq!(pairs[0].1.runs, 2);
+    assert_eq!(pairs[0].1.items, 2);
+    assert_eq!(pairs[0].1.items_shipped, 2);
+}
+
+/// `source_entry` shapes the payload entry like `factory_entry` does:
+/// the source identity first, then the metrics fields flat in one
+/// object.
+#[test]
+fn source_entry_flattens_the_metrics_after_the_source() {
+    let metrics = fleet_metrics(&[]);
+    let entry = source_entry(SOURCE_UNKNOWN, &metrics);
+    let keys: Vec<String> = entry.as_object().expect("object").keys().cloned().collect();
+    assert_eq!(keys[0], "source");
+    assert_eq!(entry["source"], serde_json::json!(SOURCE_UNKNOWN));
     assert_eq!(entry["runs"], serde_json::json!(0));
     assert_eq!(entry["median_duration_s"], serde_json::json!(null));
 }

@@ -688,6 +688,55 @@ fn test_stage_history_status_filter_and_run_context() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The run rows carry the run's `cost_scope` (issue #106) — read off the
+/// run's own record spans — and a pre-#106 run (no field) omits the key
+/// entirely, so old readers see the old row shape.
+#[test]
+fn test_stage_history_rows_carry_the_run_cost_scope() {
+    let home = tmp_path("stage-cost-scope");
+    let item = "masoudghanbarii/spiral#106";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // Run 1: an explicitly workspace-scoped record. Run 2: a legacy
+        // record without the field (the pre-#106 shape).
+        let mut scoped = stage_span(
+            item,
+            Some(1),
+            "2026-12-13T10:00:00Z",
+            "run_started",
+            Stage::Build,
+            serde_json::json!({}),
+        );
+        scoped.cost_scope = Some("workspace".into());
+        store.append(&scoped).unwrap();
+        store
+            .append(&stage_span(
+                item,
+                Some(2),
+                "2026-12-13T11:00:00Z",
+                "run_started",
+                Stage::Build,
+                serde_json::json!({}),
+            ))
+            .unwrap();
+    }
+    let port = serve_home(&home);
+    let (status, payload) = stage_history(port, "stage=build");
+    assert_eq!(status, 200);
+    let by_run: HashMap<u64, &Value> = payload["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (entry["run"].as_u64().unwrap(), entry))
+        .collect();
+    assert_eq!(by_run[&1]["cost_scope"], serde_json::json!("workspace"));
+    assert!(
+        by_run[&2].get("cost_scope").is_none(),
+        "a legacy run omits the key entirely"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Twelve runs of one item: the newest run's predecessor chain is cut at
 /// the default depth and says so with `chain_truncated` — the truncation
 /// is explicit, never silent (issue #103).
@@ -780,6 +829,95 @@ fn test_workitems_cards_carry_run_context() {
     assert_eq!(card["run_count"], serde_json::json!(2));
     assert_eq!(card["latest_run_status"], serde_json::json!("in_flight"));
     assert_eq!(card["last_outcome"], serde_json::json!("failed"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The work-item cards carry the item's intake attribution (issue
+/// #106): the first-carried spellings — the intake-time label, not a
+/// later rename's — flat under the span schema's names; a pre-#106
+/// card serialises without any of the keys.
+#[test]
+fn test_workitems_cards_carry_the_intake_attribution() {
+    let home = tmp_path("workitems-attribution");
+    let item = "masoudghanbarii/spiral#106";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // The intake spellings: attributed at creation time.
+        let mut queued = work_span(
+            item,
+            None,
+            "2026-12-13T10:00:00Z",
+            "queued",
+            serde_json::json!({}),
+        );
+        queued.source_identity = Some("github-bot-42".into());
+        queued.source_label = Some("old-name".into());
+        queued.creator_identity = Some("alice".into());
+        queued.origin_ticket = Some("masoudghanbarii/spiral#42".into());
+        store.append(&queued).unwrap();
+        // A later span from the renamed automation: same stable
+        // identity, a new (mutable) label.
+        let mut renamed = work_span(
+            item,
+            None,
+            "2026-12-13T11:00:00Z",
+            "event_seen",
+            serde_json::json!({}),
+        );
+        renamed.source_identity = Some("github-bot-42".into());
+        renamed.source_label = Some("new-name".into());
+        store.append(&renamed).unwrap();
+    }
+    let port = serve_home(&home);
+    let (_, body, _) = get(port, "/api/workitems");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let card = &payload["items"].as_array().unwrap()[0];
+    assert_eq!(card["source_identity"], serde_json::json!("github-bot-42"));
+    assert_eq!(
+        card["source_label"],
+        serde_json::json!("old-name"),
+        "the item keeps the intake-time label"
+    );
+    assert_eq!(card["creator_identity"], serde_json::json!("alice"));
+    assert_eq!(
+        card["origin_ticket"],
+        serde_json::json!("masoudghanbarii/spiral#42")
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A pre-#106 work item (no attribution anywhere in its spans) answers
+/// a card with none of the new keys — the API surface never grows
+/// nullable noise (issue #106's legacy requirement).
+#[test]
+fn test_workitems_legacy_card_omits_the_attribution_keys() {
+    let home = tmp_path("workitems-legacy");
+    let item = "masoudghanbarii/spiral#99";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&work_span(
+                item,
+                None,
+                "2026-12-13T10:00:00Z",
+                "queued",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+    }
+    let port = serve_home(&home);
+    let (_, body, _) = get(port, "/api/workitems");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let card = &payload["items"].as_array().unwrap()[0];
+    for key in [
+        "source_identity",
+        "source_label",
+        "creator_identity",
+        "origin_ticket",
+        "cost_scope",
+    ] {
+        assert!(card.get(key).is_none(), "{key} must be omitted");
+    }
     let _ = std::fs::remove_dir_all(&home);
 }
 

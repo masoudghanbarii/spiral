@@ -125,8 +125,13 @@ impl<'de> Deserialize<'de> for ItemRef {
 }
 
 /// One span, schema version 1 (ADR-0001 D4, issue #12). Field order here
-/// is the serialisation order, matching the ADR example:
-/// `v, id, ts, item, run, stage, kind, source, factory, attrs`.
+/// is the serialisation order — the ADR example's ten fields
+/// `v, id, ts, item, run, stage, kind, source, factory, attrs`, then the
+/// five optional fields of issue #106 (`source_identity`, `source_label`,
+/// `creator_identity`, `origin_ticket` on every span; `cost_scope` on run
+/// records), each omitted entirely when unset (`skip_serializing_if`, so
+/// a span without them serialises exactly as before) and read as `None`
+/// when absent — pre-#106 lines round-trip unchanged.
 ///
 /// `to_line` always emits all ten fields, optional ones as `null`, so a
 /// line round-trips byte-identical. Readers are lenient in the other
@@ -155,6 +160,33 @@ pub struct Span {
     pub factory: String,
     /// Free-form JSON object.
     pub attrs: Map<String, serde_json::Value>,
+    /// Intake source attribution (issue #106): the stable, immutable
+    /// identity of the automation or intake channel that produced the
+    /// work item — a GitHub sender id (`github-<kind>-<id>`), never a
+    /// mutable display name. `None` on spans predating the field; those
+    /// read as unknown (the migration backfills the literal "unknown").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_identity: Option<String>,
+    /// The source's display name recorded at ingestion time
+    /// (`source_label` of the same event); mutable by design and never
+    /// the classification key (issue #106).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_label: Option<String>,
+    /// Who or what created the work item at intake (the event's author
+    /// or trigger) — independent of `source_identity` (issue #106).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_identity: Option<String>,
+    /// The originating event or issue, canonical `owner/repo#issue` —
+    /// independent of `creator_identity` (issue #106).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_ticket: Option<String>,
+    /// The scope usage costs of this record are accounted at (issue
+    /// #106): `workspace` — the default, read wherever this is `None` on
+    /// a run record — or `item`. Only run records carry it (the ledger
+    /// run row, the runner's `run_started` span): a run's costs are never
+    /// split across the work items the run touched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_scope: Option<String>,
 }
 
 /// The FNV-1a 64-bit offset basis; `span_id("", "")` is this value.
@@ -231,6 +263,11 @@ impl Span {
             source: source.into(),
             factory: factory.into(),
             attrs,
+            source_identity: None,
+            source_label: None,
+            creator_identity: None,
+            origin_ticket: None,
+            cost_scope: None,
         }
     }
 

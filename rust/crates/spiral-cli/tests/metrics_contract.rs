@@ -443,5 +443,168 @@ fn empty_store_yields_null_rates_on_both_surfaces() {
     }
     assert_eq!(cli["by_factory"], serde_json::json!([]));
     assert_eq!(api["by_factory"], serde_json::json!([]));
+    assert_eq!(cli["by_source"], serde_json::json!([]));
+    assert_eq!(api["by_source"], serde_json::json!([]));
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// The intake-source segmentation (issue #106) is always on — no flag,
+/// on both surfaces (the parity contract needs one shape). An
+/// unattributed store classifies every finished run under the
+/// migration's `unknown` bucket; an attributed store classifies its
+/// runs under the stable `source_identity` — the rename regression's
+/// key — and a pre-#106 item still lands under `unknown` next to it.
+#[test]
+fn by_source_is_on_both_surfaces_without_a_flag() {
+    // The seeded store carries no attribution: one `unknown` bucket
+    // with exactly the fleet's finished runs.
+    let home = temp_dir("by-source-unknown");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        seed(&store);
+    }
+    let out = run_metrics(&home, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let cli = json(&out);
+    let buckets = cli["by_source"].as_array().unwrap();
+    assert_eq!(
+        buckets.len(),
+        1,
+        "no attribution: the whole fleet is unknown"
+    );
+    assert_eq!(buckets[0]["source"], serde_json::json!("unknown"));
+    assert_eq!(
+        buckets[0]["runs"],
+        serde_json::json!(3),
+        "every finished run"
+    );
+    assert_eq!(buckets[0]["items_shipped"], serde_json::json!(2));
+    // The API returns the same object for the same store.
+    let port = serve(&home);
+    let (status, api) = get(port, "/api/metrics");
+    assert_eq!(status, 200);
+    let out_factory = run_metrics(&home, &["--by-factory"]);
+    assert_eq!(
+        json(&out_factory),
+        api,
+        "parity holds with the source dimension on"
+    );
+    let _ = fs::remove_dir_all(&home);
+
+    // An attributed store: `octo/sp#7` attributed to one identity, one
+    // finished; `octo/sp#8` left pre-#106.
+    let home = temp_dir("by-source-mixed");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let mut started = sp(
+            A,
+            "2026-12-11T08:00:00Z",
+            "run_started",
+            Some(7),
+            FACTORY_A,
+            serde_json::json!({}),
+        );
+        started.source_identity = Some("github-bot-42".into());
+        started.source_label = Some("intake-time spelling".into());
+        store.append(&started).unwrap();
+        store
+            .append(&sp(
+                A,
+                "2026-12-11T09:00:00Z",
+                "run_finished",
+                Some(7),
+                FACTORY_A,
+                serde_json::json!({"status": "success"}),
+            ))
+            .unwrap();
+        store
+            .append(&fact(
+                A,
+                "2026-12-11T09:05:00Z",
+                "pr_merged",
+                serde_json::json!({"pr": 23}),
+            ))
+            .unwrap();
+        // A second run of the renamed automation: same identity only —
+        // in flight, so it shapes no metrics.
+        let mut renamed = sp(
+            A,
+            "2026-12-11T11:00:00Z",
+            "run_started",
+            Some(8),
+            FACTORY_A,
+            serde_json::json!({}),
+        );
+        renamed.source_identity = Some("github-bot-42".into());
+        renamed.source_label = Some("after the rename".into());
+        store.append(&renamed).unwrap();
+        // A legacy item: nothing but factory and runs.
+        store
+            .append(&sp(
+                B,
+                "2026-12-11T10:00:00Z",
+                "run_started",
+                Some(9),
+                FACTORY_B,
+                serde_json::json!({}),
+            ))
+            .unwrap();
+        store
+            .append(&sp(
+                B,
+                "2026-12-11T10:30:00Z",
+                "run_finished",
+                Some(9),
+                FACTORY_B,
+                serde_json::json!({"status": "success"}),
+            ))
+            .unwrap();
+        store
+            .append(&fact(
+                B,
+                "2026-12-11T10:35:00Z",
+                "pr_merged",
+                serde_json::json!({"pr": 24}),
+            ))
+            .unwrap();
+    }
+    let out = run_metrics(&home, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let cli = json(&out);
+    let buckets = cli["by_source"].as_array().unwrap();
+    assert_eq!(buckets.len(), 2, "one bucket per distinct identity");
+    assert_eq!(
+        buckets[0]["source"],
+        serde_json::json!("github-bot-42"),
+        "identities first (earliest finished run ahead of unknown's)"
+    );
+    assert_eq!(
+        buckets[0]["runs"],
+        serde_json::json!(1),
+        "the in-flight run is out"
+    );
+    assert_eq!(buckets[0]["items_shipped"], serde_json::json!(1));
+    assert_eq!(buckets[1]["source"], serde_json::json!("unknown"));
+    assert_eq!(
+        buckets[1]["runs"],
+        serde_json::json!(1),
+        "the legacy item's run"
+    );
+    assert_eq!(buckets[1]["items_shipped"], serde_json::json!(1));
+    // `--by-factory` changes nothing about the source dimension.
+    let with_factory = json(&run_metrics(&home, &["--by-factory"]));
+    assert_eq!(with_factory["by_source"], cli["by_source"]);
+    // And the API still mirrors the CLI exactly (the parity pin) —
+    // with `--by-factory` since the API's object always carries it.
+    let port = serve(&home);
+    let (status, api) = get(port, "/api/metrics");
+    assert_eq!(status, 200);
+    assert_eq!(
+        json(&run_metrics(&home, &["--by-factory"])),
+        api,
+        "CLI (flags) vs GET /api/metrics"
+    );
+    // The source dimension is identical on every surface shape.
+    assert_eq!(api["by_source"], cli["by_source"]);
     let _ = fs::remove_dir_all(&home);
 }

@@ -1220,6 +1220,7 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         outcome: Outcome::Shipped,
         finished_ts: Some(finished_ts.to_string()),
         escaped: false,
+        source_identity: None,
     }
 }
 

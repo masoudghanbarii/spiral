@@ -83,6 +83,47 @@ fn factory_is_the_run_started_span_factory() {
     assert_ne!(cards[0].factory, other.factory, "per-run, not per-trace");
 }
 
+// ------------------------------------------------- source_identity (#106)
+
+/// A run's scorecard carries the item's intake `source_identity` — the
+/// first-carried one of the item's spans (issue #106) — so the metrics
+/// layer can group finished runs under the stable identity without
+/// re-reading the spans.
+#[test]
+fn scorecard_carries_the_first_carried_source_identity() {
+    let mut attributed = sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({}));
+    attributed.source_identity = Some("github-bot-42".into());
+    let mut later = sp("2026-12-10T09:30:00Z", "ci_completed", Some(5), json!({}));
+    later.source_identity = Some("github-user-7".into());
+    let cards = scorecards(&[attributed.clone(), later.clone()]);
+    assert_eq!(
+        cards[0].source_identity.as_deref(),
+        Some("github-bot-42"),
+        "the first-carried identity, not the last"
+    );
+    // A store whose first-carried spelling is the only one: the card
+    // carries that one.
+    let mut only_later = sp("2026-12-10T09:00:00Z", "run_started", Some(6), json!({}));
+    only_later.source_identity = Some("github-user-7".into());
+    assert_eq!(
+        scorecards(&[only_later])[0].source_identity.as_deref(),
+        Some("github-user-7")
+    );
+}
+
+/// A pre-#106 item's card leaves `source_identity` unset: the card
+/// serialises exactly as before (the API omits the key), and `by_source`
+/// routes it under `unknown`.
+#[test]
+fn scorecard_of_unattributed_spans_has_no_source_identity() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp("2026-12-10T10:00:00Z", "run_finished", Some(5), json!({})),
+    ]);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].source_identity, None);
+}
+
 /// `model` is `attrs.model` of the last `run_started` or `model_retry`
 /// span of the run.
 #[test]

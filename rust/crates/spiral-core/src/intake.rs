@@ -788,28 +788,32 @@ pub fn event_seen_span(event: &WebhookEvent, ts: &str, factory: &str) -> Span {
             .map(|item| item.to_string())
             .unwrap_or_default()
     );
-    intake_span(
+    let mut span = intake_span(
         raw,
         ts,
         event.item(),
         "event_seen",
         event_attrs(event),
         factory,
-    )
+    );
+    crate::attribution::from_webhook(event).apply_to(&mut span);
+    span
 }
 
 /// `queued`: the run is enqueued (the cooldown's clock starts here).
 pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
     let mut attrs = event_attrs_event(&job.event, &job.action, &job.delivery);
     attrs.insert("queued_epoch".into(), json!(job.queued_epoch));
-    intake_span(
+    let mut span = intake_span(
         format!("queued|{}", job.delivery),
         ts,
         Some(job.item.clone()),
         "queued",
         attrs,
         factory,
-    )
+    );
+    crate::attribution::from_job(&job.item, job.payload.as_ref()).apply_to(&mut span);
+    span
 }
 
 /// `skipped`: one gate said no, `reason` named; `remaining_s` rides only
@@ -827,40 +831,46 @@ pub fn skipped_span(
     if let Some(remaining) = remaining_s {
         attrs.insert("remaining_s".into(), json!(remaining));
     }
-    intake_span(
+    let mut span = intake_span(
         format!("skipped|{}|{}", event.delivery, reason.as_str()),
         ts,
         event.item(),
         "skipped",
         attrs,
         factory,
-    )
+    );
+    crate::attribution::from_webhook(event).apply_to(&mut span);
+    span
 }
 
 /// `notify_only`: a no-op action (snapshot §6) — logged and notified.
 pub fn notify_only_span(event: &WebhookEvent, ts: &str, factory: &str) -> Span {
-    intake_span(
+    let mut span = intake_span(
         format!("notify_only|{}", event.delivery),
         ts,
         event.item(),
         "notify_only",
         event_attrs(event),
         factory,
-    )
+    );
+    crate::attribution::from_webhook(event).apply_to(&mut span);
+    span
 }
 
 /// `queue_full_drop`: the run passed every gate but the queue is at
 /// capacity, so the new job drops (snapshot §9). Its own kind: the
 /// admission worked, the capacity did not.
 pub fn queue_full_drop_span(event: &WebhookEvent, ts: &str, factory: &str) -> Span {
-    intake_span(
+    let mut span = intake_span(
         format!("queue_full_drop|{}", event.delivery),
         ts,
         event.item(),
         "queue_full_drop",
         event_attrs(event),
         factory,
-    )
+    );
+    crate::attribution::from_webhook(event).apply_to(&mut span);
+    span
 }
 
 /// `stream_open`: the relay stream opened (a fleet-level span, no item).

@@ -281,3 +281,63 @@ fn parse_line_rejects_bad_ids_and_bad_timestamps() {
         assert_eq!(parse_line(&line).unwrap().ts, ts, "{ts:?} passes");
     }
 }
+
+// ------------------------------------------------- issue #106 fields
+
+/// A pre-#106 line (no attribution, no `cost_scope`) still parses: the
+/// five new fields read as `None`, the line round-trips byte-identical,
+/// and no query the store runs fails on it (issue #106's graceful
+/// legacy-spans requirement).
+#[test]
+fn pre_106_line_round_trips_without_the_new_fields() {
+    let line = r#"{"v":1,"id":"0e01c3a9078e0d6f","ts":"2026-12-10T21:07:06Z","item":null,"run":11,"stage":"build","kind":"run_started","source":"daemon","factory":"3fa9c1e2b7d0","attrs":{}}"#;
+    let parsed = parse_line(line).expect("pre-#106 line parses");
+    assert!(parsed.source_identity.is_none());
+    assert!(parsed.source_label.is_none());
+    assert!(parsed.creator_identity.is_none());
+    assert!(parsed.origin_ticket.is_none());
+    assert!(parsed.cost_scope.is_none());
+    assert_eq!(to_line(&parsed), line, "byte-identical round trip");
+}
+
+/// A span carrying the #106 fields round-trips them through a line:
+/// every field survives parse → serialise unchanged.
+#[test]
+fn attribution_fields_round_trip_through_a_line() {
+    let mut attributed = span(Some("masoudghanbarii/spiral#106"));
+    attributed.source_identity = Some("github-bot-42".into());
+    attributed.source_label = Some("ci-bot".into());
+    attributed.creator_identity = Some("automation-bot".into());
+    attributed.origin_ticket = Some("masoudghanbarii/spiral#42".into());
+    attributed.cost_scope = Some("workspace".into());
+    let line = to_line(&attributed);
+    for key in [
+        "\"source_identity\":\"github-bot-42\"",
+        "\"source_label\":\"ci-bot\"",
+        "\"creator_identity\":\"automation-bot\"",
+        "\"origin_ticket\":\"masoudghanbarii/spiral#42\"",
+        "\"cost_scope\":\"workspace\"",
+    ] {
+        assert!(line.contains(key), "line carries {key}: {line}");
+    }
+    let parsed = parse_line(&line).unwrap();
+    assert_eq!(parsed, attributed, "every field survives the round trip");
+    assert_eq!(to_line(&parsed), line);
+}
+
+/// A span without attribution serialises *without* the new keys — a
+/// pre-#106 reader reading a post-#106 span with no attribution sees
+/// exactly the old shape (nothing nullable to trip on).
+#[test]
+fn unattributed_span_omits_the_new_keys_entirely() {
+    let line = to_line(&span(None));
+    for key in [
+        "source_identity",
+        "source_label",
+        "creator_identity",
+        "origin_ticket",
+        "cost_scope",
+    ] {
+        assert!(!line.contains(key), "{key} must be omitted: {line}");
+    }
+}

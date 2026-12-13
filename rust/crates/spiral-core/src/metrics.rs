@@ -15,6 +15,7 @@
 //! Pure: takes data and returns data — no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
+use crate::attribution::SOURCE_UNKNOWN;
 use crate::scorecard::{Outcome, Scorecard};
 use crate::span::{ts_key, ItemRef};
 use serde::{Deserialize, Serialize};
@@ -246,11 +247,63 @@ pub fn by_factory(scorecards: &[Scorecard]) -> Vec<(String, FleetMetrics)> {
 /// it as is; a non-object metrics serialisation (impossible today)
 /// passes through untouched.
 pub fn factory_entry(factory: &str, metrics: &FleetMetrics) -> Value {
+    grouped_entry("factory", factory, metrics)
+}
+
+/// One `(source, metrics)` pair per intake source found in `scorecards`
+/// (issue #106), in the same order [`by_factory`] uses — chronological
+/// by each group's earliest finished run, ties by the group's name. A
+/// card without a `source_identity` (pre-attribution history the
+/// forward migration has not touched, or an item whose spans never
+/// carried one) groups under the forward migration's `"unknown"`
+/// bucket, so every query answers the same way the backfilled data
+/// does. The metrics of a group run over that group's scorecards only —
+/// in-flight runs excluded.
+pub fn by_source(scorecards: &[Scorecard]) -> Vec<(String, FleetMetrics)> {
+    let mut groups: BTreeMap<String, Vec<&Scorecard>> = BTreeMap::new();
+    for card in scorecards {
+        let source = card
+            .source_identity
+            .clone()
+            .unwrap_or_else(|| SOURCE_UNKNOWN.to_string());
+        groups.entry(source).or_default().push(card);
+    }
+    let mut rows: Vec<(TsKey, &String)> = groups
+        .iter()
+        .filter_map(|(source, cards)| {
+            cards
+                .iter()
+                .filter_map(|card| card.finished_ts.as_deref())
+                .filter_map(ts_key)
+                .min()
+                .map(|earliest| (earliest, source))
+        })
+        .collect();
+    rows.sort_by(|(a_ts, a_name), (b_ts, b_name)| a_ts.cmp(b_ts).then_with(|| a_name.cmp(b_name)));
+    rows.into_iter()
+        .map(|(_, source)| {
+            let metrics = fleet_metrics_of(&groups[source]);
+            (source.clone(), metrics)
+        })
+        .collect()
+}
+
+/// The serialisation shape of one [`by_source`] entry (issue #106): the
+/// source identity first, then the metrics fields flattened into the
+/// same object — `{"source": …, "runs": …, …}`, the same shape
+/// [`factory_entry`] spells with `"factory"`.
+pub fn source_entry(source: &str, metrics: &FleetMetrics) -> Value {
+    grouped_entry("source", source, metrics)
+}
+
+/// [`factory_entry`]/[`source_entry`]'s body: one label key with
+/// `label`, then the metrics fields flattened into the same object.
+fn grouped_entry(label_key: &str, label: &str, metrics: &FleetMetrics) -> Value {
     let mut entry = Value::Object(serde_json::Map::new());
     entry
         .as_object_mut()
         .expect("fresh map")
-        .insert("factory".into(), Value::String(factory.to_string()));
+        .insert(label_key.into(), Value::String(label.to_string()));
     let fields = serde_json::to_value(metrics).unwrap_or(Value::Null);
     if let (Some(target), Some(source)) = (entry.as_object_mut(), fields.as_object()) {
         for (key, value) in source {

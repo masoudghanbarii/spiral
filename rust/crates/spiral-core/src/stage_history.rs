@@ -99,6 +99,12 @@ pub struct StageRun {
     /// The chain was cut at the depth limit — more predecessors exist
     /// than the response returns (never silently truncated, issue #103).
     pub chain_truncated: bool,
+    /// The scope the run's usage costs are accounted at (issue #106),
+    /// from the run's record (`ledger_run` or `run_started`): `workspace`
+    /// — the default — or `item`. Unset on pre-#106 records; the API
+    /// omits it then (`skip_serializing_if`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_scope: Option<String>,
 }
 
 /// The keyset-pagination cursor (issue #103): the sort key of one
@@ -227,6 +233,9 @@ struct RunAcc {
     item_ref: Option<ItemRef>,
     stage_rows: Vec<Span>,
     finished: Vec<Span>,
+    /// The scope the run's record declares for its usage costs (issue
+    /// #106): the first span carrying one, run scope, wins.
+    cost_scope: Option<String>,
 }
 
 /// The stage-scoped rows of one stage: a [`StageRun`] per (item, run)
@@ -249,12 +258,16 @@ pub fn stage_rows(
             item_ref: span.item.clone(),
             stage_rows: Vec::new(),
             finished: Vec::new(),
+            cost_scope: None,
         });
         if span.stage == stage {
             acc.stage_rows.push(span.clone());
         }
         if span.kind == "run_finished" {
             acc.finished.push(span.clone());
+        }
+        if acc.cost_scope.is_none() {
+            acc.cost_scope = span.cost_scope.clone();
         }
     }
     let needle = query
@@ -296,6 +309,7 @@ pub fn stage_rows(
             row_id: last.id.clone(),
             chain: Vec::new(),
             chain_truncated: false,
+            cost_scope: acc.cost_scope.clone(),
         });
     }
     // Newest first, ties by the row identifier descending — the stage

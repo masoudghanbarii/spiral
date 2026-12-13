@@ -57,6 +57,7 @@ fn card(
         outcome,
         finished_ts: finished_ts.map(String::from),
         escaped,
+        source_identity: None,
     }
 }
 

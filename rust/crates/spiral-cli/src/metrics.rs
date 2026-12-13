@@ -19,7 +19,9 @@
 //! read-only: unlike `spiral score` it appends no spans.
 
 use serde_json::{Map, Value};
-use spiral_core::metrics::{by_factory, factory_entry, fleet_metrics, last_n_items};
+use spiral_core::metrics::{
+    by_factory, by_source, factory_entry, fleet_metrics, last_n_items, source_entry,
+};
 use spiral_core::scorecard::scorecards;
 use spiral_core::scorecard::Scorecard;
 use spiral_store::trace::{spiral_home, TraceStore};
@@ -79,7 +81,11 @@ pub fn run(flags: &[String]) -> i32 {
 
 /// The metrics payload (issue #36) the CLI prints and
 /// `GET /api/metrics` returns: `{"metrics": {...}}`, plus
-/// `{"by_factory": [...]}` when asked for. `last` is the `--last`
+/// `{"by_factory": [...]}` with `--by-factory`, and the always-present
+/// `{"by_source": [...]}` (issue #106 — the parity contract of
+/// `metrics_contract` pins CLI and API to the same object, so the
+/// source dimension is unconditional like `delivery_quality`) and
+/// `{"delivery_quality": ...}`. `last` is the `--last`
 /// window (`None`: the whole trace store). A store problem is an
 /// error — the caller presents it (the CLI exits 1, the API answers
 /// with an `error` key).
@@ -106,6 +112,14 @@ pub fn metrics_payload(
             .collect();
         metrics.insert("by_factory".into(), Value::Array(entries));
     }
+    // The intake-source segmentation (issue #106): every finished run
+    // grouped by its item's first-carried `source_identity`,
+    // pre-attribution history under the migration's `unknown` bucket.
+    let entries: Vec<Value> = by_source(&window)
+        .iter()
+        .map(|(source, metrics)| source_entry(source, metrics))
+        .collect();
+    metrics.insert("by_source".into(), Value::Array(entries));
     // Issue #93: the delivery-quality distribution from the sweep's spans.
     let store = TraceStore::open(if home.is_empty() {
         spiral_home()

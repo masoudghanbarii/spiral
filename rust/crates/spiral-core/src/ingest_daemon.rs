@@ -25,6 +25,8 @@
 //! a span returns `None`, and a row with a malformed item ref degrades
 //! to `item: None` with the raw keys kept in `attrs`.
 
+use crate::attribution::{self, Attribution};
+use crate::cost::COST_SCOPE_WORKSPACE;
 use crate::lifecycle::to_epoch;
 use crate::span::{span_id, validate_ts, ItemRef, Span, SpanError, Stage};
 use serde_json::{Map, Value};
@@ -113,17 +115,27 @@ pub fn daemon_line_to_span(
     } else {
         (kind, span_id(DAEMON_SOURCE, raw_line))
     };
-    Ok(Some(Span::new(
-        id,
-        ts,
-        item,
-        run,
-        stage,
-        kind,
-        DAEMON_SOURCE,
-        factory_version,
-        attrs,
+    Ok(Some(attributed(
+        Span::new(
+            id,
+            ts,
+            item.clone(),
+            run,
+            stage,
+            kind,
+            DAEMON_SOURCE,
+            factory_version,
+            attrs,
+        ),
+        &attribution::from_record(obj, item.as_ref()),
     )))
+}
+
+/// The attribution of issue #106 applied to a finished span, once, in
+/// one place — daemon log records and ledger rows arrive here.
+fn attributed(mut span: Span, attribution: &Attribution) -> Span {
+    attribution.apply_to(&mut span);
+    span
 }
 
 /// One `state/ledger.json` run row → one span, or `None` when the row
@@ -162,17 +174,38 @@ pub fn ledger_run_to_span(run_object: &Value, factory_version: &str) -> Option<S
         attrs.insert(key.clone(), redact_value(value));
     }
     let id = span_id(DAEMON_SOURCE, &canonical_json(run_object));
-    Some(Span::new(
+    let mut span = Span::new(
         id,
         ts,
-        item,
+        item.clone(),
         run,
         Stage::Build,
         LEDGER_KIND,
         DAEMON_SOURCE,
         factory_version,
         attrs,
+    );
+    // The ledger row is the run record (issue #106): it declares the
+    // scope its usage costs are accounted at — the row's `cost_scope`
+    // when the daemon spells one, the `workspace` default otherwise.
+    // The row's own `usage_cost` figure stays in `attrs`, where the
+    // cost queries read it; `cost_scope` becomes a first-class field.
+    span.cost_scope = Some(cost_scope_of_row(obj).to_string());
+    Some(attributed(
+        span,
+        &attribution::from_record(obj, item.as_ref()),
     ))
+}
+
+/// The `cost_scope` a ledger row spells (issue #106): any non-empty
+/// string the row carries, `workspace` — the run-record default —
+/// otherwise. Unreadable values keep records consistent, never invent
+/// an `item` scope a row did not declare.
+fn cost_scope_of_row(obj: &Map<String, Value>) -> &str {
+    match obj.get("cost_scope") {
+        Some(Value::String(scope)) if !scope.trim().is_empty() => scope.trim(),
+        _ => COST_SCOPE_WORKSPACE,
+    }
 }
 
 /// Canonical compact JSON of a value: object keys sorted (serde_json's
@@ -414,5 +447,96 @@ mod tests {
             .expect("becomes a span");
         assert_eq!(span.kind, "queued");
         assert_eq!(span.id, span_id(DAEMON_SOURCE, &line));
+    }
+
+    /// A record whose sender carries an id attributes the span: the
+    /// stable `github-<kind>-<id>` identity, the login as the label, the
+    /// event's author as the creator and the routed item as the origin
+    /// ticket (issue #106).
+    #[test]
+    fn a_record_with_a_sender_attributes_the_span() {
+        let line = json!({
+            "ts": "2026-12-12T21:06:24+00:00",
+            "kind": "queued",
+            "repo": "masoudghanbarii/NyxProtocol",
+            "issue": 50,
+            "action": "created",
+            "sender": {"login": "ci-bot", "id": 42, "type": "Bot"},
+            "issue_user": "someone"
+        })
+        .to_string();
+        let span = daemon_line_to_span(&line, "test")
+            .expect("parses")
+            .expect("becomes a span");
+        assert_eq!(span.source_identity.as_deref(), Some("github-bot-42"));
+        assert_eq!(span.source_label.as_deref(), Some("ci-bot"));
+        assert_eq!(
+            span.origin_ticket.as_deref(),
+            Some("masoudghanbarii/NyxProtocol#50"),
+            "the routed item is the origin ticket"
+        );
+        // The id does not move when attribution arrives: the span id
+        // hashes the raw record, so re-ingesting the same line still
+        // dedupes to one span.
+        assert_eq!(span.id, span_id(DAEMON_SOURCE, &line));
+    }
+
+    /// A record without a sender — the legacy shape — produces exactly
+    /// the same span shape as before #106: no attribution fields, and
+    /// the id unchanged (issue #106: graceful legacy records).
+    #[test]
+    fn a_record_without_a_sender_has_no_attribution() {
+        let line = json!({
+            "ts": "2026-12-12T21:06:24+00:00",
+            "kind": "queued",
+            "repo": "masoudghanbarii/NyxProtocol",
+            "issue": 50,
+            "action": "created"
+        })
+        .to_string();
+        let span = daemon_line_to_span(&line, "test")
+            .expect("parses")
+            .expect("becomes a span");
+        assert!(span.source_identity.is_none());
+        assert!(span.source_label.is_none());
+        assert!(span.creator_identity.is_none());
+        // issue #106: the routed item is still the origin ticket — the
+        // one attribution a legacy record carries.
+        assert_eq!(
+            span.origin_ticket.as_deref(),
+            Some("masoudghanbarii/NyxProtocol#50")
+        );
+    }
+
+    /// A ledger run row is the run record: it carries the `cost_scope`
+    /// its usage costs are accounted at — the row's own spelling when it
+    /// declares one, `workspace` (the run-record default) otherwise
+    /// (issue #106) — plus the sender attribution a row carried.
+    #[test]
+    fn a_ledger_row_declares_its_cost_scope() {
+        let default_row = json!({
+            "ts_epoch": 1765577184.0,
+            "run_id": 5,
+            "kind": "run_finished",
+            "repo": "masoudghanbarii/NyxProtocol",
+            "issue": 50
+        });
+        let span = ledger_run_to_span(&default_row, "test").expect("a row becomes a span");
+        assert_eq!(span.cost_scope.as_deref(), Some("workspace"));
+
+        let item_scoped = json!({
+            "ts_epoch": 1765577184.0,
+            "run_id": 6,
+            "kind": "run_finished",
+            "repo": "masoudghanbarii/NyxProtocol",
+            "issue": 50,
+            "cost_scope": "item"
+        });
+        let span = ledger_run_to_span(&item_scoped, "test").expect("a row becomes a span");
+        assert_eq!(
+            span.cost_scope.as_deref(),
+            Some("item"),
+            "the row's own scope wins"
+        );
     }
 }

@@ -478,3 +478,77 @@ fn item_state_serialises_in_snake_case() {
         assert_eq!(serde_json::to_value(state).unwrap(), expected);
     }
 }
+
+// ------------------------------------------------- #106 attribution view
+
+/// The item view carries the first-carried attribution spellings
+/// (issue #106): the identity and label the intake spans spelled at
+/// ingestion time — the historical query's answer even after the
+/// automation was renamed.
+#[test]
+fn fold_carries_the_first_carried_attribution() {
+    let mut first = sp("2026-12-10T09:00:00Z", "queued", Some(1), json!({}));
+    first.source_identity = Some("github-bot-42".into());
+    first.source_label = Some("old-name".into());
+    first.creator_identity = Some("alice".into());
+    first.origin_ticket = Some("masoudghanbarii/spiral#9".into());
+    let mut renamed = sp("2026-12-10T10:00:00Z", "event_seen", Some(2), json!({}));
+    renamed.source_identity = Some("github-bot-42".into());
+    renamed.source_label = Some("new-name".into());
+
+    let view = fold(&[first.clone(), renamed.clone()]);
+    assert_eq!(view.source_identity.as_deref(), Some("github-bot-42"));
+    assert_eq!(
+        view.source_label.as_deref(),
+        Some("old-name"),
+        "the intake-time label, not the post-rename one"
+    );
+    assert_eq!(view.creator_identity.as_deref(), Some("alice"));
+    assert_eq!(
+        view.origin_ticket.as_deref(),
+        Some("masoudghanbarii/spiral#9")
+    );
+    // The rename regression of issue #106: the renamed span keeps the
+    // same stable identity, only the label moved.
+    assert_eq!(
+        renamed.source_identity.as_deref(),
+        first.source_identity.as_deref()
+    );
+    assert_ne!(
+        renamed.source_label.as_deref(),
+        first.source_label.as_deref()
+    );
+}
+
+/// A pre-#106 item's view serialises exactly as before: no attribution
+/// keys in the JSON at all (`skip_serializing_if`), so old readers see
+/// the old shape.
+#[test]
+fn an_unattributed_view_serialises_without_the_attribution_keys() {
+    let view = fold(&[sp("2026-12-10T09:00:00Z", "event_seen", None, json!({}))]);
+    assert_eq!(view.source_identity, None);
+    assert_eq!(view.source_label, None);
+    assert_eq!(view.creator_identity, None);
+    assert_eq!(view.origin_ticket, None);
+    let json = serde_json::to_value(&view).unwrap();
+    for key in [
+        "source_identity",
+        "source_label",
+        "creator_identity",
+        "origin_ticket",
+    ] {
+        assert!(json.get(key).is_none(), "{key} must be omitted");
+    }
+    // With attribution, all four keys are flat under the span schema's
+    // names (the work-item API endpoint exposes them as is).
+    let mut attributed = sp("2026-12-10T09:30:00Z", "queued", Some(1), json!({}));
+    attributed.source_identity = Some("github-bot-42".into());
+    attributed.source_label = Some("ci-bot".into());
+    attributed.creator_identity = Some("alice".into());
+    attributed.origin_ticket = Some("masoudghanbarii/spiral#42".into());
+    let json = serde_json::to_value(fold(&[attributed])).unwrap();
+    assert_eq!(json["source_identity"], json!("github-bot-42"));
+    assert_eq!(json["source_label"], json!("ci-bot"));
+    assert_eq!(json["creator_identity"], json!("alice"));
+    assert_eq!(json["origin_ticket"], json!("masoudghanbarii/spiral#42"));
+}

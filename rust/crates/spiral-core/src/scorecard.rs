@@ -80,6 +80,13 @@ pub struct Scorecard {
     /// a defect that escaped.
     #[serde(default)]
     pub escaped: bool,
+    /// The intake source the run's item came from (issue #106): the
+    /// stable identity the item's trace first carried — `unknown` is a
+    /// backfilled/migration spelling, never a real automation. `None`
+    /// when the item's spans carry no attribution; the `by_source`
+    /// aggregation reads those as `unknown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_identity: Option<String>,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -155,6 +162,10 @@ pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
                 has_escaped,
             )
         })
+        .map(|mut card| {
+            card.source_identity = crate::attribution::first_in(spans).source_identity;
+            card
+        })
         .collect()
 }
 
@@ -202,6 +213,7 @@ fn score_run(
         outcome: Outcome::InFlight,
         finished_ts: None,
         escaped: false,
+        source_identity: None,
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"

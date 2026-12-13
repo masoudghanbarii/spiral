@@ -71,6 +71,18 @@ pub struct ItemView {
     pub unreleased: bool,
     /// An `issue_reopened` span exists.
     pub reopened: bool,
+    /// Intake source attribution (issue #106): the item's first-carried
+    /// spellings (see `attribution::first_in`), flat under the same
+    /// names the span schema and JSON API use. Unset fields stay unset:
+    /// a pre-#106 item serialises exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_ticket: Option<String>,
 }
 
 /// Chronological sort key of a span timestamp (the tuple [`Span::ts_key`]
@@ -195,6 +207,14 @@ pub fn fold(spans: &[Span]) -> ItemView {
     }
 
     view.unreleased = state == Some(ItemState::Merged) && !released_after_merge;
+    // Intake source attribution (issue #106): the item's first-carried
+    // spellings, each field independently (the fold's state work never
+    // reads them, so they are set in one place, after the span loop).
+    let found = crate::attribution::first_in(spans);
+    view.source_identity = found.source_identity;
+    view.source_label = found.source_label;
+    view.creator_identity = found.creator_identity;
+    view.origin_ticket = found.origin_ticket;
     view.state = state;
     view
 }

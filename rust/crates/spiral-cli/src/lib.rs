@@ -15,6 +15,7 @@ pub mod factory;
 pub mod ingest;
 pub mod intake;
 pub mod metrics;
+pub mod migrate;
 pub mod page;
 pub mod release_check;
 pub mod report;

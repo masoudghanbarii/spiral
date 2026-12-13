@@ -509,7 +509,7 @@ fn runner_span(
     attrs: Map<String, Value>,
     factory_version: &str,
 ) -> Span {
-    Span::new(
+    let mut span = Span::new(
         span_id(RUNNER_SOURCE, &key),
         ts.to_string(),
         item,
@@ -519,7 +519,14 @@ fn runner_span(
         RUNNER_SOURCE,
         factory_version,
         attrs,
-    )
+    );
+    // The runner's routed spans carry the item as their origin ticket,
+    // the same attribution the daemon's record conversion spells (issue
+    // #106): the two writers of an item file must agree.
+    if let Some(item) = span.item.clone() {
+        span.origin_ticket = Some(item.to_string());
+    }
+    span
 }
 
 /// The `owner/repo#issue` an item displays as — the span-id key form.
@@ -531,7 +538,9 @@ fn item_key(item: &ItemRef) -> String {
 /// the daemon's record: `repo`/`issue` → the item, `run_id` → the run —
 /// neither stays in `attrs`. `attrs` keep `event`, `action`, the
 /// `models` chain (array; `""` is the default-model entry) and the run
-/// log's `log` name.
+/// log's `log` name. The run record also declares the scope its usage
+/// costs are accounted at (issue #106): `workspace`, the default — the
+/// runner's figures are the run's, never the items the run touched.
 #[allow(clippy::too_many_arguments)]
 pub fn run_started_span(
     item: &ItemRef,
@@ -548,7 +557,7 @@ pub fn run_started_span(
     attrs.insert("action".into(), json!(action));
     attrs.insert("models".into(), json!(chain));
     attrs.insert("log".into(), json!(log_name));
-    runner_span(
+    let mut span = runner_span(
         format!("run_started:{}:{run}", item_key(item)),
         ts,
         Some(item.clone()),
@@ -556,7 +565,9 @@ pub fn run_started_span(
         "run_started",
         attrs,
         factory_version,
-    )
+    );
+    span.cost_scope = Some(crate::cost::COST_SCOPE_WORKSPACE.to_string());
+    span
 }
 
 /// `model_retry` (issue #41): one model exited non-zero (or could not

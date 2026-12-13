@@ -4,9 +4,11 @@
 //! is passed in as a parameter. Enforced by `tests/purity.rs`.
 
 pub mod app;
+pub mod attribution;
 pub mod automation;
 pub mod automation_yaml;
 pub mod capabilities;
+pub mod cost;
 pub mod decide;
 pub mod defects;
 pub mod delivery;
@@ -17,6 +19,7 @@ pub mod ingest_daemon;
 pub mod intake;
 pub mod lifecycle;
 pub mod metrics;
+pub mod migrate;
 pub mod release;
 pub mod runner;
 pub mod scorecard;
