@@ -5,8 +5,8 @@
 
 use spiral_core::runner::agent_exit_span;
 use spiral_core::span::{span_id, ItemRef, Stage};
-use std::path::PathBuf;
 use spiral_exec::agent::{AgentRunner, BuilderContext, OpenCodeRunner};
+use std::path::PathBuf;
 
 /// The per-file env lock: the three spawners share one process env, and
 /// cargo may run them in parallel threads — every env mutation here goes
@@ -22,9 +22,6 @@ const VERSION: &str = "v2026.12.42-fake";
 ///
 /// Returns the scope object: dropping it restores the prior env and
 /// removes the home.
-struct Scope {
-    home: PathGuard,
-}
 struct PathGuard {
     home: PathBuf,
     prior: String,
@@ -39,7 +36,11 @@ impl PathGuard {
         let home = temp.path().to_path_buf();
         std::env::set_var("SPIRAL_HOME", &home);
         std::fs::create_dir_all(home.join("runs")).ok();
-        PathGuard { home, prior, _temp: temp }
+        PathGuard {
+            home,
+            prior,
+            _temp: temp,
+        }
     }
 }
 impl Drop for PathGuard {
