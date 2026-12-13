@@ -28,5 +28,6 @@ pub mod run;
 pub mod score;
 pub mod serve;
 pub mod stage_index;
+pub mod template;
 pub mod update;
 pub mod verify;

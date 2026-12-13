@@ -12,7 +12,9 @@
 //! prints the experiment ledger (ADR-0001 D8 H3, issue #38). `spiral
 //! automation` is the declarative automation lifecycle (issue #101).
 //! `spiral verify quality` is the ratcheting code-quality budget
-//! (issue #116). `spiral` with no subcommand prints usage and exits 2.
+//! (issue #116). `spiral template` / `spiral workspace init` are the
+//! workspace template registry and initialization (issue #128).
+//! `spiral` with no subcommand prints usage and exits 2.
 
 use spiral_cli::analyze;
 use spiral_cli::assignment;
@@ -32,6 +34,7 @@ use spiral_cli::run;
 use spiral_cli::score;
 use spiral_cli::serve::{self, Options, StartError};
 use spiral_cli::stage_index;
+use spiral_cli::template;
 use spiral_cli::update;
 use spiral_cli::verify;
 
@@ -56,6 +59,8 @@ fn main() {
         Some("stage-index") => std::process::exit(stage_index::run(&argv[1..])),
         Some("metrics") => std::process::exit(metrics::run(&argv[1..])),
         Some("migrate") => std::process::exit(migrate::run(&argv[1..])),
+        Some("template") => std::process::exit(template::run(&argv[1..])),
+        Some("workspace") => std::process::exit(template::run_workspace(&argv[1..])),
         Some("verify") => std::process::exit(verify::run(&argv[1..])),
         Some("update") => std::process::exit(update::run(&argv[1..])),
         Some("--version") | Some("-V") => println!("{}", update::version_string()),

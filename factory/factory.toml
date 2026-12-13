@@ -95,6 +95,11 @@ cd = false
 # issue #123: the ratchet moves for the error classification — two
 # more panicking calls, the regression tests' `expect_err` verdicts
 # over the classified provider errors; every other limit is untouched.
+# issue #128: the ratchet moves for the workspace template machinery —
+# the manifest/registry/setup-store models, the init orchestration and
+# the `spiral template` / `spiral workspace` contracts add 85 panicking
+# calls (the regression tests' expectations); every other limit is
+# untouched.
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -102,8 +107,8 @@ limit = 32
 since = "2026-12-13T05:52:17Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 1805
-since = "2026-12-13T05:52:17Z"
+limit = 1890
+since = "2026-12-13T08:42:13Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
