@@ -19,12 +19,14 @@ use spiral_core::app::{
     block_body_view, block_header, commands, criterion_line, fleet, format_rate, github_url, glyph,
     group_header, omitted_lines_note, palette_matches, relative_time, row_line, run_heading,
     scorecard_line, verdict_line, visible, AppState, FleetRow, InspectorTab, ItemDetail, Msg,
-    Screen, StateGroup,
+    Screen, StateGroup, TriggerDraft,
 };
 use spiral_core::experiment::ExperimentStatus;
 use spiral_core::run_summary::SnapshotStatus;
+use spiral_core::span::Stage;
 use spiral_core::state::ItemView;
 use spiral_core::transcript::Block;
+use spiral_core::trigger_engine::TriggerAction;
 
 /// The four group toggles, in the ADR-0001 A2 order.
 const GROUPS: [StateGroup; 4] = [
@@ -69,6 +71,7 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         msgs.extend(match state.screen {
             Screen::WorkItems => work_items(state, ui),
             Screen::Factory => factory_screen(state, ui),
+            Screen::Triggers => triggers_screen(state, ui),
         });
     });
 
@@ -261,16 +264,23 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         ui.label("No repos loaded yet.");
     }
 
-    // The screens ([A6], issue #39): the Factory entry sits at the
-    // bottom of the Fleet sidebar and switches the central panel; the
-    // lit one names the panel that shows. Returning to the work items
-    // is the palette's `show_work_items` command.
+    // The screens ([A6], issue #39): the Factory and Triggers entries
+    // sit at the bottom of the Fleet sidebar and switch the central
+    // panel; the lit one names the panel that shows. Returning to the
+    // work items is the palette's `show_work_items` command.
     ui.add_space(8.0);
     if ui
         .selectable_label(state.screen == Screen::Factory, "Factory")
         .clicked()
     {
         msgs.push(Msg::ShowScreen(Screen::Factory));
+    }
+    ui.add_space(2.0);
+    if ui
+        .selectable_label(state.screen == Screen::Triggers, "Triggers")
+        .clicked()
+    {
+        msgs.push(Msg::ShowScreen(Screen::Triggers));
     }
 
     msgs
@@ -811,6 +821,180 @@ fn factory_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     });
 
     Vec::new()
+}
+
+/// The central trigger-rules view (issue #131): the rules table with a
+/// delete button per row, the current merge-handoff pointers, the
+/// artifact's counts, and the create form (id, event, repo, item,
+/// label, target stage, action) whose submit forwards as
+/// `Msg::SubmitTriggerDraft` — the fold validates, this only paints.
+/// When the rules could not be read, the screen says so; when the
+/// artifact is absent it shows the setup hint (`spiral triggers up`).
+/// Painting only.
+fn triggers_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    ui.heading("Trigger rules");
+    let mut msgs = Vec::new();
+
+    let Some(view) = &state.triggers else {
+        ui.label("No trigger rules yet.");
+        return msgs;
+    };
+    if !view.present {
+        ui.label("The store holds no trigger artifact yet. Run `spiral triggers up` to create it.");
+        return msgs;
+    }
+
+    ScrollArea::vertical().show(ui, |ui| {
+        // The rules table, one row per rule, with its delete button.
+        ui.add_space(4.0);
+        ui.heading(format!("Rules ({})", view.rules.len()));
+        egui::Grid::new("trigger_rules")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("id");
+                ui.strong("event");
+                ui.strong("repo");
+                ui.strong("item");
+                ui.strong("label");
+                ui.strong("stage");
+                ui.strong("action");
+                ui.strong("enabled");
+                ui.strong("");
+                ui.end_row();
+                for rule in &view.rules {
+                    ui.label(&rule.id);
+                    ui.label(rule.event.as_str());
+                    ui.label(rule.repo.clone().unwrap_or_default());
+                    ui.label(rule.item.clone().unwrap_or_default());
+                    ui.label(rule.label.clone().unwrap_or_default());
+                    ui.label(
+                        rule.target_stage
+                            .map(|stage| stage_name(&stage))
+                            .unwrap_or_default(),
+                    );
+                    ui.label(rule_action_name(&rule.action));
+                    ui.label(if rule.enabled { "on" } else { "off" });
+                    if ui.small_button("delete").clicked() {
+                        msgs.push(Msg::DeleteTrigger(rule.id.clone()));
+                    }
+                    ui.end_row();
+                }
+            });
+        if view.rules.is_empty() {
+            ui.label("No rules configured — the default pre-trigger behaviour.");
+        }
+
+        // The create form: every field paints the fold's draft.
+        ui.add_space(8.0);
+        ui.heading("New trigger");
+        ui.label("Fires when an ingested fact matches; a pull-request event ships with its PR scope filter automatically.");
+        egui::Grid::new("trigger_draft").show(ui, |ui| {
+            let mut draft = state.trigger_draft.clone();
+            let mut changed = false;
+            for (label, key, hint) in [
+                ("id", "id", "on-merge"),
+                ("event", "event", "pr_merged"),
+                ("repo scope", "repo", "owner/name, empty = any"),
+                ("item scope", "item", "owner/repo#issue, empty = any"),
+                ("label scope", "label", "empty = any"),
+                ("target stage", "target_stage", "for move_stage only"),
+                ("action", "action", "move_stage or record_only"),
+            ] {
+                ui.label(label);
+                let field = mutable_field(&mut draft, key);
+                if ui
+                    .add(egui::TextEdit::singleline(field).hint_text(hint))
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.end_row();
+            }
+            if changed {
+                msgs.push(Msg::SetTriggerDraft(draft));
+            }
+        });
+        if ui.button("Create trigger").clicked() {
+            msgs.push(Msg::SubmitTriggerDraft);
+        }
+
+        // The current handoff pointers, one row per work item.
+        ui.add_space(8.0);
+        ui.heading("Merge handoffs");
+        if view.handoffs.is_empty() {
+            ui.label("No merges recorded yet.");
+        }
+        egui::Grid::new("trigger_handoffs")
+            .striped(true)
+            .show(ui, |ui| {
+                for pointer in &view.handoffs {
+                    ui.label(&pointer.item);
+                    ui.label(format!("PR #{}", pointer.pr));
+                    ui.label(&pointer.ts);
+                    ui.end_row();
+                }
+            });
+
+        // The artifact's counts, one line, each count with its word.
+        ui.add_space(8.0);
+        ui.heading("Artifact counts");
+        let counted = [
+            (view.counts.rules, "rule", "rules"),
+            (view.counts.handoffs, "handoff", "handoffs"),
+            (view.counts.stages, "stage", "stages"),
+            (view.counts.transitions, "transition", "transitions"),
+            (view.counts.dispatches, "dispatch", "dispatches"),
+        ];
+        ui.label(
+            counted
+                .iter()
+                .map(|(count, one, many)| {
+                    format!("{} {}", count, plural(*count, one, many))
+                })
+                .collect::<Vec<_>>()
+                .join(" · "),
+        );
+    });
+
+    msgs
+}
+
+/// One draft field as its editable text — the key names the field.
+fn mutable_field<'a>(draft: &'a mut TriggerDraft, key: &str) -> &'a mut String {
+    match key {
+        "repo" => &mut draft.repo,
+        "item" => &mut draft.item,
+        "label" => &mut draft.label,
+        "target_stage" => &mut draft.target_stage,
+        "action" => &mut draft.action,
+        "event" => &mut draft.event,
+        _ => &mut draft.id,
+    }
+}
+
+/// One stage's name, how the pipeline's vocabulary names it (issue #131).
+fn stage_name(stage: &Stage) -> String {
+    match stage {
+        Stage::Intake => "intake",
+        Stage::Plan => "plan",
+        Stage::Improve => "improve",
+        Stage::Build => "build",
+        Stage::Verify => "verify",
+        Stage::Release => "release",
+        Stage::Deploy => "deploy",
+        Stage::Merge => "merge",
+        Stage::Run => "run",
+    }
+    .to_string()
+}
+
+/// One rule action's name, how the create form writes it (issue #131).
+fn rule_action_name(action: &TriggerAction) -> String {
+    match action {
+        TriggerAction::MoveStage => "move_stage",
+        TriggerAction::RecordOnly => "record_only",
+    }
+    .to_string()
 }
 
 /// One duration as the metrics paint it ([A6], issue #39): seconds with

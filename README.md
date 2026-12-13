@@ -220,6 +220,49 @@ the way a serialization can.
 `GET /`, `/index.html` and the favicon stay public; unknown routes stay
 `404` with no credential required.
 
+## Trigger rules and automation events (issue #131)
+
+Ingested facts fold through user-defined trigger rules: each rule fires
+one of the vocabulary's events (`pr_merged`, `pr_closed`, `pr_opened`,
+`ci_completed`, `issue_labeled`, `issue_closed`, `issue_reopened`,
+`release_published`, `queued`, `run_started`, `run_finished`), scoped
+by repository, work item or label, and either moves the item's stage
+(`move_stage` + `target_stage`) or only records the decision
+(`record_only`). A rule of a pull-request event ships with its PR scope
+filter configured automatically, and pull-request closures are gated by
+the item's current merge handoff — the freshest merge's PR; a stale
+PR's closure is skipped on the record (`SkippedStaleHandoff`) and never
+blocks a later PR. Every decision lands in the dispatch table once per
+`(rule, event)` — re-runs dedupe by id.
+
+The artifact is strictly opt-in: without it the ingest pass adds no
+line to its output and touches nothing. With it, after every ingest's
+own JSON report line one `{"triggers": …}` line joins it with the
+event pass's report (items the pass scanned, the events it folded,
+the dispatches it appended, the handoffs and movements it made). The
+artifact carries the rules table, the handoff pointers, the stage and
+dispatch tables with per-stage-key indexes, and the schema
+declaration:
+
+```bash
+spiral triggers up      # create or refresh the artifact (non-retroactive: cursors bootstrap at the newest existing span)
+spiral triggers list    # the rules table, the handoff pointers and the counts
+spiral triggers down    # remove the artifact whole — ingest keeps working exactly as before
+```
+
+The loopback dashboard reads and manages the rules too:
+
+- `GET /api/triggers` — the rules table, the handoff pointers, the counts;
+- `POST /api/triggers` — create one rule (`{"id": "...", "event": "...", "repo": "...",
+  "item": "...", "label": "...", "target_stage": "...", "action": "move_stage"}`);
+  `409` on a duplicate id, `400` on a rejected rule;
+- `POST /api/triggers/update` — patch one rule by id (every field present
+  is a change, every field absent kept; re-validated);
+- `POST /api/triggers/delete` — remove one rule by id (`404` when gone).
+
+The desktop app's `Triggers` screen shows the same rules with the
+create/delete form.
+
 ## Layout
 
 - `rust/` — the spiral cargo workspace (issue #11, ADR-0001 D2): five crates

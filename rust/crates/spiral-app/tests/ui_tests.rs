@@ -19,10 +19,12 @@ use spiral_app::{ui, worker};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::{ItemState, ItemView};
 use spiral_core::transcript::parse_transcript_line;
+use spiral_core::trigger_engine::{EventKind, HandoffPointer, TriggerAction, TriggerRule};
 use spiral_core::{
     app::{
         detail, factory_view, glyph, update, AppState, FactoryView, Filter, InspectorTab, Msg,
         PaletteState, ReactorHealth, RunTail, RunView, Screen, StateGroup, StreamHealth, Toast,
+        TriggerDraft, TriggersCounts, TriggersView,
     },
     factory::Factory,
     scorecard::{Outcome, Scorecard},
@@ -131,6 +133,8 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         screen: Screen::WorkItems,
         factory: None,
         factory_errors: None,
+        triggers: None,
+        trigger_draft: TriggerDraft::default(),
         toast: None,
     }
 }
@@ -1489,4 +1493,177 @@ fn a_broken_factory_shows_its_validation_errors() {
     );
 
     fs::remove_dir_all(&root).ok();
+}
+
+// -- The triggers screen (issue #131) ------------------------------------
+
+/// One rule, as the worker would have answered `Msg::TriggersLoaded`
+/// with: a merge rule with its PR scope filter auto-configured, plus the
+/// artifact's counts and one handoff pointer.
+fn trigger_rule() -> TriggerRule {
+    TriggerRule::validated(
+        "on-merge",
+        EventKind::PrMerged,
+        Some("masoudghanbarii/spiral".into()),
+        None,
+        None,
+        Some(Stage::Release),
+        TriggerAction::MoveStage,
+        true,
+    )
+    .unwrap()
+}
+
+/// The triggers create form's one text input, in paint order (id,
+/// event, repo, item, label, target stage, action) — one query shape,
+/// only the index differs.
+macro_rules! text_input {
+    ($harness:expr, $index:expr) => {
+        $harness
+            .query_all(By::new().role(Role::TextInput))
+            .nth($index)
+            .unwrap_or_else(|| panic!("no {}th text input", $index))
+    };
+}
+
+/// The triggers view under one loaded rule.
+fn triggers_view() -> TriggersView {
+    TriggersView {
+        present: true,
+        rules: vec![trigger_rule()],
+        handoffs: vec![HandoffPointer {
+            item: "masoudghanbarii/spiral#7".into(),
+            pr: 2,
+            ts: TS.into(),
+        }],
+        counts: TriggersCounts {
+            rules: 1,
+            handoffs: 1,
+            stages: 1,
+            transitions: 2,
+            dispatches: 3,
+        },
+    }
+}
+
+/// The triggers screen's state: the view the worker would have answered
+/// with, on the Triggers screen.
+fn triggers_state(present: bool) -> AppState {
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Triggers;
+    state.triggers = Some(TriggersView {
+        present,
+        ..triggers_view()
+    });
+    state
+}
+
+#[test]
+fn the_triggers_screen_lists_the_rules_and_their_handoff() {
+    let view = sized_harness(triggers_state(true), egui::vec2(1024.0, 2400.0));
+
+    view.get_by_label("Trigger rules");
+    // The one rule's row, whole: the PR scope filter's repo reads out.
+    view.get_by_label("on-merge");
+    view.get_by_label("pr_merged");
+    view.get_by_label("masoudghanbarii/spiral");
+    view.get_by_label("release");
+    view.get_by_label("move_stage");
+    view.get_by_label("on");
+    // The rule's delete button and the create form's submit.
+    view.get_by_label("delete");
+    view.get_by_label("Create trigger");
+    // The handoff pointer names the current PR.
+    view.get_by_label("PR #2");
+    // The artifact's counts, as `plural` paints them.
+    view.get_by_label("1 rule · 1 handoff · 1 stage · 2 transitions · 3 dispatches");
+}
+
+#[test]
+fn the_triggers_screen_hints_at_the_migration_when_the_artifact_is_absent() {
+    // With a view answered but `present: false`, the screen points at
+    // the migration — the feature is strictly opt-in.
+    let view = harness(triggers_state(false));
+    view.get_by_label_contains("spiral triggers up");
+
+    // Without any view yet (the worker has not answered) the screen
+    // says so instead.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Triggers;
+    let view = harness(state);
+    view.get_by_label("No trigger rules yet.");
+}
+
+#[test]
+fn clicking_triggers_in_the_sidebar_switches_the_screen() {
+    let mut view = harness(state_with(three_items(), None));
+
+    // The sidebar entry switches the central panel to the triggers.
+    view.get_by_label("Triggers").click();
+    view.run();
+
+    assert_eq!(view.state().screen, Screen::Triggers);
+    // The view arrives with the worker's load; until then the screen
+    // says so.
+    view.get_by_label("No trigger rules yet.");
+
+    // And with a view answered, the rules show (the same flow the
+    // factory screen's test walks).
+    let mut state = state_with(three_items(), None);
+    update(&mut state, Msg::ShowScreen(Screen::Triggers));
+    update(&mut state, Msg::TriggersLoaded(Ok(triggers_view())));
+    let view = harness(state);
+    view.get_by_label("Trigger rules");
+    view.get_by_label("on-merge");
+}
+
+#[test]
+fn typing_a_valid_draft_and_submitting_creates_the_toast_and_empties_the_form() {
+    let mut harness = harness(triggers_state(true));
+
+    // The valid draft: a move_stage rule of a pull-request event.
+    text_input!(&harness, 0).focus();
+    harness.run();
+    text_input!(&harness, 0).type_text("on-hold");
+    harness.run();
+    text_input!(&harness, 1).focus();
+    harness.run();
+    text_input!(&harness, 1).type_text("issue_labeled");
+    harness.run();
+
+    // The submit validates through the fold's one path — the toast's
+    // words say what went out.
+    harness.get_by_label("Create trigger").click();
+    harness.run();
+    harness.get_by_label_contains("Creating trigger on-hold");
+
+    // The form emptied with the submit.
+    assert!(
+        text_input!(&harness, 0)
+            .value()
+            .is_none_or(|v| v.is_empty()),
+        "the form's id empties with the submit"
+    );
+}
+
+#[test]
+fn typing_an_invalid_draft_refuses_the_submit_with_the_reason() {
+    let mut harness = harness(triggers_state(true));
+
+    // The id is not a slug (the event is in vocabulary): the fold
+    // refuses it on the form.
+    text_input!(&harness, 0).focus();
+    harness.run();
+    text_input!(&harness, 0).type_text("not a slug");
+    harness.run();
+    text_input!(&harness, 1).focus();
+    harness.run();
+    text_input!(&harness, 1).type_text("issue_labeled");
+    harness.run();
+
+    harness.get_by_label("Create trigger").click();
+    harness.run();
+    harness.get_by_label_contains(
+        "rule id \"not a slug\" is not a 1-64 character slug of a-z, 0-9, '.', '_' or '-'",
+    );
 }

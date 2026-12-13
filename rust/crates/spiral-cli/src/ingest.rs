@@ -128,6 +128,7 @@ pub fn run(flags: &[String]) -> i32 {
     }
 
     if !github_pass {
+        trigger_line(&store);
         return 0;
     }
 
@@ -161,7 +162,41 @@ pub fn run(flags: &[String]) -> i32 {
             "errors": github_report.errors,
         })
     );
+    trigger_line(&store);
     0
+}
+
+/// The trigger engine's event pass (issue #131): after the ingest has
+/// appended its spans, the store — when the trigger artifact is present
+/// — folds the new vocabulary spans through the enabled rules, records
+/// the merge handoffs, moves the stages and appends the dispatches,
+/// and one `{"triggers": …}` line joins the report's JSON lines. The
+/// pass is strictly opt-in: without the artifact no line is added at
+/// all — the ingest's output is exactly what it was before — and a
+/// pass failure is reported on stderr while the ingest itself still
+/// succeeds.
+fn trigger_line(store: &TraceStore) {
+    match spiral_store::trigger_state::evaluate_pass(store) {
+        Ok(spiral_store::trigger_state::PassOutcome::Absent) => {}
+        Ok(spiral_store::trigger_state::PassOutcome::Done(report)) => {
+            println!(
+                "{}",
+                json!({
+                    "triggers": {
+                        "items_scanned": report.items_scanned,
+                        "events": report.events,
+                        "dispatches": report.dispatches,
+                        "fired": report.fired,
+                        "skipped_stale": report.skipped_stale,
+                        "handoffs": report.handoffs,
+                        "stage_moves": report.stage_moves,
+                        "duplicates": report.duplicates,
+                    }
+                })
+            );
+        }
+        Err(e) => eprintln!("spiral ingest: trigger pass failed: {e}"),
+    }
 }
 
 /// The ingest time as an RFC 3339 UTC timestamp (the `lifecycle::iso` form);

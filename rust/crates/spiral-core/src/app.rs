@@ -52,7 +52,9 @@ use crate::run_summary::{self, SnapshotStatus};
 use crate::scorecard::{attr_str, scorecards, Outcome, Scorecard};
 use crate::signatures::{top_signatures, SignatureCount};
 use crate::span::{ts_key, ItemRef, Span, Stage};
+use crate::stage_history::parse_stage;
 use crate::state::{fold, ItemState, ItemView};
+use crate::trigger_engine::{EventKind, HandoffPointer, TriggerAction, TriggerRule};
 use crate::verify::CriterionResult;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1155,6 +1157,12 @@ pub fn commands() -> Vec<Command> {
             needs_text: false,
         },
         Command {
+            id: "show_triggers",
+            title: "Show: trigger rules",
+            needs_item: false,
+            needs_text: false,
+        },
+        Command {
             id: "show_work_items",
             title: "Show: work items",
             needs_item: false,
@@ -1252,6 +1260,64 @@ pub enum Screen {
     /// The factory view: modes, budgets, metrics, experiments and the
     /// top failure signatures.
     Factory,
+    /// The trigger rules view (issue #131): the rules table, the
+    /// current handoff pointers, the stage and dispatch counts, and the
+    /// rule-creation/deletion form the operator manages them with.
+    Triggers,
+}
+
+/// The triggers screen's data (issue #131): what a `Msg::TriggersLoaded`
+/// delivered — the rules table, the current handoff pointers, the
+/// artifact's counts and whether the artifact is present at all. Core's
+/// own shape, so the paint never sees the store's file types.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TriggersView {
+    /// Whether the store home holds the `triggers/` artifact (the
+    /// migration has run). A store without it shows the setup hint.
+    pub present: bool,
+    /// The rules table in store order.
+    pub rules: Vec<TriggerRule>,
+    /// One current handoff pointer per work item that has merged, in
+    /// item order.
+    pub handoffs: Vec<HandoffPointer>,
+    /// The artifact's per-table row counts.
+    pub counts: TriggersCounts,
+}
+
+/// The artifact's per-table row counts (issue #131), core's copy of the
+/// store's `TriggerCounts` (a store type the app's paint must not name).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TriggersCounts {
+    pub rules: usize,
+    pub handoffs: usize,
+    pub stages: usize,
+    pub transitions: usize,
+    pub dispatches: usize,
+}
+
+/// The triggers screen's rule-creation draft (issue #131): what the
+/// operator has typed so far. Validation happens exactly once, in the
+/// fold's submit — through [`TriggerRule::validated`], the one path —
+/// and the failure comes back as a toast.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TriggerDraft {
+    /// The rule's id, unique in the rules table (a slug: `a-z0-9._-`,
+    /// at most 63 characters).
+    pub id: String,
+    /// The event the rule fires on (the vocabulary's name).
+    pub event: String,
+    /// The repository scope, `owner/name`; empty is every repository.
+    pub repo: String,
+    /// The work-item scope, `owner/repo#issue`; empty is every item.
+    pub item: String,
+    /// The label scope; empty is any label.
+    pub label: String,
+    /// The stage a `move_stage` rule moves the item to (the stage's
+    /// name); required for `move_stage`, rejected for `record_only`.
+    pub target_stage: String,
+    /// The action's name: `move_stage` or `record_only` (`record_only`
+    /// is the default).
+    pub action: String,
 }
 
 /// Everything the app window shows (ADR-0001 A1 → A2). The pure fold of
@@ -1306,6 +1372,12 @@ pub struct AppState {
     /// when the factory files could not be read or parsed; `None` when
     /// the last load succeeded.
     pub factory_errors: Option<String>,
+    /// The trigger rules view (issue #131), once `Msg::TriggersLoaded`
+    /// delivered it; `None` until the first load — the screen says so.
+    pub triggers: Option<TriggersView>,
+    /// The triggers screen's rule-creation draft (issue #131): what the
+    /// operator has typed so far in the create form.
+    pub trigger_draft: TriggerDraft,
     /// The first-run onboarding flow (design system D6, issue #50) while
     /// it shows. `None` once it is finished or skipped — the main window
     /// is all that paints then.
@@ -1401,6 +1473,26 @@ pub enum Msg {
     /// view, or the validation errors when the factory files could not
     /// be read or parsed.
     FactoryLoaded(Result<FactoryView, String>),
+    // -- Trigger rules (issue #131) ----------------------------------------
+    /// `Effect::LoadTriggers` finished: the rules view, or the read
+    /// error the screen shows.
+    TriggersLoaded(Result<TriggersView, String>),
+    /// The operator typed into the triggers screen's create form: the
+    /// whole draft, replaced.
+    SetTriggerDraft(TriggerDraft),
+    /// The operator submitted the create form: the fold validates the
+    /// draft through [`TriggerRule::validated`]; an invalid rule stays
+    /// on the form as a toast, a valid one goes out as
+    /// `Effect::CreateTrigger` and the form empties.
+    SubmitTriggerDraft,
+    /// The operator clicked a rule row's delete (issue #131): the rule
+    /// goes out as `Effect::DeleteTrigger`, then
+    /// `Msg::TriggersWritten` toasts and re-reads.
+    DeleteTrigger(String),
+    /// `Effect::CreateTrigger`/`Effect::DeleteTrigger` finished: the
+    /// toast's words both ways, then a fresh `Effect::LoadTriggers`.
+    TriggersWritten(Result<String, String>),
+    // -- First-run onboarding (design system D6, issue #50) ---------------
     // -- First-run onboarding (design system D6, issue #50) ---------------
     /// The operator pressed Continue: one screen forward, never two —
     /// Continue never skips a step.
@@ -1465,6 +1557,18 @@ pub enum Effect {
     /// scorecards, answered with `Msg::FactoryLoaded` — the view, or the
     /// validation errors when the files do not read or parse.
     LoadFactory,
+    /// Re-read the trigger artifact (issue #131): the rules table, the
+    /// handoff pointers and the counts, answered with
+    /// `Msg::TriggersLoaded`.
+    LoadTriggers,
+    /// Create one trigger rule through the worker (issue #131): the
+    /// rules are configuration, not spans — the app's read-only
+    /// contract on the trace store (ADR-0001 D15) constrains the spans
+    /// only. Answered with `Msg::TriggersWritten`.
+    CreateTrigger(TriggerRule),
+    /// Delete one trigger rule by id (issue #131), answered with
+    /// `Msg::TriggersWritten`.
+    DeleteTrigger(String),
     /// Read the latest run's log from `offset`: `find_run_log` and
     /// `tail_lines` in spiral-store ([A4], issue #30), answered with
     /// `Msg::RunTailLoaded`. At most [`TAIL_MAX_BYTES`] per read.
@@ -2081,6 +2185,135 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.factory_errors = Some(errors);
             Vec::new()
         }
+        Msg::TriggersLoaded(Ok(view)) => {
+            // A fresh view replaces everything the screen holds.
+            state.triggers = Some(view);
+            Vec::new()
+        }
+        Msg::TriggersLoaded(Err(_)) => {
+            // The artifact does not read: the screen shows the hint
+            // (run `spiral triggers up`) instead of a view — keep the
+            // last good view so a transient read failure does not blank
+            // the screen.
+            Vec::new()
+        }
+        Msg::SetTriggerDraft(draft) => {
+            state.trigger_draft = draft;
+            Vec::new()
+        }
+        Msg::SubmitTriggerDraft => {
+            // The draft validates exactly once, here, through the one
+            // path: an invalid draft stays on the form (the toast says
+            // why), a valid one goes out to the worker and the form
+            // empties (`SetTriggerDraft(TriggerDraft::default())`).
+            let draft = state.trigger_draft.clone();
+            let event = match EventKind::parse(draft.event.trim()) {
+                Some(event) => event,
+                None => {
+                    state.toast = Some(Toast {
+                        ok: false,
+                        text: format!("unknown trigger event {:?}", draft.event),
+                        since: state.now,
+                    });
+                    return Vec::new();
+                }
+            };
+            let repo = draft.repo.trim();
+            let repo = if repo.is_empty() {
+                None
+            } else {
+                Some(repo.to_string())
+            };
+            let item = draft.item.trim();
+            let item = if item.is_empty() {
+                None
+            } else {
+                Some(item.to_string())
+            };
+            let label = draft.label.trim();
+            let label = if label.is_empty() {
+                None
+            } else {
+                Some(label.to_string())
+            };
+            let action = match draft.action.trim() {
+                "" | "record_only" => TriggerAction::RecordOnly,
+                "move_stage" => TriggerAction::MoveStage,
+                other => {
+                    state.toast = Some(Toast {
+                        ok: false,
+                        text: format!("unknown action {other:?} (move_stage or record_only)"),
+                        since: state.now,
+                    });
+                    return Vec::new();
+                }
+            };
+            let stage = if draft.target_stage.trim().is_empty() {
+                None
+            } else {
+                match parse_stage(draft.target_stage.trim()) {
+                    Some(stage) => Some(stage),
+                    None => {
+                        state.toast = Some(Toast {
+                            ok: false,
+                            text: format!(
+                                "unknown target_stage {:?} (the pipeline's stage names only)",
+                                draft.target_stage
+                            ),
+                            since: state.now,
+                        });
+                        return Vec::new();
+                    }
+                }
+            };
+            match TriggerRule::validated(
+                draft.id.trim(),
+                event,
+                repo,
+                item,
+                label,
+                stage,
+                action,
+                true,
+            ) {
+                Ok(rule) => {
+                    state.trigger_draft = TriggerDraft::default();
+                    state.toast = Some(Toast {
+                        ok: true,
+                        text: format!("Creating trigger {}", rule.id),
+                        since: state.now,
+                    });
+                    vec![Effect::CreateTrigger(rule)]
+                }
+                Err(errors) => {
+                    state.toast = Some(Toast {
+                        ok: false,
+                        text: errors.to_string(),
+                        since: state.now,
+                    });
+                    Vec::new()
+                }
+            }
+        }
+        Msg::DeleteTrigger(id) => vec![Effect::DeleteTrigger(id)],
+        Msg::TriggersWritten(result) => match result {
+            Ok(text) => {
+                state.toast = Some(Toast {
+                    ok: true,
+                    text,
+                    since: state.now,
+                });
+                vec![Effect::LoadTriggers]
+            }
+            Err(text) => {
+                state.toast = Some(Toast {
+                    ok: false,
+                    text,
+                    since: state.now,
+                });
+                Vec::new()
+            }
+        },
         // -- First-run onboarding (design system D6, issue #50) -----------
         Msg::OnboardingNext => onboarding_next(state),
         Msg::OnboardingBack => onboarding_back(state),
@@ -2191,9 +2424,14 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 effects.extend([Effect::LoadItems, Effect::LoadHealth]);
                 // The factory screen refreshes with the rest ([A6],
                 // issue #39): its view folds the whole trace store, so
-                // it re-reads on the same cadence.
+                // it re-reads on the same cadence. The triggers screen
+                // follows (issue #131): its view re-reads on the same
+                // cadence too.
                 if state.screen == Screen::Factory {
                     effects.push(Effect::LoadFactory);
+                }
+                if state.screen == Screen::Triggers {
+                    effects.push(Effect::LoadTriggers);
                 }
             }
             // Tailing the run (ADR-0001 A4): once a second, while the
@@ -2308,6 +2546,7 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
             // asks for its view; going back to the work items needs
             // nothing — their load keeps ticking.
             "show_factory" => show_screen(state, Screen::Factory),
+            "show_triggers" => show_screen(state, Screen::Triggers),
             "show_work_items" => show_screen(state, Screen::WorkItems),
             _ => Vec::new(),
         }
@@ -2332,6 +2571,8 @@ fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
     state.screen = screen;
     if screen == Screen::Factory {
         vec![Effect::LoadFactory]
+    } else if screen == Screen::Triggers {
+        vec![Effect::LoadTriggers]
     } else {
         Vec::new()
     }
@@ -4236,6 +4477,7 @@ mod tests {
                 "clear_filters",
                 "refresh",
                 "show_factory",
+                "show_triggers",
                 "show_work_items",
             ]
         );
@@ -4248,6 +4490,7 @@ mod tests {
                 "clear_filters",
                 "refresh",
                 "show_factory",
+                "show_triggers",
                 "show_work_items"
             ]
         );
@@ -4269,13 +4512,14 @@ mod tests {
         // A command needing an item hides while nothing is selected, even
         // when its title matches. With `re`: the three titles that match
         // tightly first (span 1, command order), then the wider ones —
-        // the two `show` screens between the tight and the wide few.
+        // the three `show` screens between the tight and the wide few.
         assert_eq!(
             matched_ids("re", true),
             vec![
                 "release_hold",
                 "retrigger",
                 "refresh",
+                "show_triggers",
                 "show_work_items",
                 "show_factory",
                 "clear_filters",
@@ -4284,11 +4528,12 @@ mod tests {
             ]
         );
         // Without a selection the item commands drop out, ranks kept —
-        // the two `show` screens' wider matches trail the tight `refresh`.
+        // the three `show` screens' wider matches trail the tight `refresh`.
         assert_eq!(
             matched_ids("re", false),
             vec![
                 "refresh",
+                "show_triggers",
                 "show_work_items",
                 "show_factory",
                 "clear_filters",
@@ -5344,5 +5589,175 @@ mod tests {
         update(&mut state, Msg::OnboardingToggleImportProfiles);
         update(&mut state, Msg::OnboardingToggleShellIntegration);
         assert_eq!(state.onboarding, None, "the flow stays gone");
+    }
+
+    // -- The triggers screen (issue #131) -----------------------------------
+
+    /// A rules view for the fold's tests: one rule, one handoff, the
+    /// counts of a small artifact.
+    fn triggers_view() -> TriggersView {
+        TriggersView {
+            present: true,
+            rules: vec![merge_rule_of()],
+            handoffs: vec![HandoffPointer {
+                item: "masoudghanbarii/spiral#7".into(),
+                pr: 2,
+                ts: "2026-12-13T10:00:00Z".into(),
+            }],
+            counts: TriggersCounts {
+                rules: 1,
+                handoffs: 1,
+                stages: 1,
+                transitions: 2,
+                dispatches: 3,
+            },
+        }
+    }
+
+    fn merge_rule_of() -> TriggerRule {
+        TriggerRule::validated(
+            "on-merge",
+            EventKind::PrMerged,
+            Some("masoudghanbarii/spiral".into()),
+            None,
+            None,
+            Some(Stage::Release),
+            TriggerAction::MoveStage,
+            true,
+        )
+        .unwrap()
+    }
+
+    /// `show_triggers` switches the screen and asks for the rules read;
+    /// a loaded view installs whole; `SetTriggerDraft` replaces the
+    /// draft; a written answer toasts and re-reads.
+    #[test]
+    fn the_triggers_fold_installs_its_view_and_toasts_its_writes() {
+        let mut state = AppState::default();
+
+        // The screen switch asks for the read (the navigation path).
+        let effects = update(&mut state, Msg::ShowScreen(Screen::Triggers));
+        assert_eq!(state.screen, Screen::Triggers);
+        assert_eq!(effects, vec![Effect::LoadTriggers]);
+
+        // The read answer installs the view.
+        assert!(update(&mut state, Msg::TriggersLoaded(Ok(triggers_view()))).is_empty());
+        assert_eq!(state.triggers, Some(triggers_view()));
+
+        // The draft editing is a plain replace.
+        let draft = TriggerDraft {
+            id: "on-hold".into(),
+            event: "issue_labeled".into(),
+            ..TriggerDraft::default()
+        };
+        update(&mut state, Msg::SetTriggerDraft(draft.clone()));
+        assert_eq!(state.trigger_draft, draft);
+
+        // A valid move_stage submit carries the rule out and empties
+        // the form; the id stays as typed.
+        update(
+            &mut state,
+            Msg::SetTriggerDraft(TriggerDraft {
+                id: "on-merge".into(),
+                event: "pr_merged".into(),
+                repo: "masoudghanbarii/spiral".into(),
+                target_stage: "release".into(),
+                action: "move_stage".into(),
+                ..TriggerDraft::default()
+            }),
+        );
+        let effects = update(&mut state, Msg::SubmitTriggerDraft);
+        assert_eq!(
+            state.trigger_draft,
+            TriggerDraft::default(),
+            "the form emptied"
+        );
+        assert_eq!(
+            effects,
+            vec![Effect::CreateTrigger(merge_rule_of())],
+            "the validated rule went out, PR scope filter auto-configured"
+        );
+
+        // The write's answer toasts and re-reads the rules.
+        let effects = update(
+            &mut state,
+            Msg::TriggersWritten(Ok("Created trigger on-merge".into())),
+        );
+        assert_eq!(effects, vec![Effect::LoadTriggers]);
+        assert!(state.toast.as_ref().is_some_and(|toast| toast.ok));
+
+        // An invalid draft stays on the form with the reason's toast.
+        update(
+            &mut state,
+            Msg::SetTriggerDraft(TriggerDraft {
+                id: "not a slug".into(),
+                event: "pr_merged".into(),
+                ..TriggerDraft::default()
+            }),
+        );
+        let effects = update(&mut state, Msg::SubmitTriggerDraft);
+        assert!(effects.is_empty());
+        assert!(state.toast.as_ref().is_some_and(|toast| !toast.ok));
+        assert_eq!(state.trigger_draft.id, "not a slug", "the draft stayed");
+
+        // A move_stage draft without a target_stage is refused too (the
+        // rule's own contract).
+        update(
+            &mut state,
+            Msg::SetTriggerDraft(TriggerDraft {
+                id: "needs-stage".into(),
+                event: "pr_merged".into(),
+                action: "move_stage".into(),
+                ..TriggerDraft::default()
+            }),
+        );
+        assert!(update(&mut state, Msg::SubmitTriggerDraft).is_empty());
+        assert!(state.toast.as_ref().is_some_and(|toast| !toast.ok));
+
+        // A failed write toasts the error and asks for no re-read.
+        assert!(update(
+            &mut state,
+            Msg::TriggersWritten(Err("rule write failed".into()))
+        )
+        .is_empty());
+        assert!(state.toast.as_ref().is_some_and(|toast| !toast.ok));
+    }
+
+    /// The record_only draft: no target_stage — the fold validates
+    /// through the one path and the rule carries `RecordOnly`.
+    #[test]
+    fn a_record_only_draft_validates_without_a_stage() {
+        let mut state = AppState::default();
+        update(
+            &mut state,
+            Msg::SetTriggerDraft(TriggerDraft {
+                id: "on-close".into(),
+                event: "pr_closed".into(),
+                ..TriggerDraft::default()
+            }),
+        );
+        let effects = update(&mut state, Msg::SubmitTriggerDraft);
+        match &effects[..] {
+            [Effect::CreateTrigger(rule)] => {
+                assert_eq!(rule.action, TriggerAction::RecordOnly);
+                assert!(rule.pr_filter.enabled, "the PR filter ships itself");
+            }
+            other => panic!("the submit carried the rule out: {other:?}"),
+        }
+    }
+
+    /// The triggers screen re-reads on the load tick's cadence, like the
+    /// factory screen ([A6]): showing it makes the tick carry
+    /// `LoadTriggers`.
+    #[test]
+    fn the_triggers_screen_refreshes_on_the_tick_cadence() {
+        let mut state = AppState::default();
+        update(&mut state, Msg::ShowScreen(Screen::Triggers));
+        update(&mut state, Msg::Tick(0));
+        let effects = update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS + 1));
+        assert!(
+            effects.contains(&Effect::LoadTriggers),
+            "the tick re-reads the rules view"
+        );
     }
 }

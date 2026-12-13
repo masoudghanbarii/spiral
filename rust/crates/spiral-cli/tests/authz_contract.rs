@@ -473,7 +473,7 @@ fn test_websocket_one_item_subscription_outside_the_key_scope_rejected() {
 // ------------------------------------------------- the route matrix test
 
 /// Every board-wide JSON route: name, path, the scope that governs it.
-const ROUTES: [(&str, &str, &str); 7] = [
+const ROUTES: [(&str, &str, &str); 8] = [
     ("lifecycle", "/api/lifecycle", "read:lifecycle"),
     ("workitems", "/api/workitems", "read:workitems"),
     ("scorecards", "/api/scorecards", "read:scorecards"),
@@ -485,6 +485,7 @@ const ROUTES: [(&str, &str, &str); 7] = [
         "read:stage_history",
     ),
     ("hooks", "/api/hooks", "read:hooks"),
+    ("triggers", "/api/triggers", "read:triggers"), // issue #131
 ];
 
 #[test]
@@ -522,6 +523,51 @@ fn test_every_json_route_enforces_its_scope_consistently() {
     for (_, path, _) in ROUTES {
         let (status, _, _) = request(port, "GET", path, &headers, None);
         assert_eq!(status, 403, "a scopeless credential is refused on {path}");
+    }
+}
+
+/// The trigger routes' write scope (issue #131): a read-only
+/// credential cannot write a rule; a write-capable one reaches the
+/// route, and on an unmigrated store the strictly-opt-in refusal names
+/// the migration.
+#[test]
+fn test_triggers_writes_need_write_scope_and_absent_artifact_refuses_cleanly() {
+    let home = make_store(&tmp_home("triggers-scope"));
+    let port = start_server(&home);
+
+    // A read-only credential is refused before any dispatch.
+    let headers = scopes(&["read:triggers"]);
+    let (status, body, _) = request(
+        port,
+        "POST",
+        "/api/triggers",
+        &headers,
+        Some(br#"{"id": "on-merge", "event": "pr_merged"}"#),
+    );
+    assert_eq!(status, 403);
+    assert_eq!(
+        json(&body)["error"],
+        serde_json::json!("insufficient_scope")
+    );
+
+    // The write scope reaches the route: on this store the artifact is
+    // absent, so the strictly-opt-in refusal answers (400) with the
+    // migration hint — not a raw 500.
+    let headers = scopes(&["write:triggers"]);
+    for path in [
+        "/api/triggers",
+        "/api/triggers/update",
+        "/api/triggers/delete",
+    ] {
+        let (status, body, _) = request(
+            port,
+            "POST",
+            path,
+            &headers,
+            Some(br#"{"id": "on-merge", "event": "pr_merged"}"#),
+        );
+        assert_eq!(status, 400, "on {path}");
+        assert_eq!(json(&body)["error"], serde_json::json!("triggers_absent"));
     }
 }
 
@@ -724,6 +770,26 @@ fn test_route_permission_table_covers_every_route_class() {
         (p.action, p.resource, p.item.as_deref()),
         ("read", "runs", Some("o/r#1"))
     );
+    // The trigger rules' CRUD (issue #131): reads are `read:triggers`,
+    // every write route is `write:triggers`, item-less (the body names
+    // the rule id).
+    let p = check("GET", "/api/triggers", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "triggers", None)
+    );
+    for path in [
+        "/api/triggers",
+        "/api/triggers/update",
+        "/api/triggers/delete",
+    ] {
+        let p = check("POST", path, "");
+        assert_eq!(
+            (p.action, p.resource, p.item.as_deref()),
+            ("write", "triggers", None),
+            "{path}"
+        );
+    }
     let p = check("GET", "/api/items/o%2Fr%231/trace", "");
     assert_eq!(
         (p.action, p.resource, p.item.as_deref()),

@@ -6,8 +6,11 @@
 //! `spiral-exec`'s `GitHub`, and answers each with a
 //! `Msg::ActionFinished` for the toast.
 //!
-//! Reads only, always (the app never writes to the trace store, ADR-0001
-//! D15). Every failure — a missing store, an unreadable directory, a
+//! Reads only, always (the app never writes spans to the trace store,
+//! ADR-0001 D15). The trigger rules are the one exception (issue #131):
+//! they are configuration, not spans — creating and deleting rules
+//! writes only the `triggers/` artifact's own tables, never the trace
+//! files. Every failure — a missing store, an unreadable directory, a
 //! vanished item file, a failed gh call — becomes an answer the app can
 //! show (an empty read, an error toast), never a panic: the app shows
 //! "No traces yet. Run `spiral ingest`." and nothing fails.
@@ -18,11 +21,12 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use spiral_core::app::{
     detail, factory_view, Effect, ItemDetail, Msg, ReactorHealth, RunTail, StreamHealth,
-    TAIL_MAX_BYTES,
+    TriggersCounts, TriggersView, TAIL_MAX_BYTES,
 };
 use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ts_key, ItemRef, Span};
 use spiral_core::state::fold;
+use spiral_core::trigger_engine::TriggerRule;
 use spiral_exec::github::{GhCli, GhError, GitHub};
 use spiral_store::factory_files::load_factory;
 use spiral_store::run_logs::{find_run_log, snapshot_for_run, tail_lines};
@@ -50,6 +54,18 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // whole trace store beside them.
             Effect::LoadFactory => {
                 let _ = out.send(load_factory_view(&home, Path::new(".")));
+            }
+            // The trigger rules (issue #131): reads answer the screen's
+            // view; the create/delete write only the rules table and
+            // answer the toast's words both ways.
+            Effect::LoadTriggers => {
+                let _ = out.send(Msg::TriggersLoaded(read_triggers(&home)));
+            }
+            Effect::CreateTrigger(rule) => {
+                let _ = out.send(Msg::TriggersWritten(create_trigger(&home, &rule)));
+            }
+            Effect::DeleteTrigger(id) => {
+                let _ = out.send(Msg::TriggersWritten(delete_trigger(&home, &id)));
             }
             Effect::TailRunLog { item, run, offset } => {
                 let _ = out.send(Msg::RunTailLoaded(tail_run_log(&home, &item, run, offset)));
@@ -165,6 +181,75 @@ pub fn load_factory_view(home: &Path, repo_root: &Path) -> Msg {
     };
     let (spans, cards) = read_all_spans(home);
     Msg::FactoryLoaded(Ok(factory_view(&factory, &spans, &cards)))
+}
+
+/// The trigger rules' view (issue #131): the rules table, the handoff
+/// pointers and the counts, as the core's [`TriggersView`] the screen
+/// paints. A missing store is the empty view with `present: false` —
+/// the screen shows the setup hint.
+pub fn read_triggers(home: &Path) -> Result<TriggersView, String> {
+    let counts_of = |store_home: &Path| -> spiral_store::trigger_state::TriggerCounts {
+        spiral_store::trigger_state::counts(store_home).unwrap_or_default()
+    };
+    let home = home.to_path_buf();
+    match (
+        spiral_store::trigger_state::list_rules(&home),
+        spiral_store::trigger_state::all_handoffs(&home),
+    ) {
+        (Ok(rules), Ok(handoffs)) => {
+            let present = spiral_store::trigger_state::present(&home);
+            let counts = if present {
+                counts_of(&home)
+            } else {
+                Default::default()
+            };
+            Ok(TriggersView {
+                present,
+                rules: rules.rules,
+                handoffs,
+                counts: TriggersCounts {
+                    rules: counts.rules,
+                    handoffs: counts.handoffs,
+                    stages: counts.stages,
+                    transitions: counts.transitions,
+                    dispatches: counts.dispatches,
+                },
+            })
+        }
+        (Err(e), _) | (_, Err(e)) => Err(e.to_string()),
+    }
+}
+
+/// Create one rule through the store's one path (issue #131): the
+/// toast's success names the rule, the failure carries the error text.
+/// A duplicate id is the failure "already exists" — the table keeps its
+/// original rule.
+pub fn create_trigger(home: &Path, rule: &TriggerRule) -> Result<String, String> {
+    // The feature is strictly opt-in (issue #131): a write against an
+    // unmigrated store refuses with the migration hint, before any I/O.
+    if !spiral_store::trigger_state::present(home) {
+        return Err("the trigger artifact is absent — run `spiral triggers up` first".into());
+    }
+    match spiral_store::trigger_state::add_rule(home, rule) {
+        Ok(Some(_)) => Ok(format!("Created trigger {}", rule.id)),
+        Ok(None) => Err(format!("Trigger {} already exists", rule.id)),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Delete one rule by id (issue #131); an id the table does not hold is
+/// the failure "no rule".
+pub fn delete_trigger(home: &Path, id: &str) -> Result<String, String> {
+    // The feature is strictly opt-in (issue #131): a write against an
+    // unmigrated store refuses with the migration hint, before any I/O.
+    if !spiral_store::trigger_state::present(home) {
+        return Err("the trigger artifact is absent — run `spiral triggers up` first".into());
+    }
+    match spiral_store::trigger_state::delete_rule(home, id) {
+        Ok(true) => Ok(format!("Deleted trigger {id}")),
+        Ok(false) => Err(format!("No trigger of id {id:?}")),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// The whole fleet's spans, in the store's item order, with the

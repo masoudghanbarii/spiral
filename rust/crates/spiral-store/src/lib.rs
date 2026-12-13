@@ -20,3 +20,4 @@ pub mod run_logs;
 pub mod stage_history;
 pub mod stage_index;
 pub mod trace;
+pub mod trigger_state;

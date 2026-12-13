@@ -29,9 +29,11 @@ use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
 use spiral_core::span::{span_id, ts_key, ItemRef, Span, Stage};
 use spiral_core::stage_history::{latest_run_status, parse_stage, RunStatus, CHAIN_DEPTH};
 use spiral_core::state::{self, ItemView};
+use spiral_core::trigger_engine::{EventKind, TriggerAction, TriggerRule};
 use spiral_store::run_logs;
 use spiral_store::stage_history as stage_store;
 use spiral_store::trace::{spiral_home, TraceStore};
+use spiral_store::trigger_state;
 use std::collections::HashMap;
 use std::io::{Read, Seek, Write};
 use std::net::{TcpListener, TcpStream};
@@ -1418,6 +1420,345 @@ fn query_param(params: &[(String, String)], key: &str) -> Option<String> {
         .map(|(_, value)| value.clone())
 }
 
+// ---- the trigger engine's API (issue #131) -----------------------------
+
+/// The strictly-opt-in refusal (issue #131): every rule-table write
+/// (create, patch, delete) against an unmigrated store is a 400 that
+/// names the migration, before any effect.
+fn json_400_triggers_absent() -> Vec<u8> {
+    send(
+        400,
+        serde_json::json!({
+            "ok": false,
+            "error": "triggers_absent",
+            "message": "the trigger artifact is absent — run `spiral triggers up` first"
+        })
+        .to_string()
+        .as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// `GET /api/triggers`: the rules table, the artifact's counts and the
+/// current handoff pointers, one JSON object. A store without the
+/// trigger artifact answers an empty rules table (`200`) — the API of
+/// the feature is there whenever the server is.
+fn api_triggers(options: &Options) -> Vec<u8> {
+    let home = PathBuf::from(&options.home);
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    match trigger_state::list_rules(&home) {
+        Ok(rules) => {
+            let counts = trigger_state::counts(&home).unwrap_or_default();
+            let handoffs = trigger_state::all_handoffs(&home).unwrap_or_default();
+            json(
+                200,
+                json!({
+                    "ok": true,
+                    "present": trigger_state::present(&home),
+                    "rules": &rules.rules,
+                    "parse_errors": rules.parse_errors,
+                    "counts": serde_json::to_value(counts).unwrap_or_default(),
+                    "handoffs": &handoffs,
+                }),
+            )
+        }
+        Err(e) => json(
+            500,
+            json!({"ok": false, "error": "read_failed", "message": e.to_string()}),
+        ),
+    }
+}
+
+/// One endpoint's request body: an object at most (an oversized one is
+/// refused unread, an unparsable one refused before any effect). The
+/// result is either the object's fields or a ready-made rejection.
+fn trigger_body(request: &Request) -> Result<serde_json::Map<String, Value>, Vec<u8>> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return Err(json(
+            413,
+            json!({"ok": false, "error": "body_too_large",
+                "message": "the request body is over the triggers endpoint's size cap"}),
+        ));
+    }
+    match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(fields)) => Ok(fields),
+        Ok(_) => Err(json(
+            400,
+            json!({"ok": false, "error": "bad_body",
+                "message": "the body must be one JSON object"}),
+        )),
+        Err(_) => Err(json(
+            400,
+            json!({"ok": false, "error": "bad_body",
+                "message": "the body must be one JSON object"}),
+        )),
+    }
+}
+
+/// An optional string field: absent or `null` is `Ok(None)`, a string
+/// is `Ok(Some(text))`, anything else is the field's rejection.
+fn trigger_field(
+    fields: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    match fields.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(format!("{key} must be a string or null")),
+    }
+}
+
+/// The rule document that a `POST /api/triggers` body names: the id and
+/// event are required, the scopes and the action optional (`record_only`
+/// is the default action). Validation goes through
+/// [`TriggerRule::validated`] — the one path — so a rule of a
+/// pull-request event ships with its PR scope filter configured
+/// automatically (issue #131's pitfall 2). A bad document is the
+/// field's error text.
+fn trigger_rule_of(
+    fields: &serde_json::Map<String, Value>,
+    id: &str,
+) -> Result<TriggerRule, String> {
+    let event = fields
+        .get("event")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "event is required (one of the trigger event names)".to_string())?;
+    let event =
+        EventKind::parse(event).ok_or_else(|| format!("unknown trigger event {event:?}"))?;
+    let repo = trigger_field(fields, "repo")?;
+    let item = trigger_field(fields, "item")?;
+    let label = trigger_field(fields, "label")?;
+    let stage: Option<Stage> = match trigger_field(fields, "target_stage")? {
+        None => None,
+        Some(stage) => Some(parse_stage(&stage).ok_or_else(|| {
+            format!("unknown target_stage {stage:?} (the pipeline's stage names only)")
+        })?),
+    };
+    let action = match fields.get("action").and_then(Value::as_str) {
+        None | Some("record_only") => TriggerAction::RecordOnly,
+        Some("move_stage") => TriggerAction::MoveStage,
+        Some(other) => {
+            return Err(format!(
+                "unknown action {other:?} (move_stage or record_only)"
+            ))
+        }
+    };
+    let enabled = match fields.get("enabled") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(enabled)) => *enabled,
+        Some(_) => return Err("enabled must be a boolean".to_string()),
+    };
+    TriggerRule::validated(id, event, repo, item, label, stage, action, enabled)
+        .map_err(|e| e.to_string())
+}
+
+/// `POST /api/triggers`: create one rule. `201` with the stored rule
+/// (PR scope filter configured automatically on pull-request events);
+/// `400` a rejected document, `409` an id already in the table, `500`
+/// an I/O failure.
+fn api_trigger_create(options: &Options, request: &Request) -> Vec<u8> {
+    let home = PathBuf::from(&options.home);
+    // The feature is strictly opt-in (issue #131): a write against an
+    // unmigrated store refuses cleanly, with the migration hint, before
+    // any effect.
+    if !trigger_state::present(&home) {
+        return json_400_triggers_absent();
+    }
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let fields = match trigger_body(request) {
+        Ok(fields) => fields,
+        Err(response) => return response,
+    };
+    let Some(id) = fields.get("id").and_then(Value::as_str) else {
+        return json(
+            400,
+            json!({"ok": false, "error": "bad_body", "message": "id is required"}),
+        );
+    };
+    let rule = match trigger_rule_of(&fields, id) {
+        Ok(rule) => rule,
+        Err(message) => {
+            return json(
+                400,
+                json!({"ok": false, "error": "bad_rule", "message": message}),
+            )
+        }
+    };
+    match trigger_state::add_rule(&home, &rule) {
+        Ok(Some(stored)) => json(201, json!({"ok": true, "created": true, "rule": &stored})),
+        Ok(None) => json(
+            409,
+            json!({"ok": false, "error": "duplicate_rule",
+                "message": format!("rule id {:?} already exists", rule.id)}),
+        ),
+        Err(e) => json(
+            500,
+            json!({"ok": false, "error": "write_failed", "message": e.to_string()}),
+        ),
+    }
+}
+
+/// The PATCH fields of `POST /api/triggers/update`: every field present
+/// in the body is a change, every field absent is kept.
+fn trigger_patch_of(
+    fields: &serde_json::Map<String, Value>,
+) -> Result<trigger_state::RulePatch, String> {
+    let mut patch = trigger_state::RulePatch::default();
+    if let Some(text) = fields.get("event").and_then(Value::as_str) {
+        patch.event =
+            Some(EventKind::parse(text).ok_or_else(|| format!("unknown trigger event {text:?}"))?);
+    }
+    if fields.contains_key("repo") {
+        patch.repo = Some(trigger_field(fields, "repo")?);
+    }
+    if fields.contains_key("item") {
+        patch.item = Some(trigger_field(fields, "item")?);
+    }
+    if fields.contains_key("label") {
+        patch.label = Some(trigger_field(fields, "label")?);
+    }
+    if fields.contains_key("target_stage") {
+        patch.target_stage = Some(match trigger_field(fields, "target_stage")? {
+            None => None,
+            Some(stage) => Some(parse_stage(&stage).ok_or_else(|| {
+                format!("unknown target_stage {stage:?} (the pipeline's stage names only)")
+            })?),
+        });
+    }
+    if let Some(text) = fields.get("action").and_then(Value::as_str) {
+        patch.action = Some(match text {
+            "record_only" => TriggerAction::RecordOnly,
+            "move_stage" => TriggerAction::MoveStage,
+            other => {
+                return Err(format!(
+                    "unknown action {other:?} (move_stage or record_only)"
+                ))
+            }
+        });
+    }
+    if let Some(enabled) = fields.get("enabled") {
+        patch.enabled = Some(
+            enabled
+                .as_bool()
+                .ok_or_else(|| "enabled must be a boolean".to_string())?,
+        );
+    }
+    Ok(patch)
+}
+
+/// `POST /api/triggers/update`: patch one rule by id. `200` with the
+/// updated rule (re-validated — a rule moved onto a pull-request event
+/// re-ships with its PR scope filter configured); `404` an unknown id,
+/// `400` a rejected patch, `500` an I/O failure.
+fn api_trigger_update(options: &Options, request: &Request) -> Vec<u8> {
+    let home = PathBuf::from(&options.home);
+    // The feature is strictly opt-in (issue #131): a write against an
+    // unmigrated store refuses cleanly, with the migration hint, before
+    // any effect.
+    if !trigger_state::present(&home) {
+        return json_400_triggers_absent();
+    }
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let fields = match trigger_body(request) {
+        Ok(fields) => fields,
+        Err(response) => return response,
+    };
+    let Some(id) = fields.get("id").and_then(Value::as_str) else {
+        return json(
+            400,
+            json!({"ok": false, "error": "bad_body", "message": "id is required"}),
+        );
+    };
+    let patch = match trigger_patch_of(&fields) {
+        Ok(patch) => patch,
+        Err(message) => {
+            return json(
+                400,
+                json!({"ok": false, "error": "bad_rule", "message": message}),
+            )
+        }
+    };
+    match trigger_state::update_rule(&home, id, &patch) {
+        Ok(Some(updated)) => json(200, json!({"ok": true, "updated": true, "rule": &updated})),
+        Ok(None) => json(
+            404,
+            json!({"ok": false, "error": "unknown_rule",
+                "message": format!("no rule of id {id:?}")}),
+        ),
+        Err(e) => json(
+            500,
+            json!({"ok": false, "error": "write_failed", "message": e.to_string()}),
+        ),
+    }
+}
+
+/// `POST /api/triggers/delete`: remove one rule by id. `200` with
+/// `deleted: true`; `404` an id the table does not hold, `500` an I/O
+/// failure.
+fn api_trigger_delete(options: &Options, request: &Request) -> Vec<u8> {
+    let home = PathBuf::from(&options.home);
+    // The feature is strictly opt-in (issue #131): a write against an
+    // unmigrated store refuses cleanly, with the migration hint, before
+    // any effect.
+    if !trigger_state::present(&home) {
+        return json_400_triggers_absent();
+    }
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let fields = match trigger_body(request) {
+        Ok(fields) => fields,
+        Err(response) => return response,
+    };
+    let Some(id) = fields.get("id").and_then(Value::as_str) else {
+        return json(
+            400,
+            json!({"ok": false, "error": "bad_body", "message": "id is required"}),
+        );
+    };
+    match trigger_state::delete_rule(&home, id) {
+        Ok(true) => json(200, json!({"ok": true, "deleted": true})),
+        Ok(false) => json(
+            404,
+            json!({"ok": false, "error": "unknown_rule",
+                "message": format!("no rule of id {id:?}")}),
+        ),
+        Err(e) => json(
+            500,
+            json!({"ok": false, "error": "write_failed", "message": e.to_string()}),
+        ),
+    }
+}
+
 /// The stage-history query's limits: page bound and chain depth.
 const STAGE_HISTORY_LIMIT: usize = 20;
 const STAGE_HISTORY_MAX_LIMIT: usize = 200;
@@ -2219,7 +2560,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// The loopback console's scopes: every read of the shipped dashboard
 /// plus its retry button, the real-time stream, and the provenance
 /// fields the work-item cards render.
-pub const DASHBOARD_SCOPES: [&str; 13] = [
+pub const DASHBOARD_SCOPES: [&str; 15] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -2235,6 +2576,10 @@ pub const DASHBOARD_SCOPES: [&str; 13] = [
     // review rounds and records the reviewer's decision.
     "read:reviews",
     "write:reviews",
+    // The triggers console (issue #131): the dashboard lists the rules
+    // and manages them (create, patch, delete).
+    "read:triggers",
+    "write:triggers",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -2292,7 +2637,8 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/metrics") => resource_route("metrics"),
         ("GET", "/api/stage_history") => resource_route("stage_history"),
         ("GET", "/api/hooks") => resource_route("hooks"),
-        ("GET", "/api/reviews") => resource_route("reviews"), // issue #129
+        ("GET", "/api/triggers") => resource_route("triggers"), // issue #131
+        ("GET", "/api/reviews") => resource_route("reviews"),   // issue #129
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
         ("GET", "/api/stream") => {
@@ -2312,6 +2658,20 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         }
         _ => {
             if method == "POST" {
+                // The trigger rules' CRUD (issue #131): one write
+                // resource, item-less (the body names the rule id).
+                if path == "/api/triggers"
+                    || path == "/api/triggers/update"
+                    || path == "/api/triggers/delete"
+                {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "triggers",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 // The review decision route (issue #129): one write
                 // resource, item-less (the body names the item).
                 if path == "/api/reviews" {
@@ -2809,13 +3169,18 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         credential = Some(resolved);
     }
     let resp = if request.method == "POST" {
-        // The write routes (issue #115): the retry of a failed run. Any
-        // other POST is Python-parity 501.
+        // The write routes (issues #115, #129 and #131): the retry of
+        // a failed run, the review decision write, and the trigger
+        // rules' CRUD. Any other POST is Python-parity 501.
         match retry_item(&path) {
             Some(item) => api_retry(options, retry_guard, &item, &request),
             // The review decision write (issue #129): the body carries
             // the item, the store dedupes repeats by span id.
             None if path == "/api/reviews" => api_review_decision(options, &request),
+            // The trigger rules' CRUD (issue #131).
+            None if path == "/api/triggers" => api_trigger_create(options, &request),
+            None if path == "/api/triggers/update" => api_trigger_update(options, &request),
+            None if path == "/api/triggers/delete" => api_trigger_delete(options, &request),
             None => send(
                 501,
                 b"{\"error\": \"unsupported method\"}",
@@ -2876,6 +3241,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_run_logs(options, &item, &query) // issue #124
     } else if let Some(item) = item_segment(&path, "/api/items/", "/trace") {
         api_item_trace(options, &item) // issue #124
+    } else if path == "/api/triggers" {
+        api_triggers(options) // issue #131
     } else {
         send(
             404,

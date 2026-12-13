@@ -99,44 +99,32 @@ reviewers = []
 # issue #122: the ratchet moves once more for the fleet sandbox — the
 # sandbox provider/manager modules and the CLI wiring add 19 panicking
 # calls (fail-soft guards); every other limit is untouched.
-# issue #123: the ratchet moves for the error classification — two
-# more panicking calls, the regression tests' `expect_err` verdicts
-# over the classified provider errors; every other limit is untouched.
-# issue #124: the ratchet moves for the authorization — the pure
-# authz module's unit tests and the server's authz contract suite add
-# 38 panicking calls (the tests' exact-match verdicts); the production
-# path itself stays flat (fail-soft, one match arm instead of the
-# former expect). Every other limit is untouched.
-# issue #126: the ratchet moves for the owner identity — the pure
-# `spiral-core::owners` module with its resolution and first_in
-# regressions, the durable owner directory's store regressions, the
-# `spiral owner` CLI contract and the factory check/export and
-# intake-gate owners' suites add 95 panicking calls (test verdicts
-# and fixtures only; no production panics added). The `stream_loop`
-# signature gains the owner-resolutions parameter, carrying the
-# function's existing `#[allow(clippy::too_many_arguments)]` —
-# the suppression limit itself is untouched.
 # issue #117: the ratchet moves for the follow-up traps — the
 # plain-text label regressions (the run label, the timeline header,
 # the lifecycle payload) and the flat-count and stage-count
 # regressions add one more panicking call, a test verdict over the
 # detail fold; the production path stays flat, stripping pure. Every
 # other limit is untouched.
+# issue #131: the ratchet moves for the trigger feature — one more lint
+# suppression (`TriggerRule::validated`'s eight arguments, the one
+# validation path every editor flows through) and 191 more panicking
+# calls (the trigger engine's, the store's and the regression tests'
+# `.unwrap()`/expect verdicts); every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 33
-since = "2026-12-13T10:04:52Z"
+limit = 34
+since = "2026-12-13T10:51:59Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 1982
-since = "2026-12-13T10:04:52Z"
+limit = 2173
+since = "2026-12-13T10:51:59Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-13T10:04:52Z"
+since = "2026-12-13T10:51:59Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-13T10:04:52Z"
+since = "2026-12-13T10:51:59Z"
