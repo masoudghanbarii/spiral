@@ -7,10 +7,12 @@
 //! prints the fleet metrics (ADR-0001 D8.2). `spiral run` is the
 //! reactor loop (ADR-0001 D5, issue #26). `spiral analyze` is the engine
 //! analysis command (ADR-0001 D8, issue #37). `spiral experiment list`
-//! prints the experiment ledger (ADR-0001 D8 H3, issue #38). `spiral`
-//! with no subcommand prints usage and exits 2.
+//! prints the experiment ledger (ADR-0001 D8 H3, issue #38). `spiral
+//! automation` is the declarative automation lifecycle (issue #101).
+//! `spiral` with no subcommand prints usage and exits 2.
 
 use spiral_cli::analyze;
+use spiral_cli::automation;
 use spiral_cli::experiment;
 use spiral_cli::factory;
 use spiral_cli::ingest;
@@ -28,6 +30,7 @@ fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
         Some("serve") => serve_cmd(&argv[1..]),
+        Some("automation") => std::process::exit(automation::run(&argv[1..])),
         Some("ingest") => std::process::exit(ingest::run(&argv[1..])),
         Some("intake") => std::process::exit(intake::run(&argv[1..])),
         Some("report") => std::process::exit(report::run(&argv[1..])),

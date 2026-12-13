@@ -4,6 +4,8 @@
 //! is passed in as a parameter. Enforced by `tests/purity.rs`.
 
 pub mod app;
+pub mod automation;
+pub mod automation_yaml;
 pub mod decide;
 pub mod defects;
 pub mod delivery;
