@@ -95,6 +95,11 @@ cd = false
 # issue #123: the ratchet moves for the error classification — two
 # more panicking calls, the regression tests' `expect_err` verdicts
 # over the classified provider errors; every other limit is untouched.
+# issue #124: the ratchet moves for the authorization — the pure
+# authz module's unit tests and the server's authz contract suite add
+# 38 panicking calls (the tests' exact-match verdicts); the production
+# path itself stays flat (fail-soft, one match arm instead of the
+# former expect). Every other limit is untouched.
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -102,7 +107,7 @@ limit = 32
 since = "2026-12-13T05:52:17Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 1805
+limit = 1843
 since = "2026-12-13T05:52:17Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

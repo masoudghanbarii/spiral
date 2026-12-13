@@ -130,6 +130,87 @@ prompted for.
 }
 ```
 
+## API authorization
+
+Every API route is credential-scoped (issue #124): the request's
+credential must carry the route's `action:resource` scope before any
+dispatch — the same check for the JSON endpoints, the run-log retrieval,
+the trace download and the WebSocket stream upgrade.
+
+**Scopes** are `action:resource` strings (`read:workitems`,
+`write:runs`). Wildcards: `action:*` covers every action on one
+resource, bare `*` covers everything. One route = one required scope;
+a refusal answers JSON (`403`, body `{"error": "insufficient_scope",
+"required_scope": "read:…"}`) and the route's handler never runs.
+
+**Presenting a credential** — request headers:
+
+- `X-Spiral-Scopes` — the presented scopes, comma-separated. Repeatable:
+  **all occurrences merge** (a later header's tokens join the set, they
+  are not lost).
+- `X-Spiral-Key` — an API key from the registry file (at most one per
+  request); its stored scopes and resource allow-list apply, joined by
+  any `X-Spiral-Scopes` the request adds. An unknown key refuses
+  (`401 {"error": "invalid_credential"}`).
+- `X-Spiral-Resources` — a resource allow-list for a keyless
+  presentation (items as `owner/repo#n`); a keyed credential's own
+  allow-list always wins. An empty list is unrestricted.
+
+**The default credential** — a request with no credential headers is
+the loopback console: the shipped dashboard's own credential, which
+holds the read scopes of every board route, the stream scope and
+`read:provenance`, so the dashboard behaves exactly as before.
+
+**Resource-scoped keys** — a key with a non-empty `resources` list is
+pinned to those work items: item-scoped routes (`/api/runs/{item}/retry`,
+`/api/runs/{item}/logs`, `/api/items/{item}/trace`, and the stream
+subscribed with `?item=`) refuse any other item
+(`403 {"error": "forbidden_resource"}`). Board-wide routes check the
+resource name instead.
+
+**Field gating** — the optional provenance fields
+(`source_identity`, `source_label`, `creator_identity`, `origin_ticket`,
+`created_by_run`, `created_by_automation`, `issue_url`) are stripped
+from every serialized `items[]` row (board JSON and stream frames)
+unless the credential also holds `read:provenance`. The trace download
+requires `read:provenance` outright: its raw spans cannot be stripped
+the way a serialization can.
+
+**The registry file** — `api_credentials.json` under the store home
+(`$SPIRAL_HOME`, default `~/.spiral`):
+
+```json
+{
+  "credentials": [
+    {
+      "id": "automation-a",
+      "key": "spk-a",
+      "scopes": ["read:runs", "write:runs", "read:stream"],
+      "resources": ["masoudghanbarii/spiral#122"]
+    }
+  ]
+}
+```
+
+**Routes and required scopes**
+
+| Route | Scope |
+|---|---|
+| `GET /api/lifecycle` | `read:lifecycle` |
+| `GET /api/workitems` | `read:workitems` (plus `read:provenance` for the gated fields) |
+| `GET /api/scorecards` | `read:scorecards` |
+| `GET /api/experiments` | `read:experiments` |
+| `GET /api/metrics` | `read:metrics` |
+| `GET /api/stage_history` | `read:stage_history` |
+| `GET /api/hooks` | `read:hooks` |
+| `GET /api/runs/{item}/logs` | `read:runs` (+ resource) |
+| `GET /api/items/{item}/trace` | `read:workitems` + `read:provenance` (+ resource) |
+| `POST /api/runs/{item}/retry` | `write:runs` (+ resource) |
+| `GET /api/stream` (WebSocket) | `read:stream` (+ resource when subscribed with `?item=`) |
+
+`GET /`, `/index.html` and the favicon stay public; unknown routes stay
+`404` with no credential required.
+
 ## Layout
 
 - `rust/` — the spiral cargo workspace (issue #11, ADR-0001 D2): five crates

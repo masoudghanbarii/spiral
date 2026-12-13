@@ -118,6 +118,14 @@ impl TraceStore {
             .join(format!("{}.jsonl", item.issue))
     }
 
+    /// The one item's trace file, made public for the API's
+    /// trace-download route (issue #124) — same file [`Self::read_item`]
+    /// reads, exposed as a path so a route can stream the bytes as
+    /// they sit, without re-serializing the spans.
+    pub fn item_file_path(&self, item: &ItemRef) -> PathBuf {
+        self.item_path(item)
+    }
+
     /// The file holding one fleet day's spans:
     /// `traces/_fleet/<yyyy-mm-dd>.jsonl`.
     fn fleet_path(&self, date: &str) -> PathBuf {
