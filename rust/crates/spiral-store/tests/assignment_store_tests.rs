@@ -309,7 +309,15 @@ fn concurrent_dispatches_never_lose_a_turn() {
                     match store.next_task_agent(&delivery) {
                         Ok(Some(assignment)) => return assignment.agent_id,
                         Ok(None) => return "skipped-duplicate".to_string(),
-                        Err(e) if e.is_retryable() => continue,
+                        Err(e) if e.is_retryable() => {
+                            // The bounded spin never hogs the core a
+                            // turn-taker needs to release the lock:
+                            // a patient dispatcher yields between
+                            // probes (an oversubscribed CI runner is
+                            // exactly where a yieldless spin starves).
+                            std::thread::yield_now();
+                            continue;
+                        }
                         Err(e) => panic!("dispatch {i} failed: {e}"),
                     }
                 }
