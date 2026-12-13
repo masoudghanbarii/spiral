@@ -30,7 +30,7 @@ struct PathGuard {
     prior: String,
     // Holding the TempDir keeps the directory alive until the fixture's
     // own Drop runs (tempfile removes it when its guard drops).
-    pub(crate) temp: tempfile::TempDir,
+    _temp: tempfile::TempDir,
 }
 impl PathGuard {
     fn new() -> PathGuard {
@@ -39,7 +39,7 @@ impl PathGuard {
         let home = temp.path().to_path_buf();
         std::env::set_var("SPIRAL_HOME", &home);
         std::fs::create_dir_all(home.join("runs")).ok();
-        PathGuard { home, prior, temp }
+        PathGuard { home, prior, _temp: temp }
     }
 }
 impl Drop for PathGuard {
