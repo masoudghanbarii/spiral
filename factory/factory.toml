@@ -115,15 +115,16 @@ cd = false
 # the `spiral template` / `spiral workspace` contracts add 85 panicking
 # calls (the regression tests' expectations); every other limit is
 # untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 33
-since = "2026-12-13T07:58:20Z"
+limit = 31
+since = "2026-12-13T08:59:55Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2023
-since = "2026-12-13T08:52:00Z"
+limit = 2024
+since = "2026-12-13T08:59:55Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

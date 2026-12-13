@@ -6,7 +6,7 @@
 //!
 //!   - **Name allocation under an advisory lock** ([`allocate_name`]):
 //!     a `create_new`-taken lease file in `setups/locks/`, released on
-//!     drop, reclaimed only after its stamp says the lease expired —
+//!     drop, reclaimed only after its mtime says the lease expired —
 //!     colliding allocations serialise, and the loser is refused, never
 //!     merged.
 //!   - **Idempotency** (the store's recorded step state): a re-run with
@@ -42,6 +42,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 /// The lease a name allocation holds, in seconds — long enough for the
 /// slowest legal init to finish inside it, short enough that a crashed
@@ -171,8 +172,8 @@ impl Drop for NameLease {
 /// Allocate a workspace name under the advisory lock: `create_new`
 /// takes the lease file; an existing fresh lease (or a lost reclaim
 /// race) refuses. `now`/`lease_secs` are injected — the reclaim path
-/// compares the lease's stamp with this `now`, so the check is
-/// clock-free to test.
+/// compares the lease's mtime with this `now`, so the arithmetic is
+/// testable without a clock.
 pub fn allocate_name(
     store_home: &Path,
     workspace: &str,
@@ -247,20 +248,29 @@ fn lease_name(workspace: &str) -> String {
     format!("{sanitized}-{:.8}", digest)
 }
 
-/// Whether a lease is past its window: the stamp in its content (the
-/// epoch second the lease was taken) answers. A lease without a
-/// readable stamp — a half-made one, or a vanished file — is treated
-/// as fresh: the loser is refused, never a second winner.
+/// Whether the lease is past its window. The file's mtime is the authority: the
+/// kernel stamps it with the lease's exclusive `create_new`, so it is
+/// never a partially-written state. Parsing the stamp's content for
+/// the expiry had the double-winner race — a loser that read a file
+/// still mid-write saw any prefix of `{holder}\n{now}`, and a
+/// truncated number parsed younger than the truth, expired the check
+/// and stole the winner's fresh claim. The stamp's content is display
+/// only (see [`held_by`]).
 fn lease_expired(path: &Path, now: f64, lease_secs: f64) -> bool {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| {
-            text.lines()
-                .last()
-                .and_then(|l| l.trim().parse::<f64>().ok())
-        })
-        .map(|stamp| now >= stamp + lease_secs)
-        .unwrap_or(false)
+    match fs::metadata(path) {
+        Ok(meta) => meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64())
+            .map(|mtime| now >= mtime + lease_secs)
+            // An unreadable clock is fresh: refuse, never steal.
+            .unwrap_or(false),
+        // The lease vanished between the failed create and here: the
+        // released name is free and the next create decides the race
+        // (exactly one thread wins it).
+        Err(_) => true,
+    }
 }
 
 /// Who a lease names (its first content line, best effort).
@@ -338,7 +348,8 @@ pub struct InitRequest<'a> {
     pub pr: &'a PrRequest,
     /// The directory the template's files materialise into.
     pub dest: &'a Path,
-    /// The epoch second `now` (the lease stamp and the expiry).
+    /// The epoch second `now` (the lease's display stamp; the file's
+    /// mtime decides the expiry).
     pub now_epoch: f64,
     /// The RFC 3339 `now` (the record's informational timestamp).
     pub now_at: &'a str,
@@ -1043,14 +1054,22 @@ mod tests {
         drop(again);
 
         // A crashed holder: the lease file stays; inside its window it
-        // refuses, after it the reclaim takes it.
+        // refuses, after it the reclaim takes it. The stamp the
+        // reclaim check reads is the file's mtime, so the injected
+        // `now` values fold to it for the arithmetic.
         let orphan = allocate_name(&home.0, "ws-crash", 2_000.0, 60.0, "crashed").expect("alloc");
         let path = orphan.path.clone();
         std::mem::forget(orphan); // simulate the crash: no Drop runs
-        let refused = allocate_name(&home.0, "ws-crash", 2_030.0, 60.0, "now");
+        let taken = fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64())
+            .expect("the lease's stamp is readable");
+        let refused = allocate_name(&home.0, "ws-crash", taken + 1.0, 60.0, "now");
         assert!(matches!(refused, Err(WorkspaceFail::NameTaken { .. })));
-        let reclaimed =
-            allocate_name(&home.0, "ws-crash", 2_100.0, 60.0, "the rebuilder").expect("reclaim");
+        let reclaimed = allocate_name(&home.0, "ws-crash", taken + 61.0, 60.0, "the rebuilder")
+            .expect("reclaim");
         assert_eq!(reclaimed.holder(), "the rebuilder");
         drop(reclaimed);
         assert!(!path.exists(), "the reclaimed lease ends its file");
