@@ -1188,12 +1188,9 @@ pub fn workitems_payload(home: &str) -> Value {
             // The manual-run button's state (issue #141): the same pure
             // read the desktop button takes — visibility, allowance,
             // reason, and the pending/attempt linkage of a manual run.
-            let configured = view
-                .item
-                .as_ref()
-                .is_some_and(|item_ref| {
-                    spiral_core::force_start::trigger_configured(&trigger_rules, item_ref)
-                });
+            let configured = view.item.as_ref().is_some_and(|item_ref| {
+                spiral_core::force_start::trigger_configured(&trigger_rules, item_ref)
+            });
             let manual_run = spiral_core::force_start::status(&trace.spans, configured);
             obj.insert(
                 "manual_run".into(),

@@ -26,7 +26,6 @@ use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
 use spiral_core::context::ContextPropagationConfig;
 use spiral_core::intake::IntakeJob;
-use spiral_core::span::ItemRef;
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::{
     agent_exit_span, display_model, empty_run_span, model_retry_span, next_model,
@@ -34,6 +33,7 @@ use spiral_core::runner::{
     run_log_name, run_started_span, worktree_name, BuilderJob, Phase, RunnerHome,
     RUNNER_PROMPT_MAX_CHARS,
 };
+use spiral_core::span::ItemRef;
 use spiral_store::trace::TraceStore;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -1214,8 +1214,7 @@ pub fn reconcile_manual_runs(
         // In flight right now: a second manual run would collide; the
         // ticket waits for a later pass, when the queue is free.
         if queue.current().is_some_and(|current| {
-            current.repo == format!("{}/{}", item.owner, item.repo)
-                && current.issue == item.issue
+            current.repo == format!("{}/{}", item.owner, item.repo) && current.issue == item.issue
         }) {
             continue;
         }

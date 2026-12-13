@@ -44,7 +44,13 @@ fn span(item: &str, run: Option<u64>, ts: &str, kind: &str, attrs: serde_json::V
 /// the way the runner leaves a run's trail on file.
 fn finished_run(item: &str, run: u64, at: &str, finish_attrs: serde_json::Value) -> Vec<Span> {
     vec![
-        span(item, Some(run), &format!("{at}:00:00Z"), "queued", serde_json::json!({})),
+        span(
+            item,
+            Some(run),
+            &format!("{at}:00:00Z"),
+            "queued",
+            serde_json::json!({}),
+        ),
         span(
             item,
             Some(run),
@@ -142,13 +148,15 @@ fn test_fold_force_started_requeues_invokable_items() {
     assert_eq!(view.state, Some(ItemState::Merged));
     assert!(view.force_started);
     // An item the force-start never touched carries no flag.
-    assert!(!fold(&finished_run(
-        ITEM,
-        51,
-        "2026-12-10T21",
-        serde_json::json!({"status": "success"}),
-    ))
-    .force_started);
+    assert!(
+        !fold(&finished_run(
+            ITEM,
+            51,
+            "2026-12-10T21",
+            serde_json::json!({"status": "success"}),
+        ))
+        .force_started
+    );
 }
 
 // ----------------------------------------------------------------- plan
@@ -289,17 +297,23 @@ fn test_trigger_toggle_drives_the_button_visibility() {
     assert!(trigger_configured(&[rule("fleet-wide", None, true)], &item));
     assert!(status(&spans, true).visible);
     // Toggled off: the same trace renders nothing.
-    assert!(!trigger_configured(&[rule("fleet-wide", None, false)], &item));
+    assert!(!trigger_configured(
+        &[rule("fleet-wide", None, false)],
+        &item
+    ));
     assert!(!status(&spans, false).visible);
     // Toggled back on: rendered again — the toggle never wedges it.
     assert!(trigger_configured(&[rule("fleet-wide", None, true)], &item));
-    assert_eq!(status(&spans, true), ForceStartStatus {
-        visible: true,
-        allowed: true,
-        reason: String::new(),
-        pending: false,
-        attempt_run: None,
-    });
+    assert_eq!(
+        status(&spans, true),
+        ForceStartStatus {
+            visible: true,
+            allowed: true,
+            reason: String::new(),
+            pending: false,
+            attempt_run: None,
+        }
+    );
     // Scope mismatch is the same off: a rule naming another repo never
     // renders the button for this item.
     assert!(!trigger_configured(

@@ -1549,7 +1549,11 @@ fn test_force_start_endpoint_queues_a_manual_run() {
     let store = TraceStore::open(&home).unwrap();
     let trace = store.read_item(&"masoudghanbarii/spiral#141".parse().unwrap());
     assert_eq!(trace.spans.len(), 2);
-    let span = trace.spans.iter().find(|s| s.kind == "force_started").unwrap();
+    let span = trace
+        .spans
+        .iter()
+        .find(|s| s.kind == "force_started")
+        .unwrap();
     assert_eq!(span.run, None, "the span is linked, not run-scoped");
     assert_eq!(span.attrs["origin"], serde_json::json!("manual"));
     assert_eq!(span.attrs["force_start"], serde_json::json!(true));
@@ -1574,7 +1578,10 @@ fn test_force_start_endpoint_queues_a_manual_run() {
     assert_eq!(row["force_started"], serde_json::json!(true));
     assert_eq!(row["manual_run"]["visible"], serde_json::json!(true));
     assert_eq!(row["manual_run"]["allowed"], serde_json::json!(false));
-    assert_eq!(row["manual_run"]["reason"], serde_json::json!("run_already_pending"));
+    assert_eq!(
+        row["manual_run"]["reason"],
+        serde_json::json!("run_already_pending")
+    );
     assert_eq!(row["manual_run"]["pending"], serde_json::json!(true));
     assert_eq!(row["manual_run"]["attempt_run"], serde_json::Value::Null);
     let _ = std::fs::remove_dir_all(&home);
@@ -1595,7 +1602,10 @@ fn test_force_start_refuses_per_the_gate_vocabulary() {
         let (status, body, _) = post(port, FORCE_START_PATH, b"{}");
         assert_eq!(status, 409);
         let payload: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(payload["error"], serde_json::json!("trigger_not_configured"));
+        assert_eq!(
+            payload["error"],
+            serde_json::json!("trigger_not_configured")
+        );
     }
     let _ = std::fs::remove_dir_all(&home);
 
@@ -1666,11 +1676,7 @@ fn test_force_start_refuses_an_in_flight_run_but_keeps_the_button() {
         let item = "masoudghanbarii/spiral#141";
         for (ts, kind, attrs) in [
             ("2026-12-10T21:30:00Z", "run_started", serde_json::json!({})),
-            (
-                "2026-12-10T21:35:00Z",
-                "progress",
-                serde_json::json!({}),
-            ),
+            ("2026-12-10T21:35:00Z", "progress", serde_json::json!({})),
         ] {
             store
                 .append(&work_span(item, Some(9), ts, kind, attrs))
@@ -1698,7 +1704,10 @@ fn test_force_start_refuses_an_in_flight_run_but_keeps_the_button() {
     assert_eq!(row["state"], serde_json::json!("building"));
     assert_eq!(row["manual_run"]["visible"], serde_json::json!(true));
     assert_eq!(row["manual_run"]["allowed"], serde_json::json!(false));
-    assert_eq!(row["manual_run"]["reason"], serde_json::json!("attempt_in_flight"));
+    assert_eq!(
+        row["manual_run"]["reason"],
+        serde_json::json!("attempt_in_flight")
+    );
     // The linkage field stays empty: this is the automatic run's
     // flight, no manual run was issued and nothing is linked.
     assert_eq!(row["manual_run"]["attempt_run"], serde_json::Value::Null);
@@ -1749,8 +1758,7 @@ fn test_workitems_manual_run_follows_the_trigger_toggle() {
     assert_eq!(run["allowed"], serde_json::json!(true));
     assert_eq!(run["reason"], serde_json::json!(""));
     // Toggled off again: gone — no wedged rendering.
-    spiral_store::trigger_state::delete_rule(std::path::Path::new(&home), "fleet-wide")
-        .unwrap();
+    spiral_store::trigger_state::delete_rule(std::path::Path::new(&home), "fleet-wide").unwrap();
     let run = manual_run(port);
     assert_eq!(run["visible"], serde_json::json!(false));
     let _ = std::fs::remove_dir_all(&home);
@@ -1802,12 +1810,18 @@ fn test_force_start_contract_shapes() {
 /// names — and an item-scoped credential is checked against it.
 #[test]
 fn test_force_start_route_permission() {
-    let permission =
-        server::route_permission("POST", "/api/runs/masoudghanbarii%2Fspiral%23141/force-start", "")
-            .expect("the manual-run route routes");
+    let permission = server::route_permission(
+        "POST",
+        "/api/runs/masoudghanbarii%2Fspiral%23141/force-start",
+        "",
+    )
+    .expect("the manual-run route routes");
     assert_eq!(permission.action, "write");
     assert_eq!(permission.resource, "runs");
-    assert_eq!(permission.item.as_deref(), Some("masoudghanbarii/spiral#141"));
+    assert_eq!(
+        permission.item.as_deref(),
+        Some("masoudghanbarii/spiral#141")
+    );
     // The alias routes identically.
     let permission = server::route_permission(
         "POST",
@@ -1815,7 +1829,10 @@ fn test_force_start_route_permission() {
         "",
     )
     .expect("the alias routes");
-    assert_eq!(permission.item.as_deref(), Some("masoudghanbarii/spiral#141"));
+    assert_eq!(
+        permission.item.as_deref(),
+        Some("masoudghanbarii/spiral#141")
+    );
 }
 
 // ------------------------------------------------------------ reviews (#129)

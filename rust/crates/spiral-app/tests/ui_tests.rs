@@ -1673,7 +1673,13 @@ fn typing_an_invalid_draft_refuses_the_submit_with_the_reason() {
 
 /// One trace span in the fixture shape the fold reads: intake-stage,
 /// daemon-sourced, on the work item named.
-fn work_span(item: &str, run: Option<u64>, ts: &str, kind: &str, attrs: spiral_core::serde_json::Value) -> Span {
+fn work_span(
+    item: &str,
+    run: Option<u64>,
+    ts: &str,
+    kind: &str,
+    attrs: spiral_core::serde_json::Value,
+) -> Span {
     Span::new(
         span_id("daemon", &format!("{item}{ts}{kind}")),
         ts.into(),
@@ -1767,7 +1773,11 @@ fn the_manual_run_button_renders_for_a_triggered_invokable_item_and_survives_the
 fn the_manual_run_button_holds_for_the_other_invokable_states() {
     for (state, kind, attrs) in [
         (ItemState::Seen, "event_seen", json!({"epoch": 0.0})),
-        (ItemState::Parked, "parked", json!({"epoch": 0.0, "reason": "hand"})),
+        (
+            ItemState::Parked,
+            "parked",
+            json!({"epoch": 0.0, "reason": "hand"}),
+        ),
     ] {
         let mut app = force_start_state(
             vec![work_span("octo/widget#7", None, TS, kind, attrs)],
@@ -1827,10 +1837,7 @@ fn a_pressed_button_pulses_until_the_trace_answers() {
     let item = item("octo/widget#7");
     let mut ok_state = force_start_state(queued_spans(), vec![widget_trigger()]);
     let effects = update(&mut ok_state, Msg::ForceStart(item.clone()));
-    assert_eq!(
-        effects,
-        vec![Effect::ForceStart { item: item.clone() }]
-    );
+    assert_eq!(effects, vec![Effect::ForceStart { item: item.clone() }]);
 
     // The paint shows the press: the pulse label, unclickable, with the
     // queue words under it — until the reloaded trace's record arrives.

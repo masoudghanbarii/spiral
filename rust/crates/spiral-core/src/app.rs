@@ -2374,9 +2374,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 .detail
                 .as_ref()
                 .filter(|detail| detail.view.item.as_ref() == Some(&item))
-                .map(|detail| {
-                    crate::force_start::status(&detail.spans, configured).allowed
-                })
+                .map(|detail| crate::force_start::status(&detail.spans, configured).allowed)
                 .unwrap_or(false);
             if allowed {
                 // The instant press feedback: the button pulses until
@@ -2647,11 +2645,7 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
             // row's visibility wherever the inspector paints, issue
             // #141) and, when one is open, the selected item's detail.
             "refresh" => {
-                let mut effects = vec![
-                    Effect::LoadItems,
-                    Effect::LoadHealth,
-                    Effect::LoadTriggers,
-                ];
+                let mut effects = vec![Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers];
                 if let Some(item) = &state.selected {
                     effects.push(Effect::LoadDetail(item.clone()));
                 }
@@ -5291,7 +5285,12 @@ mod tests {
         let effects = update(&mut state, Msg::Tick(2));
         assert_eq!(
             effects,
-            [Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers, Effect::LoadFactory]
+            [
+                Effect::LoadItems,
+                Effect::LoadHealth,
+                Effect::LoadTriggers,
+                Effect::LoadFactory
+            ]
         );
 
         // Back to the work items: no factory load on the ticks any more.

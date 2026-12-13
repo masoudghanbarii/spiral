@@ -215,7 +215,10 @@ fn rejection(spans: &[Span], trigger_configured: bool) -> Option<Rejection> {
     // queue — the second invocation refuses here, whatever the
     // server's double-submit guard window said.
     if let Some(at) = spans.iter().rposition(|span| span.kind == FORCE_START_KIND) {
-        if !spans[at + 1..].iter().any(|span| span.kind == "run_started") {
+        if !spans[at + 1..]
+            .iter()
+            .any(|span| span.kind == "run_started")
+        {
             return Some(Rejection::RunAlreadyPending);
         }
     }
@@ -264,7 +267,9 @@ pub fn plan(spans: &[Span], trigger_configured: bool) -> Result<(), Rejection> {
 /// turns it into one elevated queue entry. Idempotent by construction:
 /// as soon as any consumer records the pickup, the `Some` goes away.
 pub fn pickup(spans: &[Span]) -> Option<&Span> {
-    let at = spans.iter().rposition(|span| span.kind == FORCE_START_KIND)?;
+    let at = spans
+        .iter()
+        .rposition(|span| span.kind == FORCE_START_KIND)?;
     let rest = &spans[at + 1..];
     let served = rest
         .iter()
@@ -328,12 +333,7 @@ pub fn status(spans: &[Span], trigger_configured: bool) -> ForceStartStatus {
     let visible = trigger_configured
         && matches!(
             view.state,
-            Some(
-                ItemState::Seen
-                    | ItemState::Queued
-                    | ItemState::Parked
-                    | ItemState::Building
-            )
+            Some(ItemState::Seen | ItemState::Queued | ItemState::Parked | ItemState::Building)
         );
     ForceStartStatus {
         visible,
@@ -378,10 +378,7 @@ pub fn force_start_span(item: &ItemRef, ts: f64, operator: &str, note: Option<&s
         );
     }
     Span::new(
-        crate::span::span_id(
-            "spiral",
-            &format!("force-start:{}:{ts}", item.to_string()),
-        ),
+        crate::span::span_id("spiral", &format!("force-start:{item}:{ts}")),
         crate::lifecycle::iso(Some(ts)).unwrap_or_else(|| format!("{ts}")),
         Some(item.clone()),
         None,
@@ -432,8 +429,8 @@ pub fn job(item: &ItemRef, force_span_id: &str, epoch: f64) -> IntakeJob {
 /// of the reconcile clock and the request clock ran later.
 #[must_use]
 pub fn queued_span(item: &ItemRef, run: u64, force_span: &Span, epoch: f64, factory: &str) -> Span {
-    let force_epoch = crate::lifecycle::to_epoch_scalar(Some(&serde_json::json!(force_span.ts)))
-        .unwrap_or(0.0);
+    let force_epoch =
+        crate::lifecycle::to_epoch_scalar(Some(&serde_json::json!(force_span.ts))).unwrap_or(0.0);
     let epoch = epoch.max(force_epoch) + 1.0;
     let mut attrs = serde_json::Map::new();
     attrs.insert("queued_epoch".into(), serde_json::json!(epoch));
@@ -447,10 +444,7 @@ pub fn queued_span(item: &ItemRef, run: u64, force_span: &Span, epoch: f64, fact
         }
     }
     Span::new(
-        crate::span::span_id(
-            "spiral",
-            &format!("queued|force-start:{}", force_span.id),
-        ),
+        crate::span::span_id("spiral", &format!("queued|force-start:{}", force_span.id)),
         crate::lifecycle::iso(Some(epoch)).unwrap_or_else(|| format!("{epoch}")),
         Some(item.clone()),
         None,
@@ -487,7 +481,12 @@ mod tests {
 
     /// One of [`work_span`]'s spans carrying a run number — the shape a
     /// real runner-written span has.
-    fn running_span(kind: &str, index: usize, attrs: Map<String, serde_json::Value>, run: u64) -> Span {
+    fn running_span(
+        kind: &str,
+        index: usize,
+        attrs: Map<String, serde_json::Value>,
+        run: u64,
+    ) -> Span {
         let mut span = work_span(kind, index, attrs);
         span.run = Some(run);
         span
@@ -544,7 +543,10 @@ mod tests {
             work_span("event_seen", 0, Map::new()),
             running_span("run_started", 1, Map::new(), 51),
         ];
-        assert_eq!(plan(&spans, true), Err(Rejection::AttemptInFlight { run: 51 }));
+        assert_eq!(
+            plan(&spans, true),
+            Err(Rejection::AttemptInFlight { run: 51 })
+        );
     }
 
     #[test]
@@ -567,12 +569,12 @@ mod tests {
     fn a_parked_item_is_invokable_again() {
         let spans = vec![
             work_span("event_seen", 0, Map::new()),
+            work_span("run_started", 1, Map::new()),
             work_span(
-                "run_started",
-                1,
-                Map::new(),
+                "run_finished",
+                2,
+                json!({"status": "failed"}).as_object().unwrap().clone(),
             ),
-            work_span("run_finished", 2, json!({"status": "failed"}).as_object().unwrap().clone()),
             work_span("parked", 3, Map::new()),
         ];
         assert!(plan(&spans, true).is_ok());
@@ -588,7 +590,10 @@ mod tests {
         // same refusal a second manual press gets once the agent is
         // actually working.
         spans.push(running_span("run_started", 2, Map::new(), 51));
-        assert_eq!(plan(&spans, true), Err(Rejection::AttemptInFlight { run: 51 }));
+        assert_eq!(
+            plan(&spans, true),
+            Err(Rejection::AttemptInFlight { run: 51 })
+        );
     }
 
     fn attrs_manual() -> Map<String, serde_json::Value> {
@@ -676,11 +681,7 @@ mod tests {
         // And the served read holds in the store's canonical order:
         // `(ts, id)` — exactly what `read_item` returns.
         let mut spans = vec![marker.clone(), span.clone()];
-        spans.sort_by(|a, b| {
-            a.ts_key()
-                .cmp(&b.ts_key())
-                .then_with(|| a.id.cmp(&b.id))
-        });
+        spans.sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
         assert!(pickup(&spans).is_none(), "the ticket reads served");
     }
 }

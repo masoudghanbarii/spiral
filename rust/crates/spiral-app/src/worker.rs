@@ -227,7 +227,10 @@ fn force_start_answer(status: u16, body: &str) -> Result<String, String> {
         spiral_core::serde_json::from_str(body).unwrap_or_default();
     match status {
         200 => {
-            let item = value.get("item").and_then(|item| item.as_str()).unwrap_or("");
+            let item = value
+                .get("item")
+                .and_then(|item| item.as_str())
+                .unwrap_or("");
             Ok(format!("Force-started {item} — the manual run is queued."))
         }
         _ => {
