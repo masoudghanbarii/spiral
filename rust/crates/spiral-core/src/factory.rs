@@ -277,6 +277,53 @@ pub struct Target {
     /// wired, so a degraded window can only open an issue.
     #[serde(default)]
     pub rollback_input: Option<String>,
+    /// The target's accountable owner (issue #126), written as an **email
+    /// address** — the portable spelling, never an opaque internal
+    /// account id. Absent means the target names no owner (the default),
+    /// so a pre-#126 factory needs no edit. A present owner is
+    /// validated at load time (`validate`) and resolved against the
+    /// account directory (active membership, a human account, a
+    /// connected subscription; `spiral_core::owners`); a value that is
+    /// not an email is rejected, never silently substituted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+}
+
+/// The `[intake_routing]` table of `factory.toml` (issue #127): the
+/// event sources this pipeline definition is responsible for. The
+/// non-empty lists narrow conjunctively — a `repos` entry the event's
+/// repository must carry, a `labels` entry the webhook body's
+/// `issue.labels` must carry (issues and the issue of a comment both),
+/// a `comment_patterns` entry the comment body must contain as a
+/// literal substring (the same contains-match the daemon marker gate
+/// uses). An empty list never narrows, so every list absent is the
+/// wildcard routing of the pre-routing factories: responsible for
+/// every event of every target. The cross-definition rules — the
+/// event identity and the registry, the overlap warnings — live in
+/// [`crate::intake_registry`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntakeRouting {
+    /// The repositories (`owner/name`) the definition is responsible
+    /// for. Non-empty, they must all be `[[target]]` repos — routing
+    /// claims what the factory watches, never more.
+    #[serde(default)]
+    pub repos: Vec<String>,
+    /// The issue labels the definition is responsible for.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// The literal comment-body substrings the definition is
+    /// responsible for.
+    #[serde(default)]
+    pub comment_patterns: Vec<String>,
+}
+
+impl IntakeRouting {
+    /// Whether the section narrows anything: `true` when every list is
+    /// empty, so the definition is the wildcard routing.
+    pub fn is_absent(&self) -> bool {
+        self.repos.is_empty() && self.labels.is_empty() && self.comment_patterns.is_empty()
+    }
 }
 
 /// The factory definition, `factory/factory.toml` (ADR-0001 D9). Unknown
@@ -302,6 +349,11 @@ pub struct Factory {
     /// The `[[target]]` tables, in file order; absent means no target.
     #[serde(default)]
     pub target: Vec<Target>,
+    /// The `[intake_routing]` table (issue #127): the event sources
+    /// this definition is responsible for. Absent is the wildcard:
+    /// every event of every target, exactly the pre-routing intake.
+    #[serde(default)]
+    pub intake_routing: IntakeRouting,
     /// The `[quality_budget]` table (spiral #116): the ratcheting
     /// baseline of static quality metrics — `capture` measures the
     /// codebase into it, `factory check` (the CI gate) enforces it,
@@ -324,6 +376,16 @@ impl Factory {
     /// wins, though [`validate`] already rejects duplicates.
     pub fn target(&self, repo: &str) -> Option<&Target> {
         self.target.iter().find(|t| t.repo == repo)
+    }
+
+    /// The definition serialized back to TOML text (issue #126), one
+    /// export's whole content: every field the parse accepts, the
+    /// round-trip the export's consumers rely on (`parse(to_toml(f))`
+    /// equals `f`). The `owner` of a target serialises as its email —
+    /// the only spelling the factory carries; an opaque account id
+    /// cannot appear here, because it never enters the definition.
+    pub fn to_toml(&self) -> Result<String, String> {
+        toml::to_string(self).map_err(|e| format!("factory.toml could not be exported: {e}"))
     }
 }
 
@@ -460,6 +522,19 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             ));
         }
         seen.push(target.repo.clone());
+        // The owner field (issue #126): when present it must name a
+        // person as an email — never an opaque internal account id (the
+        // ids of one system do not mean anything in another; the email
+        // is the portable spelling). Collected with everything else, one
+        // report.
+        if let Some(owner) = &target.owner {
+            if let Some(problem) = crate::owners::owner_problem(owner) {
+                errors.push(format!(
+                    "factory.toml: target[{}].owner {owner:?} {problem}",
+                    i
+                ));
+            }
+        }
     }
 
     for path in &invariants.frozen.paths {
@@ -498,6 +573,17 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                 "factory.toml: ci.security_paths (the security allowlist) must not be empty".into(),
             );
         }
+    }
+
+    // The [intake_routing] section (issue #127): the routing can only
+    // narrow what the factory already watches — a `repos` entry must be
+    // a target, a list never repeats an entry, and no entry is empty.
+    // The absent section (the wildcard) has nothing to check here.
+    if !factory.intake_routing.is_absent() {
+        errors.extend(crate::intake_registry::routing_errors(
+            &factory.intake_routing,
+            &factory.target,
+        ));
     }
 
     if errors.is_empty() {

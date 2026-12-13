@@ -125,6 +125,15 @@ check_script_tests() {
   return $rc
 }
 
+check_feature_records() {
+  local rc=0
+  py python3 scripts/check_feature_record.py --self-test || rc=1
+  py python3 scripts/check_feature_record.py || rc=1
+  py python3 scripts/gen_capabilities.py --check || rc=1
+  py python3 scripts/feature_records.py stats || rc=1
+  return $rc
+}
+
 check_pytest() {
   if command -v uv >/dev/null 2>&1; then
     uv run --quiet --no-project --python 3.12 --with pytest python -m pytest tests -x -q
@@ -136,6 +145,7 @@ check_pytest() {
 run_fast() {
   step "factory files parse" check_factory_files
   step "shell syntax" check_shell_syntax
+  step "feature records" check_feature_records
   if have_rust; then
     step "rust toolchain" need_cargo
     if command -v cargo >/dev/null 2>&1; then

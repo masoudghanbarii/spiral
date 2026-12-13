@@ -28,6 +28,7 @@ use spiral_cli::ingest;
 use spiral_cli::intake;
 use spiral_cli::metrics;
 use spiral_cli::migrate;
+use spiral_cli::owner;
 use spiral_cli::release_check;
 use spiral_cli::report;
 use spiral_cli::run;
@@ -59,6 +60,7 @@ fn main() {
         Some("stage-index") => std::process::exit(stage_index::run(&argv[1..])),
         Some("metrics") => std::process::exit(metrics::run(&argv[1..])),
         Some("migrate") => std::process::exit(migrate::run(&argv[1..])),
+        Some("owner") => std::process::exit(owner::run(&argv[1..])),
         Some("template") => std::process::exit(template::run(&argv[1..])),
         Some("workspace") => std::process::exit(template::run_workspace(&argv[1..])),
         Some("verify") => std::process::exit(verify::run(&argv[1..])),

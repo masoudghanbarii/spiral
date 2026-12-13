@@ -766,6 +766,7 @@ fn job(queued_epoch: f64) -> IntakeJob {
         delivery: TASK.into(),
         queued_epoch,
         payload: None,
+        owner: None,
     }
 }
 

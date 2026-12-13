@@ -569,6 +569,7 @@ pub fn run_started_span(
     factory_version: &str,
     agent: Option<&str>,
     issue_url: Option<&str>,
+    owner: Option<&str>,
 ) -> Span {
     let mut attrs = Map::new();
     attrs.insert("event".into(), json!(event));
@@ -589,6 +590,15 @@ pub fn run_started_span(
         let trimmed = url.trim();
         if !trimmed.is_empty() {
             attrs.insert("issue_url".into(), json!(trimmed));
+        }
+    }
+    // The owner identity (issue #126): the resolved email the queued
+    // job carried — the same spelling every surface keeps. None (an
+    // owner-less target), no attribute; an empty one never lands.
+    if let Some(owner) = owner {
+        let trimmed = owner.trim();
+        if !trimmed.is_empty() {
+            attrs.insert("owner".into(), json!(trimmed));
         }
     }
     let mut span = runner_span(
@@ -1083,6 +1093,7 @@ mod tests {
             "v0.2.0",
             None,
             Some("https://github.com/octo/spiral/issues/17"),
+            None,
         );
         let internal = span.attrs.get("log").and_then(Value::as_str).unwrap();
         let external = span.attrs.get("issue_url").and_then(Value::as_str).unwrap();
@@ -1112,6 +1123,7 @@ mod tests {
                 "v0.2.0",
                 None,
                 url,
+                None,
             );
             assert!(span.attrs.get("issue_url").is_none(), "no attr for {url:?}");
         }
@@ -1265,6 +1277,7 @@ mod tests {
             "20261210T205655Z-run12-spiral-i41.log",
             "2026-12-10T20:56:55Z",
             "v0.2.0",
+            None,
             None,
             None,
         );

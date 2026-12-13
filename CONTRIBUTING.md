@@ -1,0 +1,50 @@
+# Contributing to Spiral
+
+Thanks for helping build Spiral. This is a small, test-first repository: every
+pull request runs the full suites once, on the pull request, and merges only
+on green.
+
+## Workflow
+
+1. Branch from `master` (`ship/<topic>` or `feature/<topic>`).
+2. Make the change, with tests for new behavior.
+3. Run the fast checks locally: `scripts/ci.sh fast`.
+4. Open the pull request and fill in the template.
+5. Wait for the full CI run; a red check is a work item, not a review comment.
+
+## Feature records
+
+A pull request that changes product code (`rust/`, `scripts/`, `factory/`,
+`design/`, `labels.yml` — exact paths in `docs/features/config.yml`) must add
+`docs/features/<issue>-<slug>.md` and regenerate the capability index:
+
+```bash
+scripts/gen_capabilities.py   # rewrites docs/capabilities.md
+```
+
+If the change has no user-visible effect, state it in the pull request
+description instead:
+
+```
+no-feature-record: <reason>
+```
+
+`scripts/check_feature_record.py` enforces both routes; `docs/features/README.md`
+has the field table and examples.
+
+## Architecture and design
+
+- [ADR-0001](docs/adr/0001-software-factory-in-rust.md) — the accepted design.
+- [DESIGN.md](DESIGN.md) — design tokens and the component rules.
+- [docs/capabilities.md](docs/capabilities.md) — what the product can do today.
+- [docs/INDEX.md](docs/INDEX.md) — handoffs and decision records.
+
+The Rust workspace lives in `rust/`; `scripts/ci.sh` is the single CI entry
+point. Do not weaken a check in `scripts/ci.sh` to make a pull request green.
+
+## Commit and release
+
+Commits are conventional (`feat(area):`, `fix(area):`, `docs:`). Merging to
+`master` does not deploy: releases are cut from a green `master` by
+`scripts/release.sh`, and the release pipeline (ADR-0001 D14-D16) proves the
+commit before it goes live.

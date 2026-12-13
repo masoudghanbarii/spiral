@@ -53,6 +53,7 @@ fn job(queued_epoch: f64) -> IntakeJob {
         delivery: "del-41".into(),
         queued_epoch,
         payload: None,
+        owner: None,
     }
 }
 

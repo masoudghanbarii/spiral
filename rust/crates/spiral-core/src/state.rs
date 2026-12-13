@@ -98,6 +98,13 @@ pub struct ItemView {
     /// identifier. `None` when the trace carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_url: Option<String>,
+    /// The item's accountable owner (issue #126): the email the intake
+    /// queued it under — the first span's non-empty `attrs.owner`
+    /// (`owners::first_in`, read the way `attribution::first_in` reads
+    /// its fields). Unset means the item was queued owner-less (a
+    /// pre-#126 item serialises exactly as before).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// Chronological sort key of a span timestamp (the tuple [`Span::ts_key`]
@@ -255,6 +262,10 @@ pub fn fold(spans: &[Span]) -> ItemView {
     let provenance = crate::provenance::first_run(spans);
     view.created_by_run = provenance.created_by_run;
     view.created_by_automation = provenance.created_by_automation;
+    // The owner identity (issue #126): the intake-time spelling, the
+    // first span that carried one — read after the span loop in the
+    // same one place as its siblings (`owners::first_in`).
+    view.owner = crate::owners::first_in(spans);
     view.state = state;
     view
 }

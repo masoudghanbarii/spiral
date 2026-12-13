@@ -24,6 +24,7 @@ const SECRET: &str = "hook-secret";
 /// A factory with one watched target and the daemon's effective budgets.
 fn test_factory() -> Factory {
     Factory {
+        intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".into()],
@@ -72,6 +73,7 @@ fn test_factory() -> Factory {
             soak_paths: vec![],
             deploy_workflow: None,
             rollback_input: None,
+            owner: None,
         }],
         quality_budget: None,
     }
@@ -431,6 +433,7 @@ fn admit_skips_duplicate_delivery() {
             delivery: "del-42".into(),
             queued_epoch: 0.0,
             payload: event.body.clone(),
+            owner: None,
         })
     );
     state.record_queued(
@@ -441,6 +444,7 @@ fn admit_skips_duplicate_delivery() {
             delivery: "del-42".into(),
             queued_epoch: 0.0,
             payload: event.body.clone(),
+            owner: None,
         },
         0.0,
     );
@@ -502,6 +506,7 @@ fn admit_skips_the_daemon_marker_comment() {
             delivery: "del-42".into(),
             queued_epoch: 0.0,
             payload: human.body.clone(),
+            owner: None,
         })
     );
 }
@@ -571,6 +576,7 @@ fn admit_skips_cooldown() {
             delivery: "del-other".into(),
             queued_epoch: 419.0,
             payload: other.body.clone(),
+            owner: None,
         })
     );
     // Just past the window, the same item queues again.
@@ -585,6 +591,7 @@ fn admit_skips_cooldown() {
             delivery: "del-later".into(),
             queued_epoch: 420.0,
             payload: later.body.clone(),
+            owner: None,
         })
     );
 }
@@ -617,6 +624,7 @@ fn admit_skips_hourly_cap() {
             delivery: "del-42".into(),
             queued_epoch: 100.0,
             payload: event.body.clone(),
+            owner: None,
         })
     );
 }
@@ -628,6 +636,7 @@ fn admit_skips_queue_full_and_drops_the_new_job() {
     // the queue can overflow — the drop fires when the queue is already
     // full (a tighter knob, or queue state restored across a restart).
     let factory = Factory {
+        intake_routing: spiral_core::factory::IntakeRouting::default(),
         budgets: Budgets {
             retries_per_item: 3,
             run_minutes: 60,
@@ -691,6 +700,7 @@ fn admit_queues_when_every_gate_passes() {
             delivery: "del-42".into(),
             queued_epoch: now,
             payload: event.body.clone(),
+            owner: None,
         })
     );
 }
@@ -834,6 +844,7 @@ fn the_event_level_spans_carry_their_facts() {
             delivery: "del-42".into(),
             queued_epoch: 12.0,
             payload: None,
+            owner: None,
         },
         TS,
         FACTORY_VERSION,
@@ -1008,4 +1019,40 @@ fn the_subscribed_and_notify_only_sets_match_the_snapshot() {
     assert!(is_notify_only("issues", "status_changed"));
     assert!(!is_notify_only("issue_comment", "closed"));
     assert!(!is_notify_only("issues", "opened"));
+}
+
+// ------------------------------------------------- the owner gate (issue #126)
+
+/// `OwnerUnresolved` spells itself `owner_unresolved` on the skip span:
+/// the reason the account directory's verdict took (issue #126).
+#[test]
+fn the_owner_unresolved_reason_spells_itself_owner_unresolved() {
+    assert_eq!(SkipReason::OwnerUnresolved.as_str(), "owner_unresolved");
+}
+
+/// The queued span carries the resolved owner as `attrs.owner` (issue
+/// #126): the intake-time email spelling that the fold and the API
+/// later surface — and an owner-less job carries no attribute, never
+/// an empty string.
+#[test]
+fn the_queued_span_carries_the_owner_when_the_job_has_one() {
+    let item = issues_opened().item().expect("the event names an item");
+    let job = |owner: Option<&str>| IntakeJob {
+        item: item.clone(),
+        event: "issues".into(),
+        action: "opened".into(),
+        delivery: "del-42".into(),
+        queued_epoch: 12.0,
+        payload: None,
+        owner: owner.map(str::to_string),
+    };
+    let with = queued_span(&job(Some("who@example.com")), TS, FACTORY_VERSION);
+    assert_eq!(
+        with.attrs.get("owner"),
+        Some(&serde_json::json!("who@example.com")),
+        "the email rides the queued span"
+    );
+    let without = queued_span(&job(None), TS, FACTORY_VERSION);
+    assert!(without.attrs.get("owner").is_none(), "absent, never empty");
+    assert!(with.validate().is_ok() && without.validate().is_ok());
 }

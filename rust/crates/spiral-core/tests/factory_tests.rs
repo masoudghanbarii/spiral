@@ -128,6 +128,91 @@ fn the_optional_improve_keys_default_and_overrides_parse() {
     assert_eq!(factory.improve.min_count, 2);
     assert_eq!(factory.improve.window_items, 15);
     assert_eq!(factory.improve.every_hours, 6);
+}
+
+// -------------------------------------------------- the owner (issue #126)
+
+/// A valid factory body with one target that carries `owner = <owner>`
+/// when given; absent means the target names no owner.
+fn owned_factory(owner: Option<&str>) -> String {
+    let mut targets = ONE_TARGET.to_string();
+    if let Some(owner) = owner {
+        targets = targets.replace("cd = false", &format!("cd = false\nowner = \"{owner}\""));
+    }
+    factory_text("[\"a\"]", GOOD_BUDGETS, &targets)
+}
+
+#[test]
+fn the_target_owner_parses_and_drops_out_when_absent() {
+    let factory = Factory::parse(&owned_factory(Some("who@example.com"))).expect("parses");
+    assert_eq!(factory.target[0].owner.as_deref(), Some("who@example.com"));
+    let factory = Factory::parse(&owned_factory(None)).expect("parses");
+    assert_eq!(factory.target[0].owner, None, "no owner, no field");
+}
+
+#[test]
+fn the_export_round_trips_the_whole_definition() {
+    // Parse → to_toml → parse: equality, not byte equality — the
+    // serialisation is canonical, the definition is identical (issue
+    // #126). The owner serialises as the email the factory carries.
+    let factory = Factory::parse(&owned_factory(Some("who@example.com"))).expect("parses");
+    let text = factory.to_toml().expect("the definition serialises");
+    assert!(
+        text.contains("owner = \"who@example.com\""),
+        "the export carries the owner: {text:?}"
+    );
+    let reparsed = Factory::parse(&text).expect("the export parses");
+    assert_eq!(reparsed, factory);
+}
+
+#[test]
+fn the_export_of_an_ownerless_target_carries_no_owner_line() {
+    let factory = Factory::parse(&owned_factory(None)).expect("parses");
+    let text = factory.to_toml().expect("the definition serialises");
+    assert!(
+        !text.contains("\nowner ="),
+        "no owner line anywhere in the export: {text:?}"
+    );
+    let reparsed = Factory::parse(&text).expect("the export parses");
+    assert_eq!(reparsed, factory, "the round-trip is lossless");
+}
+
+#[test]
+fn the_owner_must_be_an_email_and_the_opaque_id_is_named() {
+    let invariants = Invariants::parse(INVARIANTS_OK).expect("parses");
+
+    // A shapeless value is refused.
+    let factory = Factory::parse(&owned_factory(Some("octo-spiral-owner"))).expect("parses");
+    let errors = validate(&factory, &invariants).expect_err("not an email");
+    assert!(
+        errors.iter().any(|e| e.contains("target[0].owner")
+            && e.contains("is not an email address")
+            && e.contains("use an email address")),
+        "the refusal is named: {errors:?}"
+    );
+
+    // An all-digits value names the opaque-id pitfall specifically.
+    let factory = Factory::parse(&owned_factory(Some("424242"))).expect("parses");
+    let errors = validate(&factory, &invariants).expect_err("not an email");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("internal account id, not an email address")
+                && e.contains("opaque ids are not portable")),
+        "the opaque id is named: {errors:?}"
+    );
+
+    // An ownerless target is never checked.
+    let factory = Factory::parse(&owned_factory(None)).expect("parses");
+    assert!(validate(&factory, &invariants).is_ok(), "absent is fine");
+
+    // The email itself never fails the pure check.
+    let factory = Factory::parse(&owned_factory(Some("who@example.com"))).expect("parses");
+    assert!(validate(&factory, &invariants).is_ok(), "an email passes");
+}
+
+#[test]
+fn the_optional_improve_table_rejects_an_unknown_key() {
     // And an unknown key in the table is still rejected.
     let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
         "[improve]\nmax_open = 3",

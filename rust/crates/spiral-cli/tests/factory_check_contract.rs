@@ -36,6 +36,14 @@ fn run_check(args: &[&str]) -> Output {
         .expect("spiral binary runs")
 }
 
+/// Run the binary with full args (`factory export` and friends).
+fn run_check_exit(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_spiral"))
+        .args(args)
+        .output()
+        .expect("spiral binary runs")
+}
+
 /// One JSON line from stdout, with the exit code.
 fn report_of(output: &Output) -> (i32, Value) {
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -268,4 +276,186 @@ fn ingest_stamps_the_real_factory_version_on_its_spans() {
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&bare).ok();
     fs::remove_dir_all(&home_bare).ok();
+}
+
+// ------------------------------------------------------- the owner (issue #126)
+
+/// Run `spiral <verb> <args>` with `SPIRAL_HOME`/`HOME` pinned to
+/// `home` — the verbs that read the account directory.
+fn spiral_with(home: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_spiral"))
+        .args(args)
+        .env("SPIRAL_HOME", home)
+        .env("HOME", home)
+        .output()
+        .expect("spiral binary runs")
+}
+
+/// A fixture root with `factory.toml` + `invariants.toml`, the target
+/// carrying `owner = <owner>` when given.
+fn owner_fixture_root(label: &str, owner: Option<&str>) -> PathBuf {
+    let root = temp_dir(label);
+    let factory_dir = root.join("factory");
+    fs::create_dir_all(&factory_dir).expect("factory dir");
+    let mut factory = FACTORY_TOML.to_string();
+    if let Some(owner) = owner {
+        factory = factory.replace("cd = false", &format!("cd = false\nowner = \"{owner}\""));
+    }
+    fs::write(factory_dir.join("factory.toml"), factory).expect("factory.toml");
+    fs::write(factory_dir.join("invariants.toml"), INVARIANTS_TOML).expect("invariants.toml");
+    root
+}
+
+#[test]
+fn the_committed_factory_never_touches_the_account_directory() {
+    // The committed definition names no owner: the check passes with
+    // the home's directory absent — CI-safe on a runner with no
+    // accounts (issue #126). `run_check` inherits the test's
+    // environment; the empty default home is exactly the case.
+    let root = repo_root();
+    let (code, report) = report_of(&run_check(&["--root", root.to_str().expect("utf-8 root")]));
+    assert_eq!(code, 0);
+    assert_eq!(report.get("ok").and_then(Value::as_bool), Some(true));
+
+    // And the committed definition itself carries no owner line, the
+    // property the CI-safety rests on.
+    let committed = fs::read_to_string(root.join("factory/factory.toml")).expect("committed file");
+    assert!(
+        !committed.contains("\nowner ="),
+        "the shipped factory declares no owner: {committed}"
+    );
+}
+
+#[test]
+fn a_factory_whose_owner_resolves_passes_the_check() {
+    let home = temp_dir("owner-ok-home");
+    let root = owner_fixture_root("owner-ok", Some("who@example.com"));
+    let home_str = home.to_str().expect("utf-8 home");
+    let root_str = root.to_str().expect("utf-8 root");
+
+    // Seed the directory with the CLI verb itself: the operator's path.
+    let added = spiral_with(
+        std::path::Path::new(home_str),
+        &["owner", "add", "who@example.com", "--id", "42"],
+    );
+    assert_eq!(added.status.code(), Some(0), "{added:?}");
+
+    let (code, report) = report_of(&spiral_with(
+        std::path::Path::new(home_str),
+        &["factory", "check", "--root", root_str],
+    ));
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(report.get("ok").and_then(Value::as_bool), Some(true));
+
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn an_unresolved_owner_fails_the_check_by_target_name() {
+    // No directory at all: known-but-absent — one error per target,
+    // named `owner directory: target "repo" owner: …` and pointing at
+    // the fix (issue #126).
+    let home = temp_dir("owner-missing-home");
+    let root = owner_fixture_root("owner-missing", Some("who@example.com"));
+    let home_str = home.to_str().expect("utf-8 home");
+    let root_str = root.to_str().expect("utf-8 root");
+    let (code, report) = report_of(&spiral_with(
+        std::path::Path::new(home_str),
+        &["factory", "check", "--root", root_str],
+    ));
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(report.get("ok").and_then(Value::as_bool), Some(false));
+    let errors: Vec<&str> = report
+        .get("errors")
+        .and_then(Value::as_array)
+        .expect("an errors array")
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<_>>>()
+        .expect("strings");
+    let all = errors.join("\n");
+    assert!(
+        all.contains(
+            "owner directory: target \"masoudghanbarii/spiral\" owner: \
+             no account carries the email",
+        ),
+        "{all}"
+    );
+    assert!(all.contains("spiral owner add"), "the fix is named: {all}");
+
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn an_opaque_id_owner_is_refused_by_the_pure_validate_alone() {
+    // The shape failure needs no directory: the load's validate names
+    // the opaque-id pitfall and the check still fails closed (issue
+    // #126).
+    let home = temp_dir("owner-opaque-home");
+    let root = owner_fixture_root("owner-opaque", Some("424242"));
+    let home_str = home.to_str().expect("utf-8 home");
+    let root_str = root.to_str().expect("utf-8 root");
+    let (code, report) = report_of(&spiral_with(
+        std::path::Path::new(home_str),
+        &["factory", "check", "--root", root_str],
+    ));
+    assert_eq!(code, 2, "{report}");
+    let errors: Vec<&str> = report
+        .get("errors")
+        .and_then(Value::as_array)
+        .expect("an errors array")
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<_>>>()
+        .expect("strings");
+    let all = errors.join("\n");
+    assert!(
+        all.contains("is an internal account id, not an email address"),
+        "{all}"
+    );
+    assert!(all.contains("use an email address"), "{all}");
+    assert!(all.contains("opaque ids are not portable"), "{all}");
+
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn the_export_round_trips_through_the_real_parser() {
+    let root = owner_fixture_root("export", Some("owner@example.com"));
+    let root_str = root.to_str().expect("utf-8 root");
+    let output = run_check_exit(&["factory", "export", "--root", root_str]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let body = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(body.contains("owner = \"owner@example.com\""), "{body}");
+
+    // `parse(export(parse(text)))` equals the first parse: the loaded
+    // definition and the reparsed export are `PartialEq`-equal.
+    let loaded = load_factory(&root).expect("loads").0;
+    let reparsed =
+        spiral_core::factory::Factory::parse(&body).expect("the export parses as factory.toml");
+    assert_eq!(reparsed, loaded, "the round-trip is lossless");
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_export_of_a_missing_definition_is_one_json_error_line() {
+    let root = temp_dir("export-missing");
+    fs::create_dir_all(&root).expect("empty dir");
+    let root_str = root.to_str().expect("utf-8 root");
+    let (code, report) = report_of(&run_check_exit(&["factory", "export", "--root", root_str]));
+    assert_eq!(code, 2);
+    assert_eq!(report.get("ok").and_then(Value::as_bool), Some(false));
+    assert!(
+        !report
+            .get("errors")
+            .and_then(Value::as_array)
+            .expect("errors")
+            .is_empty(),
+        "{report}"
+    );
+    fs::remove_dir_all(&root).ok();
 }
