@@ -205,7 +205,7 @@ el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';
 renderBoard(d);}
 const BOARD=['intake','plan','build','verify','merge','release','deploy','failed','improve'];
-const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'verify',merged:'merge',released:'release',live:'deploy',failed:'failed',parked:'failed',rolled_back:'failed',closed:'improve',answered:'improve'};
+const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'verify',review_pending:'verify',merged:'merge',released:'release',live:'deploy',failed:'failed',parked:'failed',rolled_back:'failed',closed:'improve',answered:'improve'};
 const STAGE_DEBOUNCE_MS=300;
 function debounce(fn,ms){let timer=null;return function(){clearTimeout(timer);const self=this,args=arguments;timer=setTimeout(function(){fn.apply(self,args);},ms);};}
 function runStatusPill(s){const cls=s==='success'?'ok':(s==='failed'?'bad':'warn');return pill(cls,esc(s==null?'in flight':String(s).replace('_',' ')));}

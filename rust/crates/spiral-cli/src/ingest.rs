@@ -100,6 +100,14 @@ pub fn run(flags: &[String]) -> i32 {
         .as_ref()
         .map(|factory| factory.target.as_slice())
         .unwrap_or(&no_targets);
+    // The review gate's write set (issue #129): empty when no factory is
+    // loadable — the gate then cannot validate any reviewer, which is the
+    // safe direction for it to fail in.
+    let no_authors: Vec<String> = Vec::new();
+    let trusted_authors = factory
+        .as_ref()
+        .map(|factory| factory.trusted_authors.as_slice())
+        .unwrap_or(&no_authors);
 
     match ingest_daemon(&store, &dir, &factory_version) {
         Ok(report) => {
@@ -139,6 +147,7 @@ pub fn run(flags: &[String]) -> i32 {
         &store,
         &GhCli::new(),
         targets,
+        trusted_authors,
         &views,
         &factory_version,
         &now_utc(),

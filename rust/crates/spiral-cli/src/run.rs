@@ -142,8 +142,15 @@ pub fn run(flags: &[String]) -> i32 {
 
         let gh = GhCli::new();
         if let Ok(views) = views_from_store(&store) {
-            let report =
-                ingest_github(&store, &gh, &factory.target, &views, &factory_version, &now);
+            let report = ingest_github(
+                &store,
+                &gh,
+                &factory.target,
+                &factory.trusted_authors,
+                &views,
+                &factory_version,
+                &now,
+            );
             if report.errors > 0 {
                 eprintln!(
                     "spiral run: GitHub ingest had {} item error(s)",

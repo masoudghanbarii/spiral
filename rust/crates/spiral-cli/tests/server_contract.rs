@@ -1473,3 +1473,140 @@ fn test_page_contract_retry_button() {
         assert!(text.contains(needle), "page misses {needle}");
     }
 }
+
+// ------------------------------------------------------------ reviews (#129)
+
+/// The served review route permissions (issue #129): reads need
+/// `read:reviews`, the decision POST needs `write:reviews`, and both
+/// resources are in the shipped scope vocabulary.
+#[test]
+fn test_reviews_route_permissions() {
+    let read = server::route_permission("GET", "/api/reviews", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "reviews");
+    let write = server::route_permission("POST", "/api/reviews", "").expect("a POST permission");
+    assert_eq!(write.action, "write");
+    assert_eq!(write.resource, "reviews");
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:reviews"));
+    assert!(server::DASHBOARD_SCOPES.contains(&"write:reviews"));
+}
+
+/// The reviews ledger endpoint reads review spans back from the store:
+/// one row per round-opening item — the round's token, sha, reviewer
+/// and stamp, the fold state, and the recorded decisions — and an
+/// empty store answers an empty list. Items with no review span are
+/// absent (issue #129).
+#[test]
+fn test_reviews_lists_rounds_and_decisions() {
+    let home = tmp_path("reviews-ledger");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let item = "masoudghanbarii/spiral#129".parse().unwrap();
+        store
+            .append(&spiral_core::review::span_review_requested(
+                "2026-12-10T10:00:00Z",
+                &item,
+                "3fa9c1e2b7d0",
+                "abc123",
+                "ada",
+                "r1-abc123",
+            ))
+            .unwrap();
+        store
+            .append(&spiral_core::review::span_review_decision(
+                "2026-12-10T11:00:00Z",
+                &item,
+                "3fa9c1e2b7d0",
+                spiral_core::review::Decision::Approve,
+                "ada",
+                "r1-abc123",
+            ))
+            .unwrap();
+        // A review-less item never lands in the ledger.
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#41",
+                None,
+                "2026-12-10T21:02:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/reviews");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+    let reviews = payload["reviews"].as_array().unwrap();
+    assert_eq!(reviews.len(), 1, "items with no review span stay out");
+    let row = &reviews[0];
+    assert_eq!(row["item"], serde_json::json!("masoudghanbarii/spiral#129"));
+    assert_eq!(row["state"], serde_json::json!("review_pending"));
+    assert_eq!(row["round"]["token"], serde_json::json!("r1-abc123"));
+    assert_eq!(row["round"]["sha"], serde_json::json!("abc123"));
+    assert_eq!(row["round"]["reviewer"], serde_json::json!("ada"));
+    let decisions = row["decisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0]["decision"], serde_json::json!("approve"));
+    assert_eq!(decisions[0]["reviewer"], serde_json::json!("ada"));
+    assert_eq!(decisions[0]["superseded"], serde_json::json!(false));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// An empty home answers the reviews endpoint with an empty list, 200.
+#[test]
+fn test_reviews_empty_store_is_empty_list_with_200() {
+    let home = tmp_path("reviews-empty");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, headers) = get(port, "/api/reviews");
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert!(payload["reviews"].as_array().unwrap().is_empty());
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The decision endpoint refuses a malformed body before anything
+/// else: not one JSON object, or a decision outside the three it
+/// records — both 400, nothing appended (issue #129).
+#[test]
+fn test_reviews_post_refuses_malformed_bodies() {
+    let home = tmp_path("reviews-post");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = post(port, "/api/reviews", b"[]");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+
+    let (status, body, _) = post(
+        port,
+        "/api/reviews",
+        br#"{"item":"masoudghanbarii/spiral#129","reviewer":"ada","decision":"lgtm","token":"r1"}"#,
+    );
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_decision"));
+    // Nothing was recorded: the ledger stays empty.
+    let (status, body, _) = get(port, "/api/reviews");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert!(payload["reviews"].as_array().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&home);
+}

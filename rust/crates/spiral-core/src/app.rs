@@ -145,7 +145,8 @@ impl StateGroup {
 pub fn group_of(state: ItemState) -> StateGroup {
     match state {
         ItemState::Building | ItemState::Verifying => StateGroup::Running,
-        ItemState::Seen | ItemState::Queued => StateGroup::Waiting,
+        // The review gate (issue #129): waiting on a human, not moving.
+        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending => StateGroup::Waiting,
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
@@ -2444,7 +2445,7 @@ fn step_selection(state: &mut AppState, direction: isize) {
 pub fn glyph(state: ItemState) -> &'static str {
     match state {
         ItemState::Building | ItemState::Verifying => "●",
-        ItemState::Seen | ItemState::Queued => "○",
+        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending => "○",
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
@@ -2630,11 +2631,12 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 12] = [
+    const ALL_STATES: [ItemState; 13] = [
         ItemState::Seen,
         ItemState::Queued,
         ItemState::Building,
         ItemState::Verifying,
+        ItemState::ReviewPending,
         ItemState::Merged,
         ItemState::Released,
         ItemState::Live,
@@ -2774,7 +2776,10 @@ mod tests {
                     "● is only for running states, saw {state:?}"
                 ),
                 "○" => assert!(
-                    matches!(state, ItemState::Seen | ItemState::Queued),
+                    matches!(
+                        state,
+                        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending
+                    ),
                     "○ is only for waiting states, saw {state:?}"
                 ),
                 "✓" => assert!(

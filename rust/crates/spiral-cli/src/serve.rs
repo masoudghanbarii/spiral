@@ -1850,6 +1850,364 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
     }
 }
 
+// -------------------------------------------------- review API (#129)
+
+/// The factory of the checkout a review route serves (issue #129): the
+/// cwd's `factory/` files, the same resolution `spiral serve` itself
+/// assumes. `None` when they cannot load — the GET lists rounds
+/// unjudged, the POST refuses with a configuration error (a review that
+/// cannot be validated is never recorded).
+fn review_factory() -> Option<(spiral_core::factory::Factory, String)> {
+    spiral_store::factory_files::load_factory(std::path::Path::new("."))
+        .ok()
+        .map(|(factory, _, version)| (factory, version))
+}
+
+/// GET /api/reviews (issue #129): the review rounds and decisions read
+/// back from every trace the store holds — the ledger's API view. One
+/// row per item that ever opened a round; the merge verdict of the
+/// current round rides along when a loadable factory gates the item's
+/// repo, never otherwise.
+fn api_reviews(options: &Options) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let home = resolve_home(options);
+    let payload = match std::panic::catch_unwind(|| reviews_payload(&home)) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({"reviews": [], "parse_errors": 0,
+            "error": "RuntimeError: reviews read panicked"}),
+    };
+    json(200, payload)
+}
+
+/// The GET /api/reviews read (fail-soft, issue #129): rounds come off
+/// the traces, everything else is computed — never stored twice.
+fn reviews_payload(home: &PathBuf) -> Value {
+    let on_error = |message: String| {
+        serde_json::json!({
+            "reviews": [],
+            "parse_errors": 0,
+            "error": message.chars().take(200).collect::<String>(),
+        })
+    };
+    let store = match TraceStore::open(home) {
+        Ok(store) => store,
+        Err(e) => return on_error(format!("trace store: {e}")),
+    };
+    let list = match store.list_items() {
+        Ok(list) => list,
+        Err(e) => return on_error(format!("trace store listing: {e}")),
+    };
+    let factory = review_factory();
+    let mut parse_errors: usize = 0;
+    let mut rows: Vec<Value> = Vec::new();
+    for item in list {
+        let trace = store.read_item(&item);
+        parse_errors += trace.parse_errors;
+        if !trace.spans.iter().any(spiral_core::review::is_review_span) {
+            continue;
+        }
+        let view: ItemView = state::fold(&trace.spans);
+        let row = review_row(&item.to_string(), &trace.spans, &view, &factory);
+        rows.push(row);
+    }
+    serde_json::json!({"reviews": rows, "parse_errors": parse_errors})
+}
+
+/// One item's review row: the current round (token, SHA, reviewer,
+/// requested stamp), the fold state, the merge verdict when the factory
+/// gates the repo, and the item's recorded decisions.
+fn review_row(
+    item_text: &str,
+    spans: &[Span],
+    view: &ItemView,
+    factory: &Option<(spiral_core::factory::Factory, String)>,
+) -> Value {
+    // The current round: the item's newest `review_requested` span.
+    let round = spans.iter().rfind(|span| {
+        span.source == spiral_core::review::SOURCE
+            && span.kind == spiral_core::review::REVIEW_REQUESTED
+    });
+    let rules = factory.as_ref().and_then(|(factory, _)| {
+        let owner_repo = item_text.split('#').next().unwrap_or_default();
+        let trusted = &factory.trusted_authors;
+        factory
+            .target
+            .iter()
+            .find(|target| target.repo == owner_repo)
+            .and_then(|target| spiral_core::review::ReviewRules::for_target(target, trusted))
+    });
+    let decision = |value: &str| {
+        spiral_core::review::Decision::parse(value)
+            .map(|parsed| json!(parsed.as_str()))
+            .unwrap_or_else(|| json!(value))
+    };
+    let decisions: Vec<Value> = spiral_core::review::decisions_from_spans(spans, item_text)
+        .iter()
+        .map(|record| {
+            serde_json::json!({
+                "reviewer": record.reviewer,
+                "decision": decision(&record.decision),
+                "ts": record.ts,
+                "token": record.token,
+                "superseded": record.superseded,
+            })
+        })
+        .collect();
+    let mut row = serde_json::json!({
+        "item": item_text,
+        "state": view.state.map(|s| serde_json::to_value(s).unwrap_or_default())
+            .unwrap_or(Value::Null),
+        "decisions": decisions,
+    });
+    if let Some(object) = row.as_object_mut() {
+        if let Some(round) = round {
+            object.insert(
+                "round".into(),
+                serde_json::json!({
+                    "token": round.attrs.get("token").cloned().unwrap_or(Value::Null),
+                    "sha": round.attrs.get("sha").cloned().unwrap_or(Value::Null),
+                    "reviewer": round.attrs.get("reviewer").cloned().unwrap_or(Value::Null),
+                    "requested_ts": round.ts,
+                }),
+            );
+        }
+        let verdict_text = match rules {
+            None => Value::Null,
+            Some(rules) => match spiral_core::review::merge_verdict(spans, Some(&rules)) {
+                spiral_core::review::Verdict::Allow => json!("allow"),
+                spiral_core::review::Verdict::Block(reason) => json!(reason.as_str()),
+            },
+        };
+        object.insert("merge".into(), verdict_text);
+    }
+    row
+}
+
+/// POST /api/reviews (issue #129): record one human review decision.
+/// Body: `{"item", "reviewer", "decision", "token"}` — the item ref, a
+/// validated reviewer, `approve` | `reject` | `dismiss`, and the round
+/// token. Validation runs the pure gate ([`spiral_core::review::validate_decision`])
+/// over the store's freshest spans; a success appends exactly one span
+/// (the `(item, token)` span-id dedupe is the unique index), and the
+/// error map says which edge case refused the write.
+fn api_review_decision(options: &Options, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    // Body shape: exactly one JSON object; an oversized one is refused
+    // unread, an unparsable one refused before any effect.
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the review endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the review body must be one JSON object"}),
+            )
+        }
+        Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the review body must be one JSON object"}),
+            )
+        }
+    };
+    let field_of = |name: &str| -> Option<String> {
+        body.get(name)
+            .and_then(Value::as_str)
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    };
+    let item_text = field_of("item");
+    let reviewer = field_of("reviewer");
+    let decision_text = field_of("decision");
+    let token = field_of("token");
+    let Some(item_text) = item_text else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_item",
+                "message": "the review body must name an item (owner/repo#issue)"}),
+        );
+    };
+    let item = match ItemRef::parse(&item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let reviewer = match reviewer {
+        Some(reviewer) => reviewer,
+        None => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_reviewer",
+                    "message": "the review body must name a reviewer"}),
+            )
+        }
+    };
+    let decision = match decision_text
+        .as_deref()
+        .and_then(spiral_core::review::Decision::parse)
+    {
+        Some(decision) => decision,
+        None => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_decision",
+                    "message": "the decision must be one of approve | reject | dismiss"}),
+            )
+        }
+    };
+    // The gate cannot read a factory it cannot load: refuse rather than
+    // record an unvalidated review (issue #129).
+    let Some((factory, factory_version)) = review_factory() else {
+        return json(
+            500,
+            serde_json::json!({"error": "factory_unavailable",
+                "message": "factory/factory.toml could not be loaded — no review can be validated"}),
+        );
+    };
+    let owner_repo = format!("{}/{}", item.owner, item.repo);
+    let target = factory
+        .target
+        .iter()
+        .find(|target| target.repo == owner_repo);
+    let rules = target.and_then(|target| {
+        spiral_core::review::ReviewRules::for_target(target, &factory.trusted_authors)
+    });
+    let Some(rules) = rules else {
+        // Gate off for the repo — or no such repo. Nothing to decide on.
+        return json(
+            404,
+            serde_json::json!({"error": "not_found",
+                "message": format!("{owner_repo}: no review gate is configured for this repo")}),
+        );
+    };
+    let let_store = |code: u16, error: &str, message: String| {
+        json(
+            code,
+            serde_json::json!({"error": error, "message": message}),
+        )
+    };
+    let home = resolve_home(options);
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => return let_store(500, "trace_store", format!("trace store: {e}")),
+    };
+    // The freshest spans govern: the validation and the append both read
+    // the store, so a decision names the round the trace has now.
+    let trace = store.read_item(&item);
+    let existing = spiral_core::review::decisions_from_spans(&trace.spans, &item_text);
+    let span = match spiral_core::review::validate_decision(
+        &trace.spans,
+        &item_text,
+        &reviewer,
+        decision,
+        token.as_deref().unwrap_or_default(),
+        Some(&rules),
+        spiral_core::review::TokenScope::Merge,
+        &existing,
+    ) {
+        Ok(()) => {
+            let now = system_now_f64();
+            spiral_core::review::span_review_decision(
+                lifecycle::iso(Some(now)).unwrap_or_default().as_str(),
+                &item,
+                &factory_version,
+                decision,
+                &reviewer,
+                token.as_deref().unwrap_or_default(),
+            )
+        }
+        Err(rejection) => {
+            let (code, error, message) = match rejection {
+                spiral_core::review::RecordError::NoRound => (
+                    404,
+                    "no_round",
+                    format!("{item_text}: no open review round — nothing to decide on"),
+                ),
+                spiral_core::review::RecordError::ReviewerInvalid(what) => (
+                    403,
+                    "reviewer_invalid",
+                    format!("{reviewer}: not a valid {what} (write access and human-only)"),
+                ),
+                spiral_core::review::RecordError::Scope => (
+                    403,
+                    "token_scope",
+                    "the presenting token may not record review decisions".to_string(),
+                ),
+                spiral_core::review::RecordError::Duplicate => (
+                    409,
+                    "duplicate_decision",
+                    format!("{item_text}: the round was already decided — a round decides once"),
+                ),
+                spiral_core::review::RecordError::Stale(reason) => {
+                    let why = match reason {
+                        spiral_core::review::StaleReason::MissingToken => {
+                            "the decision carries no round token"
+                        }
+                        spiral_core::review::StaleReason::UnknownRound => {
+                            "the token is not the current round's (the item moved on)"
+                        }
+                    };
+                    (409, "stale_decision", format!("{item_text}: {why}"))
+                }
+                // Fencing is the runner-lease path (issue #129 keeps it
+                // for the components that lease); the API presents no
+                // lease at all — a defensive arm for a state the HTTP
+                // surface never enters, still counted.
+                spiral_core::review::RecordError::Fenced => (
+                    409,
+                    "fenced",
+                    "the writer's lease expired — the decision was refused".to_string(),
+                ),
+            };
+            return let_store(code, error, message);
+        }
+    };
+    match store.append(&span) {
+        Ok(_) => json(
+            200,
+            serde_json::json!({"ok": true, "item": item_text,
+                "decision": decision.as_str(), "reviewer": reviewer,
+                "token": token.as_deref().unwrap_or_default(),
+                "span": span.id}),
+        ),
+        Err(_) => {
+            // The store refuses a duplicate append by id and a malformed
+            // span: the decision was already recorded by a concurrent
+            // winner with the same (item, token) — the same conflict a
+            // repeated POST reads as `duplicate_decision`.
+            let_store(
+                409,
+                "duplicate_decision",
+                format!("{item_text}: the round was already decided — a round decides once"),
+            )
+        }
+    }
+}
+
 // ------------------------------------------------- authorization middleware (#124)
 
 /// The default credential of a request that presents no credential at
@@ -1861,7 +2219,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// The loopback console's scopes: every read of the shipped dashboard
 /// plus its retry button, the real-time stream, and the provenance
 /// fields the work-item cards render.
-pub const DASHBOARD_SCOPES: [&str; 11] = [
+pub const DASHBOARD_SCOPES: [&str; 13] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -1873,6 +2231,10 @@ pub const DASHBOARD_SCOPES: [&str; 11] = [
     "write:runs",
     "read:stream",
     "read:provenance",
+    // The review gate's console (issue #129): the dashboard lists the
+    // review rounds and records the reviewer's decision.
+    "read:reviews",
+    "write:reviews",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -1930,6 +2292,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/metrics") => resource_route("metrics"),
         ("GET", "/api/stage_history") => resource_route("stage_history"),
         ("GET", "/api/hooks") => resource_route("hooks"),
+        ("GET", "/api/reviews") => resource_route("reviews"), // issue #129
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
         ("GET", "/api/stream") => {
@@ -1949,6 +2312,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         }
         _ => {
             if method == "POST" {
+                // The review decision route (issue #129): one write
+                // resource, item-less (the body names the item).
+                if path == "/api/reviews" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "reviews",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 if let Some(item) = retry_item(path) {
                     return Some(RoutePermission {
                         action: "write",
@@ -2439,6 +2813,9 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         // other POST is Python-parity 501.
         match retry_item(&path) {
             Some(item) => api_retry(options, retry_guard, &item, &request),
+            // The review decision write (issue #129): the body carries
+            // the item, the store dedupes repeats by span id.
+            None if path == "/api/reviews" => api_review_decision(options, &request),
             None => send(
                 501,
                 b"{\"error\": \"unsupported method\"}",
@@ -2493,6 +2870,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_stage_history(options, &query)
     } else if path == "/api/hooks" {
         api_hooks(options, &query)
+    } else if path == "/api/reviews" {
+        api_reviews(options) // issue #129
     } else if let Some(item) = item_segment(&path, "/api/runs/", "/logs") {
         api_run_logs(options, &item, &query) // issue #124
     } else if let Some(item) = item_segment(&path, "/api/items/", "/trace") {

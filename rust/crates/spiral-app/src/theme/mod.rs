@@ -187,6 +187,9 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
         // ● the gold: something is moving
         ItemState::Building => t::GOLD_400,
         ItemState::Verifying => t::INFO,
+        // The review gate (issue #129): verification-adjacent, waiting
+        // on a human — the verifying hue, read "held for review".
+        ItemState::ReviewPending => t::INFO,
         // ✓ landed
         ItemState::Merged | ItemState::Released | ItemState::Live => t::SUCCESS,
         // ✓ done, no news
@@ -253,6 +256,7 @@ mod tests {
             ItemState::Queued,
             ItemState::Building,
             ItemState::Verifying,
+            ItemState::ReviewPending,
             ItemState::Merged,
             ItemState::Released,
             ItemState::Live,
@@ -262,11 +266,12 @@ mod tests {
             ItemState::Parked,
             ItemState::RolledBack,
         ];
-        let expected: [(&str, Color32); 12] = [
+        let expected: [(&str, Color32); 13] = [
             ("Seen", t::TEXT_SOFT),
             ("Queued", t::TEXT_SOFT),
             ("Building", t::GOLD_400),
             ("Verifying", t::INFO),
+            ("ReviewPending", t::INFO),
             ("Merged", t::SUCCESS),
             ("Released", t::SUCCESS),
             ("Live", t::SUCCESS),
@@ -287,6 +292,7 @@ mod tests {
                 "Queued" => ItemState::Queued,
                 "Building" => ItemState::Building,
                 "Verifying" => ItemState::Verifying,
+                "ReviewPending" => ItemState::ReviewPending,
                 "Merged" => ItemState::Merged,
                 "Released" => ItemState::Released,
                 "Live" => ItemState::Live,

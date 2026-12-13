@@ -20,6 +20,7 @@
 use crate::github::{Check, GitHub};
 use serde_json::{json, Map, Value};
 use spiral_core::factory::Target;
+use spiral_core::review;
 use spiral_core::span::{span_id, ts_key, validate_ts, ItemRef, Span, Stage};
 use spiral_core::state::{fold, ItemState, ItemView};
 use spiral_core::watch::DEPLOY_COMPLETED;
@@ -85,27 +86,42 @@ pub fn views_from_store(store: &TraceStore) -> std::io::Result<Vec<(ItemRef, Ite
 /// GitHub timestamp of its fact (F6), never with `now`. `targets` are the
 /// factory's release targets: the ones with a configured deploy workflow
 /// get their deploy runs folded into `deploy_completed` facts (issue #34).
+/// `trusted_authors` are the factory's write-access users — the review
+/// gate's (issue #129) reviewer validation reads them; a gate that is off
+/// for the item's target reads nothing here.
 pub fn ingest_github(
     store: &TraceStore,
     gh: &dyn GitHub,
     targets: &[Target],
+    trusted_authors: &[String],
     views: &[(ItemRef, ItemView)],
     factory_version: &str,
     now: &str,
 ) -> IngestReport {
     let mut report = IngestReport::default();
     for (item, view) in views {
-        // Building or Verifying, or Merged with unreleased — anything else
+        // Building or Verifying, or ReviewPending behind the human review
+        // gate (issue #129), or Merged with unreleased — anything else
         // causes no GitHub calls (issue #16).
         let considered = matches!(
             view.state,
-            Some(ItemState::Building) | Some(ItemState::Verifying)
+            Some(ItemState::Building) | Some(ItemState::Verifying) | Some(ItemState::ReviewPending)
         ) || view.unreleased;
         if !considered {
             continue;
         }
         report.considered += 1;
-        if let Err(e) = ingest_item(store, gh, item, view, factory_version, now, &mut report) {
+        if let Err(e) = ingest_item(
+            store,
+            gh,
+            item,
+            view,
+            trusted_authors,
+            targets,
+            factory_version,
+            now,
+            &mut report,
+        ) {
             eprintln!("spiral ingest github: {}: {e}", item);
             report.errors += 1;
         }
@@ -342,11 +358,14 @@ fn ingest_deploys(
 /// The facts of one considered item, in pipeline order. Every GitHub read
 /// error (and every append failure) turns into the item's one counted
 /// error; nothing stops the pass, and the other items still process.
+#[allow(clippy::too_many_arguments)]
 fn ingest_item(
     store: &TraceStore,
     gh: &dyn GitHub,
     item: &ItemRef,
     view: &ItemView,
+    trusted_authors: &[String],
+    targets: &[Target],
     factory_version: &str,
     now: &str,
     report: &mut IngestReport,
@@ -403,21 +422,91 @@ fn ingest_item(
             Err(e) => return Err(format!("checks for pr {}: {e}", pr.number)),
         }
 
-        // `pr_merged`: the pull request is merged.
+        // `pr_merged`: the pull request is merged — through the human
+        // review gate (issue #129) when the target turns it on. The
+        // gate's refusal changes nothing on GitHub: a `merge_blocked`
+        // span records the real merge as held, and a later pass with a
+        // live approval in front of it records the `pr_merged` fact.
         if let Some(merged_at) = &pr.merged_at {
-            emit(
-                store,
-                report,
-                fact_span(
-                    &format!("pr_merged:{repo}:{}", pr.number),
-                    Some(merged_at),
-                    Some(item),
-                    Stage::Merge,
-                    "pr_merged",
-                    factory_version,
-                    vec![("pr", json!(pr.number)), ("sha", json!(pr.head_sha))],
-                ),
-            )?;
+            let rules = targets
+                .iter()
+                .find(|target| target.repo == repo)
+                .and_then(|target| review::ReviewRules::for_target(target, trusted_authors));
+            // The spans of the pass so far (the gate reads the freshest
+            // review state, this pass's appends included).
+            let spans = store.read_item(item).spans;
+            match review::merge_verdict(&spans, rules.as_ref()) {
+                review::Verdict::Allow => {
+                    emit(
+                        store,
+                        report,
+                        fact_span(
+                            &format!("pr_merged:{repo}:{}", pr.number),
+                            Some(merged_at),
+                            Some(item),
+                            Stage::Merge,
+                            "pr_merged",
+                            factory_version,
+                            vec![("pr", json!(pr.number)), ("sha", json!(pr.head_sha))],
+                        ),
+                    )?;
+                }
+                review::Verdict::Block(reason) => {
+                    emit(
+                        store,
+                        report,
+                        Some(review::span_merge_blocked(
+                            now,
+                            item,
+                            factory_version,
+                            pr.number,
+                            &pr.head_sha,
+                            reason,
+                        )),
+                    )?;
+                }
+            }
+        }
+    }
+
+    // -- the human review gate (issue #129) ----------------------------------
+    // A gated target's item whose verification passed opens one review
+    // round per head SHA: exactly when no round is open for the SHA yet.
+    // The round sits between the passed verification and the merge, and
+    // the merge gate above refuses the merge until the assigned reviewer
+    // approves the round's token — a merge of a round-less item can never
+    // satisfy an approval that does not exist yet.
+    if pr.is_some() {
+        if let Some(target) = targets.iter().find(|target| target.repo == repo) {
+            if let Some(rules) = review::ReviewRules::for_target(target, trusted_authors)
+                .filter(|rules| !rules.reviewers.is_empty())
+            {
+                if let Some(sha) = view.head_sha.as_deref().filter(|sha| !sha.is_empty()) {
+                    if view.state == Some(ItemState::Verifying) {
+                        // The pass's spans, this pass's appends included.
+                        let spans = store.read_item(item).spans;
+                        if review::verification_passed(&spans, sha)
+                            && !review::round_open_for(&spans, sha)
+                        {
+                            if let Some(reviewer) = rules.assign_reviewer() {
+                                let token = review::round_token(&spans, sha);
+                                emit(
+                                    store,
+                                    report,
+                                    Some(review::span_review_requested(
+                                        now,
+                                        item,
+                                        factory_version,
+                                        sha,
+                                        &reviewer,
+                                        &token,
+                                    )),
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -709,7 +798,7 @@ mod tests {
                     Check::completed("guard", "success", "2026-12-10T10:31:40Z"),
                 ],
             );
-        let report = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, NOW);
 
         assert_eq!(report.considered, 1);
         assert_eq!(report.appended, 2, "pr_opened and ci_completed");
@@ -762,12 +851,12 @@ mod tests {
                 vec![Check::completed("ci", "success", "2026-12-10T10:30:00Z")],
             );
 
-        let first = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
+        let first = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, NOW);
         assert_eq!(first.appended, 2);
 
         // The first pass's `pr_opened` fold moved the item to `Verifying`
         // — still considered, and every fact is now a store duplicate.
-        let second = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
+        let second = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, NOW);
         assert_eq!(second.considered, 1);
         assert_eq!(second.appended, 0);
         assert_eq!(second.duplicates, 2);
@@ -816,7 +905,7 @@ mod tests {
                     Release::new("v0.1.0", "2026-12-09T09:00:00Z", None),
                 ],
             );
-        let report = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, NOW);
 
         assert_eq!(report.considered, 1);
         assert_eq!(
@@ -872,7 +961,7 @@ mod tests {
                 "octo/sp",
                 vec![Release::new("v0.0.9", "2026-12-10T10:00:00Z", None)],
             );
-        let report = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, NOW);
 
         assert_eq!(
             report.appended, 2,
@@ -884,7 +973,7 @@ mod tests {
 
         // The item is still Merged and unreleased: the next pass considers
         // it again and re-reads GitHub, appending nothing new.
-        let second = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
+        let second = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, NOW);
         assert_eq!(second.considered, 1);
         assert_eq!(second.appended, 0);
         assert_eq!(second.duplicates, 2);
@@ -910,7 +999,7 @@ mod tests {
         seed(&store, &closed, "issue_closed", "2026-12-10T09:30:00Z", &[]);
 
         let gh = FakeGitHub::new(); // unconfigured: any call would show up
-        let report = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, NOW);
 
         assert_eq!(report.considered, 0);
         assert_eq!(report.appended, 0);
@@ -932,7 +1021,7 @@ mod tests {
             "agent/issue-2",
             PullRequest::open(9, "fff", "2026-12-10T10:00:00Z"),
         );
-        let report = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, NOW);
 
         assert_eq!(report.considered, 2);
         assert_eq!(report.errors, 1, "one item failed, not the pass");
@@ -971,7 +1060,7 @@ mod tests {
                     Check::in_progress("full"),
                 ],
             );
-        let report = ingest_github(&store, &running, &[], &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &running, &[], &[], &views(&store), FACTORY, NOW);
         assert_eq!(report.appended, 1, "pr_opened only");
         assert!(!github_spans(&store, &it)
             .iter()
@@ -987,7 +1076,7 @@ mod tests {
                 "agent/issue-7",
                 PullRequest::open(5, "abc123", "2026-12-10T10:00:00Z"),
             );
-            let report = ingest_github(&st, &empty, &[], &views(&st), FACTORY, NOW);
+            let report = ingest_github(&st, &empty, &[], &[], &views(&st), FACTORY, NOW);
             assert_eq!(report.appended, 1, "still only pr_opened");
             assert!(!github_spans(&st, &it)
                 .iter()
@@ -1016,7 +1105,7 @@ mod tests {
                     Check::completed("full", "failure", "2026-12-10T10:45:00Z"),
                 ],
             );
-        ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
+        ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, NOW);
 
         let ci = github_spans(&store, &it)
             .into_iter()
@@ -1042,7 +1131,7 @@ mod tests {
             "agent/issue-7",
             PullRequest::open(5, "abc123", "not-a-timestamp"),
         );
-        let report = ingest_github(&store, &gh, &[], &views(&store), FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, NOW);
         assert_eq!(report.appended, 0);
         assert_eq!(report.errors, 0, "a skipped fact is not a failed item");
         assert_eq!(report.considered, 1);
@@ -1081,6 +1170,8 @@ mod tests {
             deploy_workflow: Some(String::from("deploy.yml")),
             rollback_input: Some(String::from("deploy_tag")),
             owner: None,
+            human_review: false,
+            reviewers: vec![],
         }
     }
 
@@ -1107,7 +1198,7 @@ mod tests {
             ],
         );
 
-        let report = ingest_github(&store, &gh, &[deploy_target()], &[], FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[deploy_target()], &[], &[], FACTORY, NOW);
         assert_eq!(report.appended, 2, "the running run makes no fact");
         assert_eq!(report.errors, 0);
 
@@ -1154,8 +1245,8 @@ mod tests {
         )];
         let gh = FakeGitHub::new().with_workflows("octo/sp", "deploy.yml", runs.clone());
 
-        ingest_github(&store, &gh, &[deploy_target()], &[], FACTORY, NOW);
-        let report = ingest_github(&store, &gh, &[deploy_target()], &[], FACTORY, NOW);
+        ingest_github(&store, &gh, &[deploy_target()], &[], &[], FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[deploy_target()], &[], &[], FACTORY, NOW);
         assert_eq!(report.appended, 0);
         assert_eq!(report.duplicates, 1, "the same run on the next pass");
         assert_eq!(report.errors, 0);
@@ -1164,13 +1255,13 @@ mod tests {
         // fact lands.
         let mut without = deploy_target();
         without.deploy_workflow = None;
-        let report = ingest_github(&store, &gh, &[without], &[], FACTORY, NOW);
+        let report = ingest_github(&store, &gh, &[without], &[], &[], FACTORY, NOW);
         assert_eq!(report.appended, 0);
         assert_eq!(report.errors, 0);
 
         // A failing repo read is one of the target's errors.
         let failing = FakeGitHub::new().with_failing_repo("octo/sp");
-        let report = ingest_github(&store, &failing, &[deploy_target()], &[], FACTORY, NOW);
+        let report = ingest_github(&store, &failing, &[deploy_target()], &[], &[], FACTORY, NOW);
         assert_eq!(report.errors, 1);
     }
 
@@ -1186,6 +1277,8 @@ mod tests {
             deploy_workflow: None,
             rollback_input: None,
             owner: None,
+            human_review: false,
+            reviewers: vec![],
         }
     }
 
@@ -1217,6 +1310,7 @@ mod tests {
             &store,
             &gh,
             &[plain_target("octo/sp")],
+            &[],
             &views(&store),
             FACTORY,
             NOW,
@@ -1262,6 +1356,7 @@ mod tests {
             &store,
             &gh,
             &[plain_target("octo/sp")],
+            &[],
             &views(&store),
             FACTORY,
             NOW,
@@ -1290,6 +1385,7 @@ mod tests {
             &store,
             &gh,
             &[plain_target("octo/sp")],
+            &[],
             &views(&store),
             FACTORY,
             NOW,
@@ -1325,6 +1421,7 @@ mod tests {
             &store,
             &gh,
             &[plain_target("octo/sp")],
+            &[],
             &views(&store),
             FACTORY,
             NOW,
@@ -1371,6 +1468,7 @@ mod tests {
             &store,
             &gh,
             &[plain_target("octo/sp")],
+            &[],
             &views(&store),
             FACTORY,
             NOW,
@@ -1434,10 +1532,10 @@ mod tests {
             );
         let targets = [plain_target("octo/sp")];
         let views = views(&store);
-        let first = ingest_github(&store, &gh, &targets, &views, FACTORY, NOW);
+        let first = ingest_github(&store, &gh, &targets, &[], &views, FACTORY, NOW);
         assert_eq!(first.errors, 0);
         assert_eq!(first.appended, 3, "reopen, issue_seen, revert_merged");
-        let second = ingest_github(&store, &gh, &targets, &views, FACTORY, NOW);
+        let second = ingest_github(&store, &gh, &targets, &[], &views, FACTORY, NOW);
         assert_eq!(second.errors, 0);
         assert_eq!(second.appended, 0);
         assert_eq!(second.duplicates, first.appended);
@@ -1457,11 +1555,285 @@ mod tests {
             &store,
             &gh,
             &[plain_target("octo/sp")],
+            &[],
             &views(&store),
             FACTORY,
             NOW,
         );
         assert_eq!(report.errors, 0, "the target was never read");
         assert_eq!(report.appended, 0);
+    }
+
+    /// The review gate's `[[target]]`: the gate on, one reviewer, and
+    /// the same `ada` in the trusted authors (the write set).
+    fn gate_target(repo: &str) -> Target {
+        Target {
+            repo: repo.into(),
+            default_branch: String::from("master"),
+            release: String::from("tag"),
+            cd: true,
+            soak_paths: Vec::new(),
+            deploy_workflow: None,
+            rollback_input: None,
+            owner: None,
+            human_review: true,
+            reviewers: vec![String::from("ada")],
+        }
+    }
+
+    /// One item placed in `Verifying` with a passed verification of the
+    /// head SHA (the state the gate opens rounds from): `run_started`,
+    /// then a `pr_opened`, then a `verdict` span for `abc123`.
+    fn seed_verified(store: &TraceStore, it: &ItemRef) {
+        seed(store, it, "run_started", "2026-12-10T09:00:00Z", &[]);
+        seed(
+            store,
+            it,
+            "pr_opened",
+            "2026-12-10T10:00:00Z",
+            &[("pr", json!(5)), ("sha", json!("abc123"))],
+        );
+        seed(
+            store,
+            it,
+            "verdict",
+            "2026-12-10T11:00:00Z",
+            &[("sha", json!("abc123")), ("overall", json!("pass"))],
+        );
+    }
+
+    /// The `spiral`-source spans of one item currently in the store.
+    fn gate_spans(store: &TraceStore, item: &ItemRef) -> Vec<Span> {
+        store
+            .read_item(item)
+            .spans
+            .into_iter()
+            .filter(|span| span.source == "spiral")
+            .collect()
+    }
+
+    /// A gated target's item with a passed verification opens exactly
+    /// one review round: one `spiral`-sourced `review_requested` span
+    /// with the assigned reviewer and the round token `r1-<sha>` — and
+    /// the next pass re-requests nothing (the round is still open).
+    #[test]
+    fn a_gated_item_with_a_passed_verification_opens_one_round() {
+        let home = TempHome::new("review-round-open");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed_verified(&store, &it);
+        let gh = FakeGitHub::new().with_pr(
+            "octo/sp",
+            "agent/issue-7",
+            PullRequest::open(5, "abc123", "2026-12-10T10:00:00Z"),
+        );
+        let trusted = vec![String::from("ada")];
+
+        let first = ingest_github(
+            &store,
+            &gh,
+            &[gate_target("octo/sp")],
+            &trusted,
+            &views(&store),
+            FACTORY,
+            NOW,
+        );
+        assert_eq!(first.errors, 0);
+
+        let review = gate_spans(&store, &it);
+        assert_eq!(review.len(), 1, "exactly one round opened");
+        let requested = &review[0];
+        assert_eq!(requested.kind, "review_requested");
+        assert_eq!(requested.stage, Stage::Verify);
+        assert_eq!(attr(requested, "reviewer"), Some(&json!("ada")));
+        assert_eq!(attr(requested, "sha"), Some(&json!("abc123")));
+        assert_eq!(attr(requested, "token"), Some(&json!("r1-abc123")));
+
+        // The pass's own fold holds the item review-pending, with the
+        // round's reviewer and token on the view (the dashboard reads
+        // them off the work item).
+        let view = &views(&store)
+            .into_iter()
+            .find(|(ref_, _)| ref_ == &it)
+            .unwrap()
+            .1;
+        assert_eq!(view.state, Some(ItemState::ReviewPending));
+        assert_eq!(view.reviewer.as_deref(), Some("ada"));
+        assert_eq!(view.review_token.as_deref(), Some("r1-abc123"));
+
+        // The round is open: the next pass requests nothing new.
+        let second = ingest_github(
+            &store,
+            &gh,
+            &[gate_target("octo/sp")],
+            &trusted,
+            &views(&store),
+            FACTORY,
+            NOW,
+        );
+        assert_eq!(second.appended, 0);
+        assert_eq!(
+            second.duplicates, 1,
+            "the open round never re-requests; only the re-read facts dedupe"
+        );
+        assert_eq!(gate_spans(&store, &it).len(), 1);
+    }
+
+    /// A merged pull request of a gated item whose round has no
+    /// approval is held: a `merge_blocked` span records the refusal (in
+    /// the merge stage, with the stable reason), no `pr_merged` span is
+    /// recorded, and the round still opens — the item waits its turn.
+    /// After a live approval of the round's token, the next pass
+    /// records the real `pr_merged` fact (stamped with the merge time).
+    #[test]
+    fn a_unapproved_merge_is_blocked_until_the_round_is_approved() {
+        let home = TempHome::new("review-gate-blocks");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed_verified(&store, &it);
+        let gh = FakeGitHub::new().with_pr(
+            "octo/sp",
+            "agent/issue-7",
+            PullRequest::merged(5, "abc123", "2026-12-10T10:00:00Z", "2026-12-10T15:00:00Z"),
+        );
+        let trusted = vec![String::from("ada")];
+        let target = gate_target("octo/sp");
+
+        let first = ingest_github(
+            &store,
+            &gh,
+            std::slice::from_ref(&target),
+            &trusted,
+            &views(&store),
+            FACTORY,
+            NOW,
+        );
+        assert_eq!(first.errors, 0);
+
+        let mut review = gate_spans(&store, &it);
+        assert_eq!(review.len(), 2, "merge_blocked and the fresh round");
+        let blocked = review
+            .iter()
+            .find(|span| span.kind == "merge_blocked")
+            .expect("the refusal recorded");
+        assert_eq!(blocked.stage, Stage::Merge);
+        assert_eq!(
+            blocked.ts, NOW,
+            "the refusal is stamped now (GitHub has no fact for it)"
+        );
+        assert_eq!(attr(blocked, "pr"), Some(&json!(5)));
+        assert_eq!(
+            attr(blocked, "reason"),
+            Some(&json!("review_not_requested")),
+            "the gate check runs before the same pass opens the round — the \
+             merge arrives while no round exists yet, so that is the refusal"
+        );
+        assert!(
+            store
+                .read_item(&it)
+                .spans
+                .iter()
+                .all(|span| span.kind != "pr_merged"),
+            "the merge never lands while the gate blocks"
+        );
+        // The round opened on the same pass: the item is review-pending.
+        let view = &views(&store)
+            .into_iter()
+            .find(|(ref_, _)| ref_ == &it)
+            .unwrap()
+            .1;
+        assert_eq!(view.state, Some(ItemState::ReviewPending));
+
+        // A live approval of the round's token (the review API's own
+        // append, validation passed) unblocks the merge on the next
+        // pass. Its stamp is later than the request's — the real order
+        // the store sorts on.
+        let approve = spiral_core::review::span_review_decision(
+            "2027-01-02T00:00:00Z",
+            &it,
+            FACTORY,
+            spiral_core::review::Decision::Approve,
+            "ada",
+            "r1-abc123",
+        );
+        store.append(&approve).expect("the approval appends");
+        assert_eq!(gate_spans(&store, &it).len(), 3);
+
+        let second = ingest_github(
+            &store,
+            &gh,
+            std::slice::from_ref(&target),
+            &trusted,
+            &views(&store),
+            FACTORY,
+            NOW,
+        );
+        assert_eq!(second.errors, 0);
+        let merged = store
+            .read_item(&it)
+            .spans
+            .into_iter()
+            .filter(|span| span.kind == "pr_merged")
+            .collect::<Vec<_>>();
+        assert_eq!(merged.len(), 1, "the approved merge lands");
+        assert_eq!(
+            merged[0].ts, "2026-12-10T15:00:00Z",
+            "stamped with GitHub's merge time"
+        );
+        assert_eq!(merged[0].stage, Stage::Merge);
+        assert_eq!(attr(&merged[0], "pr"), Some(&json!(5)));
+        let _ = &mut review;
+    }
+
+    /// The gate off is untouched: a `human_review = false` target with
+    /// reviewers configured (or none) merges exactly as before, and no
+    /// review round ever opens for it.
+    #[test]
+    fn an_ungated_target_merges_and_requests_nothing() {
+        let home = TempHome::new("review-gate-off");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed_verified(&store, &it);
+        let gh = FakeGitHub::new().with_pr(
+            "octo/sp",
+            "agent/issue-7",
+            PullRequest::merged(5, "abc123", "2026-12-10T10:00:00Z", "2026-12-10T15:00:00Z"),
+        );
+        let target = Target {
+            repo: "octo/sp".into(),
+            default_branch: "master".into(),
+            release: "tag".into(),
+            cd: false,
+            soak_paths: vec![],
+            deploy_workflow: None,
+            rollback_input: None,
+            owner: None,
+            human_review: false,
+            reviewers: vec![String::from("ada")],
+        };
+        let report = ingest_github(&store, &gh, &[target], &[], &views(&store), FACTORY, NOW);
+        assert_eq!(report.errors, 0);
+        assert!(
+            store
+                .read_item(&it)
+                .spans
+                .iter()
+                .all(|span| span.source != "spiral"),
+            "no review span, no round, no block"
+        );
+        assert!(
+            store
+                .read_item(&it)
+                .spans
+                .iter()
+                .any(|span| span.kind == "pr_merged"),
+            "the merge records exactly as the pre-#129 pass did"
+        );
+        let view = &views(&store)
+            .into_iter()
+            .find(|(ref_, _)| ref_ == &it)
+            .unwrap()
+            .1;
+        assert_eq!(view.state, Some(ItemState::Merged));
     }
 }

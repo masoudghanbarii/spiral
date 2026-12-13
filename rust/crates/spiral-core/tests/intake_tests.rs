@@ -74,6 +74,8 @@ fn test_factory() -> Factory {
             deploy_workflow: None,
             rollback_input: None,
             owner: None,
+            human_review: false,
+            reviewers: vec![],
         }],
         quality_budget: None,
     }

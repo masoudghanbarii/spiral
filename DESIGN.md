@@ -42,6 +42,7 @@ Every `ItemState` variant (`spiral-core::state`) and its color:
 | Queued     | ○     | textSoft  |
 | Building   | ●     | gold400   |
 | Verifying  | ●     | info      |
+| ReviewPending | ○ | info      |
 | Merged     | ✓     | success   |
 | Released   | ✓     | success   |
 | Live       | ✓     | success   |
@@ -77,7 +78,7 @@ Every `ItemState` variant (`spiral-core::state`) and its color:
 | success | `#4ADE80` | Positive, running-late states (with glyph) |
 | warning | `#FB923C` | Parked attention (with glyph) |
 | error | `#F87171` | Failure and rollback (with glyph) |
-| info | `#7DD3FC` | Verifying state (with glyph) |
+| info | `#7DD3FC` | Verifying and review-pending states (with glyph) |
 
 ### alpha
 

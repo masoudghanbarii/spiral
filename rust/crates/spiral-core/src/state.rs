@@ -30,6 +30,9 @@ pub enum ItemState {
     Queued,
     Building,
     Verifying,
+    /// The human review gate (issue #129): verification passed, the merge
+    /// waits for a live human approval.
+    ReviewPending,
     Merged,
     Released,
     Live,
@@ -105,6 +108,16 @@ pub struct ItemView {
     /// pre-#126 item serialises exactly as before).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The reviewer the open review round names (issue #129): the newest
+    /// `spiral`-sourced `review_requested` span's `attrs.reviewer`. `None`
+    /// while no review round ever opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    /// The open review round's token (issue #129): the newest
+    /// `spiral`-sourced `review_requested` span's `attrs.token` — the
+    /// supersession token an approval must carry to satisfy the gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_token: Option<String>,
 }
 
 /// Chronological sort key of a span timestamp (the tuple [`Span::ts_key`]
@@ -238,6 +251,29 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 // run stays readable in place (the store is append-only).
                 if state == Some(ItemState::Failed) {
                     state = Some(ItemState::Queued);
+                }
+            }
+            // The human review gate (issue #129): a `spiral`-sourced
+            // review span moves the state; the same kind from any other
+            // source is not review state and leaves it unchanged below.
+            _ if crate::review::is_review_span(span) => {
+                match span.kind.as_str() {
+                    "review_requested" => {
+                        state = Some(ItemState::ReviewPending);
+                        if let Some(reviewer) = span.attrs.get("reviewer").and_then(Value::as_str) {
+                            view.reviewer = Some(reviewer.to_string());
+                        }
+                        if let Some(token) = span.attrs.get("token").and_then(Value::as_str) {
+                            view.review_token = Some(token.to_string());
+                        }
+                    }
+                    // A rejection sends the work back to the builder.
+                    "review_rejected" => state = Some(ItemState::Building),
+                    // An approval or a dismissal leaves the item in
+                    // review-pending: the approval waits for the merge
+                    // (the next ingest pass), a dismissal waits for the
+                    // fresh round the next pass opens.
+                    _ => {}
                 }
             }
             // Kinds not listed (the GitHub-derived kinds arrive with F6,

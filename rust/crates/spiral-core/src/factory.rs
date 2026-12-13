@@ -287,6 +287,19 @@ pub struct Target {
     /// not an email is rejected, never silently substituted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The human review gate (issue #129): `true` holds every merge of
+    /// this target between a passed verification and a live human
+    /// approval (the item sits in the `ReviewPending` state). Optional;
+    /// absent means no gate — exactly the pre-#129 behavior — so an
+    /// existing factory needs no edit.
+    #[serde(default)]
+    pub human_review: bool,
+    /// The reviewer pool the gate assigns from (issue #129), primary
+    /// first: the first member that validates (a factory-trusted author,
+    /// never a bot) is the assigned reviewer, the next valid one is the
+    /// fallback. Optional; empty means no reviewer configured.
+    #[serde(default)]
+    pub reviewers: Vec<String>,
 }
 
 /// The `[intake_routing]` table of `factory.toml` (issue #127): the
@@ -534,6 +547,17 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                     i
                 ));
             }
+        }
+        // The human review gate (issue #129): a gate with an empty
+        // reviewer pool would hold every merge forever — nobody could
+        // ever be assigned, so the configuration is an error up front,
+        // never a silent dead end.
+        if target.human_review && target.reviewers.is_empty() {
+            errors.push(format!(
+                "factory.toml: target[{}].repo {:?} turns the human review gate on with an \
+                 empty reviewers pool",
+                i, target.repo
+            ));
         }
     }
 

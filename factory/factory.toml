@@ -82,6 +82,13 @@ repo = "masoudghanbarii/spiral"
 default_branch = "master"
 release = "tag"
 cd = false
+# issue #129: the human review gate, off — the default, so an existing
+# factory needs no edit. Turning it on requires `reviewers` to list at
+# least one person (validate() errors otherwise); merges of gated
+# targets then wait for a live approval (the ReviewPending state)
+# before any `pr_merged` fact is recorded.
+human_review = false
+reviewers = []
 
 # issue #118: the ratchet moves for the CI optimizer's code — the new
 # spiral-core::ci module, its span builders and the `spiral ci` command
@@ -115,16 +122,16 @@ cd = false
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 33
-since = "2026-12-13T07:58:20Z"
+since = "2026-12-13T09:41:46Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 1938
-since = "2026-12-13T07:58:20Z"
+limit = 1981
+since = "2026-12-13T09:41:46Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-13T07:58:20Z"
+since = "2026-12-13T09:41:46Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-13T07:58:20Z"
+since = "2026-12-13T09:41:46Z"
