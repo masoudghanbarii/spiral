@@ -208,6 +208,15 @@ fn build_runner_wiring<'a>(
                     .map(|level| (model.clone(), level))
             })
             .collect(),
+        // The agent-assignment rotation (issue #107): the runner pins
+        // every dequeued run to the rotation's next eligible agent and
+        // leases that agent's credential. An unconfigured (member-less)
+        // rotation dispatches exactly as before — unpinned — so the
+        // wiring is always-on and operators opt in per member with
+        // `spiral assignment add`.
+        assignment: Some(builder_runner::AssignmentConfig {
+            home: home.join("assignment"),
+        }),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

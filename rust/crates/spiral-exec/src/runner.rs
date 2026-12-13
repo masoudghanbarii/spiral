@@ -22,6 +22,7 @@
 
 use crate::agent::AgentRunner;
 use crate::github::GitHub;
+use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
@@ -32,6 +33,7 @@ use spiral_core::runner::{
 };
 use spiral_store::trace::TraceStore;
 use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
 /// A run's per-attempt limit and the whole run's soft-warning rhythm
@@ -80,6 +82,22 @@ pub struct RunnerConfig {
     /// The operator's saved effort per model (issue #105), keyed by the
     /// chain-entry text (`provider/model`); empty, no run carries one.
     pub efforts: BTreeMap<String, EffortLevel>,
+    /// The agent-assignment rotation (issue #107): when set, every
+    /// dequeued run pins to the rotation's next eligible agent — the
+    /// run's credential lease rides the agent's credential and the
+    /// run-started span records the assignment. The rotation's home is
+    /// the spiral home's `assignment/` directory; an unconfigured
+    /// (member-less) rotation dispatches exactly as before — unpinned.
+    pub assignment: Option<AssignmentConfig>,
+}
+
+/// The agent-assignment rotation's configuration (issue #107): where
+/// the durable rotation state lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssignmentConfig {
+    /// The assignment store's directory (the spiral home's
+    /// `assignment/`): `rotation.json` plus the row lock.
+    pub home: PathBuf,
 }
 
 /// A run's completion, what [`run_one`] hands back (issue #41).
@@ -144,6 +162,9 @@ pub struct Current {
     pub issue: u64,
     /// The epoch the run started.
     pub started_epoch: f64,
+    /// The pinned agent (issue #107), `None` on an unpinned run (no
+    /// rotation configured, or the dispatch went round the pin).
+    pub agent: Option<String>,
 }
 
 impl JobQueue {
@@ -318,6 +339,7 @@ pub fn run_one(
     queue: Option<&JobQueue>,
     job: &IntakeJob,
     run: u64,
+    pinned: Option<&Assignment>,
     now: &mut dyn FnMut() -> f64,
 ) -> RunOutcome {
     let item = &job.item;
@@ -331,17 +353,25 @@ pub fn run_one(
     // The credential lease (issue #102): each agent run requests a
     // lease before starting. A refused lease never starts the run —
     // no span, no label, no comment, and nothing orphaned (the
-    // acquiring ticket releases on the way out).
+    // acquiring ticket releases on the way out). The leased credential
+    // rides the pinned agent's (issue #107): the dequeued run's
+    // credential ownership stays with the rotation member it was
+    // assigned to, for the run's whole duration.
     let mut lease = match &config.proxy {
-        Some(proxy) => match crate::credproxy::LeaseTicket::acquire(proxy, run, now()) {
-            Ok(ticket) => Some(ticket),
-            Err(fail) => {
-                return RunOutcome::LeaseRefused {
-                    repo: repo_full,
-                    reason: fail.reason(),
-                };
+        Some(proxy) => {
+            let credential = pinned
+                .map(|p| p.credential.as_str())
+                .unwrap_or(&proxy.credential_id);
+            match crate::credproxy::LeaseTicket::acquire_credential(proxy, credential, run, now()) {
+                Ok(ticket) => Some(ticket),
+                Err(fail) => {
+                    return RunOutcome::LeaseRefused {
+                        repo: repo_full,
+                        reason: fail.reason(),
+                    };
+                }
             }
-        },
+        }
         None => None,
     };
 
@@ -378,6 +408,7 @@ pub fn run_one(
             &transcript,
             &ts0,
             version,
+            pinned.map(|p| p.agent_id.as_str()),
         ),
     );
 
@@ -422,7 +453,8 @@ pub fn run_one(
 
     // The in-flight slot, for the queue-ack's `current` line, held for
     // the whole chain (set before the comment, cleared with the
-    // cleanup below).
+    // cleanup below). The line names the pinned agent too (issue
+    // #107): an operator watching the queue sees who is running it.
     if let Some(queue) = queue {
         set_current(
             queue,
@@ -431,6 +463,7 @@ pub fn run_one(
                 repo: repo_full.clone(),
                 issue: item.issue,
                 started_epoch: t0,
+                agent: pinned.map(|p| p.agent_id.clone()),
             },
         );
     }
@@ -779,7 +812,47 @@ pub fn serve(
             }
             continue;
         };
-        let _ = run_one(github, agent, store, config, Some(queue), &job, run, now);
+        // The dequeue-time pin (issue #107): the rotation hands the
+        // dequeued run its agent, and the run's credential lease rides
+        // that agent's credential for the run's whole duration. A busy
+        // rotation is answered by retrying once and then dispatching
+        // unpinned — the queue never waits on an operator's mutation.
+        let pinned = config
+            .assignment
+            .as_ref()
+            .and_then(|assignment| pinned_agent(assignment, &job.delivery));
+        let _ = run_one(
+            github,
+            agent,
+            store,
+            config,
+            Some(queue),
+            &job,
+            run,
+            pinned.as_ref(),
+            now,
+        );
         served += 1;
     }
+}
+
+/// The dispatch query (issue #107): the rotation's next eligible agent
+/// for this delivery, from the store's non-blocking turn-taking. A busy
+/// rotation is retried once, then the run goes unpinned for this
+/// dispatch — retryable-busy, never a blocking wait. A refused or
+/// duplicate-dispatched event (`None` in both) runs unpinned too: the
+/// duplicate guard inside the store means a redelivered event never
+/// spends a second turn even when the intake's in-memory guard forgot
+/// it across a restart.
+fn pinned_agent(config: &AssignmentConfig, delivery: &str) -> Option<Assignment> {
+    use spiral_store::assignment_store::AssignmentStore;
+    let store = AssignmentStore::open(&config.home).ok()?;
+    for attempt in 0..2 {
+        match store.next_task_agent(delivery) {
+            Ok(assignment) => return assignment,
+            Err(e) if e.is_retryable() && attempt == 0 => continue,
+            Err(_) => return None,
+        }
+    }
+    None
 }

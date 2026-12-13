@@ -614,14 +614,29 @@ pub struct LeaseTicket {
 
 impl LeaseTicket {
     /// Acquire a lease for `run_id` (issue #102: each agent run
-    /// requests a lease before starting).
+    /// requests a lease before starting) — the config's default
+    /// credential.
     pub fn acquire(config: &ProxyConfig, run_id: u64, now: f64) -> Result<LeaseTicket, LeaseFail> {
+        Self::acquire_credential(config, &config.credential_id, run_id, now)
+    }
+
+    /// Acquire a lease for `run_id` on an explicit credential (issue
+    /// #107's rotation pin: the dequeued run leases the assigned
+    /// member's credential, pinning the run's credential ownership to
+    /// that agent). [`LeaseTicket::acquire`] is this with the config's
+    /// default credential.
+    pub fn acquire_credential(
+        config: &ProxyConfig,
+        credential_id: &str,
+        run_id: u64,
+        now: f64,
+    ) -> Result<LeaseTicket, LeaseFail> {
         let store: CredHandle = Arc::new(Mutex::new(
             CredentialStore::open(&config.store_path).map_err(LeaseFail::Store)?,
         ));
         Self::acquire_over(
             store,
-            &config.credential_id,
+            credential_id,
             &config.key,
             config.ttl_seconds,
             run_id,

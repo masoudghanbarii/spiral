@@ -1020,6 +1020,17 @@ impl CredentialStore {
             .and_then(|l| l["version"].as_u64())
     }
 
+    /// The credential a lease rode (the rotation's diagnostics and the
+    /// tests' discriminator — issue #107's pin must show up here):
+    /// `None` for an unknown lease id.
+    pub fn lease_credential(&self, lease_id: &str) -> Option<String> {
+        self.doc["leases"].as_array().and_then(|list| {
+            list.iter()
+                .find(|l| l["id"].as_str() == Some(lease_id))
+                .and_then(|l| l["credential"].as_str().map(str::to_string))
+        })
+    }
+
     /// The most recent lease's id for a run (the tests' and the
     /// recovery paths' lookup): `None` when the run holds no lease.
     pub fn lease_id_by_run(&self, run_id: u64) -> Option<String> {

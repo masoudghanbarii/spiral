@@ -12,6 +12,7 @@
 //! `spiral` with no subcommand prints usage and exits 2.
 
 use spiral_cli::analyze;
+use spiral_cli::assignment;
 use spiral_cli::automation;
 use spiral_cli::credproxy;
 use spiral_cli::experiment;
@@ -33,6 +34,7 @@ fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
         Some("serve") => serve_cmd(&argv[1..]),
+        Some("assignment") => std::process::exit(assignment::run(&argv[1..])),
         Some("automation") => std::process::exit(automation::run(&argv[1..])),
         Some("credproxy") => std::process::exit(credproxy::run(&argv[1..])),
         Some("ingest") => std::process::exit(ingest::run(&argv[1..])),

@@ -82,6 +82,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         proxy: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        assignment: None,
     }
 }
 
@@ -138,7 +139,17 @@ fn a_success_runs_one_attempt_and_reports_done() {
     let cfg = config(&["alpha"]);
     let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
 
-    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
 
     assert_eq!(
         outcome,
@@ -224,7 +235,17 @@ fn a_summary_comment_and_a_closed_issue_colour_the_done_note() {
     let cfg = config(&["alpha"]);
     let mut now = clock(&[1000.0, 1000.0, 1000.0, 1000.0, 1000.0]);
 
-    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
 
     assert_eq!(
         outcome,
@@ -255,7 +276,17 @@ fn a_failed_attempt_falls_back_to_the_next_chain_entry() {
     // its exit ts, t_end.
     let mut now = clock(&[1000.0, 1000.0, 1001.0, 1002.0, 1003.0, 1003.0, 1004.0]);
 
-    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
 
     assert_eq!(
         outcome,
@@ -330,7 +361,17 @@ fn an_unprovable_effort_is_warned_and_the_applied_level_is_recorded() {
     );
     let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
 
-    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
 
     assert_eq!(
         outcome,
@@ -402,7 +443,17 @@ fn the_fallback_rechecks_the_model_actually_invoked() {
     // its exit ts, t_end.
     let mut now = clock(&[1000.0, 1000.0, 1001.0, 1002.0, 1003.0, 1003.0, 1004.0]);
 
-    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
 
     assert_eq!(
         outcome,
@@ -458,7 +509,17 @@ fn a_level_free_run_stamps_no_effort_attr() {
     let cfg = config(&["alpha"]);
     let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
 
-    run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
 
     let comments = gh.comments();
     assert_eq!(comments.len(), 2, "start and done only, no effort warn");
@@ -481,7 +542,17 @@ fn the_last_attempt_failing_is_a_timeout_on_a_limit_kill() {
     let cfg = config(&["alpha"]);
     let mut now = clock(&[EPOCH, EPOCH, 1001.0, 1002.0]);
 
-    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 9, &mut now);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job(998.0),
+        9,
+        None,
+        &mut now,
+    );
 
     assert_eq!(
         outcome,
@@ -525,7 +596,17 @@ fn a_spawn_failure_records_exit_minus_one() {
     let cfg = config(&["alpha"]);
     let mut now = clock(&[1000.0, 1000.0, 1001.0, 1002.0]);
 
-    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 9, &mut now);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job(998.0),
+        9,
+        None,
+        &mut now,
+    );
 
     assert_eq!(
         outcome,
@@ -551,7 +632,17 @@ fn a_repo_without_a_checkout_never_starts() {
     cfg.home.repos.clear();
     let mut now = clock(&[]);
 
-    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(0.0), 3, &mut now);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job(0.0),
+        3,
+        None,
+        &mut now,
+    );
 
     assert_eq!(outcome, RunOutcome::NoCheckout { repo: REPO.into() });
     assert_eq!(gh.calls(), 0, "nothing was labelled or commented");
@@ -570,7 +661,17 @@ fn a_run_in_flight_warns_once_per_whole_ten_minutes() {
     let cfg = config(&["alpha"]);
     let mut now = clock(&[1000.0, 1700.0, 1700.0, 1700.0, 1700.0]);
 
-    run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
 
     let spans = store.read_item(&item()).spans;
     let warnings: Vec<_> = spans
@@ -595,7 +696,17 @@ fn the_store_failing_never_stops_the_run() {
     let cfg = config(&["alpha"]);
     let mut now = clock(&[1000.0, 1000.0, 1000.0, 1000.0, 1000.0]);
 
-    let outcome = run_one(&gh, &agent, &store, &cfg, None, &job(998.0), 7, &mut now);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
 
     assert_eq!(
         outcome,
@@ -644,6 +755,7 @@ fn the_queue_assigns_ids_at_enqueue_and_names_the_position() {
                 repo: "acme/widget".into(),
                 issue: 7,
                 started_epoch: 480.0,
+                agent: None,
             }),
             555.0
         ),

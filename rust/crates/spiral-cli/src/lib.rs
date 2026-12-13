@@ -6,8 +6,10 @@
 //! HTML, byte-identical to the Python. `score` is the scorecard command
 //! (ADR-0001 F7). `analyze` is the engine analysis command (issue #37).
 //! `update` is the pull-based self-delivery command (ADR-0001 D16).
+//! `assignment` is the rotation's operator edge (issue #107).
 
 pub mod analyze;
+pub mod assignment;
 pub mod automation;
 pub mod credproxy;
 pub mod experiment;
