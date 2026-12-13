@@ -33,6 +33,9 @@ padding:5px 6px;margin:3px 2px;font-size:11px}
 #refreshed{color:var(--dim);font-size:10px}
 .warnbar{border:1px solid var(--warn);border-radius:8px;padding:6px 10px;margin-bottom:10px;color:var(--warn)}
 a{color:var(--acc);text-decoration:none}
+button.rbtn{cursor:pointer;background:var(--panel);color:var(--acc);border:1px solid var(--line);
+border-radius:4px;font-size:11px;padding:1px 8px}
+button.rbtn:disabled{cursor:not-allowed;color:var(--dim);opacity:.55}
 timeline{font-size:11px}
 </style></head><body>
 <h1>issue-agent — lifecycle</h1>
@@ -142,12 +145,43 @@ function sourceCell(it){const parts=[];
 if(it.created_by_automation)parts.push(pill('warn',it.created_by_automation));
 if(it.created_by_run!=null)parts.push('<code>run '+esc(it.created_by_run)+'</code>');
 return parts.length?parts.join(' '):'<span class="dim">—</span>';}
+// The retry action (issue #115): re-queue a failed run from the
+// dashboard. One button per work item row, enabled only while the item's
+// state is `failed` and the server reports a retry allowed; a submitted
+// retry shows "restarting…" until the new attempt links (and the state
+// fold moves the item out of failed), a refused one shows the server's
+// message and restores the button. The permission gate is the serve
+// surface itself: the endpoint is loopback-only (127.0.0.1), the same
+// boundary every mutating `spiral` command uses, so the button only
+// reaches a dashboard the operator is running on their own machine.
+let retryBusy=null;
+function retryCell(it){const r=it.retry||{};
+ if(retryBusy===it.item)return pill('warn','retrying…');
+ if(r.pending)return pill('warn','restarting…');
+ if(it.state!=='failed')return '<span class="dim">—</span>';
+ return '<button class="rbtn" data-item="'+esc(it.item)+'"'+
+ (r.allowed===false?' disabled':'')+
+ ' title="'+esc(r.allowed===false?'retry unavailable: '+String(r.reason||'').replace(/_/g,' '):'retry the last failed run')+
+ '">retry</button>';}
+async function retryItem(item){if(retryBusy)return;
+ if(!confirm('retry the last failed run of '+item+'?'))return;
+ retryBusy=item;pollItems();
+ try{const res=await fetch('/api/runs/'+encodeURIComponent(item)+'/retry',
+  {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  const data=await res.json().catch(function(){return null;});
+  if(!res.ok){const msg=(data&&(data.message||data.error))||('HTTP '+res.status);
+   alert('retry refused ('+res.status+'): '+msg);}
+ }catch(e){alert('retry failed: '+e);}
+ finally{retryBusy=null;pollItems();}}
+function initRetryEvents(){const el=document.getElementById('workitems');
+ el.addEventListener('click',function(e){const t=e.target;const btn=t&&t.closest?t.closest('button.rbtn'):null;
+ if(btn)retryItem(btn.getAttribute('data-item'));});}
 function renderItems(d){const el=document.getElementById('workitems');
 const items=d.items||[];
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{rows+='<tr><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+
-'</td><td>'+sourceCell(it)+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td>'+shortIso(it.last_ts)+'</td></tr>';});
-el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>runs</th><th>retries</th><th>last activity</th></tr>'+rows+'</table>'+
+'</td><td>'+sourceCell(it)+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td></tr>';});
+el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>runs</th><th>retries</th><th>last activity</th><th>retry</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';
 renderBoard(d);}
 const BOARD=['intake','plan','build','verify','merge','release','deploy','failed','improve'];
@@ -253,6 +287,7 @@ renderMetrics(await res.json());}catch(e){document.getElementById('metrics').inn
 poll();setInterval(poll,5000);
 pollItems();setInterval(pollItems,5000);
 initStageEvents();
+initRetryEvents();
 pollScorecards();setInterval(pollScorecards,5000);
 pollMetrics();setInterval(pollMetrics,5000);
 </script></body></html>

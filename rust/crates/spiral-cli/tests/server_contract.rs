@@ -1027,3 +1027,449 @@ fn test_page_contract_board_and_debounced_stage_filter() {
     let filter_listener = text.find("input.addEventListener('input',function(){stageState.filter=input.value.trim();stageFilterChanged();})");
     assert!(filter_listener.is_some(), "filter input is debounced");
 }
+
+// ------------------------------------------------------------- retry (#115)
+
+/// One POST round-trip: the body rides its `Content-Length`, the
+/// response is read back exactly as `get` reads it.
+fn post(port: u16, path: &str, body: &[u8]) -> (u16, Vec<u8>, HashMap<String, String>) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        stream,
+        "POST {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    stream.write_all(body).unwrap();
+    stream.flush().unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).unwrap();
+    header_split(buf)
+}
+
+/// The (status, body, headers) triple of one raw response.
+fn header_split(buf: Vec<u8>) -> (u16, Vec<u8>, HashMap<String, String>) {
+    let header_end = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("no header terminator");
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let status: u16 = lines
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_lowercase(), v.trim().to_string());
+        }
+    }
+    (status, buf[header_end + 4..].to_vec(), headers)
+}
+
+/// An owner dashboard with its own trace store, serving on a loopback
+/// port; the item's failed run 51 is on file (queued → started → failed
+/// finish), so the retry is allowed.
+fn retry_dashboard(home: String) -> (u16, ()) {
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let item = "masoudghanbarii/spiral#115";
+        for (ts, kind, attrs) in [
+            ("2026-12-10T21:00:00Z", "queued", serde_json::json!({})),
+            ("2026-12-10T21:30:00Z", "run_started", serde_json::json!({})),
+            (
+                "2026-12-10T21:40:00Z",
+                "run_finished",
+                serde_json::json!({"status": "failed"}),
+            ),
+        ] {
+            store
+                .append(&work_span(item, Some(51), ts, kind, attrs))
+                .unwrap();
+        }
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    (port, ())
+}
+
+/// The endpoint path for the fixture item, URL-encoded the way the
+/// dashboard's `encodeURIComponent` spells it.
+const RETRY_PATH: &str = "/api/runs/masoudghanbarii%2Fspiral%23115/retry";
+
+/// A retry of the failed run is accepted, appends one `retry_initiated`
+/// span linked to the same item (the failed run's spans stay), and the
+/// re-queue shows up in the served work items: state `queued`, the
+/// button pending until the new attempt links.
+#[test]
+fn test_retry_endpoint_requeues_a_failed_run() {
+    let home = tmp_path("retry-accept");
+    let (port, _) = retry_dashboard(home.clone());
+    let (status, body, _) = post(port, RETRY_PATH, b"{}");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(
+        payload["item"],
+        serde_json::json!("masoudghanbarii/spiral#115")
+    );
+    assert_eq!(payload["of_run"], serde_json::json!(51));
+    assert_eq!(payload["state"], serde_json::json!("queued"));
+
+    // The failed run's evidence stays readable; the retry span joined it.
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&"masoudghanbarii/spiral#115".parse().unwrap());
+    assert_eq!(trace.spans.len(), 4);
+    let retry_kind = "retry_initiated";
+    assert!(trace.spans.iter().any(|s| s.kind == retry_kind));
+    let retry_span = trace.spans.iter().find(|s| s.kind == retry_kind).unwrap();
+    assert_eq!(retry_span.attrs["of_run"], serde_json::json!(51));
+    // The new span is linked to the same work item; the failure's
+    // run_started/run_finished pair is untouched.
+    assert!(trace
+        .spans
+        .iter()
+        .any(|s| s.kind == "run_started" && s.run == Some(51)));
+    assert!(trace
+        .spans
+        .iter()
+        .any(|s| s.kind == "run_finished" && s.run == Some(51)));
+    assert_eq!(retry_span.run, None);
+
+    // The work items payload reflects the re-queue: state queued, the
+    // retry pending (no attempt linked yet), the button not allowed.
+    let (status, items_body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let items: Value = serde_json::from_slice(&items_body).unwrap();
+    let row = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#115"))
+        .expect("the retried item")
+        .clone();
+    assert_eq!(row["state"], serde_json::json!("queued"));
+    assert_eq!(row["retry"]["allowed"], serde_json::json!(false));
+    assert_eq!(row["retry"]["pending"], serde_json::json!(true));
+    assert_eq!(row["retry"]["attempt_run"], serde_json::Value::Null);
+    assert_eq!(row["latest_run_status"], serde_json::json!("failed"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A second POST inside the guard window is refused with the pending
+/// conflict — the double-submit pitfall — while the guard's window
+/// itself expires (the TTL is what a stuck re-queue waits out).
+#[test]
+fn test_retry_refuses_double_submit_inside_the_window() {
+    let home = tmp_path("retry-double");
+    let (port, _) = retry_dashboard(home.clone());
+    let (first, _, _) = post(port, RETRY_PATH, b"{}");
+    assert_eq!(first, 200);
+    let (second, body, _) = post(port, RETRY_PATH, b"{}");
+    assert_eq!(second, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("pending_retry"));
+    // And nothing was appended twice: one retry span for the item.
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&"masoudghanbarii/spiral#115".parse().unwrap());
+    assert_eq!(
+        trace
+            .spans
+            .iter()
+            .filter(|s| s.kind == "retry_initiated")
+            .count(),
+        1
+    );
+    let _ = std::fs::remove_dir_all(&home);
+
+    // The TTL: a guard slot frees itself once the window passes.
+    let guard = server::RetryGuard::new();
+    assert!(guard
+        .admit("masoudghanbarii/spiral#115", 1000.0, 300.0)
+        .is_none());
+    assert_eq!(
+        guard.admit("masoudghanbarii/spiral#115", 1100.0, 300.0),
+        Some(200.0)
+    );
+    assert_eq!(
+        guard.admit("masoudghanbarii/spiral#115", 1200.0, 300.0),
+        Some(100.0)
+    );
+    // At 1300.0 the 1000.0 acceptance is exactly at the window edge: the
+    // slot freed, a retry is admitted again.
+    assert!(guard
+        .admit("masoudghanbarii/spiral#115", 1300.0, 300.0)
+        .is_none());
+}
+
+/// A refusal releases the button immediately: a not-failed item answers
+/// 409 `not_failed` as often as it is asked, never a stale `pending`.
+#[test]
+fn test_retry_refusal_releases_the_slot() {
+    let home = tmp_path("retry-release");
+    let item = "masoudghanbarii/spiral#115";
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // A clean success — nothing failed, nothing to retry.
+        store
+            .append(&work_span(
+                item,
+                Some(9),
+                "2026-12-10T21:30:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+        store
+            .append(&work_span(
+                item,
+                Some(9),
+                "2026-12-10T21:40:00Z",
+                "run_finished",
+                serde_json::json!({"status": "success"}),
+            ))
+            .unwrap();
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    for _ in 0..2 {
+        let (status, body, _) = post(port, RETRY_PATH, b"{}");
+        assert_eq!(status, 409);
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["error"], serde_json::json!("not_failed"));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Pitfall: a retry colliding with a live attempt. A run the item's
+/// trace opened and never finished answers 409 `attempt_in_flight` —
+/// and the refusal releases, so the same answer comes again.
+#[test]
+fn test_retry_refuses_a_run_in_flight() {
+    let home = tmp_path("retry-inflight");
+    let item = "masoudghanbarii/spiral#115";
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for (ts, kind, attrs) in [
+            ("2026-12-10T21:00:00Z", "queued", serde_json::json!({})),
+            ("2026-12-10T21:30:00Z", "run_started", serde_json::json!({})),
+            (
+                "2026-12-10T21:40:00Z",
+                "run_finished",
+                serde_json::json!({"status": "failed"}),
+            ),
+            ("2026-12-11T21:00:00Z", "queued", serde_json::json!({})),
+            ("2026-12-11T21:30:00Z", "run_started", serde_json::json!({})),
+        ] {
+            store
+                .append(&work_span(
+                    item,
+                    if ts.starts_with("2026-12-11") {
+                        Some(53)
+                    } else {
+                        Some(51)
+                    },
+                    ts,
+                    kind,
+                    attrs,
+                ))
+                .unwrap();
+        }
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    for _ in 0..2 {
+        let (status, body, _) = post(port, RETRY_PATH, b"{}");
+        assert_eq!(status, 409);
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["error"], serde_json::json!("attempt_in_flight"));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Pitfall: the root event missing. A failure standing without its
+/// `run_started` span — and an item the store has never seen — both
+/// answer 422 `root_event_missing`. The retried-but-not-stored attempt
+/// released its slot, so asking again answers the same way.
+#[test]
+fn test_retry_refuses_when_root_event_missing() {
+    let home = tmp_path("retry-root");
+    let item = "masoudghanbarii/spiral#115";
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    {
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&work_span(
+                item,
+                Some(51),
+                "2026-12-10T21:30:00Z",
+                "verdict",
+                serde_json::json!({"overall": "fail"}),
+            ))
+            .unwrap();
+        store
+            .append(&work_span(
+                item,
+                Some(51),
+                "2026-12-10T21:40:00Z",
+                "run_finished",
+                serde_json::json!({"status": "failed"}),
+            ))
+            .unwrap();
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    for _ in 0..2 {
+        let (status, body, _) = post(port, RETRY_PATH, b"{}");
+        assert_eq!(status, 422);
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["error"], serde_json::json!("root_event_missing"));
+    }
+    // An item the store never held: no root event either.
+    let (status, body, _) = post(
+        port,
+        "/api/runs/masoudghanbarii%2Fspiral%23999/retry",
+        b"{}",
+    );
+    assert_eq!(status, 422);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("root_event_missing"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A misspelled item ref (400 `bad_item`) and a body that is neither
+/// empty nor a JSON object (400 `bad_body`) never reach the store.
+#[test]
+fn test_retry_refuses_bad_item_and_bad_body() {
+    let home = tmp_path("retry-bad");
+    let (port, _) = retry_dashboard(home.clone());
+    // No '#' in the item text.
+    let (status, body, _) = post(port, "/api/runs/masoudghanbarii%2Fspiral/retry", b"{}");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_item"));
+    // A body of the wrong shape.
+    let (status, body, _) = post(port, RETRY_PATH, b"not json");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// An oversized body is refused unread with 413 — the retry endpoint
+/// takes a note, not a payload.
+#[test]
+fn test_retry_refuses_an_oversized_body() {
+    let home = tmp_path("retry-big");
+    let (port, _) = retry_dashboard(home.clone());
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        stream,
+        "POST {} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: 999999\r\n\r\n",
+        RETRY_PATH
+    )
+    .unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).unwrap();
+    let (status, body, _) = header_split(buf);
+    assert_eq!(status, 413);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("body_too_large"));
+    // Refused before any effect: no retry span, no guard slot held.
+    let (status, _, _) = post(port, RETRY_PATH, b"{}");
+    assert_eq!(
+        status, 200,
+        "the oversized refusal held no guard slot — the retry still wins"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The retry route is POST-only exactly like the rest of the server:
+/// a GET of the route is 404 and any other method stays 501.
+#[test]
+fn test_retry_is_post_only_and_other_methods_stay_501() {
+    let home = tmp_path("retry-methods");
+    let (port, _) = retry_dashboard(home.clone());
+    let (status, _, _) = get(port, RETRY_PATH);
+    assert_eq!(status, 404);
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "PUT {RETRY_PATH} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n"
+    )
+    .unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).unwrap();
+    let (status, _, _) = header_split(buf);
+    assert_eq!(status, 501);
+    // A POST that is not the retry route: the same 501 Python parity.
+    let (status, _, _) = post(port, "/api/other", b"{}");
+    assert_eq!(status, 501);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The issue's `/api/v1/runs/{item}/retry` spelling is an alias of the
+/// same endpoint.
+#[test]
+fn test_retry_v1_alias_works() {
+    let home = tmp_path("retry-alias");
+    let (port, _) = retry_dashboard(home.clone());
+    let (status, body, _) = post(
+        port,
+        "/api/v1/runs/masoudghanbarii%2Fspiral%23115/retry",
+        b"{}",
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    let (status, _, _) = post(
+        port,
+        "/api/v1/runs/masoudghanbarii%2Fspiral%23115/retry",
+        b"{}",
+    );
+    assert_eq!(status, 409, "the alias shares the guard window");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The served page carries the retry button and its state machine: the
+/// enabled-only-when-failed rule, the pending/busy spellings, and the
+/// POST the button issues.
+#[test]
+fn test_page_contract_retry_button() {
+    let text = spiral_cli::page::PAGE;
+    for needle in [
+        "function retryCell(",
+        "async function retryItem(",
+        "initRetryEvents",
+        "'/api/runs/'+encodeURIComponent(item)+'/retry'",
+        "restarting\u{2026}",
+        "retrying\u{2026}",
+        "r.allowed===false?' disabled'",
+        "it.retry||{}",
+        "it.state!=='failed'",
+    ] {
+        assert!(text.contains(needle), "page misses {needle}");
+    }
+}

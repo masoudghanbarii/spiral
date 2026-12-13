@@ -24,6 +24,7 @@ pub mod metrics;
 pub mod migrate;
 pub mod provenance;
 pub mod release;
+pub mod retry;
 pub mod runner;
 pub mod scorecard;
 pub mod signatures;

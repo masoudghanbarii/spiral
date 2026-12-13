@@ -208,6 +208,16 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 view.reopened = true;
                 state = Some(ItemState::Seen);
             }
+            "retry_initiated" => {
+                // A user-initiated retry of a failed run (issue #115):
+                // the operator re-queues the failed item. Only a `Failed`
+                // item moves — the appended span is a new record linked
+                // to the same work item, and every span of the failed
+                // run stays readable in place (the store is append-only).
+                if state == Some(ItemState::Failed) {
+                    state = Some(ItemState::Queued);
+                }
+            }
             // Kinds not listed (the GitHub-derived kinds arrive with F6,
             // and any future dialect) leave the state unchanged.
             _ => {}

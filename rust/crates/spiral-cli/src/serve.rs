@@ -1,13 +1,18 @@
 //! spiral_cli::serve — thin loopback HTTP server (all I/O lives here).
 //!
 //! CLI/env options plumbing, loopback-only binding (foreign binds refuse
-//! with exit 2), source discovery + tail reads, and the GET routes
+//! with exit 2), source discovery + tail reads, the GET routes
 //! (`/`, `/favicon.png`, `/api/lifecycle`, `/api/workitems`,
 //! `/api/scorecards`, `/api/metrics`, `/api/experiments`,
-//! `/api/stage_history`, `/api/hooks`). The pure logic lives in
+//! `/api/stage_history`, `/api/hooks`), and the one write route of
+//! issue #115: `POST /api/runs/{item}/retry` (the `/api/v1/runs/{item}/
+//! retry` spelling of the issue is an alias) — re-queues a failed run,
+//! guarded against double submissions by an in-memory pending-event
+//! set. The pure logic lives in
 //! `spiral-core::lifecycle`, `spiral-core::state`,
-//! `spiral-core::scorecard`, `spiral-core::metrics` and
-//! `spiral-core::stage_history` (ADR-0001 D2). Written for issue #7 as
+//! `spiral-core::scorecard`, `spiral-core::metrics`,
+//! `spiral-core::stage_history` and `spiral-core::retry` (ADR-0001 D2).
+//! Written for issue #7 as
 //! the port of the original Python dashboard that issue #56 removed
 //! once this server took over.
 
@@ -15,21 +20,34 @@ use crate::metrics::metrics_payload;
 use serde_json::json;
 use serde_json::Value;
 use spiral_core::lifecycle;
+use spiral_core::retry::Rejection;
 use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
-use spiral_core::span::ts_key;
+use spiral_core::span::{span_id, ts_key, ItemRef, Span, Stage};
 use spiral_core::stage_history::{latest_run_status, parse_stage, RunStatus, CHAIN_DEPTH};
 use spiral_core::state::{self, ItemView};
 use spiral_store::stage_history as stage_store;
 use spiral_store::trace::{spiral_home, TraceStore};
+use std::collections::HashMap;
 use std::io::{Read, Seek, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_PORT: i64 = 8321;
 pub const LOOPBACK_HOSTS: [&str; 4] = ["", "127.0.0.1", "localhost", "::ffff:127.0.0.1"];
 pub const READ_TAIL_BYTES: u64 = 2 * 1024 * 1024; // per-source read cap (logs rotate at 5 MiB)
 pub const SERVER_VERSION: &str = "agent-dashboard/1.0";
+
+// -------------------------------------------------------------- retry (#115)
+
+/// The double-submit guard window of the retry endpoint (issue #115): a
+/// work item's accepted retry keeps its pending slot this long, and a
+/// second POST inside the window is refused with a conflict instead of
+/// queueing a duplicate attempt.
+pub const RETRY_GUARD_WINDOW_S: f64 = 300.0;
+/// The POST-body cap of the retry endpoint (a note, at most — anything
+/// larger is refused without reading it).
+pub const RETRY_BODY_CAP: usize = 64 * 1024;
 
 pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n\nusage: spiral intake\n\nthe relay intake (ADR-0001 D1, issue #40): subscribe to the smee.io\nrelay of the GitHub webhook, verify every event's signature, run the\ndeduplicate / trusted-author / anti-loop / cooldown / hourly-cap / queue\ngates and append one span per verdict (event_seen, queued, skipped,\nnotify_only, queue_full_drop; the connection lifecycle as stream_*\nspans); exits 2 unless [modes] intake = \"on\", and takes the relay URL\nand hook secret from [intake] in the spiral home's local.toml (neither\nis ever printed); the capability is off by default\n\nusage: spiral report <issue-number> <phase> [message...]\n\nthe builder's issue comment (issue #41): posts one comment of the\n**Issue agent · run N · phase** shape with the anti-loop marker; the\nrun id, model, repository and marker come from the environment the\nrunner hands the builder (SPIRAL_RUN_ID / SPIRAL_MODEL / SPIRAL_REPO /\nSPIRAL_MARKER, with the daemon's ISSUE_AGENT_* spellings as fallbacks);\nphase is one of queued, start, progress, warn, summary, done, fail;\nexits 0 on a posted comment, otherwise 2\n\nusage: spiral factory check [--root <dir>]\n\nvalidate factory/factory.toml against factory/invariants.toml under <dir>\n(default: the current directory) and print one JSON line: {\"ok\": true,\n\"version\"} with exit 0, or {\"ok\": false, \"errors\"} with exit 2\n\nusage: spiral score [--item owner/repo#n]\n\nprint one JSON line per run scorecard (ADR-0001 F7) — for one item with\n--item, or for every item of the trace store; finished scorecards are\nalso recorded as scorecard spans, and running the command again appends\nnothing\n\nusage: spiral stage-index up|down [--home <dir>]\n\nthe stage-context\nmigration of the trace store (issue #103): up creates or refreshes the\nstage_index artifact of the store home (schema declaration + one index\nfile per pipeline stage), down removes the artifact whole — no orphaned\nschema after a rollback; both print one JSON line\n\nusage: spiral metrics [--last <n>] [--by-factory]\n\nthe fleet metrics of the hill-climbing loop (issue #36) over the\nfinished runs of the trace store, as one JSON object: {\"metrics\":\n{...}}, plus {\"by_factory\": [...]} with --by-factory, the always-on\nintake-source segmentation of issue #106, {\"by_source\": [...]}, and\nthe delivery quality of issue #93; --last <n>\nnarrows the window to the last n items that finished (by item); the\nnumbers are the same as GET /api/metrics reads for the same store\n\nusage: spiral migrate --forward | --reverse\n\nthe store migrations of issue #106, applied to the trace store at\n$SPIRAL_HOME; --forward backfills every span that carries no\nsource_identity with \"unknown\" (historical data classifies under it,\ncreator_identity and origin_ticket stay unset); --reverse strips the\nattribution and cost_scope fields again, including any incorrectly\nassociated records, the data repair a rollback needs; both passes are\nidempotent, rewrite files atomically, never touch span ids or lines\nthey cannot parse, and print one JSON report (mode, files, spans,\nchanged, parse_errors, errors)\n\nusage: spiral experiment list\n\nthe experiment ledger of the hill-climbing loop (issue #38) as one JSON\nline: {\"experiments\": [...]}, in started_ts order — the same list GET\n/api/experiments returns for the same store (issue #38)\n\nusage: spiral update [--check]\n\ncheck for a newer release (--check prints one JSON line with `current`,\n`latest` and `update_available`) or run scripts/install.sh for the latest\nrelease; the running version is what `spiral --version` prints\n\nusage: spiral run [--once] [--interval <seconds>]\n\nthe reactor loop (ADR-0001 D5, issue #26): one pass is load (an invalid\nfactory prints the problems and exits 2), ingest the daemon log and\nGitHub, fold every item, decide, execute each action under its\ncapability's mode, and print one JSON pass line to stderr (ts, items,\nactions, done, shadow, failed); sleeps --interval seconds (default 30)\nbetween passes, or exits after one pass with --once\n\nusage: spiral analyze [--dry-run]\n\none pass of the engine analysis (ADR-0001 D8, issue #37): the failure\nsignatures of the last improve.window_items items (default 30) counted,\nthe candidates under improve.min_count and improve.max_open proposed by\nthe agent chain, and each validated proposal opened as one\nfactory-improvement-labelled issue (or rehearsed, when the improve mode\nis shadow); appends one analysis_run span, the mark spiral run reads —\nanalysis starts at most once per improve.every_hours (default 24);\n--dry-run performs no effect and appends no span\n\nusage: spiral release-check <owner/repo>\n\nprint the release decision of one target (ADR-0001 D7, issue #33) as\none JSON line — {\"decision\":\"ship\", tag, items, notes} or\n{\"decision\":\"hold\", reasons} — read-only: GitHub is read, and no\nrelease is created, no span is appended; a repo that is no factory\ntarget exits 2\n\nusage: spiral automation <verb> [...]\n\nthe declarative automation lifecycle (issue #101): validate a YAML\nautomation document (`validate <file>`), print the plan the document\nwould apply (`plan <file>`, one JSON line with the plan token), apply\nit under that token (`apply <file> --token <token>` — the token is\nre-derived at apply time, so any drift between plan and apply is\nrefused), show the live state (`show`), batch-validate or rotate\ncredentials (`credentials-validate <ref>...` reads the index once for\nany number of refs; `credentials-rotate <id> --fingerprint <f>`\nbumps the credential epoch, never the revision, so in-flight plans\nstay valid), reverse an ownership migration\n(`reverse-owner <name>`), merge freshly-discovered bindings\n(`refresh <file>` — a pinned binding is never touched), or fold an\napi-side view sync (`sync-views <view> <automation>...` — a change\nthe YAML schema cannot express is refused, never dropped); exits 0 on\nsuccess, 1 on I/O or a held row lock, 2 on usage or validation\nfailures, 3 on a refused fold\n\nusage: spiral hooks status
        spiral hooks sync <owner/repo> [--force] [--workspace <id>]\n\nthe webhook lifecycle (issue #108): `status` prints one JSON line\n{\"hooks\": {\"schema\", \"fresh_window_s\", \"repos\": [...]}} — the\nreadiness projection of the hook ledger (state, hook-exists,\nsecret-configured, workspaces, last-delivery freshness of every\nmanaged repository; no secret material anywhere, the boolean only).\n`sync` ensures the workspace's hook on the repository: it shares the\nprovisioned one, adopts a same-url hook GitHub already carries\n(updating its secret), or creates a fresh hook with a fresh signing\nsecret (held encrypted at rest, printed nowhere); --force takes the\nslot past a stale or stuck claim (the manual sync fallback — the\ndisplaced holder is what the sync reports), --workspace <id> names\nthe claiming workspace (default local); failures print a kind name\nonly (gh stderr and every secret stay out of the process's output);\nGET /api/hooks serves the same projection, ?fresh_s=<seconds> is the\ndelivery-freshness window\n\nusage: spiral credproxy add-token <member> <provider> <token> [--key-file <path>]\n       spiral credproxy status\n       spiral credproxy bump <credential-id> <new-token> [--key-file <path>]\n       spiral credproxy revoke <credential-id>\n       spiral credproxy rotate-owner <credential-id> <new-member>\n       spiral credproxy serve <credential-id> [--port <port>] [--key-file <path>]\n\nthe subscription credential proxy (issue #102): add or rotate a\nmember's subscription token in the sealed credential store (at-rest:\nAES-like keystream seal over SHA-256; the key never touches the\ndisk), revoke it (open leases are reclaimed), rotate the credential's\nowner (open leases move to revalidating), print the store's status,\nor serve the loopback proxy the leased agent runs send their provider\ntraffic through (bound to 127.0.0.1 only; the lease id arrives in the\nX-Spiral-Lease header; redirects are refused, bodies are capped, and\nevery response is redacted of the leased token). The master key comes\nfrom SPIRAL_CREDPROXY_KEY or --key-file <path>; it is never printed\nor stored\n\nusage: spiral assignment add <agent-id> --credential <credential-id> [--home <dir>]\n       spiral assignment remove <agent-id> [--home <dir>]\n       spiral assignment reorder <agent-1> <agent-2> ... [--home <dir>]\n       spiral assignment show [--home <dir>]\n\nthe agent-assignment rotation (issue #107): add a member (its\nsubscription must be connected; the credential id is required and\nunique per member), remove one (the roster never empties — the last\nmember stays), reorder the whole roster (the order names every member\nexactly once), or show the state as one JSON line. The runner pins\nevery dequeued run to the rotation's next eligible agent, round-robin,\nand the run's credential lease rides that agent's credential; taskless\nruns reserve the next turn instead of consuming one, and duplicate\ndeliveries never spend a second one. Exits 0 on success, 1 on I/O or\na held row lock (busy is retryable), 2 on usage or validation failures\n";
@@ -616,9 +634,60 @@ pub enum StartError {
     OSError(String),
 }
 
+/// The in-memory pending-event guard of the retry endpoint (issue #115):
+/// the item refs whose retries this server process accepted, each with
+/// the wall-clock second it was accepted at. A POST inside
+/// [`RETRY_GUARD_WINDOW_S`] of the accepted one is refused with a
+/// conflict instead of queueing a duplicate attempt (pitfall:
+/// double-submit); every failed request releases its slot, so a failure
+/// never leaves a work item stuck with a pending retry (pitfall: the
+/// stuck disabled state). The guard is server-process memory — a restart
+/// forgets it, which is safe: the slots exist to slow the same process's
+/// double submits, not to gate the store.
+pub struct RetryGuard {
+    slots: Mutex<HashMap<String, f64>>,
+}
+
+impl RetryGuard {
+    pub fn new() -> RetryGuard {
+        RetryGuard {
+            slots: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Check-and-reserve in one step (the race-free pair): `Some`
+    /// rejects — a slot is pending and frees in that many seconds; `None`
+    /// admits — the slot is recorded (or refreshed) under `now`.
+    pub fn admit(&self, item: &str, now: f64, window_s: f64) -> Option<f64> {
+        let mut slots = self.slots.lock().unwrap();
+        if let Some(accepted) = slots.get(item) {
+            if now - accepted < window_s {
+                return Some((window_s - (now - accepted)).max(1.0));
+            }
+        }
+        slots.insert(item.to_string(), now);
+        None
+    }
+
+    /// Clear `item`'s slot: after a failed request the retry is
+    /// available again immediately (issue #115).
+    pub fn release(&self, item: &str) {
+        self.slots.lock().unwrap().remove(item);
+    }
+}
+
+impl Default for RetryGuard {
+    fn default() -> Self {
+        RetryGuard::new()
+    }
+}
+
 pub struct AgentDashboard {
     pub listener: TcpListener,
     pub options: Arc<Options>,
+    /// The POST routes' pending-event guard (issue #115): the retry
+    /// endpoint's double-submit protection.
+    pub retry_guard: Arc<RetryGuard>,
 }
 
 impl AgentDashboard {
@@ -639,6 +708,7 @@ impl AgentDashboard {
         Ok(AgentDashboard {
             listener,
             options: Arc::new(bound_opts),
+            retry_guard: Arc::new(RetryGuard::new()),
         })
     }
 
@@ -659,7 +729,8 @@ impl AgentDashboard {
             match stream {
                 Ok(s) => {
                     let opts = Arc::clone(&self.options);
-                    std::thread::spawn(move || handle_conn(s, &opts));
+                    let guard = Arc::clone(&self.retry_guard);
+                    std::thread::spawn(move || handle_conn(s, &opts, &guard));
                 }
                 Err(_) => continue,
             }
@@ -705,7 +776,11 @@ fn http_date(epoch: f64) -> String {
 fn send(code: u16, body: &[u8], ctype: &str) -> Vec<u8> {
     let reason = match code {
         200 => "OK",
+        400 => "Bad Request",
         404 => "Not Found",
+        409 => "Conflict",
+        413 => "Content Too Large",
+        422 => "Unprocessable Entity",
         500 => "Internal Server Error",
         501 => "Not Implemented",
         _ => "OK",
@@ -745,9 +820,22 @@ fn payload_error(now: f64, err: &str) -> Value {
     })
 }
 
-/// Read the request head (request line + headers), return (method, raw
-/// request target — path with any `?query` on it; the route splits it).
-fn parse_request(stream: &mut TcpStream) -> Option<(String, String)> {
+/// One parsed request line: the method, the raw request target (path
+/// with any `?query` on it; the route splits it), and — for a POST — the
+/// body as it arrived after the head (capped; `too_large` when the
+/// declared `Content-Length` exceeds [`RETRY_BODY_CAP`], the body unread).
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub body: Vec<u8>,
+    pub too_large: bool,
+}
+
+/// Read the request head (request line + headers) plus a POST's body
+/// per its `Content-Length`. Missing/oversized bodies surface in
+/// [`Request`]; a GET never reads a body (parity with the previous
+/// head-only reader).
+fn parse_request(stream: &mut TcpStream) -> Option<Request> {
     let mut buf = [0u8; 8192];
     let mut head = Vec::new();
     loop {
@@ -763,12 +851,47 @@ fn parse_request(stream: &mut TcpStream) -> Option<(String, String)> {
             break;
         }
     }
-    let text = String::from_utf8_lossy(&head);
-    let pos = text.find("\r\n").unwrap_or(text.len());
-    let mut parts = text[..pos].split_whitespace();
+    let head_end = find_subslice(&head, b"\r\n\r\n")
+        .map(|pos| pos + 4)
+        .unwrap_or(head.len());
+    let text = String::from_utf8_lossy(&head[..head_end]);
+    let line_end = text.find("\r\n").unwrap_or(text.len());
+    let mut parts = text[..line_end].split_whitespace();
     let method = parts.next()?.to_string();
     let raw_path = parts.next()?.to_string();
-    Some((method, raw_path))
+    let mut request = Request {
+        method,
+        path: raw_path,
+        body: Vec::new(),
+        too_large: false,
+    };
+    if request.method == "POST" {
+        // The declared body length; a malformed header reads as none.
+        let declared = text
+            .lines()
+            .skip(1)
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        if declared > RETRY_BODY_CAP {
+            request.too_large = true;
+            return Some(request);
+        }
+        request.body.extend_from_slice(&head[head_end..]);
+        while request.body.len() < declared {
+            let n = stream.read(&mut buf).ok()?;
+            if n == 0 {
+                break; // the client stopped early — the body is what it sent
+            }
+            request.body.extend_from_slice(&buf[..n]);
+        }
+        request.body.truncate(declared);
+    }
+    Some(request)
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -887,6 +1010,14 @@ pub fn workitems_payload(home: &str) -> Value {
                 last_outcome
                     .map(|outcome| serde_json::to_value(outcome).unwrap_or_default())
                     .unwrap_or(Value::Null),
+            );
+            // The retry button's state (issue #115): the pure fold of the
+            // same spans — whether a retry is allowed right now, why not,
+            // and the pending/attempt linkage of a submitted retry.
+            let retry = spiral_core::retry::status(&trace.spans);
+            obj.insert(
+                "retry".into(),
+                serde_json::to_value(retry).unwrap_or(Value::Null),
             );
         }
         rows.push((view.last_ts.as_deref().and_then(ts_key), label, row));
@@ -1239,18 +1370,228 @@ pub fn stage_history_payload(home: &str, query: &str) -> Value {
     }
 }
 
-fn handle_conn(mut stream: TcpStream, options: &Options) {
-    let (method, raw_path) = match parse_request(&mut stream) {
-        Some(x) => x,
-        None => return,
+// -------------------------------------------------------- retry API (#115)
+
+/// The work item a POST path names (`/api/runs/{item}/retry`, and the
+/// issue's `/api/v1/runs/{item}/retry` spelling), percent-decoded; `None`
+/// for any other POST path.
+fn retry_item(path: &str) -> Option<String> {
+    let rest = path
+        .strip_prefix("/api/v1/runs/")
+        .or_else(|| path.strip_prefix("/api/runs/"))?;
+    let encoded = rest.strip_suffix("/retry")?;
+    (!encoded.is_empty()).then(|| percent_decode(encoded))
+}
+
+/// Percent-decode a request-target fragment (the dashboard sends the item
+/// ref encoded: `owner%2Frepo%23115`). Invalid escapes keep their text —
+/// the item parser rejects the mess with 400.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'%' if at + 2 < bytes.len() => {
+                let hi = (bytes[at + 1] as char).to_digit(16);
+                let lo = (bytes[at + 2] as char).to_digit(16);
+                match (hi, lo) {
+                    (Some(hi), Some(lo)) => {
+                        out.push((hi * 16 + lo) as u8);
+                        at += 3;
+                    }
+                    _ => {
+                        out.push(bytes[at]);
+                        at += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The retry endpoint of issue #115: `POST /api/runs/{item}/retry` re-queues
+/// a failed run. The checks are the pure `spiral_core::retry::plan` — the
+/// item must be failed, no run of it may be in flight, and the failed
+/// run's root `run_started` span must still be on file. The effect is the
+/// `retry_initiated` span appended to the store, linked to the same work
+/// item (every span of the failed attempt stays readable in place); the
+/// state fold reads it back as a re-queue, so the next reactor pass
+/// schedules the item. The double-submit guard is process memory with a
+/// TTL ([`RETRY_GUARD_WINDOW_S`]); every refused request releases its
+/// slot, so a failure never leaves the button permanently stuck.
+///
+/// Body: empty, or one JSON object — an object's string `note` rides the
+/// span's attrs, anything else is refused. Responses are one JSON object
+/// with `ok` (accepted) or `error` + `message` (refused):
+/// 200 accepted, 400 bad item/body, 409 not failed / in flight / pending,
+/// 413 oversized body, 422 root event missing, 500 the store failed.
+fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    // Body shape: a JSON object at most; an oversized one is refused
+    // unread, an unparsable one refused before any effect.
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the retry endpoint's size cap"}),
+        );
+    }
+    let note = if request.body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(&request.body) {
+            Ok(Value::Object(map)) => map
+                .get("note")
+                .and_then(Value::as_str)
+                .filter(|note| !note.trim().is_empty())
+                .map(|note| note.trim().chars().take(200).collect::<String>()),
+            Ok(_) => None,
+            Err(_) => {
+                return json(
+                    400,
+                    serde_json::json!({"error": "bad_body",
+                        "message": "the retry body must be empty or one JSON object"}),
+                )
+            }
+        }
+    };
+    // The item ref in canonical spelling governs (the same text decodes
+    // to one store item, whatever the request spelled).
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let key = item.to_string();
+    // Double-submit guard (the TTL window): a second POST inside the
+    // window of an accepted one stops here.
+    let now = system_now_f64();
+    if let Some(wait_s) = guard.admit(&key, now, RETRY_GUARD_WINDOW_S) {
+        return json(
+            409,
+            serde_json::json!({"error": "pending_retry",
+                "message": "a retry of this work item was already accepted — wait for its re-queue to be picked up",
+                "retry_in_s": wait_s.round()}),
+        );
+    }
+    let refused = |code: u16, value: Value| {
+        guard.release(&key);
+        json(code, value)
+    };
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return refused(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let trace = store.read_item(&item);
+    match spiral_core::retry::plan(&trace.spans) {
+        Ok(plan) => {
+            // The restart signal: one new span, linked to the same work
+            // item — the failed run's spans are never rewritten.
+            let mut attrs = serde_json::Map::new();
+            attrs.insert(
+                spiral_core::retry::OF_RUN_ATTR.into(),
+                serde_json::json!(plan.of_run),
+            );
+            if let Some(failed_ts) = plan.failed_ts {
+                attrs.insert("failed_ts".into(), serde_json::json!(failed_ts));
+            }
+            if let Some(note) = &note {
+                attrs.insert("note".into(), serde_json::json!(note));
+            }
+            let span = Span::new(
+                span_id("spiral", &format!("retry:{key}:{}:{now}", plan.of_run)),
+                lifecycle::iso(Some(now)).unwrap_or_else(|| now.to_string()),
+                Some(item.clone()),
+                None,
+                Stage::Run,
+                spiral_core::retry::RETRY_KIND,
+                "spiral",
+                "unknown",
+                attrs,
+            );
+            match store.append(&span) {
+                Ok(_) => json(
+                    200,
+                    serde_json::json!({"ok": true, "item": key,
+                        "of_run": plan.of_run, "span": span.id,
+                        "state": "queued"}),
+                ),
+                Err(e) => refused(
+                    500,
+                    serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                ),
+            }
+        }
+        Err(rejection) => {
+            let (code, value) = match &rejection {
+                // A live attempt or a non-failed item: the request fights
+                // with reality — conflict.
+                Rejection::AttemptInFlight { .. } | Rejection::NotFailed { .. } => (
+                    409,
+                    serde_json::json!({"error": rejection.code(),
+                        "message": rejection.message()}),
+                ),
+                // The source event of the failed run is gone: the retry
+                // would fail silently, and the API says how.
+                Rejection::RootMissing { .. } => (
+                    422,
+                    serde_json::json!({"error": rejection.code(),
+                        "message": rejection.message()}),
+                ),
+            };
+            refused(code, value)
+        }
+    }
+}
+
+fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuard) {
+    let Some(request) = parse_request(&mut stream) else {
+        return;
     };
     // The path routes, the query string parameterises (`/api/metrics`,
     // issue #36); every other route ignores it as before.
-    let (path, query) = match raw_path.split_once('?') {
-        Some((path, query)) => (path, query),
-        None => (raw_path.as_str(), ""),
+    let (path, query) = match request.path.split_once('?') {
+        Some((path, query)) => (path.to_string(), query.to_string()),
+        None => (request.path.clone(), String::new()),
     };
-    let resp = if method != "GET" {
+    let resp = if request.method == "POST" {
+        // The write routes (issue #115): the retry of a failed run. Any
+        // other POST is Python-parity 501.
+        match retry_item(&path) {
+            Some(item) => api_retry(options, retry_guard, &item, &request),
+            None => send(
+                501,
+                b"{\"error\": \"unsupported method\"}",
+                "application/json; charset=utf-8",
+            ),
+        }
+    } else if request.method != "GET" {
         // Python's BaseHTTPRequestHandler: unsupported method -> 501
         send(
             501,
@@ -1279,11 +1620,11 @@ fn handle_conn(mut stream: TcpStream, options: &Options) {
     } else if path == "/api/experiments" {
         api_experiments(options)
     } else if path == "/api/metrics" {
-        api_metrics(options, query)
+        api_metrics(options, &query)
     } else if path == "/api/stage_history" {
-        api_stage_history(options, query)
+        api_stage_history(options, &query)
     } else if path == "/api/hooks" {
-        api_hooks(options, query)
+        api_hooks(options, &query)
     } else {
         send(
             404,
