@@ -54,6 +54,15 @@ pub fn connection_count() -> usize {
     OPEN_CONNECTIONS.load(Ordering::SeqCst)
 }
 
+/// Issue #143 (test support): the counter back to pristine - an
+/// open-connection leak a test left behind must not poison the next
+/// test's leak assertions. `doc(hidden)` test plumbing; call through
+/// [`crate::test_support::reset_globals`], never directly.
+#[doc(hidden)]
+pub fn reset_connection_count_for_tests() {
+    OPEN_CONNECTIONS.store(0, Ordering::SeqCst);
+}
+
 /// Which step of the setup sequence failed. The error a step closure
 /// returns; [`ConnectionScope::establish`] passes it through after the
 /// cleanup ran.
