@@ -83,6 +83,14 @@ pub struct ItemView {
     pub creator_identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_ticket: Option<String>,
+    /// Task-to-run provenance (issue #113): the run that created the
+    /// item and the automation that executed it — the item's
+    /// first-carried stamp (`provenance::first_run`). Unset fields stay
+    /// unset: a pre-#113 item serialises exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_run: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_automation: Option<String>,
 }
 
 /// Chronological sort key of a span timestamp (the tuple [`Span::ts_key`]
@@ -215,6 +223,13 @@ pub fn fold(spans: &[Span]) -> ItemView {
     view.source_label = found.source_label;
     view.creator_identity = found.creator_identity;
     view.origin_ticket = found.origin_ticket;
+    // Task-to-run provenance (issue #113): the item's first-carried
+    // stamp, read after the span loop in the same one place — so the
+    // link the task-creation time wrote never moves across the state
+    // transitions the fold walks (`provenance::first_run`).
+    let provenance = crate::provenance::first_run(spans);
+    view.created_by_run = provenance.created_by_run;
+    view.created_by_automation = provenance.created_by_automation;
     view.state = state;
     view
 }

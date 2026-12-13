@@ -344,6 +344,71 @@ fn work_span(item: &str, run: Option<u64>, ts: &str, kind: &str, attrs: serde_js
     )
 }
 
+/// The served work-items endpoint carries the task-to-run provenance
+/// (issue #113): the flat names the dashboard's source panel reads, and
+/// nothing for a task with no stamp.
+#[test]
+fn test_workitems_serves_the_provenance_fields() {
+    let home = tmp_path("workitems-provenance");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let mut stamped = work_span(
+            "masoudghanbarii/spiral#113",
+            None,
+            "2026-12-10T21:00:00Z",
+            "event_seen",
+            serde_json::json!({}),
+        );
+        stamped.created_by_run = Some(452);
+        stamped.created_by_automation = Some("issue-agent".into());
+        store.append(&stamped).unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#113",
+                Some(453),
+                "2026-12-10T21:01:00Z",
+                "queued",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#41",
+                None,
+                "2026-12-10T21:02:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+    }
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let stamped = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#113"))
+        .expect("the stamped item");
+    assert_eq!(stamped["created_by_run"], serde_json::json!(452));
+    assert_eq!(
+        stamped["created_by_automation"],
+        serde_json::json!("issue-agent")
+    );
+    let plain = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#41"))
+        .expect("the unstamped item");
+    assert!(plain.get("created_by_run").is_none());
+    assert!(plain.get("created_by_automation").is_none());
+}
+
 /// An empty store answers `{"items": [], "parse_errors": 0}` with 200.
 #[test]
 fn test_workitems_empty_store_is_empty_list_with_200() {

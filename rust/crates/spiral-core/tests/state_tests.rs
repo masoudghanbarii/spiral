@@ -552,3 +552,61 @@ fn an_unattributed_view_serialises_without_the_attribution_keys() {
     assert_eq!(json["creator_identity"], json!("alice"));
     assert_eq!(json["origin_ticket"], json!("masoudghanbarii/spiral#42"));
 }
+
+// ------------------------------------------------- issue #113 provenance
+
+/// The fold carries the task-to-run provenance across every state
+/// transition (issue #113): the first-carried stamp wins however many
+/// later spans land, and the fields ride independently.
+#[test]
+fn fold_carries_the_first_carried_provenance_across_transitions() {
+    let mut stamped = sp("2026-12-10T09:00:00Z", "event_seen", None, json!({}));
+    stamped.created_by_run = Some(452);
+    stamped.created_by_automation = Some("issue-agent".into());
+    let mut relabelled = sp("2026-12-10T10:00:00Z", "queued", None, json!({}));
+    relabelled.created_by_run = Some(999);
+    relabelled.created_by_automation = Some("other-agent".into());
+    let mut done = sp("2026-12-10T11:00:00Z", "run_finished", Some(453), json!({}));
+    done.created_by_run = Some(999);
+
+    let view = fold(&[stamped.clone(), relabelled, done]);
+    assert_eq!(
+        view.created_by_run,
+        Some(452),
+        "the creation-time stamp, not a later span's"
+    );
+    assert_eq!(view.created_by_automation.as_deref(), Some("issue-agent"));
+
+    // Each field reads independently (the #106 convention): a history
+    // carrying only the automation invents no run id.
+    let mut name_only = sp("2026-12-10T09:00:00Z", "queued", None, json!({}));
+    name_only.created_by_automation = Some("issue-agent".into());
+    let view = fold(&[name_only]);
+    assert_eq!(view.created_by_automation.as_deref(), Some("issue-agent"));
+    assert_eq!(view.created_by_run, None);
+
+    // And the provenance rides through the fold with every other view
+    // field: the state the walk ended on is the stamp's neighbour, not
+    // its master.
+    let view = fold(&[stamped]);
+    assert_eq!(view.state, Some(ItemState::Seen));
+}
+
+/// A pre-#113 item's view serialises exactly as before (no provenance
+/// keys at all); a stamped one exposes the two fields flat, the names
+/// the work-item API endpoint serves (issue #113).
+#[test]
+fn provenance_serialises_flat_and_stays_absent_when_unset() {
+    let unstamped = fold(&[sp("2026-12-10T09:00:00Z", "event_seen", None, json!({}))]);
+    let json = serde_json::to_value(&unstamped).unwrap();
+    for key in ["created_by_run", "created_by_automation"] {
+        assert!(json.get(key).is_none(), "{key} must be omitted");
+    }
+
+    let mut stamped = sp("2026-12-10T09:00:00Z", "event_seen", None, json!({}));
+    stamped.created_by_run = Some(452);
+    stamped.created_by_automation = Some("issue-agent".into());
+    let json = serde_json::to_value(fold(&[stamped])).unwrap();
+    assert_eq!(json["created_by_run"], json!(452));
+    assert_eq!(json["created_by_automation"], json!("issue-agent"));
+}

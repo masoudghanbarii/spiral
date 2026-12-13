@@ -134,12 +134,20 @@ document.title='issue-agent · '+(d.in_flight.length?d.in_flight.length+' in fli
 function itemStatePill(s){if(!s)return pill('dim','—');
 const cls=(s==='failed'||s==='rolled_back')?'bad':((s==='building'||s==='verifying'||s==='released'||s==='live'||s==='answered')?'ok':'warn');
 return pill(cls,esc(String(s).replace('_',' ')));}
+// The task-to-run provenance (issue #113): the automation that executed
+// the creating run and a copyable `run N` reference, one cell in the
+// source panel. Nothing stamped renders the neutral placeholder — a
+// task with no provenance looks exactly as it did before.
+function sourceCell(it){const parts=[];
+if(it.created_by_automation)parts.push(pill('warn',it.created_by_automation));
+if(it.created_by_run!=null)parts.push('<code>run '+esc(it.created_by_run)+'</code>');
+return parts.length?parts.join(' '):'<span class="dim">—</span>';}
 function renderItems(d){const el=document.getElementById('workitems');
 const items=d.items||[];
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{rows+='<tr><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+
-'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td>'+shortIso(it.last_ts)+'</td></tr>';});
-el.innerHTML='<table><tr><th>item</th><th>state</th><th>runs</th><th>retries</th><th>last activity</th></tr>'+rows+'</table>'+
+'</td><td>'+sourceCell(it)+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td>'+shortIso(it.last_ts)+'</td></tr>';});
+el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>runs</th><th>retries</th><th>last activity</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';
 renderBoard(d);}
 const BOARD=['intake','plan','build','verify','merge','release','deploy','failed','improve'];

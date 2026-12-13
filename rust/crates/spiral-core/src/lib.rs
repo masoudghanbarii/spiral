@@ -22,6 +22,7 @@ pub mod intake;
 pub mod lifecycle;
 pub mod metrics;
 pub mod migrate;
+pub mod provenance;
 pub mod release;
 pub mod runner;
 pub mod scorecard;

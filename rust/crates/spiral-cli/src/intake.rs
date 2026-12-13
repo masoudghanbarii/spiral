@@ -34,12 +34,14 @@ use spiral_core::intake::{
     verify_signature_relayed, Admit, IntakeState, SkipReason, SseEvent, WebhookEvent,
 };
 use spiral_core::lifecycle::iso;
+use spiral_core::provenance::{creating_run, RunFlight};
 use spiral_core::span::Span;
 use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::github::{GhCli, GitHub};
 use spiral_exec::runner as builder_runner;
 use spiral_exec::stream::{reconnect_backoff_s, CurlEventSourceFactory, EventSource, SseOpener};
 use spiral_store::factory_files::{load_builder_prompt, load_factory};
+use spiral_store::provenance::ProvenanceIndex;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::path::Path;
 
@@ -249,6 +251,7 @@ fn build_runner_wiring<'a>(
         queue,
         chain: config.chain.clone(),
         marker: config.home.marker.clone(),
+        provenance: ProvenanceIndex::new(),
         github: Some(github),
     })
 }
@@ -294,6 +297,10 @@ pub struct RunnerWiring<'a> {
     pub chain: Vec<String>,
     /// The reporter marker (the runner home's).
     pub marker: String,
+    /// The task-to-run provenance index (issue #113): an entry is
+    /// written the moment a creation stamp lands on a span, and a
+    /// lookup that misses reads the store (the spans stay the truth).
+    pub provenance: ProvenanceIndex,
     /// The comment edge of the queued-ack comment — warn-only, like
     /// every GitHub touch in the runner: a failed ack never unqueues a
     /// job. The tests' fakes and `gh` both speak [`GitHub`].
@@ -459,7 +466,36 @@ fn judge_frame(
         // A signed delivery is seen, whatever the gates then say — the
         // event's arrival span, before the read-only [`admit`].
         let epoch = (hooks.now)();
-        append(store, &event_seen_span(&webhook, &stamp(epoch), version));
+        // Task-to-run provenance (issue #113): a self-identified
+        // creation — an `issues.opened` body carrying the runner's
+        // marker, judged while a run is in flight — is stamped with the
+        // creating run before any other processing of the new task, so
+        // the very first span carries the link and it cannot be lost
+        // retroactively. Everything else — no runner, nothing in
+        // flight, no marker — stamps nothing.
+        let provenance = match runner {
+            Some(wiring) => wiring.queue.current().and_then(|current| {
+                creating_run(
+                    &webhook,
+                    &wiring.marker,
+                    Some(RunFlight {
+                        run: current.run,
+                        agent: current.agent,
+                    }),
+                )
+            }),
+            None => None,
+        };
+        let mut seen = event_seen_span(&webhook, &stamp(epoch), version);
+        if let Some(found) = &provenance {
+            found.apply_to(&mut seen);
+        }
+        append(store, &seen);
+        // The index sees the stamp the moment it lands (issue #113);
+        // the spans stay the source of truth.
+        if let Some(wiring) = runner {
+            wiring.provenance.observe(&seen);
+        }
         // The delivery touches the source repository's managed hook
         // (issue #108): the readiness freshness input. Best-effort — a
         // repository the hook ledger does not manage, or a ledger write
@@ -474,7 +510,14 @@ fn judge_frame(
                 // record, the item's last-enqueue time, the hourly cap
                 // window).
                 state.record_queued(job.clone(), epoch);
-                append(store, &queued_span(&job, &stamp(epoch), version));
+                let mut queued = queued_span(&job, &stamp(epoch), version);
+                if let Some(found) = &provenance {
+                    found.apply_to(&mut queued);
+                }
+                append(store, &queued);
+                if let Some(wiring) = runner {
+                    wiring.provenance.observe(&queued);
+                }
                 // The runner side (issue #41): the job takes its run id
                 // now — assigned at enqueue time, the daemon's id fix —
                 // and the ack comment names its position and the

@@ -12,6 +12,7 @@ pub mod health;
 pub mod hooks;
 pub mod ingest;
 pub mod migrate;
+pub mod provenance;
 pub mod regressions;
 pub mod run_logs;
 pub mod stage_history;

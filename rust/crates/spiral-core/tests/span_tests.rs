@@ -341,3 +341,59 @@ fn unattributed_span_omits_the_new_keys_entirely() {
         assert!(!line.contains(key), "{key} must be omitted: {line}");
     }
 }
+
+// ------------------------------------------------- issue #113 fields
+
+/// A pre-#113 line (no provenance) still parses: the two new fields
+/// read as `None`, the line round-trips byte-identical, and a legacy
+/// reader sees exactly the old shape — `SCHEMA_VERSION` unchanged
+/// (issue #113).
+#[test]
+fn pre_113_line_round_trips_without_the_provenance_fields() {
+    let line = r#"{"v":1,"id":"0e01c3a9078e0d6f","ts":"2026-12-10T21:07:06Z","item":null,"run":11,"stage":"build","kind":"run_started","source":"daemon","factory":"3fa9c1e2b7d0","attrs":{}}"#;
+    let parsed = parse_line(line).expect("pre-#113 line parses");
+    assert!(parsed.created_by_run.is_none());
+    assert!(parsed.created_by_automation.is_none());
+    assert_eq!(to_line(&parsed), line, "byte-identical round trip");
+}
+
+/// A stamped span carries the provenance through a line: both fields
+/// survive parse → serialise unchanged, alongside the #106 fields.
+#[test]
+fn provenance_fields_round_trip_through_a_line() {
+    let mut stamped = span(Some("masoudghanbarii/spiral#113"));
+    stamped.source_identity = Some("github-bot-42".into());
+    stamped.created_by_run = Some(452);
+    stamped.created_by_automation = Some("issue-agent".into());
+    let line = to_line(&stamped);
+    for key in [
+        "\"source_identity\":\"github-bot-42\"",
+        "\"created_by_run\":452",
+        "\"created_by_automation\":\"issue-agent\"",
+    ] {
+        assert!(line.contains(key), "line carries {key}: {line}");
+    }
+    let parsed = parse_line(&line).unwrap();
+    assert_eq!(parsed, stamped, "every field survives the round trip");
+    assert_eq!(to_line(&parsed), line);
+}
+
+/// A span without provenance serialises *without* the new keys — a
+/// pre-#113 reader sees exactly the old shape (nothing nullable).
+#[test]
+fn unstamped_span_omits_the_provenance_keys_entirely() {
+    let line = to_line(&span(None));
+    for key in ["created_by_run", "created_by_automation"] {
+        assert!(!line.contains(key), "{key} must be omitted: {line}");
+    }
+    // A half-stamped span (only the automation named) serialises only
+    // what it carries — the fields ride the schema independently.
+    let mut named = span(None);
+    named.created_by_automation = Some("issue-agent".into());
+    let line = to_line(&named);
+    assert!(
+        line.contains("\"created_by_automation\":\"issue-agent\""),
+        "{line}"
+    );
+    assert!(!line.contains("created_by_run"), "{line}");
+}

@@ -129,9 +129,11 @@ impl<'de> Deserialize<'de> for ItemRef {
 /// `v, id, ts, item, run, stage, kind, source, factory, attrs`, then the
 /// five optional fields of issue #106 (`source_identity`, `source_label`,
 /// `creator_identity`, `origin_ticket` on every span; `cost_scope` on run
-/// records), each omitted entirely when unset (`skip_serializing_if`, so
-/// a span without them serialises exactly as before) and read as `None`
-/// when absent — pre-#106 lines round-trip unchanged.
+/// records) and the two optional fields of issue #113 (`created_by_run`,
+/// `created_by_automation`, the task-to-run provenance stamp), each
+/// omitted entirely when unset (`skip_serializing_if`, so a span without
+/// them serialises exactly as before) and read as `None` when absent —
+/// pre-#106 and pre-#113 lines round-trip unchanged.
 ///
 /// `to_line` always emits all ten fields, optional ones as `null`, so a
 /// line round-trips byte-identical. Readers are lenient in the other
@@ -187,6 +189,20 @@ pub struct Span {
     /// split across the work items the run touched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_scope: Option<String>,
+    /// Task-to-run provenance (issue #113): the run that created the
+    /// work item this span belongs to — the in-flight run whose work
+    /// produced it, stamped on the task's first span (see
+    /// `crate::provenance`). `None` on spans with no provenance; a
+    /// span's own `run` field above stays the run the span itself is
+    /// part of (on a stamped task's intake spans the two name
+    /// different runs, and that is the point).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_run: Option<u64>,
+    /// The automation that executed the creating run (issue #113): the
+    /// pinned rotation member (issue #107), or the name the
+    /// automation's own marker carries. `None` when unstamped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_automation: Option<String>,
 }
 
 /// The FNV-1a 64-bit offset basis; `span_id("", "")` is this value.
@@ -268,6 +284,8 @@ impl Span {
             creator_identity: None,
             origin_ticket: None,
             cost_scope: None,
+            created_by_run: None,
+            created_by_automation: None,
         }
     }
 

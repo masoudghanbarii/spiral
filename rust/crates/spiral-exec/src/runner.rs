@@ -197,6 +197,20 @@ impl JobQueue {
             .clone()
     }
 
+    /// Put a run in the in-flight slot (and take it out with `None`):
+    /// the runner thread's own bookkeeping while one job runs, exposed
+    /// for the process that hosts the queue — the intake's task-creation
+    /// stamp answers "which run is in flight?" from this slot alone
+    /// (issue #113).
+    pub fn set_current(&self, current: Option<Current>) {
+        let mut slot = self
+            .inner
+            .current
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = current;
+    }
+
     /// How many jobs are waiting.
     pub fn len(&self) -> usize {
         self.inner
@@ -244,21 +258,6 @@ impl JobQueue {
         // A spurious wakeup leaves the queue empty: a push notifies
         // after the lock is released again, so the caller re-checks.
         jobs.pop_front()
-    }
-}
-
-/// The loop keeps the in-flight slot filled while one job runs — the
-/// queue-ack's `current` line reads it from the intake thread. Poisoned
-/// locks are tolerated: the slots are visibility aids, not contracts.
-fn set_current(queue: &JobQueue, current: Current) {
-    if let Ok(mut slot) = queue.inner.current.lock() {
-        *slot = Some(current);
-    }
-}
-
-fn clear_current(queue: &JobQueue) {
-    if let Ok(mut slot) = queue.inner.current.lock() {
-        *slot = None;
     }
 }
 
@@ -456,16 +455,13 @@ pub fn run_one(
     // cleanup below). The line names the pinned agent too (issue
     // #107): an operator watching the queue sees who is running it.
     if let Some(queue) = queue {
-        set_current(
-            queue,
-            Current {
-                run,
-                repo: repo_full.clone(),
-                issue: item.issue,
-                started_epoch: t0,
-                agent: pinned.map(|p| p.agent_id.clone()),
-            },
-        );
+        queue.set_current(Some(Current {
+            run,
+            repo: repo_full.clone(),
+            issue: item.issue,
+            started_epoch: t0,
+            agent: pinned.map(|p| p.agent_id.clone()),
+        }));
     }
 
     // The pre-run validation (issue #105): the configured effort of the
@@ -725,7 +721,7 @@ pub fn run_one(
         let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
     }
     if let Some(queue) = queue {
-        clear_current(queue);
+        queue.set_current(None);
     }
 
     // The lease release (issue #102): the run is over either way — the

@@ -504,6 +504,7 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
         queue: spiral_exec::runner::JobQueue::new(),
         chain: vec!["test/model".to_string()],
         marker: "<!-- probe-runner -->".to_string(),
+        provenance: spiral_store::provenance::ProvenanceIndex::new(),
         github: Some(&fake),
     };
 
@@ -613,6 +614,179 @@ fn an_unwired_loop_queues_without_comments() {
 
     assert_eq!(state.queue.len(), 1);
     assert!(fake.comments().is_empty());
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Task-to-run provenance (issue #113): the creation stamp at the intake
+// ---------------------------------------------------------------------------
+
+/// `HMAC-SHA256(redaction-probe-secret-key-42, canonical bytes of
+/// `marked_body(50)`)`, computed offline with Python's `hmac`/`hashlib`.
+const D50: &str = "b079c8039b427b9ed50b9cbae320ee533fed69efa4173e9a2daf6dfc40587de9";
+/// The same over `plain_body(51)`.
+const D51: &str = "0c49fc614f4b8b466223aab60a972a65f2281ec48a172710e233feb525104384";
+
+/// The webhook body of a follow-up issue the automation opened: the
+/// marker in the body is the automation's self-identification (snapshot
+/// §5's convention, the same marker the reporter comments carry).
+/// Signed bodies are the exact bytes: `\\n` is the JSON escape.
+fn marked_body(issue: u64, run: u64, marker: &str) -> String {
+    format!(
+        "{{\"action\":\"opened\",\"sender\":{{\"login\":\"masoudghanbarii\"}},\
+         \"repository\":{{\"full_name\":\"masoudghanbarii/spiral\"}},\
+         \"issue\":{{\"number\":{issue},\"body\":\"spawned by run {run}\\n{marker}\"}}}}"
+    )
+}
+
+/// The webhook body of a follow-up with no marker: a task nothing
+/// names as its own (issue #113: no self-identification, no stamp).
+fn plain_body(issue: u64) -> String {
+    format!(
+        "{{\"action\":\"opened\",\"sender\":{{\"login\":\"masoudghanbarii\"}},\
+         \"repository\":{{\"full_name\":\"masoudghanbarii/spiral\"}},\
+         \"issue\":{{\"number\":{issue},\"body\":\"another follow-up\"}}}}"
+    )
+}
+
+fn envelope_of(delivery: &str, signature: &str, body: &str) -> String {
+    format!(
+        "data: {{\"headers\":{{\"x-github-event\":\"issues\",\
+         \"x-github-delivery\":\"{delivery}\",\
+         \"x-hub-signature-256\":\"sha256={signature}\"}},\"body\":{body}}}"
+    )
+}
+
+fn item_of(issue: u64) -> ItemRef {
+    ItemRef::parse(&format!("masoudghanbarii/spiral#{issue}")).unwrap()
+}
+
+#[test]
+fn a_self_identified_followup_is_stamped_with_the_inflight_run() {
+    let home = temp_dir("provenance-home");
+    std::fs::create_dir_all(&home).unwrap();
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("provenance-root");
+    std::fs::create_dir_all(&root).unwrap();
+    write_factory(&root, "on");
+    let store = TraceStore::open(&home).unwrap();
+
+    // Two `issues.opened` follow-ups, both from the trusted author: one
+    // carrying the automation's marker, one not. A run is in flight,
+    // unpinned — the automation's name can only come from its marker.
+    let source = FakeEventSource::new_broken(
+        [
+            envelope_of(
+                "del-stamp-1",
+                D50,
+                &marked_body(50, 452, "<!-- probe-runner -->"),
+            ),
+            String::new(),
+            envelope_of("del-stamp-2", D51, &plain_body(51)),
+            String::new(),
+        ],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source)]);
+    let stop_opener = opener.clone();
+    let fake = spiral_exec::github::FakeGitHub::new();
+
+    let wiring = RunnerWiring {
+        queue: spiral_exec::runner::JobQueue::new(),
+        chain: vec!["test/model".to_string()],
+        marker: "<!-- probe-runner -->".to_string(),
+        provenance: spiral_store::provenance::ProvenanceIndex::new(),
+        github: Some(&fake),
+    };
+    // The in-flight slot the runner thread keeps: run 452, unpinned.
+    wiring.queue.set_current(Some(spiral_exec::runner::Current {
+        run: 452,
+        repo: "masoudghanbarii/spiral".to_string(),
+        issue: 41,
+        started_epoch: 1.0,
+        agent: None,
+    }));
+
+    // A clock that never runs out of epochs.
+    let clock = Rc::new(RefCell::new(1.0f64));
+    let mut now_fn = {
+        let clock = Rc::clone(&clock);
+        move || {
+            let mut now = clock.borrow_mut();
+            let current = *now;
+            *now += 11.0;
+            current
+        }
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+    };
+    let state = stream_loop(
+        &opener,
+        HOOK_SECRET,
+        &store,
+        &factory_of(&root),
+        "provenance-version",
+        &mut hooks,
+        Some(&wiring),
+    );
+
+    // Both follow-ups queued (the marker gate guards the automation's
+    // own comments, not its issues).
+    assert_eq!(state.queue.len(), 2);
+
+    // The marker-bearing task: its first spans — the very first bytes
+    // written about it — carry the creating run, stamped before any
+    // other processing of the task.
+    let labelled = store.read_item(&item_of(50));
+    assert_eq!(labelled.parse_errors, 0);
+    for span in &labelled.spans {
+        if span.kind == "event_seen" || span.kind == "queued" {
+            assert_eq!(
+                span.created_by_run,
+                Some(452),
+                "{kind} carries the creating run",
+                kind = span.kind
+            );
+            assert_eq!(
+                span.created_by_automation.as_deref(),
+                Some("probe-runner"),
+                "an unpinned run names the automation its marker carries"
+            );
+        }
+    }
+    assert!(labelled.spans.len() >= 2);
+
+    // The plain follow-up a human could have filed: stamped with
+    // nothing — correlation alone invents no provenance (issue #113).
+    let plain = store.read_item(&item_of(51));
+    for span in &plain.spans {
+        assert_eq!(span.created_by_run, None, "{} is unstamped", span.kind);
+        assert_eq!(span.created_by_automation, None);
+    }
+
+    // The index saw both stamps land: the labelled task answers without
+    // the store, the plain one answers nothing, and the reverse mapping
+    // names exactly the one task the run created here.
+    let found = wiring
+        .provenance
+        .lookup(&store, &item_of(50))
+        .expect("labelled");
+    assert_eq!(found.created_by_run, Some(452));
+    assert_eq!(found.created_by_automation.as_deref(), Some("probe-runner"));
+    assert!(wiring.provenance.lookup(&store, &item_of(51)).is_none());
+    assert_eq!(wiring.provenance.tasks_of(452).len(), 1);
+
+    // The run's own item (41, in flight here) has no file at all — the
+    // stamp names the run that CREATES a task, it never stamps the
+    // in-flight work itself.
+    assert!(store.read_item(&item_of(41)).spans.is_empty());
 
     std::fs::remove_dir_all(home).unwrap();
     std::fs::remove_dir_all(root).unwrap();
