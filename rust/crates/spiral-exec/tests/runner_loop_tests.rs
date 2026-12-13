@@ -10,8 +10,8 @@ use spiral_core::span::ItemRef;
 use spiral_exec::agent::{AgentError, FakeAgentRunner};
 use spiral_exec::github::{FakeGitHub, Issue};
 use spiral_exec::runner::{
-    queue_ack_message, queued_ack_comment, run_one, serve, Current, JobQueue, RunOutcome,
-    RunnerConfig,
+    queue_ack_message, queued_ack_comment, reconcile_manual_runs, run_one, serve, Current,
+    JobQueue, RunOutcome, RunnerConfig,
 };
 use spiral_store::trace::TraceStore;
 use std::cell::RefCell;
@@ -54,6 +54,7 @@ fn job(queued_epoch: f64) -> IntakeJob {
         queued_epoch,
         payload: None,
         owner: None,
+        force_start: false,
     }
 }
 
@@ -1021,6 +1022,29 @@ fn the_queue_assigns_ids_at_enqueue_and_names_the_position() {
     assert_eq!(queue.len(), 1);
 }
 
+/// The manual force-start's elevated priority (issue #141): the
+/// runner's next dequeue takes the manual run, ahead of every
+/// automatically queued job — with a rising run id, still the newest
+/// number — and the waiting order behind it is unchanged.
+#[test]
+fn the_manual_run_dequeues_ahead_of_the_waiting_ones() {
+    let queue = JobQueue::new();
+    let (run1, _) = queue.push(job(1.0));
+    let (run2, _) = queue.push(job(2.0));
+    let (elevated, position) = queue.push_elevated(job(3.0));
+    assert_eq!(position, 3, "the length after the push");
+    assert_ne!(elevated, run1);
+    assert_ne!(elevated, run2, "ids keep rising across the head insert");
+    assert_eq!(queue.try_pop().map(|(_, run)| run), Some(elevated));
+    assert_eq!(
+        queue.try_pop().map(|(_, run)| run),
+        Some(run1),
+        "the waiting order behind the manual run is unchanged"
+    );
+    assert_eq!(queue.try_pop().map(|(_, run)| run), Some(run2));
+    assert!(queue.is_empty());
+}
+
 // ---------------------------------------------------------------- serve
 
 #[test]
@@ -1244,4 +1268,134 @@ fn the_internal_url_and_the_external_url_never_conflate() {
     // (#41) — the payload's `issue.number` never rewrites it, and the
     // URL stays its own external thing.
     assert_eq!(spans[0].item.as_ref().unwrap().issue, 41);
+}
+
+// ------------------------------------------------ manual-run reconcile
+
+/// One span on the item's run channel the way the engine itself writes
+/// run records (`run_started`, `run_finished`): daemon-sourced, run
+/// numbered.
+fn run_span(item: &ItemRef, run: u64, ts: f64, kind: &str) -> spiral_core::span::Span {
+    spiral_core::span::Span::new(
+        spiral_core::span::span_id("daemon", &format!("{item}-{ts}-{kind}")),
+        iso(Some(ts)).unwrap_or_else(|| ts.to_string()),
+        Some(item.clone()),
+        Some(run),
+        spiral_core::span::Stage::Run,
+        kind,
+        "daemon",
+        "3fa9c1e2b7d0",
+        Default::default(),
+    )
+}
+
+/// The force-span the manual-run invocation appends (the JSON API's
+/// record), with a per-test unique stamp so spans never collide.
+fn force_span(item: &ItemRef, ts: f64) -> spiral_core::span::Span {
+    spiral_core::force_start::force_start_span(item, ts, "octocat", None)
+}
+
+#[test]
+fn an_idled_serve_turns_the_force_span_into_a_front_run() {
+    let queue = JobQueue::new();
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let store = store("reconcile-serve");
+    // The invocation surface appends only the span — nothing queues.
+    store
+        .append(&force_span(&item(), 100.0))
+        .expect("the force-start span lands");
+    let cfg = config(&["alpha"]);
+    // Stop on the third loop check: the first idle pass reconciles the
+    // span into a queue entry, the next pop takes it and runs, the
+    // third check exits.
+    let counter = Rc::new(RefCell::new(0u64));
+    let stop_counter = Rc::clone(&counter);
+    let mut stop = move || {
+        *stop_counter.borrow_mut() += 1;
+        *stop_counter.borrow() > 3
+    };
+    let mut now = clock(&[]);
+
+    let served = serve(
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+    );
+
+    assert_eq!(served, 1, "the manual run ran off the idle pass");
+    assert_eq!(agent.build_calls(), 1);
+    assert!(queue.is_empty(), "the manual run was the only job");
+
+    // The enqueue wrote its own `queued` record — the manual facts on
+    // it, the run the queue assigned on it, and the ack comment named
+    // the manual event and the idle queue.
+    let spans = store.read_item(&item()).spans;
+    let run = spans
+        .iter()
+        .find(|span| span.kind == "run_started")
+        .and_then(|span| span.run)
+        .expect("the manual run started");
+    let queued = spans
+        .iter()
+        .find(|span| {
+            span.kind == "queued"
+                && span.attrs.get("force_start").and_then(|v| v.as_bool()) == Some(true)
+        })
+        .expect("the enqueue's own record");
+    assert_eq!(queued.attrs.get("run").and_then(|v| v.as_u64()), Some(run));
+    assert_eq!(queued.run, None, "the record is the intake's, not a run's");
+    assert!(gh.comments().iter().any(|comment| {
+        comment.body.contains("Queued `manual/force_start`")
+            && comment.body.contains("position 1 in queue")
+            && comment.body.contains("current: idle")
+    }));
+}
+
+#[test]
+fn a_served_force_span_never_rides_the_queue_twice() {
+    let queue = JobQueue::new();
+    let gh = FakeGitHub::new();
+    let store = store("reconcile-idem");
+    let cfg = config(&["alpha"]);
+    store
+        .append(&force_span(&item(), 100.0))
+        .expect("the force-start span lands");
+
+    assert_eq!(reconcile_manual_runs(&queue, &gh, &store, &cfg, 100.0), 1);
+    // The queue drains — a runner restart loses its memory.
+    queue.try_pop();
+    // The re-read: the `queued` marker span answers the pickup, so the
+    // served ticket never enqueues again.
+    assert_eq!(reconcile_manual_runs(&queue, &gh, &store, &cfg, 130.0), 0);
+    assert!(queue.is_empty());
+    assert_eq!(gh.comments().len(), 1, "one ack, one enqueue");
+
+    // A second, later request for the same item — a fresh force span —
+    // whose job already waits in the queue: the queue-held check skips
+    // it; the waiting entry serves both tickets.
+    let second = force_span(&item(), 200.0);
+    store.append(&second).expect("the second span lands");
+    queue.push_elevated(spiral_core::force_start::job(&item(), &second.id, 200.0));
+    assert_eq!(reconcile_manual_runs(&queue, &gh, &store, &cfg, 230.0), 0);
+    assert_eq!(queue.len(), 1, "nothing extra queued");
+}
+
+#[test]
+fn a_run_already_going_supersedes_the_force_span() {
+    let queue = JobQueue::new();
+    let gh = FakeGitHub::new();
+    let store = store("reconcile-flight");
+    let cfg = config(&["alpha"]);
+    // The manual run was requested, then a run started (the run's own
+    // span) without a queue serve marker in between — the pickup reads
+    // the later `run_started` and supersedes the ticket.
+    store
+        .append(&force_span(&item(), 100.0))
+        .expect("the force-start span lands");
+    store
+        .append(&run_span(&item(), 9, 110.0, "run_started"))
+        .expect("the run's span lands");
+
+    assert_eq!(reconcile_manual_runs(&queue, &gh, &store, &cfg, 130.0), 0);
+    assert!(queue.is_empty());
+    assert_eq!(gh.comments().len(), 0);
 }

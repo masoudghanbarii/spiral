@@ -67,6 +67,7 @@ fn job(queued_epoch: f64) -> IntakeJob {
         queued_epoch,
         payload: None,
         owner: None,
+        force_start: false,
     }
 }
 

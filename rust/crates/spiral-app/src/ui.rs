@@ -13,7 +13,7 @@
 //! `egui_kittest` harness, where panels attach with `show` on whatever
 //! `Ui` they receive.
 
-use egui::{Align, Area, CentralPanel, Id, OpenUrl, Order, Panel, ScrollArea, Ui};
+use egui::{Align, Area, Button, CentralPanel, Id, OpenUrl, Order, Panel, ScrollArea, Ui};
 
 use spiral_core::app::{
     block_body_view, block_header, commands, criterion_line, fleet, format_rate, github_url, glyph,
@@ -346,6 +346,7 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     ui.add_space(6.0);
     header(detail, ui);
+    manual_run_row(state, detail, ui, &mut msgs);
     ui.add_space(8.0);
     verdict(detail, ui);
     ui.add_space(8.0);
@@ -366,6 +367,66 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     msgs
+}
+
+/// The manual-run row (issue #141): the operator's force-start control,
+/// in the inspector where the item's own trace shows. Everything it
+/// paints comes from the same `force_start::status` read the JSON API
+/// answers — the rules the backend reads (`state.triggers`) decide
+/// visibility, the trace spans decide allowed and disabled — so button
+/// and backend cannot disagree. Visible only while the trigger stands
+/// and the item is in the invocation window (seen, queued or parked
+/// live, plus the in-flight disabled moment); a press forwards
+/// `Msg::ForceStart`, the fold's guard decides, and the brief
+/// "Force-started ✓" pulse plus the toasts carry success and failure.
+fn manual_run_row(state: &AppState, detail: &ItemDetail, ui: &mut Ui, msgs: &mut Vec<Msg>) {
+    let Some(item) = detail.view.item.clone() else {
+        return;
+    };
+    let configured = state
+        .triggers
+        .as_ref()
+        .map(|view| spiral_core::force_start::trigger_configured(&view.rules, &item))
+        .unwrap_or(false);
+    let status = spiral_core::force_start::status(&detail.spans, configured);
+    if !status.visible {
+        return;
+    }
+    // The press's brief pulse (issue #141): instant confirmation until
+    // the reloaded trace shows the queued manual run; it also keeps the
+    // button unpressable until the answer arrives, so a fast double
+    // click cannot spend two requests.
+    let pulse = state
+        .force_start_sent
+        .as_ref()
+        .filter(|(sent, _)| *sent == item)
+        .is_some();
+    ui.add_space(6.0);
+    let (label, enabled, note) = if pulse {
+        (
+            "Force-started ✓",
+            false,
+            "Queued — the intake picks this run up ahead of the line.",
+        )
+    } else if status.allowed {
+        ("Force start", true, "")
+    } else {
+        (
+            "Force start",
+            false,
+            spiral_core::force_start::reason_words(&status.reason),
+        )
+    };
+    ui.horizontal(|ui| {
+        ui.label("Manual run:");
+        let response = ui.add_enabled(enabled, Button::new(label));
+        if enabled && response.clicked() {
+            msgs.push(Msg::ForceStart(item.clone()));
+        }
+    });
+    if !note.is_empty() {
+        ui.label(egui::RichText::new(note).weak());
+    }
 }
 
 /// The pending gate's skeleton note (issue #117).
