@@ -139,6 +139,45 @@ fn table_row_pr_merged_is_merged() {
     );
 }
 
+/// `empty_run` from `Building` → `Failed` (issue #177): the empty-run
+/// gate's verdict terminates an otherwise-clean run that produced no
+/// commits.
+#[test]
+fn table_row_empty_run_from_building_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "empty_run",
+            Some(11),
+            json!({"reason": "empty-run"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// An `empty_run` while the state is not `Building` leaves it alone
+/// (issue #177): an item already verifying carries a pull request
+/// with real commits from an earlier round — that work is not empty.
+#[test]
+fn table_row_empty_run_off_building_is_ignored() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "empty_run",
+            Some(11),
+            json!({"reason": "empty-run"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
 /// `release_published` → `Released`, only from `Merged`.
 #[test]
 fn table_row_release_published_from_merged_is_released() {

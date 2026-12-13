@@ -228,6 +228,16 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 // (verifying, …) unchanged; any other status off
                 // `Building` leaves it unchanged too.
             }
+            // The empty-run gate (issue #177): a run that produced no
+            // commits fails. Only a `Building` item flips — an item
+            // already verifying carries a pull request with real
+            // commits from an earlier round, and that work is not
+            // empty.
+            "empty_run" => {
+                if state == Some(ItemState::Building) {
+                    state = Some(ItemState::Failed);
+                }
+            }
             "pr_merged" => {
                 state = Some(ItemState::Merged);
                 released_after_merge = false;

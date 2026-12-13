@@ -764,6 +764,40 @@ fn round_tenth(seconds: f64) -> f64 {
     (seconds * 10.0).round() / 10.0
 }
 
+/// `empty_run` (issue #177): the agent exited zero but produced no
+/// commits — the empty-run gate's verdict, appended after the chain
+/// walk and before the run's failure record. Routed: `repo`/`issue` →
+/// the item, `run_id` → the run. `attrs` keep `reason` (the literal
+/// `empty-run` signature), the `worktree` the gate read and a `note`
+/// naming the branch and the count the gate found — the signature's
+/// detail reads the note.
+pub fn empty_run_span(
+    item: &ItemRef,
+    run: u64,
+    worktree: &str,
+    note: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("reason".into(), json!(EMPTY_RUN_REASON));
+    attrs.insert("worktree".into(), json!(worktree));
+    attrs.insert("note".into(), json!(note));
+    runner_span(
+        format!("empty_run:{item}:{run}", item = item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "empty_run",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The reason a failed empty-run run carries (issue #177): the failure
+/// signature the gate, the fold and the analysis engine all spell.
+pub const EMPTY_RUN_REASON: &str = "empty-run";
+
 // -------------------------------------------------- the fleet sandbox
 // ------------------------------------------------------- configuration
 

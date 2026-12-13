@@ -1836,4 +1836,88 @@ mod tests {
             .1;
         assert_eq!(view.state, Some(ItemState::Merged));
     }
+
+    // -------------------------------------------------- the empty-run
+    // ------------------------------------------- gate's pass skip (#177)
+
+    /// The empty-run gate's downstream skip (issue #177, pitfall 2): a
+    /// run failed as an empty run folds the item `Failed`, and a
+    /// `Failed` item is not considered by the pass at all — no pull
+    /// request is opened, no CI recorded, no merge judged, exactly
+    /// even when a pull request for the branch exists. The empty-run
+    /// shape carries no branch of its own; the configured PR here is
+    /// the harshest possible leftover, and the pass still ignores it.
+    #[test]
+    fn an_empty_run_failure_never_reaches_publish_or_the_merge_gate() {
+        let home = TempHome::new("empty-run-merge-skip");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+        seed(&store, &it, "empty_run", "2026-12-10T12:00:00Z", &[]);
+        let gh = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-7",
+                PullRequest::merged(5, "abc123", "2026-12-10T10:00:00Z", "2026-12-10T15:00:00Z"),
+            )
+            .with_issue(
+                "octo/sp",
+                7,
+                Issue::closed("t", "a", "2026-12-10T16:00:00Z"),
+            );
+
+        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, NOW);
+
+        assert_eq!(
+            report.considered, 0,
+            "a failed item is not the pass's business"
+        );
+        assert_eq!(github_spans(&store, &it).len(), 0, "no GitHub facts");
+        assert_eq!(gate_spans(&store, &it).len(), 0, "no merge-block, no round");
+        // The fold confirms the state the pass read — a terminal failed
+        // state, so future passes skip it too.
+        assert_eq!(
+            views(&store)
+                .into_iter()
+                .find(|(ref_, _)| ref_ == &it)
+                .unwrap()
+                .1
+                .state,
+            Some(ItemState::Failed)
+        );
+    }
+
+    /// Pitfall 3 (issue #177): an item with the review gate on never
+    /// reaches a review round on an empty run — no reviewer is asked
+    /// to review an empty diff, because the item's state is terminal
+    /// `Failed` before the pass ever looks.
+    #[test]
+    fn an_empty_run_failure_never_opens_a_review_round() {
+        let home = TempHome::new("empty-run-review-skip");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+        seed(&store, &it, "empty_run", "2026-12-10T12:00:00Z", &[]);
+        let gh = FakeGitHub::new().with_pr(
+            "octo/sp",
+            "agent/issue-7",
+            PullRequest::open(5, "abc123", "2026-12-10T10:00:00Z"),
+        );
+        let trusted = vec![String::from("ada")];
+        let target = gate_target("octo/sp");
+
+        let report = ingest_github(
+            &store,
+            &gh,
+            std::slice::from_ref(&target),
+            &trusted,
+            &views(&store),
+            FACTORY,
+            NOW,
+        );
+
+        assert_eq!(report.considered, 0, "the gate is never reached");
+        assert_eq!(gate_spans(&store, &it).len(), 0, "no review_requested");
+        assert_eq!(report.errors, 0);
+    }
 }

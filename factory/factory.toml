@@ -110,6 +110,12 @@ reviewers = []
 # validation path every editor flows through) and 191 more panicking
 # calls (the trigger engine's, the store's and the regression tests'
 # `.unwrap()`/expect verdicts); every other limit is untouched.
+# issue #177: the ratchet moves for the empty-run gate — the gate's
+# runner-loop regressions (the verdict, the fold, the collision and
+# fail-open reads), the fold's table rows, the signature entry and
+# the ingest passes' no-considered regressions add 9 panicking calls
+# (test verdicts and the git fixtures only; no production panics
+# added). Every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -118,8 +124,8 @@ limit = 34
 since = "2026-12-13T10:51:59Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2173
-since = "2026-12-13T10:51:59Z"
+limit = 2182
+since = "2026-12-13T11:09:48Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

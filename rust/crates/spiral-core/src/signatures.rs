@@ -67,7 +67,9 @@ const SAMPLE_LIMIT: usize = 5;
 ///   - `run_finished` with a `status` other than `success`,
 ///   - `ci_completed` with `conclusion == "failure"`,
 ///   - `verdict` with `overall` of `fail` or `error`,
-///   - `action_failed`, `parked`, `rolled_back`, `escaped_defect`.
+///   - `action_failed`, `parked`, `rolled_back`, `escaped_defect`,
+///   - `empty_run` (issue #177), the empty-run gate's no-commits
+///     verdict, signing on its `reason` alone.
 ///
 /// The detail is the first of `attrs.error`, `attrs.status`,
 /// `attrs.note`, `attrs.reason` that exists, normalised (digits, hashes
@@ -89,6 +91,7 @@ pub fn signature(span: &Span) -> Option<String> {
             Some("fail") | Some("error")
         ),
         "action_failed" | "parked" | "rolled_back" | "escaped_defect" => true,
+        "empty_run" => true,
         _ => false,
     };
     if !failing {

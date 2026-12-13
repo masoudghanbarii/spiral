@@ -631,6 +631,206 @@ fn a_spawn_failure_records_exit_minus_one() {
         .contains("All models failed: alpha (exit -1)."));
 }
 
+// ------------------------------------------------------ the empty-run
+// ---------------------------------------------------------- gate (#177)
+
+/// A run whose agent exits zero with no commits is failed, not
+/// succeeded (pitfall 1: background sub-agents killed by an internal
+/// timeout still read as a clean exit — the gate reads the worktree,
+/// never the agent's answer).
+#[test]
+fn a_zero_exit_with_no_commits_fails_as_an_empty_run() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(0);
+    let store = store("empty-run");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "failed".into()
+        }
+    );
+    // The trail: the gate's verdict span sits on the item, the
+    // run-finished record stays fleet-level.
+    assert_eq!(
+        item_kinds(&store),
+        ["run_started", "agent_exit", "empty_run"]
+    );
+    let trace = store.read_item(&item());
+    let gate = &trace.spans[2];
+    assert_eq!(gate.kind, "empty_run");
+    assert_eq!(gate.run, Some(7));
+    assert_eq!(attr(gate, "reason"), &serde_json::json!("empty-run"));
+    assert_eq!(
+        attr(gate, "note"),
+        &serde_json::json!("the agent exited 0 but produced no commits beyond the base")
+    );
+    assert_eq!(
+        attr(gate, "worktree"),
+        &serde_json::json!(worktree_name(&item(), &ts0()))
+    );
+    // The finished record says failed, still naming the model that ran.
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(attr(finished[0], "status"), &serde_json::json!("failed"));
+    assert_eq!(attr(finished[0], "model"), &serde_json::json!("alpha"));
+    // The comments: start, then the gate's fail — no done comment, and
+    // no issue close rode along (the success arm's note never ran).
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 2);
+    assert!(comments[1]
+        .body
+        .contains("Agent exited clean but produced no commits"));
+    assert!(comments[1].body.contains("empty-run"));
+    let labels = gh.labels();
+    assert_eq!(labels.len(), 2);
+    assert!(labels[0].added && !labels[1].added, "label came off");
+}
+
+/// The fold turns the gate's span into a `Failed` item — so the ingest
+/// pass (which considers only Building/Verifying/ReviewPending/Merged
+/// items) never opens, verifies or merges on the empty branch
+/// (pitfall 2), and a review round never opens (pitfall 3).
+#[test]
+fn an_empty_run_folds_the_item_failed() {
+    use spiral_core::state::{fold, ItemState};
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(0);
+    let store = store("empty-run-fold");
+    let cfg = config(&["alpha"]);
+    // A stepping clock: the store orders same-item spans by ts, then
+    // id — the gate's span must read after the run started in ts.
+    let mut now = clock(&[1000.0, 1000.0, 1050.0, 1055.0, 1060.0, 1065.0]);
+
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let spans: Vec<_> = store.read_item(&item()).spans.to_vec();
+    assert_eq!(fold(&spans).state, Some(ItemState::Failed));
+}
+
+/// The gate reads the worktree after every attempt has exited, so an
+/// internal timeout that kills the work but still exits zero is caught
+/// the same way (pitfall 4) — and a genuine success with commits is
+/// not touched.
+#[test]
+fn an_empty_zero_exit_after_a_timed_out_subprocess_is_caught() {
+    let gh = FakeGitHub::new();
+    // The chain's shape pits the gate against the fallback: the first
+    // model "succeeds" (exit 0) with no commits — the silent no-op.
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(0);
+    let store = store("empty-run-timeout");
+    let cfg = config(&["alpha", "beta"]);
+    let mut now = clock(&[1000.0; 8]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "failed".into()
+        }
+    );
+    assert!(item_kinds(&store).contains(&"empty_run".to_string()));
+    let comments = gh.comments();
+    assert!(comments
+        .last()
+        .expect("the fail comment")
+        .body
+        .contains("Agent exited clean but produced no commits"));
+}
+
+/// The gate fails closed to the run's benefit only when it measured a
+/// zero: an unreadable worktree (`None`) never fails a run — the
+/// success path is untouched.
+#[test]
+fn an_unreadable_worktree_fails_open() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("empty-run-open");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert_eq!(
+        item_kinds(&store),
+        ["run_started", "agent_exit"],
+        "no gate span on an unreadable worktree"
+    );
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 2);
+    assert!(comments[1]
+        .body
+        .contains("🏁 **Issue agent · run 7 · done** · `alpha`"));
+}
+
 // --------------------------------------------------------- odd corners
 
 #[test]

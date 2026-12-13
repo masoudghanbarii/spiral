@@ -27,9 +27,10 @@ use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::{
-    agent_exit_span, display_model, model_retry_span, next_model, render_builder_prompt,
-    report_comment, run_elapsed_warning_span, run_finished_span, run_log_name, run_started_span,
-    worktree_name, BuilderJob, Phase, RunnerHome, RUNNER_PROMPT_MAX_CHARS,
+    agent_exit_span, display_model, empty_run_span, model_retry_span, next_model,
+    render_builder_prompt, report_comment, run_elapsed_warning_span, run_finished_span,
+    run_log_name, run_started_span, worktree_name, BuilderJob, Phase, RunnerHome,
+    RUNNER_PROMPT_MAX_CHARS,
 };
 use spiral_store::trace::TraceStore;
 use std::collections::{BTreeMap, VecDeque};
@@ -808,8 +809,26 @@ pub fn run_one(
     }
 
     let t_end = now();
+    // The empty-run gate (issue #177): a run whose agent exited zero
+    // but produced no commits has done nothing — it is a failure, not
+    // an empty success an empty branch would push into the pipeline.
+    // The gate runs after the agent has fully exited (the chain walk is
+    // over), reads the worktree itself — never the agent's exit code or
+    // self-reported status — and fails open: a worktree its reader
+    // could not see never fails a run.
+    let empty_run = if started.is_some() {
+        matches!(
+            agent.worktree_commit_count(std::path::Path::new(repo_dir), &wt),
+            Some(0)
+        )
+    } else {
+        false
+    };
     let (status, model, session): (&str, Option<&str>, Option<&str>) = match &started {
-        Some((model, session)) => ("success", Some(model.as_str()), session.as_deref()),
+        Some((model, session)) => {
+            let verdict = if empty_run { "failed" } else { "success" };
+            (verdict, Some(model.as_str()), session.as_deref())
+        }
         None => {
             // The last attempt's code decides: a limit kill is a
             // timeout, everything else a plain failure.
@@ -827,8 +846,8 @@ pub fn run_one(
         session.map(str::to_string),
     );
 
-    match &started {
-        Some((model, session)) => {
+    match (&started, empty_run) {
+        (Some((model, session)), false) => {
             let note = match summary_posted(github, &repo_full, item.issue, run) {
                 Ok(true) => {
                     "the agent's full analysis is in its `· summary` comment above.".to_string()
@@ -855,7 +874,31 @@ pub fn run_one(
                 ),
             );
         }
-        None => {
+        (Some((model, session)), true) => {
+            // The empty-run failure (issue #177): the done note and the
+            // issue close never fire — there is no work to report and
+            // nothing to close on. The reviewer-facing wording names
+            // the gate, so a silent no-op never reads as a success.
+            let display = display_model(model);
+            let session_text = session.as_deref().unwrap_or("unknown");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    display,
+                    &format!(
+                        "Agent exited clean but produced no commits — run failed as \
+                         `{}` (issue #177): nothing to publish, no PR, no merge. \
+                         Session `{session_text}`, transcript `{transcript}` (local).",
+                        spiral_core::runner::EMPTY_RUN_REASON,
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+        (None, _) => {
             let attempts_text = tried
                 .iter()
                 .map(|(model, code)| format!("{model} (exit {code})"))
@@ -879,6 +922,24 @@ pub fn run_one(
     }
 
     let ts = iso(Some(t_end)).unwrap_or_default();
+    // The gate's verdict span (issue #177): an item-side fact — the
+    // fold reads it and flips the item `Failed`, so the ingest pass
+    // never opens, verifies or merges on an empty branch. An unreadable
+    // worktree (the gate's fail-open) leaves no span: only a measured
+    // verdict is recorded.
+    if empty_run {
+        append(
+            store,
+            &empty_run_span(
+                item,
+                run,
+                &wt,
+                "the agent exited 0 but produced no commits beyond the base",
+                &ts,
+                version,
+            ),
+        );
+    }
     append(
         store,
         &run_finished_span(

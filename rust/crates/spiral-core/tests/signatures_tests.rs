@@ -173,6 +173,33 @@ fn every_failure_kind_carries_its_signature() {
         .as_deref(),
         Some("run/escaped_defect/revert landed")
     );
+    // The empty-run gate's verdict (issue #177): a build-stage fact
+    // whose `note` is the detail — the worktree's no-commits read is
+    // the same failure whatever the item or run number.
+    assert_eq!(
+        signature(&span(
+            Stage::Build,
+            "empty_run",
+            Some("octo/sp#6"),
+            &[
+                ("reason", "empty-run"),
+                ("note", "the agent exited 0 but produced no commits")
+            ]
+        ))
+        .as_deref(),
+        Some("build/empty_run/the agent exited N but produced no commits")
+    );
+    assert_eq!(
+        signature(&span(
+            Stage::Build,
+            "empty_run",
+            Some("octo/sp#9"),
+            &[("reason", "empty-run")]
+        ))
+        .as_deref(),
+        Some("build/empty_run/empty-run"),
+        "a bare gate marker signs with its reason alone"
+    );
 }
 
 #[test]

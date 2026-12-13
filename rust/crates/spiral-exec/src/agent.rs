@@ -143,6 +143,20 @@ pub trait AgentRunner {
     /// read by [`AgentRunner::run_build`]. A no-op default: callers that
     /// never `run_build` never set it.
     fn set_builder_context(&self, _context: BuilderContext) {}
+
+    /// The empty-run gate's commit count (issue #177): how many
+    /// commits the run's worktree holds beyond the checkout's base.
+    /// The real builder branches the run's worktrees as
+    /// `opencode/<worktree>` (collision variants `<worktree>-<slug>`);
+    /// the count sums every branch of the run's worktrees, so a
+    /// multi-attempt chain's later attempts count too. `None` when the
+    /// count cannot be read — no worktree, no branches, git missing —
+    /// and the gate fails open: a run is never failed for a worktree
+    /// its reader could not see. The default: never readable.
+    fn worktree_commit_count(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<u64> {
+        let _ = (repo_dir, worktree);
+        None
+    }
 }
 
 /// Where the agent's binary path lives: `local.toml` under the spiral
@@ -383,6 +397,43 @@ impl AgentRunner for OpenCodeRunner {
             Err(e) => Err(e),
         }
     }
+
+    fn worktree_commit_count(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<u64> {
+        // The base: what the checkout sits on now — the run's worktrees
+        // forked from it. A checkout without commits (an unborn branch
+        // or an absent repository) is not readable: the gate fails
+        // open rather than fail a run it could not measure.
+        let base = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
+        let branches = self.worktree_branches(repo_dir, worktree);
+        if branches.is_empty() {
+            // No worktree branch at all: the builder produced nothing.
+            return Some(0);
+        }
+        let mut total: u64 = 0;
+        for branch in branches {
+            let output = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "rev-list",
+                    "--count",
+                    &branch,
+                    "--not",
+                    &base,
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            let count = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            total += count.parse::<u64>().ok()?;
+        }
+        Some(total)
+    }
 }
 
 impl OpenCodeRunner {
@@ -396,6 +447,37 @@ impl OpenCodeRunner {
             .ok_or_else(|| {
                 AgentError::Spawn("no builder run context was set (set_builder_context)".into())
             })
+    }
+
+    /// The branches the run's worktrees carry (issue #177): every
+    /// `opencode/<worktree>` branch, plus the collision variants the
+    /// builder spins up when an attempt finds the name taken
+    /// (`opencode/<worktree>-<slug>`). An empty list is a run whose
+    /// builder never created a worktree — an answer with no work at
+    /// all.
+    fn worktree_branches(&self, repo_dir: &std::path::Path, worktree: &str) -> Vec<String> {
+        let literal = format!("refs/heads/opencode/{worktree}");
+        let variants = format!("refs/heads/opencode/{worktree}-*");
+        let output = match Command::new("git")
+            .args([
+                "-C",
+                &repo_dir.to_string_lossy(),
+                "for-each-ref",
+                "--format=%(refname)",
+                &literal,
+                &variants,
+            ])
+            .output()
+        {
+            Ok(output) if output.status.success() => output.stdout,
+            _ => return Vec::new(),
+        };
+        String::from_utf8_lossy(&output)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect()
     }
 }
 
@@ -607,6 +689,9 @@ pub struct FakeAgentRunner {
     /// The context the loop set, consumed by the next `run_build` (issue
     /// #41): `set_builder_context` before the call, the call records it.
     pending_context: std::cell::RefCell<Option<BuilderContext>>,
+    /// The count `worktree_commit_count` answers with (issue #177);
+    /// `None` is the unreadable worktree the gate fails open on.
+    worktree_commits: Option<u64>,
 }
 
 impl FakeAgentRunner {
@@ -660,6 +745,14 @@ impl FakeAgentRunner {
     pub fn builder_calls(&self) -> Vec<BuilderCall> {
         self.builder_calls.borrow().clone()
     }
+
+    /// Configure what `worktree_commit_count` answers (issue #177): the
+    /// configures count every query reads. The default (unset) is
+    /// `None` — the unreadable worktree the gate fails open on.
+    pub fn with_worktree_commits(mut self, count: u64) -> Self {
+        self.worktree_commits = Some(count);
+        self
+    }
 }
 
 impl AgentRunner for FakeAgentRunner {
@@ -709,6 +802,10 @@ impl AgentRunner for FakeAgentRunner {
             log: "fake-run.log".into(),
             duration_s: 0.0,
         })
+    }
+
+    fn worktree_commit_count(&self, _repo_dir: &std::path::Path, _worktree: &str) -> Option<u64> {
+        self.worktree_commits
     }
 }
 
@@ -808,5 +905,128 @@ mod tests {
         assert!(cmd
             .get_envs()
             .all(|(key, _)| key.to_string_lossy() != "SPIRAL_ISSUE_URL"));
+    }
+
+    // ------------------------------------------------ the empty-run
+    // -------------------------------------------- gate's git read (#177)
+
+    /// A throwaway git repo under the test's temp dir, its identity
+    /// set and one base commit on `master` — the checkout the runner
+    /// sits on and the run's worktrees fork from.
+    fn git_repo(label: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("spiral-agent-git-{}-{label}", std::process::id(),));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp repo dir");
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(&["init", "-q", "-b", "master"]);
+        run(&["config", "user.email", "test@spiral.local"]);
+        run(&["config", "user.name", "spiral test"]);
+        std::fs::write(dir.join("base.txt"), "base").expect("the base file");
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "base"]);
+        dir
+    }
+
+    /// The worktree the builder's `--worktree <name>` creates: branch
+    /// `opencode/<name>` at the checkout's HEAD, per the builder's
+    /// worktree layout.
+    fn add_worktree(repo: &std::path::Path, name: &str) {
+        let output = Command::new("git")
+            .args([
+                "worktree",
+                "add",
+                "--no-checkout",
+                "-b",
+                &format!("opencode/{name}"),
+                &repo.join("wt").join(name).to_string_lossy(),
+            ])
+            .current_dir(repo)
+            .output()
+            .expect("git worktree add runs");
+        assert!(
+            output.status.success(),
+            "worktree add: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// One commit on the worktree branch (in the worktree checkout).
+    fn commit_in_worktree(repo: &std::path::Path, name: &str) {
+        let dir = repo.join("wt").join(name);
+        std::fs::create_dir_all(&dir).expect("the worktree checkout");
+        std::fs::write(dir.join("ship.txt"), format!("work of {name}")).expect("the file");
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "the work"]);
+    }
+
+    /// A worktree branch with one commit counts one (issue #177).
+    #[test]
+    fn worktree_commit_count_counts_the_builder_branch() {
+        let repo = git_repo("counts-one");
+        add_worktree(&repo, "issue-41-251213120000");
+        commit_in_worktree(&repo, "issue-41-251213120000");
+        let count = OpenCodeRunner::with_binary("opencode")
+            .worktree_commit_count(&repo, "issue-41-251213120000");
+        assert_eq!(count, Some(1));
+    }
+
+    /// An attempted but empty worktree branch counts zero — the
+    /// silent no-op the gate fails (issue #177).
+    #[test]
+    fn worktree_commit_count_reads_zero_on_an_untouched_branch() {
+        let repo = git_repo("counts-zero");
+        add_worktree(&repo, "issue-41-251213120001");
+        let count = OpenCodeRunner::with_binary("opencode")
+            .worktree_commit_count(&repo, "issue-41-251213120001");
+        assert_eq!(count, Some(0));
+    }
+
+    /// A later attempt's collision branch (`<name>-<slug>`) counts
+    /// too: the gate reads every branch of the run's worktrees, so a
+    /// fallback's separate worktree is not lost (issue #177).
+    #[test]
+    fn worktree_commit_count_sums_the_collision_variants() {
+        let repo = git_repo("counts-variants");
+        add_worktree(&repo, "issue-41-251213120002");
+        add_worktree(&repo, "issue-41-251213120002-b1af3e");
+        commit_in_worktree(&repo, "issue-41-251213120002");
+        commit_in_worktree(&repo, "issue-41-251213120002-b1af3e");
+        let count = OpenCodeRunner::with_binary("opencode")
+            .worktree_commit_count(&repo, "issue-41-251213120002");
+        assert_eq!(count, Some(2));
+    }
+
+    /// No worktree branch at all — the builder never created one — is
+    /// a measured zero, not an unreadable run (issue #177).
+    #[test]
+    fn worktree_commit_count_answers_zero_without_any_branch() {
+        let repo = git_repo("no-branch");
+        let count = OpenCodeRunner::with_binary("opencode")
+            .worktree_commit_count(&repo, "issue-41-251213120003");
+        assert_eq!(count, Some(0));
     }
 }
