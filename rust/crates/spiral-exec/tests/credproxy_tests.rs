@@ -739,6 +739,7 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
         efforts: BTreeMap::new(),
         assignment: None,
         rotation: None,
+        context: Default::default(),
     }
 }
 
@@ -754,6 +755,7 @@ fn no_proxy_config() -> RunnerConfig {
         efforts: BTreeMap::new(),
         assignment: None,
         rotation: None,
+        context: Default::default(),
     }
 }
 

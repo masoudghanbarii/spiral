@@ -24,6 +24,7 @@ const SECRET: &str = "hook-secret";
 /// A factory with one watched target and the daemon's effective budgets.
 fn test_factory() -> Factory {
     Factory {
+        builder: Default::default(),
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,

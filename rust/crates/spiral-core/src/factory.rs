@@ -339,6 +339,32 @@ impl IntakeRouting {
     }
 }
 
+/// The `[builder]` table (issue #136): the builder stage's context
+/// propagation — the optional override expression the runs' context
+/// envelopes support. Absent (or empty fields) is the full default
+/// envelope: zero configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Builder {
+    /// The optional context override's expression, in the prompt
+    /// templates' `{{placeholder}}` language over the default
+    /// envelope's fields ([`crate::context::render_override`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_expression: Option<String>,
+    /// The override's mode: `augment` (the default spelling) or
+    /// `replace`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_mode: Option<String>,
+}
+
+impl Builder {
+    /// Whether the section narrows anything: `true` when neither field
+    /// is named, so the definition is the default envelope.
+    pub fn is_absent(&self) -> bool {
+        self.context_expression.is_none() && self.context_mode.is_none()
+    }
+}
+
 /// The factory definition, `factory/factory.toml` (ADR-0001 D9). Unknown
 /// keys are an error, so the file cannot grow a field the code does not
 /// know about. (`Eq` is gone since issue #34: `[watch]` carries a ratio.)
@@ -367,6 +393,10 @@ pub struct Factory {
     /// every event of every target, exactly the pre-routing intake.
     #[serde(default)]
     pub intake_routing: IntakeRouting,
+    /// The `[builder]` table (issue #136): the builder stage's optional
+    /// context override. Absent is the full default envelope.
+    #[serde(default, skip_serializing_if = "Builder::is_absent")]
+    pub builder: Builder,
     /// The `[quality_budget]` table (spiral #116): the ratcheting
     /// baseline of static quality metrics — `capture` measures the
     /// codebase into it, `factory check` (the CI gate) enforces it,
@@ -455,6 +485,29 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
 
     if factory.trusted_authors.is_empty() {
         errors.push("factory.toml: trusted_authors must not be empty".into());
+    }
+
+    // The `[builder]` context override (issue #136): a mode always
+    // names an expression, and neither field is empty — an empty
+    // expression is a configuration error, not a runtime fallback (the
+    // fallback is for expressions that render empty).
+    let builder_expression = factory.builder.context_expression.as_deref().map(str::trim);
+    if let Some(mode) = factory.builder.context_mode.as_deref() {
+        if crate::context::ContextOverrideMode::parse(mode).is_none() {
+            errors.push(format!(
+                "factory.toml: builder.context_mode {mode:?} is not augment or replace"
+            ));
+        }
+        if builder_expression.is_none() {
+            errors.push(
+                "factory.toml: builder.context_mode needs a builder.context_expression".into(),
+            );
+        }
+    }
+    if let Some(expression) = builder_expression {
+        if expression.is_empty() {
+            errors.push("factory.toml: builder.context_expression is empty".into());
+        }
     }
 
     let budgets = [

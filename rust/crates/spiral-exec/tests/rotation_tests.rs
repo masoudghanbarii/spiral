@@ -795,6 +795,7 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         efforts: std::collections::BTreeMap::new(),
         assignment: None,
         rotation: Some(rotation),
+        context: Default::default(),
     }
 }
 

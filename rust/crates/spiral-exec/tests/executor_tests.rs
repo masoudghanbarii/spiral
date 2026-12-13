@@ -167,6 +167,7 @@ const ERROR_ANSWER: &str = "I cannot answer in JSON, sorry.";
 /// The factory for the reactor-style pass tests: verify `On`.
 fn factory() -> Factory {
     Factory {
+        builder: Default::default(),
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,

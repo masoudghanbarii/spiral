@@ -313,6 +313,30 @@ fn build_runner_wiring<'a>(
         // authority and its delivery directory are configured — a run
         // without one is issued no token and works exactly as before.
         rotation: None,
+        // The context propagation (issue #136): the factory's frozen
+        // paths and capability modes ride every attempt's envelope,
+        // and the `[builder]` override — when the factory names one —
+        // augments (the default spelling) or replaces it. A factory
+        // without `[builder]` dispatches the full default envelope,
+        // zero configuration.
+        context: spiral_core::context::ContextPropagationConfig {
+            override_spec: factory
+                .builder
+                .context_expression
+                .as_deref()
+                .filter(|expression| !expression.trim().is_empty())
+                .map(|expression| spiral_core::context::ContextOverrideSpec {
+                    mode: factory
+                        .builder
+                        .context_mode
+                        .as_deref()
+                        .and_then(spiral_core::context::ContextOverrideMode::parse)
+                        .unwrap_or(spiral_core::context::ContextOverrideMode::Augment),
+                    expression: expression.to_string(),
+                }),
+            frozen_paths: factory.frozen.paths.clone(),
+            capability_modes: spiral_core::context::modes_map(&factory.modes),
+        },
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

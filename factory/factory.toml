@@ -120,6 +120,12 @@ reviewers = []
 # the scope's defensive re-establish rejection, the reconnect lock's
 # poison guard and the lifecycle regressions' `.unwrap()`/expect
 # verdicts add 27 panicking calls; every other limit is untouched.
+# issue #136: the ratchet moves for the context propagation — the
+# context envelope's assembly, the runner's per-attempt dispatch
+# (override application, the envelope file write, the recorded spans)
+# and the envelope's core and loop regressions add 33 panicking calls
+# (`.unwrap()`/expect verdicts; the production write is fail-soft).
+# Every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -128,8 +134,8 @@ limit = 34
 since = "2026-12-13T10:51:59Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2209
-since = "2026-12-13T11:09:48Z"
+limit = 2242
+since = "2026-12-13T13:02:58Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

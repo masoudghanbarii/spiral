@@ -96,6 +96,7 @@ fn config() -> RunnerConfig {
         efforts: BTreeMap::new(),
         assignment: None,
         rotation: None,
+        context: Default::default(),
     }
 }
 

@@ -112,6 +112,13 @@ pub struct BuilderContext {
     /// The issue's label names, as the queued event carried them
     /// (issue #121). Empty when the payload listed none.
     pub labels: Vec<String>,
+    /// The context envelope's file (issue #136): the serialised
+    /// [`spiral_core::context::ContextEnvelope`] the runner assembled
+    /// for this attempt, written under the spiral home's `runs/`; the
+    /// child reads it through `SPIRAL_AGENT_CONTEXT_FILE`. `None`
+    /// keeps the env var unset — an envelope that could not be written
+    /// is never a placeholder path.
+    pub context_file: Option<String>,
 }
 
 /// One agent model behind a trait (issue #29): the prompt in, the
@@ -511,6 +518,16 @@ fn builder_env(
     if !context.labels.is_empty() {
         cmd.env("SPIRAL_ISSUE_LABELS", context.labels.join(","));
     }
+    // The context envelope's file (issue #136): the structured payload
+    // the run assembled for this attempt rides as a path, never as
+    // free text in the prompt. None, never a placeholder.
+    if let Some(path) = context
+        .context_file
+        .as_deref()
+        .filter(|path| !path.trim().is_empty())
+    {
+        cmd.env("SPIRAL_AGENT_CONTEXT_FILE", path);
+    }
     if let Some(dir) = std::path::Path::new(binary).parent() {
         if !dir.as_os_str().is_empty() && binary.contains(std::path::MAIN_SEPARATOR) {
             if let Some(path) = std::env::var_os("PATH") {
@@ -828,6 +845,7 @@ mod tests {
             marker: DEFAULT_MARKER.into(),
             issue_url: url,
             labels: labels.iter().map(|l| (*l).to_string()).collect(),
+            context_file: None,
         }
     }
 

@@ -249,8 +249,10 @@ pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize)
     fit(filled, max_chars)
 }
 
-/// Cut `text` to `max_chars`, the closing note counted in.
-fn fit(text: String, max_chars: usize) -> String {
+/// Cut `text` to `max_chars`, the closing note counted in. Public so
+/// the context envelope's override renders cut to the same budget the
+/// prompt templates fit to (issue #136).
+pub fn fit(text: String, max_chars: usize) -> String {
     const NOTE: &str = "\n...(prompt truncated)";
     let note_chars = NOTE.chars().count();
     if text.chars().count() <= max_chars {

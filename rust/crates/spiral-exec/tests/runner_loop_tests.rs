@@ -85,6 +85,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         efforts: BTreeMap::new(),
         assignment: None,
         rotation: None,
+        context: Default::default(),
     }
 }
 
@@ -139,7 +140,7 @@ fn a_success_runs_one_attempt_and_reports_done() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = store("success");
     let cfg = config(&["alpha"]);
-    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
 
     let outcome = run_one(
         &gh,
@@ -203,15 +204,19 @@ fn a_success_runs_one_attempt_and_reports_done() {
     assert_eq!(assignees.len(), 2);
     assert_eq!(assignees[0].login, "masoudghanbarii");
     assert!(assignees[0].added && !assignees[1].added);
-    // The trail: run_started → agent_exit; run_finished is fleet-level.
-    assert_eq!(item_kinds(&store), ["run_started", "agent_exit"]);
+    // The trail: run_started → context_assembled → agent_exit;
+    // run_finished is fleet-level.
+    assert_eq!(
+        item_kinds(&store),
+        ["run_started", "context_assembled", "agent_exit"]
+    );
     let trace = store.read_item(&item());
     let started = &trace.spans[0];
     assert_eq!(
         attr(started, "log"),
         &serde_json::json!(format!("spiral/runs/{log_name}"))
     );
-    let exit = &trace.spans[1];
+    let exit = &trace.spans[2];
     assert_eq!(attr(exit, "exit_code"), &serde_json::json!(0));
     assert_eq!(attr(exit, "session"), &serde_json::json!("ses_fake-alpha"));
     let fleet = store.fleet_spans();
@@ -276,9 +281,11 @@ fn a_failed_attempt_falls_back_to_the_next_chain_entry() {
         .with_build_exit("beta", 0);
     let store = store("fallback");
     let cfg = config(&["alpha", "beta"]);
-    // t0, attempt 1 start, its exit ts, the retry ts, attempt 2 start,
-    // its exit ts, t_end.
-    let mut now = clock(&[1000.0, 1000.0, 1001.0, 1002.0, 1003.0, 1003.0, 1004.0]);
+    // t0, the context stamp, attempt 1 start, its exit ts, the retry
+    // ts, the next context stamp, attempt 2 start, its exit ts, t_end.
+    let mut now = clock(&[
+        1000.0, 1001.0, 1000.0, 1002.0, 1003.0, 1004.0, 1005.0, 1005.0, 1006.0,
+    ]);
 
     let outcome = run_one(
         &gh,
@@ -321,15 +328,23 @@ fn a_failed_attempt_falls_back_to_the_next_chain_entry() {
         .body
         .contains("🏁 **Issue agent · run 7 · done** · `beta`"));
     assert!(comments[2].body.contains("session `ses_fake-beta`"));
-    // The trail: both attempts and the retry between them.
+    // The trail: run_started → context_assembled → agent_exit, twice,
+    // with the retry between the attempts; run_finished is fleet-level.
     assert_eq!(
         item_kinds(&store),
-        ["run_started", "agent_exit", "model_retry", "agent_exit"]
+        [
+            "run_started",
+            "context_assembled",
+            "agent_exit",
+            "model_retry",
+            "context_assembled",
+            "agent_exit"
+        ]
     );
     let spans = store.read_item(&item()).spans;
-    assert_eq!(attr(&spans[1], "exit_code"), &serde_json::json!(1));
-    assert_eq!(attr(&spans[1], "model"), &serde_json::json!("alpha"));
     assert_eq!(attr(&spans[2], "exit_code"), &serde_json::json!(1));
+    assert_eq!(attr(&spans[2], "model"), &serde_json::json!("alpha"));
+    assert_eq!(attr(&spans[3], "exit_code"), &serde_json::json!(1));
     // The finished record names the model that produced.
     let fleet = store.fleet_spans();
     let finished: Vec<_> = fleet
@@ -364,7 +379,7 @@ fn an_unprovable_effort_is_warned_and_the_applied_level_is_recorded() {
         "test/alpha".to_string(),
         spiral_core::capabilities::EffortLevel::High,
     );
-    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
 
     let outcome = run_one(
         &gh,
@@ -445,9 +460,11 @@ fn the_fallback_rechecks_the_model_actually_invoked() {
         "test/beta".to_string(),
         spiral_core::capabilities::EffortLevel::Low,
     );
-    // t0, attempt 1 start, its exit ts, the retry ts, attempt 2 start,
-    // its exit ts, t_end.
-    let mut now = clock(&[1000.0, 1000.0, 1001.0, 1002.0, 1003.0, 1003.0, 1004.0]);
+    // t0, the context stamp, attempt 1 start, its exit ts, the retry
+    // ts, the next context stamp, attempt 2 start, its exit ts, t_end.
+    let mut now = clock(&[
+        1000.0, 1001.0, 1000.0, 1002.0, 1003.0, 1004.0, 1005.0, 1005.0, 1006.0,
+    ]);
 
     let outcome = run_one(
         &gh,
@@ -514,7 +531,7 @@ fn a_level_free_run_stamps_no_effort_attr() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = store("effort-absent");
     let cfg = config(&["alpha"]);
-    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
 
     run_one(
         &gh,
@@ -548,7 +565,7 @@ fn the_last_attempt_failing_is_a_timeout_on_a_limit_kill() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 124);
     let store = store("timeout");
     let cfg = config(&["alpha"]);
-    let mut now = clock(&[EPOCH, EPOCH, 1001.0, 1002.0]);
+    let mut now = clock(&[EPOCH, 1001.0, EPOCH, 1002.0, 1003.0]);
 
     let outcome = run_one(
         &gh,
@@ -570,11 +587,16 @@ fn the_last_attempt_failing_is_a_timeout_on_a_limit_kill() {
             status: "timeout".into()
         }
     );
-    // The retry span still records the last (failing) attempt, but the
-    // warn comment does not: there is no next model to name.
+    // The trail: run_started → context_assembled → agent_exit →
+    // model_retry; the warn comment does not ride the retry's span.
     assert_eq!(
         item_kinds(&store),
-        ["run_started", "agent_exit", "model_retry"]
+        [
+            "run_started",
+            "context_assembled",
+            "agent_exit",
+            "model_retry"
+        ]
     );
     let comments = gh.comments();
     assert_eq!(comments.len(), 2);
@@ -646,7 +668,7 @@ fn a_zero_exit_with_no_commits_fails_as_an_empty_run() {
         .with_worktree_commits(0);
     let store = store("empty-run");
     let cfg = config(&["alpha"]);
-    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
 
     let outcome = run_one(
         &gh,
@@ -672,10 +694,15 @@ fn a_zero_exit_with_no_commits_fails_as_an_empty_run() {
     // run-finished record stays fleet-level.
     assert_eq!(
         item_kinds(&store),
-        ["run_started", "agent_exit", "empty_run"]
+        [
+            "run_started",
+            "context_assembled",
+            "agent_exit",
+            "empty_run"
+        ]
     );
     let trace = store.read_item(&item());
-    let gate = &trace.spans[2];
+    let gate = &trace.spans[3];
     assert_eq!(gate.kind, "empty_run");
     assert_eq!(gate.run, Some(7));
     assert_eq!(attr(gate, "reason"), &serde_json::json!("empty-run"));
@@ -797,7 +824,7 @@ fn an_unreadable_worktree_fails_open() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = store("empty-run-open");
     let cfg = config(&["alpha"]);
-    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
 
     let outcome = run_one(
         &gh,
@@ -821,7 +848,7 @@ fn an_unreadable_worktree_fails_open() {
     );
     assert_eq!(
         item_kinds(&store),
-        ["run_started", "agent_exit"],
+        ["run_started", "context_assembled", "agent_exit"],
         "no gate span on an unreadable worktree"
     );
     let comments = gh.comments();
@@ -1103,7 +1130,7 @@ fn a_queued_url_and_labels_reach_the_agent_context_and_the_span() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = store("origin-handoff");
     let cfg = config(&["alpha"]);
-    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
 
     // Run id 42 (the queue's internal serial); the payload's issue and
     // URL name 17 — the two sequences are unrelated, and the handoff
@@ -1151,7 +1178,7 @@ fn a_payload_without_a_url_leaves_the_field_absent_everywhere() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = store("origin-absent");
     let cfg = config(&["alpha"]);
-    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
 
     // The bare `job()` carries `payload: None` — no URL at all.
     run_one(
@@ -1187,7 +1214,7 @@ fn the_internal_url_and_the_external_url_never_conflate() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = store("origin-apart");
     let cfg = config(&["alpha"]);
-    let mut now = clock(&[1000.0, 1000.0, 1100.0, 1105.0]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
 
     run_one(
         &gh,

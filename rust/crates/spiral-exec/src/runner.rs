@@ -24,6 +24,7 @@ use crate::agent::AgentRunner;
 use crate::github::GitHub;
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
+use spiral_core::context::ContextPropagationConfig;
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::{
@@ -108,6 +109,12 @@ pub struct RunnerConfig {
     /// matches. An unconfirmed delivery releases the task reservation;
     /// a failed renewal halts the run. `None` runs exactly as before.
     pub rotation: Option<crate::rotation::RotationConfig>,
+    /// The context propagation (issue #136): how each attempt's agent
+    /// invocation receives the work item's context envelope — the
+    /// frozen paths and capability modes the factory declares, and the
+    /// optional caller override. The default is the full default
+    /// envelope, zero configuration.
+    pub context: ContextPropagationConfig,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -572,6 +579,19 @@ pub fn run_one(
     let prompt = render_builder_prompt(&config.template, &material, RUNNER_PROMPT_MAX_CHARS);
     let timeout_s = config.run_minutes.saturating_mul(60);
 
+    // The context envelope's configuration (issue #136): the budgets,
+    // the chain and the factory's declared pieces, read once per run —
+    // the envelope itself is assembled per attempt, so a retry reads
+    // the prior attempts' evidence off the item's trail.
+    let context_config = spiral_core::context::ContextConfig {
+        prompt_budget_chars: RUNNER_PROMPT_MAX_CHARS,
+        run_timeout_seconds: timeout_s,
+        model_chain: config.chain.clone(),
+        factory_version: version.to_string(),
+        frozen_paths: config.context.frozen_paths.clone(),
+        capability_modes: config.context.capability_modes.clone(),
+    };
+
     // The in-flight slot, for the queue-ack's `current` line, held for
     // the whole chain (set before the comment, cleared with the
     // cleanup below). The line names the pinned agent too (issue
@@ -674,6 +694,78 @@ pub fn run_one(
             }
         }
         let display = display_model(model).to_string();
+        // The context propagation (issue #136): every agent invocation
+        // receives the work item's context without wiring — the
+        // envelope assembled from the item's trail as it stands at
+        // this attempt (the run's start, the earlier attempts' exits
+        // and retries included), the optional caller override applied,
+        // the JSON written next to the transcript and handed to the
+        // agent as a structured payload (`SPIRAL_AGENT_CONTEXT_FILE`),
+        // the dispatch recorded as a `context_assembled` span. An
+        // override that renders to nothing falls back to the default
+        // envelope and warns (`context_warning`).
+        let context_spans = store.read_item(item).spans;
+        let context_view = spiral_core::state::fold(&context_spans);
+        let mut context_envelope = spiral_core::context::assemble(
+            &material,
+            Some(&context_view),
+            &context_spans,
+            context_config.clone(),
+        );
+        let context_ts = iso(Some(now())).unwrap_or_default();
+        if let Some(spec) = &config.context.override_spec {
+            match spiral_core::context::apply_override(
+                &context_envelope,
+                spec,
+                RUNNER_PROMPT_MAX_CHARS,
+            ) {
+                Some(filled) => context_envelope = filled,
+                None => append(
+                    store,
+                    &spiral_core::context::context_fallback_span(
+                        item,
+                        run,
+                        attempts,
+                        spec.mode,
+                        &context_ts,
+                        version,
+                    ),
+                ),
+            }
+        }
+        let context_path = store
+            .home()
+            .join("runs")
+            .join(format!("{log_name}.context.json", log_name = log_name));
+        let context_file = match context_envelope.to_json() {
+            json if !json.is_empty() => match context_path
+                .parent()
+                .map(std::fs::create_dir_all)
+                .unwrap_or(Err(std::io::Error::other("no runs directory")))
+                .and_then(|()| std::fs::write(&context_path, &json))
+            {
+                Ok(()) => Some(context_path.to_string_lossy().into_owned()),
+                Err(_) => {
+                    eprintln!(
+                        "spiral runner: the context envelope file wrote not: {}",
+                        context_path.display()
+                    );
+                    None
+                }
+            },
+            _ => None,
+        };
+        append(
+            store,
+            &spiral_core::context::context_assembled_span(
+                item,
+                run,
+                attempts,
+                &context_envelope,
+                &context_ts,
+                version,
+            ),
+        );
         agent.set_builder_context(crate::agent::BuilderContext {
             run,
             repo: repo_full.clone(),
@@ -688,6 +780,10 @@ pub fn run_one(
             // the run id.
             issue_url: material.issue_url.clone(),
             labels: material.labels.clone(),
+            // The assembled envelope's file (issue #136): rides as a
+            // payload path when the JSON wrote, unset when it did not
+            // — never a placeholder.
+            context_file: context_file.clone(),
         });
         // The sandbox heartbeat (issue #122): between the attempts the
         // lease is re-checked — a sandbox running out of life mid-run
