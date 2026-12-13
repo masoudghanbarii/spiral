@@ -5,8 +5,8 @@
 
 use spiral_core::runner::agent_exit_span;
 use spiral_core::span::{span_id, ItemRef, Stage};
+use std::path::PathBuf;
 use spiral_exec::agent::{AgentRunner, BuilderContext, OpenCodeRunner};
-use std::path::{Path, PathBuf};
 
 /// The per-file env lock: the three spawners share one process env, and
 /// cargo may run them in parallel threads — every env mutation here goes
@@ -30,7 +30,7 @@ struct PathGuard {
     prior: String,
     // Holding the TempDir keeps the directory alive until the fixture's
     // own Drop runs (tempfile removes it when its guard drops).
-    temp: tempfile::TempDir,
+    pub(crate) temp: tempfile::TempDir,
 }
 impl PathGuard {
     fn new() -> PathGuard {
