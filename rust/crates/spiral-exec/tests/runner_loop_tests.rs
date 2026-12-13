@@ -83,6 +83,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         catalog: None,
         efforts: BTreeMap::new(),
         assignment: None,
+        rotation: None,
     }
 }
 

@@ -219,6 +219,10 @@ fn build_runner_wiring<'a>(
         assignment: Some(builder_runner::AssignmentConfig {
             home: home.join("assignment"),
         }),
+        // The scoped token rotation (issue #114): off until a token
+        // authority and its delivery directory are configured — a run
+        // without one is issued no token and works exactly as before.
+        rotation: None,
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

@@ -42,6 +42,11 @@ use std::sync::{Arc, Condvar, Mutex};
 /// ten-minute marks (10, 20, …) warned once each.
 const WARN_MINUTES_STEP: u64 = 10;
 
+/// The rotation's in-line wait bound, in seconds (issue #114): the
+/// run's own backoff sleeper caps every single wait — bounded retries
+/// never park the runner thread forever.
+const MAX_SLEEP_SECONDS: f64 = 60.0;
+
 /// The runner's effort posture (issue #105): the downgrade policy — a
 /// level the catalog cannot prove is run with the greatest provable
 /// one (or none) and the warning logged, never a silent degradation
@@ -53,7 +58,7 @@ const EFFORT_POLICY: EffortPolicy = EffortPolicy::Downgrade;
 /// The runner's configuration, read once per process (issue #41): the
 /// `$SPIRAL_HOME`/`local.toml` shape of [`RunnerHome`], the factory's
 /// model chain and budget, and the builder's prompt template.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RunnerConfig {
     /// The checkouts (`[repos]`), the `agent_login`, the in-flight
     /// label and the marker.
@@ -89,6 +94,14 @@ pub struct RunnerConfig {
     /// the spiral home's `assignment/` directory; an unconfigured
     /// (member-less) rotation dispatches exactly as before — unpinned.
     pub assignment: Option<AssignmentConfig>,
+    /// The scoped token rotation (issue #114): when set, every run is
+    /// issued a short-lived, scope-bound token for its tool
+    /// credentials before it goes active — five-minute TTL, renewed at
+    /// 60% of the TTL, delivered atomically, confirmed by receipt, and
+    /// rejected the moment the run's execution state no longer
+    /// matches. An unconfirmed delivery releases the task reservation;
+    /// a failed renewal halts the run. `None` runs exactly as before.
+    pub rotation: Option<crate::rotation::RotationConfig>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -125,6 +138,17 @@ pub enum RunOutcome {
         /// The repo full name the run was for.
         repo: String,
         /// Why the run's credential lease was refused.
+        reason: String,
+    },
+    /// The run's scoped token was refused (issue #114): the authority
+    /// rejected the issuance or the scope/state checks failed. No span
+    /// was appended, nothing labelled or commented; an unconfirmed
+    /// receipt released the task reservation (the job is back in the
+    /// queue, its run id kept).
+    TokenRefused {
+        /// The repo full name the run was for.
+        repo: String,
+        /// Why the run's scoped token was refused.
         reason: String,
     },
 }
@@ -232,6 +256,22 @@ impl JobQueue {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         jobs.pop_front()
+    }
+
+    /// Release a reserved run (issue #114): a dequeued job whose token
+    /// delivery was never confirmed goes back to the front of the queue
+    /// with its run id — nothing orphaned, the next pop serves it
+    /// again. No new id is taken: the reservation is released, not
+    /// re-issued.
+    pub fn requeue_front(&self, job: IntakeJob, run: u64) -> usize {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.push_front((job, run));
+        self.inner.available.notify_one();
+        jobs.len()
     }
 
     /// Wait for the next job (the shipped loop's park): blocks until a
@@ -395,6 +435,58 @@ pub fn run_one(
         }
     }
 
+    // The scoped token rotation (issue #114): the run's tool
+    // credentials arrive as a short-lived, scope-bound token — a
+    // five-minute TTL bound to this runner and the task assignment —
+    // before the run goes active. The token rides an atomic file write
+    // confirmed by the runner's receipt: a delivery the receipt never
+    // confirms is refused here and the task reservation is released
+    // (the job is requeued with its run id, nothing orphaned). A
+    // refused issuance — a 403 above all, which never retries — is a
+    // refused run: no span, no labels, no comment.
+    let rotation = match &config.rotation {
+        Some(rot_config) => {
+            let mut bounded_sleep = |secs: f64| {
+                std::thread::sleep(std::time::Duration::from_secs_f64(
+                    secs.clamp(0.0, MAX_SLEEP_SECONDS),
+                ));
+            };
+            match crate::rotation::RotationTicket::acquire(
+                rot_config,
+                &job.delivery,
+                crate::rotation::ExecutionState::Pending,
+                now,
+                &mut bounded_sleep,
+            ) {
+                Ok(ticket) => Some(ticket),
+                Err(fail @ crate::rotation::RotationFail::Receipt(_)) => {
+                    // Unconfirmed delivery: release the reservation. The
+                    // run never went active — no span, nothing to roll
+                    // back or take away.
+                    if let Some(queue) = queue {
+                        queue.requeue_front(job.clone(), run);
+                    }
+                    eprintln!(
+                        "spiral runner: token receipt unconfirmed: {}",
+                        fail.reason()
+                    );
+                    return RunOutcome::TokenRefused {
+                        repo: repo_full,
+                        reason: fail.reason(),
+                    };
+                }
+                Err(fail) => {
+                    eprintln!("spiral runner: token refused: {}", fail.reason());
+                    return RunOutcome::TokenRefused {
+                        repo: repo_full,
+                        reason: fail.reason(),
+                    };
+                }
+            }
+        }
+        None => None,
+    };
+
     let version = &config.factory_version;
     append(
         store,
@@ -464,6 +556,16 @@ pub fn run_one(
         }));
     }
 
+    // The run is now active (issue #114): span, labels and comment
+    // recorded — the state the token acceptance reads — and the
+    // renewal scheduler starts. From here the token lives exactly as
+    // long as the run: renewed at 60% of its TTL in the checkpoints
+    // below and by the scheduler thread, and finished with the run.
+    if let Some(ticket) = rotation.as_ref() {
+        ticket.set_run_state(crate::rotation::ExecutionState::Active);
+        ticket.start_renewal();
+    }
+
     // The pre-run validation (issue #105): the configured effort of the
     // chain's first model is checked against the catalog before the run
     // dispatches — an adjusted level is warned here, and what was proven
@@ -509,6 +611,38 @@ pub fn run_one(
     let mut warned_minutes = 0u64;
     while let Some(model) = next_model(&config.chain, attempts) {
         attempts += 1;
+        // The renewal checkpoint (issue #114): the token is renewed at
+        // 60% of its TTL — before it can expire — and a failed renewal
+        // or a scheduler-set fault halts the chain immediately: the run
+        // keeps no token it cannot refresh, and never works on stale
+        // credentials.
+        if let Some(ticket) = rotation.as_ref() {
+            let mut bounded_sleep = |secs: f64| {
+                std::thread::sleep(std::time::Duration::from_secs_f64(
+                    secs.clamp(0.0, MAX_SLEEP_SECONDS),
+                ));
+            };
+            if let Err(fail) = ticket.checkpoint(now, &mut bounded_sleep) {
+                let _ = github.comment(
+                    &repo_full,
+                    item.issue,
+                    &report_comment(
+                        Phase::Warn,
+                        run,
+                        "",
+                        &format!(
+                            "Token renewal failed: {} — halting the run \
+                             (issue #114: the agent never works on stale or \
+                             unrenewable credentials).",
+                            fail.reason()
+                        ),
+                        &config.home.marker,
+                    ),
+                );
+                eprintln!("spiral runner: token renewal failed: {}", fail.reason());
+                break;
+            }
+        }
         let display = display_model(model).to_string();
         agent.set_builder_context(crate::agent::BuilderContext {
             run,
@@ -728,6 +862,15 @@ pub fn run_one(
     // lease is reclaimed before the outcome returns, never orphaned.
     if let Some(ticket) = lease.take() {
         ticket.finish(t_end);
+    }
+
+    // The token's finish (issue #114): the scheduler is stopped and
+    // joined, the run state is marked finished (no renewal binds after
+    // this), the token file and the receipt are removed and the
+    // in-memory token cleared — nothing long-lived outlives the run,
+    // whatever the run's status was.
+    if let Some(ticket) = rotation.as_ref() {
+        ticket.finish();
     }
 
     RunOutcome::Finished {
