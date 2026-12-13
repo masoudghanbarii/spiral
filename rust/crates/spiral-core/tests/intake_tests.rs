@@ -9,6 +9,7 @@ use spiral_core::factory::{
     Budgets, Factory, Frozen, Improve, Mode, Models, Modes, Promotion, Release, Target, Watch,
 };
 use spiral_core::intake::*;
+use spiral_core::loop_guard::GuardReason;
 use spiral_core::span::{is_hex_id, Stage};
 
 /// The RFC 4231 test-case-2 vector: HMAC-SHA256(key `Jefe`, data `what do
@@ -25,6 +26,7 @@ const SECRET: &str = "hook-secret";
 fn test_factory() -> Factory {
     Factory {
         builder: Default::default(),
+        loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
@@ -1058,4 +1060,250 @@ fn the_queued_span_carries_the_owner_when_the_job_has_one() {
     let without = queued_span(&job(None), TS, FACTORY_VERSION);
     assert!(without.attrs.get("owner").is_none(), "absent, never empty");
     assert!(with.validate().is_ok() && without.validate().is_ok());
+}
+
+// ------------------------------------------------- the loop guard (issue #139)
+
+/// A trusted, watched `issue_comment` event whose sender carries the
+/// full identity triple: the numeric account `id` (what the guard
+/// judges), the display `login` (what it never judges) and the `type`.
+fn sender_with_id(id: u64, login: &str, sender_type: &str) -> WebhookEvent {
+    event_of(
+        "issue_comment",
+        serde_json::json!({
+            "action": "created",
+            "comment": {"body": "an unmarked status note"},
+            "sender": {"id": id, "login": login, "type": sender_type},
+            "repository": {"full_name": "masoudghanbarii/spiral"},
+            "issue": {"number": 40},
+        }),
+    )
+}
+
+#[test]
+fn admit_skips_the_agents_own_account_by_its_numeric_id() {
+    let state = IntakeState::default();
+    let mut factory = test_factory();
+    factory.loop_guard.agent_account_id = Some(4242);
+    // The rename trap (issue #139): the identity is the numeric account
+    // id alone. A sender whose display name the trusted list spells —
+    // or any other spelling — cannot impersonate the agent, and the
+    // agent cannot dodge the gate by renaming.
+    let own = sender_with_id(4242, "masoudghanbarii", "User");
+    assert_eq!(
+        admit(&own, &state, &factory, 0.0),
+        Admit::Skip(SkipReason::AgentSelfIdentity)
+    );
+    // A different numbered account at the same shape queues: the id,
+    // not the name, is the identity.
+    let human = sender_with_id(7, "masoudghanbarii", "User");
+    assert!(matches!(
+        admit(&human, &state, &factory, 0.0),
+        Admit::Queue(_)
+    ));
+    // Unconfigured: the self-identity gate is off, nothing rejects.
+    assert!(matches!(
+        admit(&own, &state, &test_factory(), 0.0),
+        Admit::Queue(_)
+    ));
+}
+
+#[test]
+fn admit_skips_the_bot_identities() {
+    let state = IntakeState::default();
+    let mut factory = test_factory();
+    factory.loop_guard.bot_account_ids = vec![111_222];
+    // The conservative default (issue #139): a `Bot`-typed sender
+    // rejects without a list naming it.
+    assert_eq!(
+        admit(
+            &sender_with_id(9, "spiral-ci", "Bot"),
+            &state,
+            &factory,
+            0.0
+        ),
+        Admit::Skip(SkipReason::BotIdentity)
+    );
+    // A listed id rejects whatever the payload says its type is.
+    assert_eq!(
+        admit(
+            &sender_with_id(111_222, "looks-human", "User"),
+            &state,
+            &factory,
+            0.0
+        ),
+        Admit::Skip(SkipReason::BotIdentity)
+    );
+    // A human numbered account never rejects on the identity gate.
+    assert!(matches!(
+        admit(
+            &sender_with_id(7, "masoudghanbarii", "User"),
+            &state,
+            &factory,
+            0.0
+        ),
+        Admit::Queue(_)
+    ));
+    // `reject_bots = false` unnames the Bot reading: only the list counts.
+    factory.loop_guard.reject_bots = false;
+    assert!(matches!(
+        admit(
+            &sender_with_id(9, "masoudghanbarii", "Bot"),
+            &state,
+            &factory,
+            0.0
+        ),
+        Admit::Queue(_)
+    ));
+}
+
+#[test]
+fn admit_skips_the_per_item_run_count_ceiling() {
+    let mut factory = test_factory();
+    factory.budgets.cooldown_seconds = 0; // the count is the only bound in this test
+    factory.loop_guard.max_runs_per_item = 2;
+    let mut state = IntakeState::default();
+    for delivery in ["del-c1", "del-c2"] {
+        let mut event = issues_opened();
+        event.delivery = delivery.into();
+        match admit(&event, &state, &factory, 100.0) {
+            Admit::Queue(job) => state.record_queued(job, 100.0),
+            other => panic!("{delivery} must queue, got {other:?}"),
+        }
+    }
+    // The third enqueues exceeds the ceiling (issue #139): whatever the
+    // tempo (the cooldown is off), the count stops a runaway item.
+    let mut runaway = issues_opened();
+    runaway.delivery = "del-c3".into();
+    assert_eq!(
+        admit(&runaway, &state, &factory, 100.0),
+        Admit::Skip(SkipReason::RunsPerItem)
+    );
+    // The ceiling is per item: another item fresh.
+    let mut other = issues_opened();
+    other.delivery = "del-c4".into();
+    other.body = Some(serde_json::json!({
+        "action": "opened",
+        "sender": {"login": "masoudghanbarii"},
+        "repository": {"full_name": "masoudghanbarii/spiral"},
+        "issue": {"number": 41},
+    }));
+    assert!(matches!(
+        admit(&other, &state, &factory, 100.0),
+        Admit::Queue(_)
+    ));
+}
+
+#[test]
+fn the_guard_reasons_map_to_their_skip_verdicts_both_ways() {
+    for (reason, skip) in [
+        (
+            GuardReason::AgentSelfIdentity,
+            SkipReason::AgentSelfIdentity,
+        ),
+        (GuardReason::BotIdentity, SkipReason::BotIdentity),
+        (GuardReason::RunsPerItem, SkipReason::RunsPerItem),
+    ] {
+        assert_eq!(reason.as_skip(), skip);
+        assert_eq!(skip.loop_guard_reason(), Some(reason));
+    }
+    // The guard's verdicts spell themselves for their span attribute.
+    assert_eq!(
+        GuardReason::AgentSelfIdentity.as_str(),
+        "agent_self_identity"
+    );
+    assert_eq!(GuardReason::BotIdentity.as_str(), "bot_identity");
+    assert_eq!(GuardReason::RunsPerItem.as_str(), "runs_per_item");
+    // The ordinary gate reasons are none of the guard's business.
+    for ordinary in [
+        SkipReason::DuplicateDelivery,
+        SkipReason::Cooldown,
+        SkipReason::HourlyCap,
+    ] {
+        assert!(ordinary.loop_guard_reason().is_none());
+    }
+}
+
+#[test]
+fn the_count_ledger_is_windowed_and_pruned() {
+    let mut state = IntakeState::default();
+    let item = issues_opened().item().unwrap();
+    let window_s = 3600;
+    // Two enqueues inside the window.
+    let job = |delivery: &str, now: f64| IntakeJob {
+        item: item.clone(),
+        event: "issues".into(),
+        action: "opened".into(),
+        delivery: delivery.into(),
+        queued_epoch: now,
+        payload: None,
+        owner: None,
+    };
+    state.record_queued(job("del-w1", 100.0), 100.0);
+    state.record_queued(job("del-w2", 200.0), 200.0);
+    assert_eq!(state.runs_by_item_in_window(&item, 200.0, window_s), 2);
+    // An hour later only the recent count stands.
+    assert_eq!(
+        state.runs_by_item_in_window(&item, 200.0 + 3600.0, window_s),
+        1
+    );
+    // A stamp ahead of the read is clock skew, never counted.
+    assert_eq!(state.runs_by_item_in_window(&item, 150.0, window_s), 1);
+    // The prune drops the window's outsiders; the emptied item forgets.
+    state.prune_runs_by_item(3801.0, window_s);
+    assert_eq!(state.runs_by_item_in_window(&item, 3801.0, window_s), 0);
+    assert!(
+        state
+            .runs_by_item
+            .get(&item)
+            .is_none_or(|runs| runs.is_empty()),
+        "an out-of-window ledger holds no counting seat"
+    );
+}
+
+#[test]
+fn the_loop_guard_rejection_span_names_the_reason_and_the_stable_identity() {
+    let event = sender_with_id(4242, "renamed-agent", "User");
+    let span =
+        loop_guard_rejection_span(&event, GuardReason::AgentSelfIdentity, TS, FACTORY_VERSION);
+    assert!(span.validate().is_ok());
+    assert_eq!(span.kind, "loop_guard_rejection");
+    assert_eq!(
+        span.attrs.get("reason"),
+        Some(&serde_json::json!("agent_self_identity"))
+    );
+    assert_eq!(
+        span.attrs.get("author_id"),
+        Some(&serde_json::json!(4242)),
+        "the numeric account id is the author's identity"
+    );
+    assert_eq!(
+        span.attrs.get("author_kind"),
+        Some(&serde_json::json!("User"))
+    );
+    assert_eq!(
+        span.origin_ticket.as_deref(),
+        Some("masoudghanbarii/spiral#40"),
+        "the webhook's attribution still rides the span"
+    );
+}
+
+#[test]
+fn the_unmatched_webhook_span_names_the_provided_sha() {
+    let event = event_of(
+        "status",
+        serde_json::json!({
+            "action": "success",
+            "sender": {"login": "masoudghanbarii"},
+            "sha": "f00d0000",
+        }),
+    );
+    let span = unmatched_webhook_span(&event, "f00d0000", TS, FACTORY_VERSION);
+    assert!(span.validate().is_ok());
+    assert_eq!(span.kind, "unmatched_webhook");
+    assert_eq!(
+        span.attrs.get("provided"),
+        Some(&serde_json::json!("f00d0000"))
+    );
+    assert_eq!(span.attrs.get("event"), Some(&serde_json::json!("status")));
 }

@@ -57,6 +57,7 @@ after = 5
 retries_per_item = 3
 run_minutes = 60
 runs_per_hour = 10
+{budgets}
 
 [models]
 chain = ["test/model"]
@@ -66,6 +67,7 @@ quiet_minutes = 5
 
 [watch]
 minutes = 10
+{loop_guard}
 
 [improve]
 max_open = 5
@@ -93,12 +95,32 @@ improve_max_open = 10
 paths = ["scripts/ci.sh"]
 "#;
 
+/// The factory body with every placeholder filled (`""` fills): the
+/// single splicing point, so a factory writer never ships a literal
+/// `{budgets}` into TOML.
+fn factory_text(intake_mode: &str) -> String {
+    FACTORY_TOML
+        .replace("{intake_mode}", intake_mode)
+        .replace("{budgets}", "")
+        .replace("{loop_guard}", "")
+}
+
 fn write_factory(root: &Path, intake_mode: &str) {
+    write_factory_with(root, intake_mode, "", "");
+}
+
+/// The factory writer with the loop-guard overrides (issue #139):
+/// `budgets` is spliced after the `[budgets]` keys, `loop_guard` before
+/// `[improve]` at the top level (both `""` when the test needs none).
+fn write_factory_with(root: &Path, intake_mode: &str, budgets: &str, loop_guard: &str) {
     let factory_dir = root.join("factory");
     std::fs::create_dir_all(&factory_dir).unwrap();
     std::fs::write(
         factory_dir.join("factory.toml"),
-        FACTORY_TOML.replace("{intake_mode}", intake_mode),
+        FACTORY_TOML
+            .replace("{intake_mode}", intake_mode)
+            .replace("{budgets}", budgets)
+            .replace("{loop_guard}", loop_guard),
     )
     .unwrap();
     std::fs::write(factory_dir.join("invariants.toml"), INVARIANTS_TOML).unwrap();
@@ -145,6 +167,53 @@ const D40: &str = "4e698f04ce17bb26f64c2297cac7d236b71d8a0bf2aac66221ccef66d8816
 const D41: &str = "e3082fcc56aeb94f74d8dfb303dc085f5d9a7cfd08c4fa6706d4111dd0a1b548";
 /// A well-formed header over the wrong bytes: rejected (fail-closed).
 const ZERO_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// The agent's own comment on #40 (issue #139): unmarked — the marker
+/// gate would never stop it — but bearing a numeric account id, the
+/// stable identity the loop guard judges. Byte order as signed.
+const AGENT_COMMENT_BODY: &str = "{\"action\":\"created\",\"comment\":{\"body\":\"status note (unmarked)\"},\"issue\":{\"number\":40},\"repository\":{\"full_name\":\"masoudghanbarii/spiral\"},\"sender\":{\"id\":4242,\"login\":\"spiral-agent\",\"type\":\"User\"}}";
+/// The agent comment's signature, computed offline (as above).
+const D_AGENT_COMMENT: &str = "c6416d700c6a05a5bb51808629588ba7a1058fecad39c445b3d0a1e560bc6041";
+
+/// Three `status` bodies carrying the same commit hash in three
+/// spellings (issue #139): a short form nothing explains (`f00d0000`),
+/// a short prefix of the store's known commit, and the known commit's
+/// full form.
+const STATUS_UNKNOWN_BODY: &str = "{\"action\":\"success\",\"repository\":{\"full_name\":\"masoudghanbarii/spiral\"},\"sender\":{\"login\":\"masoudghanbarii\"},\"sha\":\"f00d0000\"}";
+const STATUS_SHORT_BODY: &str = "{\"action\":\"success\",\"repository\":{\"full_name\":\"masoudghanbarii/spiral\"},\"sender\":{\"login\":\"masoudghanbarii\"},\"sha\":\"e5c9ee7\"}";
+const STATUS_FULL_BODY: &str = "{\"action\":\"success\",\"repository\":{\"full_name\":\"masoudghanbarii/spiral\"},\"sender\":{\"login\":\"masoudghanbarii\"},\"sha\":\"e5c9ee7a0bea4cb4827a44d7bf2e2f0f9644c9d1\"}";
+/// Their signatures, computed offline (as above).
+const D_STATUS_UNKNOWN: &str = "0c0ef83989313eadf5b86e1bc72d43ad3ced0018a3dea5dbf8d9957a990f51db";
+const D_STATUS_SHORT: &str = "3f1d9540806a8fdfa4a8aef7a038a0c5c59b119010147205f5903fda04106bfe";
+const D_STATUS_FULL: &str = "bdd0442470d93d092d03fd3420d1fe85eafe946c79e4ffee317072796074f438";
+
+/// The runaway's comments (issue #139): three distinct bodies on one
+/// item — the re-trigger shape, each body its own delivery, signed so
+/// each claims its own intake key on the way through.
+fn runaway_body(what: &str) -> String {
+    format!(
+        "{{\"action\":\"created\",\"comment\":{{\"body\":\"{what}\"}},\
+         \"issue\":{{\"number\":40}},\
+         \"repository\":{{\"full_name\":\"masoudghanbarii/spiral\"}},\
+         \"sender\":{{\"login\":\"masoudghanbarii\"}}}}"
+    )
+}
+/// `sha256(redaction-probe-secret-key-42, runaway_body(...))`, computed
+/// offline (as above).
+const D_RUNAWAY_1: &str = "35fe1ff60484ccbb9903b3d1e2977a08ecb70857b7a252cde5e96512fcf23036";
+const D_RUNAWAY_2: &str = "bb09cf9c3655ac7b067c7a3b3583ab83966b89498f93e7537d09b11486149e25";
+const D_RUNAWAY_3: &str = "41170de81ee96bfc7626f3f76cad4441805d2c4bc67cbf07ee20bf1580a427b4";
+
+/// One smee-style line of the runaway's comment (issue #139): the
+/// signed body its digest names.
+fn runaway_envelope(delivery: &str, what: &str, signature: &str) -> String {
+    format!(
+        "data: {{\"headers\":{{\"x-github-event\":\"issue_comment\",\
+         \"x-github-delivery\":\"{delivery}\",\
+         \"x-hub-signature-256\":\"sha256={signature}\"}},\"body\":{}}}",
+        runaway_body(what)
+    )
+}
 
 // ---------------------------------------------------------------------------
 // The gates: the capability is off, the factory is bad, the relay unset
@@ -409,6 +478,384 @@ fn the_loop_judges_events_and_lives_through_a_break() {
     // The spans are valid schema-wise: every ts is RFC 3339, id hex.
     for span in fleet.iter().chain(item40.spans.iter()) {
         assert!(span.validate().is_ok(), "{:?}", span.kind);
+    }
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// ---------------------------------------------------------- the loop guard
+//                                                           (issue #139)
+
+#[test]
+fn the_agents_own_unmarked_comment_cannot_loop_the_intake() {
+    let home = temp_dir("guard-self-home");
+    std::fs::create_dir_all(&home).unwrap();
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("guard-self-root");
+    std::fs::create_dir_all(&root).unwrap();
+    // The guard's identity is the agent's numeric account id: even the
+    // marker-free comment — the one the marker gate lets through —
+    // rejects on who the sender is (issue #139).
+    write_factory_with(&root, "on", "", "[loop_guard]\nagent_account_id = 4242\n");
+    let store = TraceStore::open(&home).unwrap();
+
+    // One human run, then the agent's own unmarked comment on the same
+    // item — twice, as a loop would: the comment the run posts and the
+    // comment that run's comment would trigger.
+    let source = FakeEventSource::new_broken(
+        [
+            envelope_line("del-ok1", 40, D40),
+            String::new(),
+            format!(
+                "data: {{\"headers\":{{\"x-github-event\":\"issue_comment\",\
+                 \"x-github-delivery\":\"del-agent1\",\
+                 \"x-hub-signature-256\":\"sha256={D_AGENT_COMMENT}\"}},\"body\":{AGENT_COMMENT_BODY}}}"
+            ),
+            String::new(),
+            format!(
+                "data: {{\"headers\":{{\"x-github-event\":\"issue_comment\",\
+                 \"x-github-delivery\":\"del-agent2\",\
+                 \"x-hub-signature-256\":\"sha256={D_AGENT_COMMENT}\"}},\"body\":{AGENT_COMMENT_BODY}}}"
+            ),
+            String::new(),
+        ],
+        "curl_exit_139",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source)]);
+    let stop_opener = opener.clone();
+
+    let epochs: Vec<f64> = vec![10.0, 11.0, 12.0, 13.0, 20.0, 60.0, 70.0];
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(epochs)));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let sleeps = Rc::new(RefCell::new(Vec::new()));
+    let mut sleep_fn = {
+        let sleeps = Rc::clone(&sleeps);
+        move |seconds: u64| sleeps.borrow_mut().push(seconds)
+    };
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+    };
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version: "loop-version",
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
+
+    // The loop is broken: exactly the human event queued — the agent's
+    // own comments enqueued nothing, however many they come.
+    let deliveries: Vec<String> = state.queue.iter().map(|job| job.delivery.clone()).collect();
+    assert_eq!(deliveries, vec!["del-ok1"]);
+
+    // The comments were judged (seen) and rejected as the agent's own
+    // identity — their own span kind, no ordinary `skipped` verdict.
+    assert!(state.deliveries.contains_key("del-agent1"));
+    assert!(state.deliveries.contains_key("del-agent2"));
+    let item40 = store.read_item(&ItemRef::parse("masoudghanbarii/spiral#40").unwrap());
+    let mut kinds40: Vec<&str> = item40.spans.iter().map(|span| span.kind.as_str()).collect();
+    kinds40.sort_unstable();
+    assert_eq!(
+        kinds40,
+        [
+            "event_seen",
+            "event_seen",
+            "event_seen",
+            "loop_guard_rejection",
+            "loop_guard_rejection",
+            "queued"
+        ]
+    );
+    let rejections: Vec<&spiral_core::span::Span> = item40
+        .spans
+        .iter()
+        .filter(|span| span.kind == "loop_guard_rejection")
+        .collect();
+    assert_eq!(rejections.len(), 2);
+    for rejection in &rejections {
+        assert_eq!(
+            rejection.attrs.get("reason"),
+            Some(&serde_json::json!("agent_self_identity"))
+        );
+        assert_eq!(
+            rejection.attrs.get("author_id"),
+            Some(&serde_json::json!(4242)),
+            "the numeric account id is the verdict's identity"
+        );
+        // The comment is marker-free: the identity gate alone stopped it.
+        let line = serde_json::to_string(rejection).unwrap();
+        assert!(
+            !line.contains("issue-agent:autonomous-run"),
+            "no marker rode the comment: {line}"
+        );
+    }
+    // The payload's display login never named the verdict.
+    for rejection in &rejections {
+        assert!(rejection.attrs.get("author_login").is_none());
+    }
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_runaway_item_stops_at_the_run_count_ceiling() {
+    let home = temp_dir("guard-count-home");
+    std::fs::create_dir_all(&home).unwrap();
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("guard-count-root");
+    std::fs::create_dir_all(&root).unwrap();
+    // The cooldown is off (a runaway re-triggers without pause): the
+    // count is the only bound in this test — two enqueues per item
+    // inside the window, the third rejects (issue #139).
+    write_factory_with(
+        &root,
+        "on",
+        "cooldown_seconds = 0\n",
+        "[loop_guard]\nmax_runs_per_item = 2\n",
+    );
+    let store = TraceStore::open(&home).unwrap();
+
+    // Three consecutive comment events for one item — each a distinct
+    // comment, so each claims its own key: the self-re-trigger shape
+    // the ceiling exists for (issue #139).
+    let source = FakeEventSource::new_broken(
+        [
+            runaway_envelope("del-c1", "please retry 1", D_RUNAWAY_1),
+            String::new(),
+            runaway_envelope("del-c2", "please retry 2", D_RUNAWAY_2),
+            String::new(),
+            runaway_envelope("del-c3", "please retry 3", D_RUNAWAY_3),
+            String::new(),
+        ],
+        "curl_exit_139",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source)]);
+    let stop_opener = opener.clone();
+
+    let epochs: Vec<f64> = vec![10.0, 11.0, 12.0, 13.0, 20.0, 60.0, 70.0];
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(epochs)));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let sleeps = Rc::new(RefCell::new(Vec::new()));
+    let mut sleep_fn = {
+        let sleeps = Rc::clone(&sleeps);
+        move |seconds: u64| sleeps.borrow_mut().push(seconds)
+    };
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+    };
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version: "loop-version",
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
+
+    // Two enqueues stood when the third event arrived; it enqueued
+    // nothing, yet it was judged (seen) — the ceiling rejects, the
+    // stream goes on.
+    let deliveries: Vec<String> = state.queue.iter().map(|job| job.delivery.clone()).collect();
+    assert_eq!(deliveries, vec!["del-c1", "del-c2"]);
+    assert!(state.deliveries.contains_key("del-c3"));
+
+    let item40 = store.read_item(&ItemRef::parse("masoudghanbarii/spiral#40").unwrap());
+    let mut kinds40: Vec<&str> = item40.spans.iter().map(|span| span.kind.as_str()).collect();
+    kinds40.sort_unstable();
+    assert_eq!(
+        kinds40,
+        [
+            "event_seen",
+            "event_seen",
+            "event_seen",
+            "loop_guard_rejection",
+            "queued",
+            "queued"
+        ]
+    );
+    let rejection = item40
+        .spans
+        .iter()
+        .find(|span| span.kind == "loop_guard_rejection")
+        .expect("the ceiling's verdict is its own span");
+    assert_eq!(
+        rejection.attrs.get("reason"),
+        Some(&serde_json::json!("runs_per_item"))
+    );
+    assert_eq!(
+        rejection.attrs.get("runs_in_window"),
+        Some(&serde_json::json!(2)),
+        "the count the verdict judged"
+    );
+    assert_eq!(rejection.attrs.get("ceiling"), Some(&serde_json::json!(2)));
+    assert_eq!(
+        rejection.attrs.get("count_window_seconds"),
+        Some(&serde_json::json!(3600))
+    );
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_sha_no_known_commit_explains_is_named_not_dropped() {
+    let home = temp_dir("guard-sha-home");
+    std::fs::create_dir_all(&home).unwrap();
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("guard-sha-root");
+    std::fs::create_dir_all(&root).unwrap();
+    write_factory(&root, "on");
+    let store = TraceStore::open(&home).unwrap();
+
+    // The trace store's known commit (issue #139): what a previous
+    // run's evidence recorded, the exact-match currency the payload's
+    // hash normalises against.
+    let mut attrs = serde_json::Map::new();
+    attrs.insert(
+        "sha".into(),
+        serde_json::json!("e5c9ee7a0bea4cb4827a44d7bf2e2f0f9644c9d1"),
+    );
+    store
+        .append(&spiral_core::span::Span::new(
+            spiral_core::span::span_id("github", "seed-commit"),
+            "2026-12-01T00:00:00Z".into(),
+            None,
+            None,
+            spiral_core::span::Stage::Intake,
+            "note",
+            "github",
+            "factory0000",
+            attrs,
+        ))
+        .unwrap();
+
+    // Three status events: a short hash nothing explains (`unmatched_webhook`),
+    // then the known commit's short prefix and its full form — both
+    // normalise, no verdict.
+    let source = FakeEventSource::new_broken(
+        [
+            format!(
+                "data: {{\"headers\":{{\"x-github-event\":\"status\",\
+                 \"x-github-delivery\":\"del-u1\",\
+                 \"x-hub-signature-256\":\"sha256={D_STATUS_UNKNOWN}\"}},\"body\":{STATUS_UNKNOWN_BODY}}}"
+            ),
+            String::new(),
+            format!(
+                "data: {{\"headers\":{{\"x-github-event\":\"status\",\
+                 \"x-github-delivery\":\"del-u2\",\
+                 \"x-hub-signature-256\":\"sha256={D_STATUS_SHORT}\"}},\"body\":{STATUS_SHORT_BODY}}}"
+            ),
+            String::new(),
+            format!(
+                "data: {{\"headers\":{{\"x-github-event\":\"status\",\
+                 \"x-github-delivery\":\"del-u3\",\
+                 \"x-hub-signature-256\":\"sha256={D_STATUS_FULL}\"}},\"body\":{STATUS_FULL_BODY}}}"
+            ),
+            String::new(),
+        ],
+        "curl_exit_139",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source)]);
+    let stop_opener = opener.clone();
+
+    let epochs: Vec<f64> = vec![10.0, 11.0, 12.0, 13.0, 20.0, 60.0, 70.0];
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(epochs)));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let sleeps = Rc::new(RefCell::new(Vec::new()));
+    let mut sleep_fn = {
+        let sleeps = Rc::clone(&sleeps);
+        move |seconds: u64| sleeps.borrow_mut().push(seconds)
+    };
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+    };
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version: "loop-version",
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
+
+    // The mismatch is on the record: one span names the raw spelling.
+    let fleet = store.fleet_spans();
+    let unmatched: Vec<&spiral_core::span::Span> = fleet
+        .iter()
+        .filter(|span| span.kind == "unmatched_webhook")
+        .collect();
+    assert_eq!(unmatched.len(), 1, "no other delivery mismatched");
+    assert_eq!(
+        unmatched[0].attrs.get("provided"),
+        Some(&serde_json::json!("f00d0000"))
+    );
+    assert_eq!(
+        unmatched[0].attrs.get("delivery"),
+        Some(&serde_json::json!("del-u1"))
+    );
+
+    // Observed, not dropped: every delivery — matched or not — was
+    // still judged (its event_seen rides the fleet store; a status
+    // payload names no issue, so the repo/item gate is its verdict).
+    for delivery in ["del-u1", "del-u2", "del-u3"] {
+        assert!(
+            fleet.iter().any(|span| span.kind == "event_seen"
+                && span.attrs.get("delivery") == Some(&serde_json::json!(delivery))),
+            "{delivery} was judged, never silently dropped"
+        );
+        assert!(
+            fleet.iter().any(|span| span.kind == "skipped"
+                && span.attrs.get("delivery") == Some(&serde_json::json!(delivery))),
+            "{delivery} still flowed through the gates"
+        );
     }
 
     std::fs::remove_dir_all(home).unwrap();
@@ -858,9 +1305,7 @@ fn the_owner_gate_queues_the_resolved_and_skips_the_unresolved() {
     // The target names an owner: the intake resolves it at start.
     std::fs::write(
         root.join("factory/factory.toml"),
-        FACTORY_TOML
-            .replace("{intake_mode}", "on")
-            .replace("cd = false", "cd = false\nowner = \"who@example.com\""),
+        factory_text("on").replace("cd = false", "cd = false\nowner = \"who@example.com\""),
     )
     .unwrap();
     let factory = spiral_store::factory_files::load_factory(&root).unwrap().0;
@@ -936,9 +1381,7 @@ fn the_owner_gate_skips_the_unresolved_and_leaves_no_queue_entry() {
     std::fs::create_dir_all(root.join("factory")).unwrap();
     std::fs::write(
         root.join("factory/factory.toml"),
-        FACTORY_TOML
-            .replace("{intake_mode}", "on")
-            .replace("cd = false", "cd = false\nowner = \"who@example.com\""),
+        factory_text("on").replace("cd = false", "cd = false\nowner = \"who@example.com\""),
     )
     .unwrap();
     let invariants = INVARIANTS_TOML;
@@ -1134,10 +1577,12 @@ fn skip_of(store: &TraceStore, issue: u64, reason: &str) -> spiral_core::span::S
 /// (issue #127): the plain pair written first, the routing over it.
 fn write_routed_factory(root: &Path, intake_mode: &str, routing_toml: &str) {
     write_factory(root, intake_mode);
-    let factory = FACTORY_TOML.replace("{intake_mode}", intake_mode);
     put(
         &root.join("factory").join("factory.toml"),
-        &format!("{factory}\n[intake_routing]\n{routing_toml}"),
+        &format!(
+            "{}\n[intake_routing]\n{routing_toml}",
+            factory_text(intake_mode)
+        ),
     );
 }
 

@@ -1,13 +1,15 @@
 //! `spiral intake` — the relay intake of the factory (ADR-0001 D1, issue
 //! #40, ADR-0001 Phase 5). Subscribes to the smee.io relay of the GitHub
 //! webhook, verifies every event's `X-Hub-Signature-256` against the
-//! hook secret, and runs the nine-gate pipeline of the Python daemon
-//! (see [`spiral_core::intake`]): a signed event is deduplicated,
+//! hook secret, and runs the eleven-gate pipeline of the Python daemon
+//! (see [`spiral_core::intake`]): a signed event is deduplicated, kept
+//! from the loop guard's identities and run-count ceiling (issue #139),
 //! allowed through the author and anti-loop gates, rate-checked against
 //! the cooldown and the hourly cap, and queued as a run — every
 //! judgement it makes is appended as a span (`event_seen`, `queued`,
-//! `skipped`, `notify_only`, `queue_full_drop`; the connection lifecycle
-//! as fleet-level `stream_*` spans).
+//! `skipped`, `notify_only`, `queue_full_drop`, `loop_guard_rejection`,
+//! `unmatched_webhook`; the connection lifecycle as fleet-level
+//! `stream_*` spans).
 //!
 //! The capability is off unless `[modes] intake = "on"` in
 //! `factory/factory.toml` under the current directory: any other mode
@@ -30,15 +32,16 @@
 use spiral_core::error_classification::classify_transport;
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::intake::{
-    admit, claimed_elsewhere_span, event_seen_span, notify_only_span, parse_sse,
-    queue_full_drop_span, queued_span, skipped_span, stream_error_classified_span,
-    stream_open_span, stream_recovered_span, verify_signature_relayed, Admit, IntakeState,
-    SkipReason, SseEvent, WebhookEvent,
+    admit, claimed_elsewhere_span, event_seen_span, loop_guard_rejection_span, notify_only_span,
+    parse_sse, queue_full_drop_span, queued_span, skipped_span, stream_error_classified_span,
+    stream_open_span, stream_recovered_span, unmatched_webhook_span, verify_signature_relayed,
+    Admit, IntakeState, SkipReason, SseEvent, WebhookEvent,
 };
 use spiral_core::intake_registry::{
     intake_event_key, overlap_warnings, ClaimOutcome, IntakeDefinition,
 };
 use spiral_core::lifecycle::iso;
+use spiral_core::loop_guard::GuardReason;
 use spiral_core::owners::{AccountDirectory as OwnerAccountDirectory, TargetOwners};
 use spiral_core::provenance::{creating_run, RunFlight};
 use spiral_core::serde_json::json;
@@ -732,7 +735,9 @@ pub fn stream_loop<O: SseOpener>(
 
 /// Judge every event of one SSE frame (issue #40; the gates run in the
 /// order the issue gives): the transport's signature gate first, the
-/// delivery's being-seen bookkeeping, then the nine-gate [`admit`],
+/// delivery's being-seen bookkeeping, the commit-hash normalisation
+/// against the store's known commits (issue #139), then the eleven-gate
+/// [`admit`],
 /// then the cross-definition claim (issue #127) before anything is
 /// queued — every verdict with its own span. One event's problems are
 /// never the loop's: an append that fails is a stderr line, and the
@@ -812,6 +817,32 @@ fn judge_frame(
         if let Some(source) = webhook.repo() {
             let _ = spiral_store::hooks::record_delivery_for(store.home(), source, epoch);
         }
+
+        // The loop guard's commit hashing (issue #139): a payload that
+        // names a commit is normalised against the store's known
+        // commits *before any gate* — a short form that exactly one
+        // known commit explains is its full form, and one nothing
+        // explains is an `unmatched_webhook` span (a warning on stderr
+        // besides), so correlation never happens silently and the
+        // mismatch is on the record. Observed, not rejected: the gates
+        // beneath still judge the event as themselves.
+        if let Some(seed) = spiral_core::loop_guard::webhook_commit_sha(&webhook) {
+            let known = known_commits(store);
+            if spiral_core::loop_guard::normalize_commit_sha(seed, &known).is_none() {
+                eprintln!(
+                    "spiral intake: the webhook names a commit no known commit explains (unmatched_webhook)"
+                );
+                append(
+                    store,
+                    &unmatched_webhook_span(&webhook, seed, &stamp(epoch), version),
+                );
+            }
+        }
+
+        // The count ledger (issue #139) holds each item's enqueues
+        // windowed; what slid out of the window is dropped before the
+        // read-only judge counts it.
+        state.prune_runs_by_item(epoch, factory.loop_guard.count_window_seconds);
 
         match admit(&webhook, state, factory, epoch) {
             Admit::Queue(mut job) => {
@@ -954,6 +985,15 @@ fn judge_frame(
             }
             Admit::Skip(reason) => {
                 state.record_seen(&webhook.delivery, epoch);
+                // The loop guard's verdicts (issue #139) are their own
+                // span kind: the reason and the author's stable identity
+                // named, the per-item ceiling carrying its counts.
+                if let Some(guard_reason) = reason.loop_guard_reason() {
+                    let span =
+                        loop_guard_span(&webhook, guard_reason, state, factory, epoch, version);
+                    append(store, &span);
+                    continue;
+                }
                 // The cooldown carries the remaining seconds it holds
                 // (snapshot §7); the other reasons carry nothing.
                 let remaining = match reason {
@@ -973,6 +1013,52 @@ fn judge_frame(
             }
         }
     }
+}
+
+/// The loop guard's verdict span (issue #139): the identity rejections
+/// name nothing beyond their reason and the author's stable identity;
+/// the count ceiling adds the counts it judged — the item's enqueues
+/// inside the window, the ceiling, and the window itself.
+fn loop_guard_span(
+    event: &WebhookEvent,
+    guard_reason: GuardReason,
+    state: &IntakeState,
+    factory: &Factory,
+    epoch: f64,
+    version: &str,
+) -> Span {
+    let mut span = loop_guard_rejection_span(event, guard_reason, &stamp(epoch), version);
+    if guard_reason == GuardReason::RunsPerItem {
+        let runs_in_window = event.item().map_or(0, |item| {
+            state.runs_by_item_in_window(&item, epoch, factory.loop_guard.count_window_seconds)
+        });
+        span.attrs
+            .insert("runs_in_window".into(), json!(runs_in_window));
+        span.attrs.insert(
+            "ceiling".into(),
+            json!(factory.loop_guard.max_runs_per_item),
+        );
+        span.attrs.insert(
+            "count_window_seconds".into(),
+            json!(factory.loop_guard.count_window_seconds),
+        );
+    }
+    span
+}
+
+/// The trace store's known commit hashes (issue #139): every 40-hex
+/// `sha` attribute across the items' and the fleet's spans — the exact
+/// match currency the store already keeps. A store that reads not knows
+/// nothing: the guard's `unmatched_webhook` then names every sha it
+/// meets, which is the honest reading of an unreadable record.
+fn known_commits(store: &TraceStore) -> std::collections::BTreeSet<String> {
+    let mut spans = store.fleet_spans();
+    if let Ok(items) = store.list_items() {
+        for item in items {
+            spans.extend(store.read_item(&item).spans);
+        }
+    }
+    spiral_core::loop_guard::known_commit_shas(&spans)
 }
 
 /// One span into the store; an append problem is a stderr line and

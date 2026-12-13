@@ -69,6 +69,7 @@ fn done_keys(keys: &[&str]) -> std::collections::HashSet<String> {
 fn empty_factory() -> Factory {
     Factory {
         builder: Default::default(),
+        loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,

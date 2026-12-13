@@ -77,6 +77,23 @@ security_paths = [
   "security/**",
 ]
 
+# issue #139: the webhook loop guard — at intake, before the queue, the
+# sender's stable account id (the rename-proof numeric identity, never the
+# display login) is checked: the agent's own account and every registered
+# bot never trigger a run, `Bot`-typed senders reject by default
+# (reject_bots), and a runaway is bounded by the per-item run-count
+# ceiling — at most max_runs_per_item enqueues per issue or pull request
+# within count_window_seconds, whatever their tempo. agent_account_id is
+# deliberately unset here: the daemon runs its `gh` under a personal
+# account, so naming it would also refuse the owner's own manual
+# comments — set it only once the runner holds a dedicated account.
+[loop_guard]
+reject_bots = true
+max_runs_per_item = 3
+count_window_seconds = 3600
+# agent_account_id = 424242
+# bot_account_ids = [111111, 222222]
+
 [[target]]
 repo = "masoudghanbarii/spiral"
 default_branch = "master"
@@ -126,6 +143,13 @@ reviewers = []
 # and the envelope's core and loop regressions add 33 panicking calls
 # (`.unwrap()`/expect verdicts; the production write is fail-soft).
 # Every other limit is untouched.
+# issue #139: the ratchet moves for the webhook loop guard — the
+# guard module's own unit regressions, the intake gate, span builder
+# and count-ledger tests, the config's parse/round-trip tests and the
+# CLI loop regressions (the identity loop, the runaway's ceiling and
+# the unmatched-sha record) add 32 panicking calls (test verdicts
+# only; the guard's verdicts are fail-soft skips). Every other limit
+# is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -134,8 +158,8 @@ limit = 34
 since = "2026-12-13T10:51:59Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2242
-since = "2026-12-13T13:02:58Z"
+limit = 2274
+since = "2026-12-13T14:16:26Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

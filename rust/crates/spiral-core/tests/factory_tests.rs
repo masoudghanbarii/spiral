@@ -3,7 +3,9 @@
 //! committed `factory/` files are read from the repo root (reading files
 //! in tests is fine — the D2 purity gate covers `src/` only).
 
-use spiral_core::factory::{factory_version, validate, Factory, Invariants, Mode, SCHEMA_VERSION};
+use spiral_core::factory::{
+    factory_version, validate, Factory, Invariants, LoopGuardConfig, Mode, SCHEMA_VERSION,
+};
 use std::fs;
 use std::path::PathBuf;
 
@@ -221,6 +223,87 @@ fn the_optional_improve_table_rejects_an_unknown_key() {
     assert!(
         Factory::parse(&text).is_err(),
         "an unknown [improve] key is rejected"
+    );
+}
+
+// -------------------------------------------------- the loop guard (issue #139)
+
+/// A valid factory body whose `[loop_guard]` table carries `guard` when
+/// given; absent means the body defines no loop_guard table at all (the
+/// parse-time default must then hold).
+fn guarded_factory(guard: &str) -> String {
+    factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace("[[target]]", &format!("{guard}\n[[target]]"))
+}
+
+#[test]
+fn the_loop_guard_defaults_when_absent_and_names_itself_when_explicit() {
+    // Absent: the conservative defaults (issue #139) — no identity
+    // named, `Bot`-typed senders rejected, three enqueues per item
+    // inside an hour.
+    let factory = Factory::parse(&guarded_factory("")).expect("parses");
+    assert_eq!(factory.loop_guard, LoopGuardConfig::default());
+    assert_eq!(factory.loop_guard.agent_account_id, None);
+    assert!(factory.loop_guard.bot_account_ids.is_empty());
+    assert!(factory.loop_guard.reject_bots);
+    assert_eq!(factory.loop_guard.max_runs_per_item, 3);
+    assert_eq!(factory.loop_guard.count_window_seconds, 3600);
+
+    // Explicit values parse through, both the identities and the knobs.
+    let text = guarded_factory(
+        "[loop_guard]\nagent_account_id = 4242\nbot_account_ids = [111, 222]\nreject_bots = false\nmax_runs_per_item = 5\ncount_window_seconds = 900\n",
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    assert_eq!(factory.loop_guard.agent_account_id, Some(4242));
+    assert_eq!(factory.loop_guard.bot_account_ids, vec![111, 222]);
+    assert!(!factory.loop_guard.reject_bots);
+    assert_eq!(factory.loop_guard.max_runs_per_item, 5);
+    assert_eq!(factory.loop_guard.count_window_seconds, 900);
+}
+
+#[test]
+fn the_loop_guard_table_rejects_an_unknown_key() {
+    // An unknown key inside the table is refused: the identities are
+    // exactly the fields the guard judges (issue #139).
+    let text = guarded_factory("").replace(
+        "[[target]]",
+        "[loop_guard]\nagent_login = \"someone\"\n\n[[target]]",
+    );
+    assert!(
+        Factory::parse(&text).is_err(),
+        "an unknown [loop_guard] key is rejected"
+    );
+}
+
+#[test]
+fn the_loop_guard_exports_and_round_trips() {
+    // The defaults stay out of the export: an id-less definition
+    // serialises no identity line, and reparses equal.
+    let factory = Factory::parse(&guarded_factory("")).expect("parses");
+    let text = factory.to_toml().expect("the definition serialises");
+    assert!(
+        !text.contains("agent_account_id") && !text.contains("bot_account_ids"),
+        "unconfigured identities serialise nowhere: {text:?}"
+    );
+    assert_eq!(
+        Factory::parse(&text).expect("the export parses"),
+        factory,
+        "the round-trip is lossless"
+    );
+    // A configured identity round-trips through the export.
+    let factory = Factory::parse(&guarded_factory(
+        "[loop_guard]\nagent_account_id = 4242\nmax_runs_per_item = 7\n",
+    ))
+    .expect("parses");
+    let text = factory.to_toml().expect("the definition serialises");
+    assert!(
+        text.contains("agent_account_id = 4242"),
+        "the export carries the agent identity: {text:?}"
+    );
+    assert_eq!(
+        Factory::parse(&text).expect("the export parses"),
+        factory,
+        "the round-trip is lossless"
     );
 }
 

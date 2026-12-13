@@ -365,6 +365,75 @@ impl Builder {
     }
 }
 
+/// The `[loop_guard]` table of `factory.toml` (issue #139): the webhook
+/// anti-loop identities and the per-item run-count ceiling. The identity
+/// keys are the GitHub **account ids** — the numeric, rename-stable
+/// identity — never the display logins. Every field is optional, and the
+/// defaults are conservative: a `Bot`-typed sender rejects, and the
+/// ceiling allows three enqueues per item inside the count window —
+/// beside the marker and the cooldown, the three legs of the anti-loop
+/// (the marker for a named comment, the identity for the author, the
+/// ceiling for everything else).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoopGuardConfig {
+    /// The agent's own GitHub account id (issue #139): its actions —
+    /// marked or not — never trigger another run. Absent: the
+    /// self-identity gate is off (the daemon-marker gate still holds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_account_id: Option<u64>,
+    /// The registered bot account ids (issue #139): the automation whose
+    /// comments must never start a run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bot_account_ids: Vec<u64>,
+    /// The conservative default (issue #139): a `Bot`-typed sender
+    /// rejects as a bot identity without being listed.
+    #[serde(default = "default_reject_bots")]
+    pub reject_bots: bool,
+    /// The per-item run-count ceiling (issue #139): at most this many
+    /// enqueues per issue or pull request inside the count window. `0`
+    /// is the kill switch — nothing enqueues through this intake, and
+    /// every event of a watched target is rejected on the count.
+    #[serde(default = "default_max_runs_per_item")]
+    pub max_runs_per_item: u64,
+    /// The count window the per-item ceiling counts within, seconds
+    /// (issue #139).
+    #[serde(default = "default_count_window_seconds")]
+    pub count_window_seconds: u64,
+}
+
+impl Default for LoopGuardConfig {
+    /// The conservative default (issue #139): no identity named — both
+    /// identity keys empty — `Bot`-typed senders rejected, three
+    /// enqueues per item inside an hour.
+    fn default() -> Self {
+        Self {
+            agent_account_id: None,
+            bot_account_ids: Vec::new(),
+            reject_bots: true,
+            max_runs_per_item: 3,
+            count_window_seconds: 3600,
+        }
+    }
+}
+
+/// The default of the optional `[loop_guard]` `reject_bots` (issue #139).
+fn default_reject_bots() -> bool {
+    true
+}
+
+/// The default of the optional `[loop_guard]` `max_runs_per_item` (issue
+/// #139).
+fn default_max_runs_per_item() -> u64 {
+    3
+}
+
+/// The default of the optional `[loop_guard]` `count_window_seconds`
+/// (issue #139).
+fn default_count_window_seconds() -> u64 {
+    3600
+}
+
 /// The factory definition, `factory/factory.toml` (ADR-0001 D9). Unknown
 /// keys are an error, so the file cannot grow a field the code does not
 /// know about. (`Eq` is gone since issue #34: `[watch]` carries a ratio.)
@@ -397,6 +466,12 @@ pub struct Factory {
     /// context override. Absent is the full default envelope.
     #[serde(default, skip_serializing_if = "Builder::is_absent")]
     pub builder: Builder,
+    /// The `[loop_guard]` table (issue #139): the webhook anti-loop
+    /// identities and the per-item run-count ceiling. Absent is the
+    /// conservative default — `Bot`-typed senders rejected, three
+    /// enqueues per item inside the count window.
+    #[serde(default)]
+    pub loop_guard: LoopGuardConfig,
     /// The `[quality_budget]` table (spiral #116): the ratcheting
     /// baseline of static quality metrics — `capture` measures the
     /// codebase into it, `factory check` (the CI gate) enforces it,

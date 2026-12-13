@@ -308,6 +308,47 @@ impl WebhookEvent {
     pub fn comment_body(&self) -> Option<&str> {
         self.pick(&["comment", "body"]).and_then(Value::as_str)
     }
+
+    /// The sender's GitHub numeric account id (issue #139): the stable
+    /// identity the loop guard keys on — the id survives a rename, a
+    /// login does not. A numeric string is accepted too; anything else
+    /// has no id to key on.
+    pub fn sender_id(&self) -> Option<u64> {
+        match self.pick(&["sender", "id"]) {
+            Some(Value::Number(number)) => number.as_u64(),
+            Some(Value::String(text)) => text.trim().parse::<u64>().ok(),
+            _ => None,
+        }
+    }
+
+    /// `sender.type` (`User`, `Bot`, …), when the payload carries it.
+    pub fn sender_type(&self) -> Option<&str> {
+        self.pick(&["sender", "type"]).and_then(Value::as_str)
+    }
+
+    /// The commit hash the payload carries, before normalisation (issue
+    /// #139): the first commit-shaped field the payload names — a
+    /// `status`'s `sha`, a check run's or suite's `head_sha`, a pull
+    /// request's `head.sha`, a comment's `commit_id`, a workflow run's
+    /// `head_sha`. `None` when the payload names no commit — issue and
+    /// comment events correlate by item, not by commit.
+    pub fn commit_seed(&self) -> Option<&str> {
+        const PATHS: [&[&str]; 6] = [
+            &["sha"],
+            &["check_run", "head_sha"],
+            &["check_suite", "head_sha"],
+            &["pull_request", "head", "sha"],
+            &["comment", "commit_id"],
+            &["workflow_run", "head_sha"],
+        ];
+        for path in PATHS {
+            match self.pick(path) {
+                Some(Value::String(sha)) if !sha.trim().is_empty() => return Some(sha),
+                _ => {}
+            }
+        }
+        None
+    }
 }
 
 /// The relay configuration of a `local.toml` text (issue #40): the
@@ -587,6 +628,20 @@ pub enum SkipReason {
     /// email rides `owner`. The gate is directory-dependent, so the
     /// intake judges it, `admit` does not.
     OwnerUnresolved,
+    /// The loop guard (issue #139): the sender is the agent's own
+    /// account — the event's author matched the configured stable
+    /// account id, identity the guard keys on instead of the display
+    /// name. The agent's own action never triggers another run.
+    AgentSelfIdentity,
+    /// The loop guard (issue #139): the sender is a registered bot
+    /// identity — or a `Bot`-typed sender, under the conservative
+    /// default. Automation's comments and actions never trigger runs.
+    BotIdentity,
+    /// The loop guard (issue #139): the item already has
+    /// `loop_guard.max_runs_per_item` enqueues inside the count window,
+    /// so this one would exceed the per-issue and per-pull-request
+    /// ceiling — count-based, in addition to the time-based cooldown.
+    RunsPerItem,
 }
 
 impl SkipReason {
@@ -594,7 +649,8 @@ impl SkipReason {
     /// `action_not_subscribed`, `duplicate_delivery`, `untrusted_author`,
     /// `agent_self_comment`, `cooldown`, `hourly_cap`, `queue_full`,
     /// `bad_signature`, `not_routed`, `claimed_elsewhere`,
-    /// `registry_unavailable`.
+    /// `registry_unavailable`, `owner_unresolved`, `agent_self_identity`,
+    /// `bot_identity`, `runs_per_item`.
     pub fn as_str(&self) -> &'static str {
         match self {
             SkipReason::RepoNotWatched => "repo_not_watched",
@@ -610,6 +666,23 @@ impl SkipReason {
             SkipReason::ClaimedElsewhere => "claimed_elsewhere",
             SkipReason::RegistryUnavailable => "registry_unavailable",
             SkipReason::OwnerUnresolved => "owner_unresolved",
+            SkipReason::AgentSelfIdentity => "agent_self_identity",
+            SkipReason::BotIdentity => "bot_identity",
+            SkipReason::RunsPerItem => "runs_per_item",
+        }
+    }
+
+    /// The loop-guard rejections (issue #139) as the guard module's own
+    /// reasons — the rejections whose verdict lands as a
+    /// `loop_guard_rejection` span, not the generic `skipped` kind.
+    pub fn loop_guard_reason(&self) -> Option<crate::loop_guard::GuardReason> {
+        match self {
+            SkipReason::AgentSelfIdentity => {
+                Some(crate::loop_guard::GuardReason::AgentSelfIdentity)
+            }
+            SkipReason::BotIdentity => Some(crate::loop_guard::GuardReason::BotIdentity),
+            SkipReason::RunsPerItem => Some(crate::loop_guard::GuardReason::RunsPerItem),
+            _ => None,
         }
     }
 }
@@ -647,6 +720,10 @@ pub struct IntakeState {
     pub last_run_by_item: HashMap<ItemRef, f64>,
     /// The enqueue epochs, windowed to the last hour (snapshot §8).
     pub run_timestamps: Vec<f64>,
+    /// Work item → the enqueue epochs inside the per-item count window
+    /// (issue #139) — the loop guard's count ledger, the count-based
+    /// bound on a runaway that the time-based cooldown alone is not.
+    pub runs_by_item: HashMap<ItemRef, Vec<f64>>,
     /// The FIFO queue of admitted jobs (snapshot §9).
     pub queue: VecDeque<IntakeJob>,
 }
@@ -661,13 +738,18 @@ impl IntakeState {
     }
 
     /// Record a queued run: the delivery seen, the item's last enqueu,
-    /// the run timestamp (windowed), and the job at the queue's tail.
+    /// the run timestamp (windowed), the item's count ledger (issue
+    /// #139), and the job at the queue's tail.
     pub fn record_queued(&mut self, job: IntakeJob, now: f64) {
         self.record_seen(&job.delivery, now);
         self.last_run_by_item.insert(job.item.clone(), now);
         self.run_timestamps.push(now);
         self.run_timestamps
             .retain(|ts| *ts >= now - HOUR_WINDOW && *ts <= now);
+        self.runs_by_item
+            .entry(job.item.clone())
+            .or_default()
+            .push(now);
         self.queue.push_back(job);
     }
 
@@ -694,6 +776,32 @@ impl IntakeState {
         (remaining > 0.0).then_some(remaining)
     }
 
+    /// The item's enqueues inside its count window (issue #139), read
+    /// for the ceiling gate — timestamps after `now` are clock skew and
+    /// count toward neither edge.
+    pub fn runs_by_item_in_window(&self, item: &ItemRef, now: f64, window_s: u64) -> usize {
+        self.runs_by_item
+            .get(item)
+            .map(|runs| {
+                runs.iter()
+                    .filter(|ts| **ts >= now - window_s as f64 && **ts <= now)
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Drop a per-item count entry older than the item's count window
+    /// (issue #139); an item with nothing left keeps no empty ledger.
+    /// The edge calls it with the configured window — the state takes
+    /// no clock, and the window is the factory's business.
+    pub fn prune_runs_by_item(&mut self, now: f64, window_s: u64) {
+        let cutoff = now - window_s as f64;
+        for runs in self.runs_by_item.values_mut() {
+            runs.retain(|ts| *ts >= cutoff);
+        }
+        self.runs_by_item.retain(|_, runs| !runs.is_empty());
+    }
+
     /// Drop deliveries first seen longer than 7 days ago (snapshot §2).
     pub fn prune_deliveries(&mut self, now: f64) {
         let cutoff = now - DELIVERY_RETENTION;
@@ -701,8 +809,8 @@ impl IntakeState {
     }
 }
 
-/// The gate pipeline (the issue's `admit`): apply the nine gates in order
-/// and return the verdict. Reads only — recording is the caller's, through
+/// The gate pipeline (the issue's `admit`): apply the eleven gates in
+/// order and return the verdict. Reads only — recording is the caller's, through
 /// [`IntakeState::record_queued`] and [`IntakeState::record_seen`]:
 ///
 /// 1. the repo is a factory target and the payload names a work item
@@ -710,12 +818,17 @@ impl IntakeState {
 ///    definition's intake routing; an absent routing matches all),
 /// 2. the action is subscribed,
 /// 3. the delivery id was not seen before,
-/// 4. the sender is in `trusted_authors`,
-/// 5. an issue comment does not carry the daemon marker,
-/// 6. the action is not notify-only,
-/// 7. the per-item cooldown has passed,
-/// 8. the hourly cap is not reached,
-/// 9. the queue is not full.
+/// 4. the loop guard's author identity (issue #139): the sender's
+///    stable account id — a rename-proof identity, never the display
+///    login — is neither the agent's own account nor a bot's (under
+///    the conservative default, every `Bot`-typed sender),
+/// 5. the sender is in `trusted_authors`,
+/// 6. an issue comment does not carry the daemon marker,
+/// 7. the action is not notify-only,
+/// 8. the per-item run-count ceiling is not reached (issue #139),
+/// 9. the per-item cooldown has passed,
+/// 10. the hourly cap is not reached,
+/// 11. the queue is not full.
 pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: f64) -> Admit {
     // 1. Repo target and work item, fail-closed together: a payload that
     //    names no item is indistinguishable from an unwatched one.
@@ -745,7 +858,16 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         return Admit::Skip(SkipReason::DuplicateDelivery);
     }
 
-    // 4. Trusted author (ADR-0001 D12).
+    // 4. The loop guard's author identity (issue #139): who the sender
+    //    *is* — its numeric account id, stable across a rename — not
+    //    what the payload says. The agent's own account and the
+    //    registered bots never trigger a run; the verdict rides to its
+    //    own span kind through [`SkipReason::loop_guard_reason`].
+    if let Some(reason) = crate::loop_guard::author_rejection(event, &factory.loop_guard) {
+        return Admit::Skip(reason.as_skip());
+    }
+
+    // 5. Trusted author (ADR-0001 D12).
     if !event.login().is_some_and(|login| {
         factory
             .trusted_authors
@@ -755,7 +877,7 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         return Admit::Skip(SkipReason::UntrustedAuthor);
     }
 
-    // 5. Anti-loop marker (snapshot §5).
+    // 6. Anti-loop marker (snapshot §5).
     if event.event == "issue_comment"
         && event
             .comment_body()
@@ -764,12 +886,22 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         return Admit::Skip(SkipReason::AgentSelfComment);
     }
 
-    // 6. No-op actions: notified, no run (snapshot §6).
+    // 7. No-op actions: notified, no run (snapshot §6).
     if is_notify_only(&event.event, &action) {
         return Admit::NotifyOnly;
     }
 
-    // 7. Per-item cooldown (snapshot §7): the window since the last
+    // 8. The per-item run-count ceiling (issue #139): the count-based
+    //    bound beside the time-based cooldown — a runaway whose every
+    //    run re-triggers it stops at the configured count inside the
+    //    item's count window, whatever the tempo.
+    let counts_in_window =
+        state.runs_by_item_in_window(&item, now, factory.loop_guard.count_window_seconds);
+    if crate::loop_guard::ceiling_rejection(counts_in_window, &factory.loop_guard).is_some() {
+        return Admit::Skip(SkipReason::RunsPerItem);
+    }
+
+    // 9. Per-item cooldown (snapshot §7): the window since the last
     //    enqueue, not since the run finished.
     let cooldown = factory.budgets.cooldown_seconds as f64;
     if state
@@ -780,12 +912,12 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         return Admit::Skip(SkipReason::Cooldown);
     }
 
-    // 8. Hourly cap (snapshot §8), all repos together.
+    // 10. Hourly cap (snapshot §8), all repos together.
     if state.runs_in_last_hour(now) as u64 >= factory.budgets.runs_per_hour {
         return Admit::Skip(SkipReason::HourlyCap);
     }
 
-    // 9. Queue capacity (snapshot §9): full, the new job drops.
+    // 11. Queue capacity (snapshot §9): full, the new job drops.
     if state.queue.len() as u64 >= factory.budgets.max_pending {
         return Admit::Skip(SkipReason::QueueFull);
     }
@@ -962,6 +1094,63 @@ pub fn claimed_elsewhere_span(
         ts,
         event.item(),
         "skipped",
+        attrs,
+        factory,
+    );
+    crate::attribution::from_webhook(event).apply_to(&mut span);
+    span
+}
+
+/// `loop_guard_rejection`: the loop guard said no (issue #139) — its own
+/// kind, so the anti-loop verdict reads apart from the ordinary gate
+/// skips. The `reason` names the verdict; the author's **stable
+/// identity** rides with it — the numeric account id and the payload's
+/// type string, whatever the login said. The per-item ceiling's counts
+/// (`runs_in_window`, `ceiling`) are the caller's insert, like the
+/// owner gate's `owner`.
+pub fn loop_guard_rejection_span(
+    event: &WebhookEvent,
+    reason: crate::loop_guard::GuardReason,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = event_attrs(event);
+    attrs.insert("reason".into(), json!(reason.as_str()));
+    attrs.insert("author_id".into(), json!(event.sender_id()));
+    attrs.insert("author_kind".into(), json!(event.sender_type()));
+    let mut span = intake_span(
+        format!(
+            "loop_guard_rejection|{}|{}",
+            event.delivery,
+            reason.as_str()
+        ),
+        ts,
+        event.item(),
+        "loop_guard_rejection",
+        attrs,
+        factory,
+    );
+    crate::attribution::from_webhook(event).apply_to(&mut span);
+    span
+}
+
+/// `unmatched_webhook` (issue #139): the payload names a commit hash the
+/// trace store's known commits cannot explain — observed and warned,
+/// never silently correlated, never silently dropped. `provided` is the
+/// raw spelling the payload carried.
+pub fn unmatched_webhook_span(
+    event: &WebhookEvent,
+    provided: &str,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = event_attrs(event);
+    attrs.insert("provided".into(), json!(provided));
+    let mut span = intake_span(
+        format!("unmatched_webhook|{}", event.delivery),
+        ts,
+        event.item(),
+        "unmatched_webhook",
         attrs,
         factory,
     );
