@@ -127,6 +127,11 @@ reviewers = []
 # validation path every editor flows through) and 191 more panicking
 # calls (the trigger engine's, the store's and the regression tests'
 # `.unwrap()`/expect verdicts); every other limit is untouched.
+# issue #128 (unstuck run): the ratchet moves for the workspace templates
+# — the registry, init orchestration and the `spiral template` /
+# `spiral workspace` contracts land on today's master with 98 more
+# panicking calls (the branch regression tests' verdicts); every other
+# limit is untouched.
 # issue #177: the ratchet moves for the empty-run gate — the gate's
 # runner-loop regressions (the verdict, the fold, the collision and
 # fail-open reads), the fold's table rows, the signature entry and
@@ -171,8 +176,8 @@ limit = 34
 since = "2026-12-13T10:51:59Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2338
-since = "2026-12-13T17:22:30Z"
+limit = 2436
+since = "2026-12-13T18:26:55Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
