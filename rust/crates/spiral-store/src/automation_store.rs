@@ -9,8 +9,18 @@
 //! ```text
 //! automation/state.json     the LiveState document (serde_json, 0600)
 //! automation/monitors.json  the provisioned monitors (0600)
-//! automation/lock/          the row lock (fresh marker inside; a stale
-//!                           one is reclaimed, a fresh one is Busy)
+//! automation/lock/          the row lock (its directory mtime is the
+//!                           freshness signal: a lease-expired lock is
+//!                           reclaimed, a fresh one is Busy)
+//!
+//! The lock is one atomic `mkdir`. Its age — the directory's mtime,
+//! set at creation and untouched until release — decides staleness;
+//! there is NO separate marker file, because a marker written after
+//! the mkdir leaves a window in which a concurrent waiter sees no
+//! marker and steals a lock that is already held (a lost update). A
+//! waiter's reclaim attempt fails soft: one attempt per acquire, and
+//! anything it cannot remove means a live holder, so the answer
+//! becomes [`StoreError::Busy`], never an error.
 //! ```
 //!
 //! Permissions follow ADR-0001 D12: directories `0700`, files `0600` —
@@ -34,10 +44,9 @@ const STATE_FILE: &str = "state.json";
 const MONITORS_FILE: &str = "monitors.json";
 /// The mkdir-based row lock.
 const LOCK_DIR: &str = "lock";
-/// The marker inside the lock; its mtime detects staleness.
-const LOCK_MARKER: &str = "owner";
 /// A lock older than this is left behind by a crashed writer and is
-/// reclaimed.
+/// reclaimed. Applies are fast; the lease only exists so an abandoned
+/// lock (a crashed writer) cannot hold the store hostage forever.
 const STALE_LOCK_AFTER: Duration = Duration::from_secs(60);
 
 /// The I/O errors of the automation half.
@@ -102,6 +111,8 @@ impl From<io::Error> for StoreError {
 #[derive(Debug, Clone)]
 pub struct AutomationStore {
     home: PathBuf,
+    /// How old a row lock may grow before a waiter reclaims it.
+    stale_after: Duration,
 }
 
 impl AutomationStore {
@@ -109,6 +120,15 @@ impl AutomationStore {
     /// `<home>/automation/` with mode `0700` as needed, and tightens an
     /// existing lax directory back to `0700` (ADR-0001 D12).
     pub fn open(home: impl Into<PathBuf>) -> io::Result<AutomationStore> {
+        Self::open_with_lease(home, STALE_LOCK_AFTER)
+    }
+
+    /// [`AutomationStore::open`] with an explicit lock lease — the test
+    /// seam for reclaim behavior without waiting a full minute.
+    pub fn open_with_lease(
+        home: impl Into<PathBuf>,
+        stale_after: Duration,
+    ) -> io::Result<AutomationStore> {
         let home = home.into();
         let dir = home.join(AUTOMATION);
         if let Err(e) = fs::create_dir_all(&dir) {
@@ -118,7 +138,7 @@ impl AutomationStore {
             ));
         }
         enforce_dir_mode(&dir, 0o700)?;
-        Ok(AutomationStore { home })
+        Ok(AutomationStore { home, stale_after })
     }
 
     /// The store home, under which `automation/` lives.
@@ -262,6 +282,19 @@ impl AutomationStore {
         let before = self.state()?;
         let (new_state, plan) = simulate_apply(token, doc, &before)?;
         if !plan.is_noop() {
+            // CAS before the replace: re-read the document just ahead
+            // of the rename. Holding the lock this is always identity;
+            // it only fires if the lock's lease was stolen from a
+            // stalled holder, and then the second write is refused as
+            // a revision conflict instead of silently overwriting.
+            let on_disk = self.read_state()?;
+            let on_disk_revision = on_disk.as_ref().map(|state| state.revision).unwrap_or(0);
+            if on_disk_revision != before.revision {
+                drop(lock);
+                return Err(StoreError::Apply(ApplyError::Conflict {
+                    at_revision: on_disk_revision,
+                }));
+            }
             self.write_state(&new_state)?;
         }
         // The monitor diff is what provisioning must realize: the binds
@@ -321,55 +354,69 @@ impl AutomationStore {
         Ok(())
     }
 
-    /// Take the row lock: an atomic `mkdir`. A stale lock (older than
-    /// [`STALE_LOCK_AFTER`]) is reclaimed once; a fresh one is
-    /// [`StoreError::Busy`] — never a blocking wait.
+    /// Take the row lock: one atomic `mkdir`. An already-held FRESH
+    /// lock is [`StoreError::Busy`] — never a blocking wait; a lock
+    /// whose age is past the lease is left behind by a crashed writer
+    /// and is reclaimed, once per acquire. A reclaim that cannot
+    /// remove the directory means a live holder re-created it, so the
+    /// answer is [`StoreError::Busy`] as well — a reclaim NEVER
+    /// surfaces as an error and never steals a fresh lock.
     fn acquire_lock(&self) -> Result<RowLock, StoreError> {
-        let mut reclaimed = false;
+        let mut reclaim_tried = false;
         loop {
             match fs::create_dir(self.lock_path()) {
+                // No marker file: the directory's own mtime is the
+                // freshness signal, so a held lock is held from the
+                // mkdir to the release — there is no setup window for
+                // a waiter to misread as staleness.
                 Ok(()) => {
-                    write_lock_marker(&self.lock_path().join(LOCK_MARKER))?;
                     return Ok(RowLock {
                         path: self.lock_path(),
-                    });
+                    })
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    if !reclaimed && self.lock_is_stale()? {
-                        fs::remove_dir_all(self.lock_path()).map_err(|e| {
-                            StoreError::io(e, "could not reclaim the stale row lock")
-                        })?;
-                        reclaimed = true;
+                    if !reclaim_tried && self.lock_lease_expired()? {
+                        reclaim_tried = true;
+                        // Whatever this returns (gone, or re-created
+                        // by a live writer a moment ago), the retry
+                        // below lands: success → this caller takes
+                        // nothing (the loser re-checks freshness),
+                        // failure → Busy. The loop runs at most
+                        // twice.
+                        let _ = fs::remove_dir_all(self.lock_path());
                         continue;
                     }
-                    return Err(StoreError::Busy(
-                        "the automation row lock is held by another writer".to_string(),
-                    ));
+                    return Err(StoreError::Busy(reason_lock_held()));
                 }
                 Err(e) => return Err(StoreError::io(e, "could not take the row lock")),
             }
         }
     }
 
-    /// Whether the held lock's marker is older than
-    /// [`STALE_LOCK_AFTER`]: a writer that crashed mid-apply left
-    /// nothing behind holding the fold hostage.
-    fn lock_is_stale(&self) -> Result<bool, StoreError> {
-        let marker = self.lock_path().join(LOCK_MARKER);
-        let metadata = match fs::metadata(&marker) {
+    /// Whether the lock directory is older than the lease: a writer
+    /// that crashed mid-apply left a directory whose age grows past
+    /// the lease and is reclaimed by the next acquirer. An unreadable
+    /// lock is NOT claimed stale — a Busy answer is recoverable; a
+    /// phantom reclaim loses an update.
+    fn lock_lease_expired(&self) -> Result<bool, StoreError> {
+        let metadata = match fs::metadata(self.lock_path()) {
             Ok(metadata) => metadata,
-            // No marker: the lock is either incomplete or unreadable;
-            // neither is a lock worth honoring.
-            Err(_) => return Ok(true),
+            // Gone already: someone released it; the retry takes it.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(StoreError::io(e, "could not read the row lock")),
         };
         let modified = metadata
             .modified()
-            .map_err(|e| StoreError::io(e, "could not read the lock marker time"))?;
+            .map_err(|e| StoreError::io(e, "could not read the row lock time"))?;
         let age = SystemTime::now()
             .duration_since(modified)
             .unwrap_or(Duration::ZERO);
-        Ok(age > STALE_LOCK_AFTER)
+        Ok(age > self.stale_after)
     }
+}
+
+fn reason_lock_held() -> String {
+    "the automation row lock is held by another writer".to_string()
 }
 
 /// The result of one apply.
@@ -464,13 +511,6 @@ impl Drop for RowLock {
         // is reclaimed by the next writer.
         let _ = fs::remove_dir_all(&self.path);
     }
-}
-
-/// The lock marker: who holds the lock. Its mtime is the freshness
-/// signal (a crashed writer's marker ages past [`STALE_LOCK_AFTER`]).
-fn write_lock_marker(path: &Path) -> io::Result<()> {
-    let body = format!("pid {}\n", std::process::id());
-    write_private(path, &body)
 }
 
 /// Write a file owner-only (0600 on creation, ADR-0001 D12), never

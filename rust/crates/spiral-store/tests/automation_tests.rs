@@ -13,7 +13,7 @@ use spiral_store::automation_store::{AutomationStore, MonitorPlan, StoreError};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 /// A temporary store home, unique per construction (process id +
 /// counter), removed on drop — even when the test body panics.
@@ -317,14 +317,17 @@ fn provisioning_runs_after_the_lock_drops() {
 #[test]
 fn a_fresh_lock_is_busy_and_a_stale_one_is_reclaimed() {
     let home = TempHome::new("stale-lock");
-    let store = home.store();
+    // A short lease so the reclaim is exercised without waiting a
+    // full minute: the busy case proves a FRESH lock is never stolen,
+    // the stale case proves an abandoned one does not hold the store.
+    let store = AutomationStore::open_with_lease(&home.path, Duration::from_millis(500))
+        .expect("fresh store opens");
     store.save(&seeded(), 0).expect("seed");
     let lock = store.home().join("automation/lock");
-    let marker = lock.join("owner");
     std::fs::create_dir(&lock).expect("a foreign writer holds the lock");
 
-    // Fresh: refused, never waited on.
-    std::fs::write(&marker, "pid 999999\n").expect("fresh marker");
+    // Fresh: refused, never waited on — and never stolen, which is
+    // exactly the race the marker-based variant lost (issue #104 fix).
     let busy = store.rotate_credentials("gh-token", "f1", 1.0);
     assert!(
         matches!(busy, Err(StoreError::Busy(_))),
@@ -332,18 +335,11 @@ fn a_fresh_lock_is_busy_and_a_stale_one_is_reclaimed() {
     );
     assert!(lock.exists(), "the busy call leaves the lock alone");
 
-    // Stale: reclaimed, the fold proceeds.
-    let past = SystemTime::now() - Duration::from_secs(120);
-    use std::fs::FileTimes;
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&marker)
-        .expect("marker opens");
-    file.set_times(FileTimes::new().set_modified(past))
-        .expect("times set");
+    // Expired: reclaimed, the fold proceeds.
+    std::thread::sleep(Duration::from_millis(600));
     store
         .rotate_credentials("gh-token", "f1", 1.0)
-        .expect("the stale lock is reclaimed");
+        .expect("the lease-expired lock is reclaimed");
     assert!(!lock.exists(), "the reclaimed lock is gone after release");
 }
 
