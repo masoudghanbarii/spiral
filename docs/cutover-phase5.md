@@ -114,14 +114,81 @@ queues — it just runs nothing, and says so once on stderr).
    chain ends there (the failure then folds `Outcome::Failed` from
    `Building`, same as before).
 
-## 5. The cutover runbook
+## 5. The cross-definition intake registry — one event, one run (issue #127)
+
+Several checkouts can sit in one `[repos]` table (one per machine, one
+per branch of work, an old daemon checkout beside a new `spiral intake`
+one). Every one of them judges the same webhook relay, and the gates
+alone stop nothing: two definitions would queue the same event and
+start two runs for it. The intake registry is the single source of
+truth that keeps one run per event across every definition of a local
+home — and the routing table that says whose event it is in the first
+place.
+
+### 5.1 `[intake_routing]` — what this definition claims
+
+In `factory/factory.toml`, next to the `[[target]]` tables:
+
+```toml
+[intake_routing]
+repos = ["masoudghanbarii/spiral"]   # the watched repos it claims
+labels = []                          # the issue labels it claims
+comment_patterns = []                # the comment substrings it claims
+```
+
+Every declared list must match, together (AND): a repos-only section
+claims only those repos' events; a labels-only section claims only
+issue events carrying one of its labels; a comment-patterns-only
+section claims only comment events whose body contains one of its
+substrings (an `issues.*` event has no body to match, so it is never
+routed there). A list left empty or absent claims everything on its
+dimension. The section left out entirely keeps the old meaning — the
+factory claims everything its `[[target]]` tables watch.
+
+`spiral factory check` validates the section with the rest of the
+factory: a `repos` entry that is not a `[[target]]`, an empty entry or
+a repeated one is an error, never a silent narrowing. At load time the
+daemon also compares its definition with every checkout the local
+home's `[repos]` table names, printing a warning per real overlap (two
+wildcard definitions of one repo; two routings one event could
+satisfy) and for a sibling whose `factory/factory.toml` does not
+parse. Warnings never stop the run — the registry keeps every event
+single-claimed either way — but drift never passes silently.
+
+### 5.2 The claim, and `spiral intake claims`
+
+After an event passes every gate and before anything is queued, the
+daemon claims the event's identity key
+`{owner/repo}#{issue}:{event}:{action}` — a comment event adds its
+comment id, falling back to the body's FNV-1a hash when the payload
+carries no id. The key is delivery-id-independent, so one origin event
+relayed twice never becomes two runs.
+
+The first claim for a key is the authority, forever: the winner queues
+its job, every other definition is held with a `claimed_elsewhere` span
+naming the claimant — whatever it routes, whenever it asks, even after
+the losing definition removed or rewrote its `[intake_routing]`. The
+claims live in `$SPIRAL_HOME/intake/claims.jsonl`, appended one record
+per claim, never rewritten, never removed; a re-claim appends nothing.
+
+Inspect the registry at any time:
+
+```bash
+spiral intake claims                       # every claim, newest last, with the count
+spiral intake claims "masoudghanbarii/spiral#41:issues:opened"
+```
+
+The one-key form answers what a script can act on: exit 0 claimed, 1
+unclaimed.
+
+## 6. The cutover runbook
 
 1. Ship this issue's PR and release as any other (#41's own checklist).
 2. On the runner machine: `git pull` each checkout named under
    `[repos]`; install the new release (`scripts/install.sh`).
 3. Fill `$SPIRAL_HOME/local.toml` with `[intake]`, `agent_login`,
    `marker` and `[repos]` (above). Verify with `spiral factory check`
-   and one manual `spiral report` smoke call (§6).
+   and one manual `spiral report` smoke call (§7).
 4. Stop the daemon and **disable its autostart** (launchd/systemd unit
    off) — both loops on one relay double-processes every event.
 5. `spiral intake` (or its new unit). Watch for the first real event:
@@ -136,7 +203,7 @@ daemon never read `factory.toml` for its chain; #39 aligned the two
 files' values, not their readers). The `spiral/runs` transcripts left
 behind are inert files, and the trace store keeps folding both trails.
 
-## 6. The reporter (`spiral report`) — manual check
+## 7. The reporter (`spiral report`) — manual check
 
 The builder's template calls `spiral report <num> <phase> <message>`
 with the environment the runner set. To exercise it by hand:
@@ -151,7 +218,7 @@ phase, gh failing). The comment shape, icon table and trailing marker
 are `spiral-core::runner::report_comment`'s — the same bytes the daemon
 wrote, minus the shell.
 
-## 7. What is *not* in this cutover
+## 8. What is *not* in this cutover
 
 - The verifier, scorer, release executor and engine analysis — already
   Rust (issues #26–#39).

@@ -22,6 +22,7 @@ pub mod factory;
 pub mod hooks;
 pub mod ingest_daemon;
 pub mod intake;
+pub mod intake_registry;
 pub mod lifecycle;
 pub mod metrics;
 pub mod migrate;

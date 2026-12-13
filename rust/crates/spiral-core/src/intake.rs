@@ -8,7 +8,9 @@
 //! snapshot at `docs/adr/0001/assets/daemon-snapshot/` (the behavioural
 //! contract of the Python `issue-agent` daemon), reordered per the issue:
 //!
-//!   1. the repo is a factory target (and names a work item),
+//!   1. the repo is a factory target (and names a work item); then gate
+//!      1b (issue #127) requires the event's source inside the
+//!      definition's intake routing (an absent routing matches all),
 //!   2. the action is subscribed,
 //!   3. the delivery id was not seen before,
 //!   4. the sender is in `trusted_authors`,
@@ -254,6 +256,28 @@ impl WebhookEvent {
     pub fn repo(&self) -> Option<&str> {
         self.pick(&["repository", "full_name"])
             .and_then(Value::as_str)
+    }
+
+    /// The issue's label names (`issue.labels[].name`), when the
+    /// payload carries them. The intake routing's `labels` list
+    /// matches against these (issue #127) — an issue event carries its
+    /// own labels, an `issue_comment` payload carries the labels of
+    /// the issue the comment is on.
+    pub fn label_names(&self) -> Vec<&str> {
+        match self.pick(&["issue", "labels"]).and_then(Value::as_array) {
+            Some(labels) => labels
+                .iter()
+                .filter_map(|label| label.get("name").and_then(Value::as_str))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The comment's GitHub id of an `issue_comment` event, when the
+    /// payload carries one — the comment's identity in the intake
+    /// registry's event key (issue #127).
+    pub fn comment_id(&self) -> Option<u64> {
+        self.pick(&["comment", "id"]).and_then(Value::as_u64)
     }
 
     /// The webhook's action (`opened`, `created`, `labeled`, …).
@@ -542,6 +566,21 @@ pub enum SkipReason {
     /// transport gate's verdict, fail-closed on a missing header too.
     /// `admit` never returns it — the runner verifies before it admits.
     BadSignature,
+    /// The intake routing (issue #127): the event's source is outside
+    /// this definition's declared responsibility, so another
+    /// definition owns the event. `admit` returns it as its gate 1b.
+    NotRouted,
+    /// The intake registry (issue #127): another pipeline definition
+    /// already claimed the event — the claim edge's verdict, after the
+    /// gates passed, before anything is queued. `admit` never returns
+    /// it (the registry is an edge: the file side lives in
+    /// `spiral_store::intake_claims`).
+    ClaimedElsewhere,
+    /// The intake registry cannot account for the event (issue #127):
+    /// a claim that could not be consulted or recorded, or an event
+    /// with no claimable identity. Queuing would bypass the registry,
+    /// so the event drops instead. The claim edge's verdict.
+    RegistryUnavailable,
     /// The target's owner does not resolve (issue #126): the account
     /// is unknown, inactive, not human, or disconnected — the reason's
     /// detail rides the span's `owner_reason` attribute, the configured
@@ -553,7 +592,9 @@ pub enum SkipReason {
 impl SkipReason {
     /// The span attribute spelling: `repo_not_watched`,
     /// `action_not_subscribed`, `duplicate_delivery`, `untrusted_author`,
-    /// `agent_self_comment`, `cooldown`, `hourly_cap`, `queue_full`.
+    /// `agent_self_comment`, `cooldown`, `hourly_cap`, `queue_full`,
+    /// `bad_signature`, `not_routed`, `claimed_elsewhere`,
+    /// `registry_unavailable`.
     pub fn as_str(&self) -> &'static str {
         match self {
             SkipReason::RepoNotWatched => "repo_not_watched",
@@ -565,6 +606,9 @@ impl SkipReason {
             SkipReason::HourlyCap => "hourly_cap",
             SkipReason::QueueFull => "queue_full",
             SkipReason::BadSignature => "bad_signature",
+            SkipReason::NotRouted => "not_routed",
+            SkipReason::ClaimedElsewhere => "claimed_elsewhere",
+            SkipReason::RegistryUnavailable => "registry_unavailable",
             SkipReason::OwnerUnresolved => "owner_unresolved",
         }
     }
@@ -661,7 +705,9 @@ impl IntakeState {
 /// and return the verdict. Reads only — recording is the caller's, through
 /// [`IntakeState::record_queued`] and [`IntakeState::record_seen`]:
 ///
-/// 1. the repo is a factory target and the payload names a work item,
+/// 1. the repo is a factory target and the payload names a work item
+///    (gate 1b, issue #127: the event's source must be inside the
+///    definition's intake routing; an absent routing matches all),
 /// 2. the action is subscribed,
 /// 3. the delivery id was not seen before,
 /// 4. the sender is in `trusted_authors`,
@@ -677,6 +723,13 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         (Some(repo), Some(item)) if factory.target(repo).is_some() => item,
         _ => return Admit::Skip(SkipReason::RepoNotWatched),
     };
+
+    // 1b. The intake routing (issue #127): the definition is
+    //     responsible for this event's source, or the event is
+    //     another definition's to judge.
+    if !crate::intake_registry::routing_matches(&factory.intake_routing, event) {
+        return Admit::Skip(SkipReason::NotRouted);
+    }
 
     // 2. Subscribed action.
     let action = match event
@@ -874,6 +927,42 @@ pub fn notify_only_span(event: &WebhookEvent, ts: &str, factory: &str) -> Span {
         event.item(),
         "notify_only",
         event_attrs(event),
+        factory,
+    );
+    crate::attribution::from_webhook(event).apply_to(&mut span);
+    span
+}
+
+/// `skipped` with the claiming definition named (issue #127): the
+/// intake registry has the event already claimed by another pipeline
+/// definition, so nothing is queued here. The other skip reasons say
+/// what a gate refused; this one says who owns the event.
+pub fn claimed_elsewhere_span(
+    event: &WebhookEvent,
+    claiming_definition: &str,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = event_attrs(event);
+    attrs.insert(
+        "reason".into(),
+        json!(SkipReason::ClaimedElsewhere.as_str()),
+    );
+    attrs.insert(
+        "claiming_definition".into(),
+        json!(claiming_definition.to_string()),
+    );
+    let mut span = intake_span(
+        format!(
+            "skipped|{}|{}|{}",
+            event.delivery,
+            SkipReason::ClaimedElsewhere.as_str(),
+            claiming_definition
+        ),
+        ts,
+        event.item(),
+        "skipped",
+        attrs,
         factory,
     );
     crate::attribution::from_webhook(event).apply_to(&mut span);

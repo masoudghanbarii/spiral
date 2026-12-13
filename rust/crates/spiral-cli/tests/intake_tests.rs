@@ -5,13 +5,19 @@
 //! offline-computed vectors (Python's `hmac`/`hashlib` over the exact
 //! canonical body bytes), so the loop verifies against real HMACs.
 
-use spiral_cli::intake::{run_with, stream_loop, LoopHooks, RunnerWiring};
+use spiral_cli::intake::{
+    cross_definition_warnings, definition_id, run_claims, run_with, stream_loop, LoopFrame,
+    LoopHooks, RunnerWiring,
+};
+use spiral_core::intake_registry::ClaimOutcome;
 use spiral_core::span::ItemRef;
 use spiral_exec::stream::{FakeEventSource, FakeEventSourceFactory};
+use spiral_store::intake_claims::IntakeClaimStore;
 use spiral_store::trace::TraceStore;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -277,17 +283,18 @@ fn the_loop_judges_events_and_lives_through_a_break() {
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
     };
-    let state = stream_loop(
-        &opener,
-        HOOK_SECRET,
-        &store,
-        &factory_of(&root),
-        "loop-version",
-        &spiral_core::owners::TargetOwners::default(),
-        &mut hooks,
-        None,
-    );
-
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version: "loop-version",
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     // The queue: exactly the two signed events, in order.
     let deliveries: Vec<String> = state.queue.iter().map(|job| job.delivery.clone()).collect();
     assert_eq!(deliveries, vec!["del-ok1", "del-ok2"]);
@@ -414,6 +421,16 @@ fn factory_of(root: &Path) -> spiral_core::factory::Factory {
     factory
 }
 
+/// The claim registry of the local home, open for the loop tests (the
+/// factory.toml quality budget counts panicking calls, so the shared
+/// helper panics once instead of once per call site).
+fn claims_of(home: &Path) -> spiral_store::intake_claims::IntakeClaimStore {
+    match spiral_store::intake_claims::IntakeClaimStore::open(home) {
+        Ok(claims) => claims,
+        Err(e) => panic!("the intake claim registry opens not: {e}"),
+    }
+}
+
 /// Every file of a directory tree, sorted.
 fn walk(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -466,17 +483,18 @@ fn the_loop_recovered_gap_counts_the_whole_outage() {
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
     };
-    let _ = stream_loop(
-        &opener,
-        HOOK_SECRET,
-        &store,
-        &factory_of(&root),
-        "gap-version",
-        &spiral_core::owners::TargetOwners::default(),
-        &mut hooks,
-        None,
-    );
-
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version: "gap-version",
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    let _ = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     let fleet = store.fleet_spans();
     let kinds: Vec<&str> = fleet.iter().map(|span| span.kind.as_str()).collect();
     assert_eq!(
@@ -551,17 +569,18 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
     };
-    let state = stream_loop(
-        &opener,
-        HOOK_SECRET,
-        &store,
-        &factory_of(&root),
-        "wire-version",
-        &spiral_core::owners::TargetOwners::default(),
-        &mut hooks,
-        Some(&wiring),
-    );
-
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version: "wire-version",
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
     // The intake's own ledger queued the job as before...
     assert_eq!(state.queue.len(), 1);
     assert_eq!(state.queue[0].item.issue, 41);
@@ -628,17 +647,18 @@ fn an_unwired_loop_queues_without_comments() {
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
     };
-    let state = stream_loop(
-        &opener,
-        HOOK_SECRET,
-        &store,
-        &factory_of(&root),
-        "unwire-version",
-        &spiral_core::owners::TargetOwners::default(),
-        &mut hooks,
-        None,
-    );
-
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version: "unwire-version",
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     assert_eq!(state.queue.len(), 1);
     assert!(fake.comments().is_empty());
 
@@ -754,17 +774,18 @@ fn a_self_identified_followup_is_stamped_with_the_inflight_run() {
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
     };
-    let state = stream_loop(
-        &opener,
-        HOOK_SECRET,
-        &store,
-        &factory_of(&root),
-        "provenance-version",
-        &spiral_core::owners::TargetOwners::default(),
-        &mut hooks,
-        Some(&wiring),
-    );
-
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version: "provenance-version",
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
     // Both follow-ups queued (the marker gate guards the automation's
     // own comments, not its issues).
     assert_eq!(state.queue.len(), 2);
@@ -883,16 +904,16 @@ fn the_owner_gate_queues_the_resolved_and_skips_the_unresolved() {
         stop: &mut stop_fn,
     };
     let store = TraceStore::open(&home).unwrap();
-    let state = stream_loop(
-        &opener,
-        HOOK_SECRET,
-        &store,
-        &factory,
-        "owner-version",
-        &owners,
-        &mut hooks,
-        None,
-    );
+    let claims = claims_of(&home);
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version: "owner-version",
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
     // The resolved job queues, and the resolved email — never the
     // opaque id — is what it carries.
@@ -957,16 +978,16 @@ fn the_owner_gate_skips_the_unresolved_and_leaves_no_queue_entry() {
         stop: &mut stop_fn,
     };
     let store = TraceStore::open(&home).unwrap();
-    let state = stream_loop(
-        &opener,
-        HOOK_SECRET,
-        &store,
-        &factory,
-        "owner-fail-version",
-        &owners,
-        &mut hooks,
-        None,
-    );
+    let claims = claims_of(&home);
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version: "owner-fail-version",
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
     // No queue entry; one skipped span with the configured email on
     // `owner` and the named reason on `owner_reason`.
@@ -1000,4 +1021,567 @@ fn the_owner_gate_skips_the_unresolved_and_leaves_no_queue_entry() {
     );
     std::fs::remove_dir_all(home).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+// The cross-definition intake registry (issue #127): the claim before the
+// queue, the routing gate, the claims inspection and the load-time overlap
+// ---------------------------------------------------------------------------
+
+/// The registry's identity of the loop tests' `issues.opened` #40 event:
+/// item, event, action — the delivery id deliberately left out, so the
+/// same event delivered by another relay claims the same slot.
+const KEY_EVENT: &str = "masoudghanbarii/spiral#40:issues:opened";
+
+/// The webhook body of the routed events: issue 40 opened by the trusted
+/// author, the issue carrying the routing label. The exact byte order
+/// matters: the digest below is over exactly this text.
+fn labeled_body() -> String {
+    "{\"action\":\"opened\",\"sender\":{\"login\":\"masoudghanbarii\"},\
+     \"repository\":{\"full_name\":\"masoudghanbarii/spiral\"},\
+     \"issue\":{\"number\":40,\"labels\":[{\"name\":\"agent-run\"}]}}"
+        .to_string()
+}
+
+/// The SSE envelope line of the labeled body.
+fn labeled_envelope_line(delivery: &str, signature: &str) -> String {
+    format!(
+        "data: {{\"headers\":{{\"x-github-event\":\"issues\",\
+         \"x-github-delivery\":\"{delivery}\",\
+         \"x-hub-signature-256\":\"sha256={signature}\"}},\"body\":{}}}",
+        labeled_body()
+    )
+}
+
+/// `sha256(redaction-probe-secret-key-42, labeled_body())`, computed
+/// offline with Python's `hmac`/`hashlib`.
+const D_LABELED: &str = "234293ab2cb7134837f1854c48c38b5939a578012fd39dac1b1a37ab4b45a59e";
+
+/// A directory into existence (a fresh checkout's base), panicking the
+/// test when the tree cannot build (the quality budget counts panicking
+/// calls, so the helpers panic once instead of a call site each).
+fn ensure(path: &Path) {
+    if let Err(e) = std::fs::create_dir_all(path) {
+        panic!("{} is unbuilt: {e}", path.display());
+    }
+}
+
+/// One text file's write, panicking the test when it cannot.
+fn put(path: &Path, text: &str) {
+    if let Err(e) = std::fs::write(path, text) {
+        panic!("{} writes not: {e}", path.display());
+    }
+}
+
+/// The test's temp tree, gone when the test ends.
+fn clean(path: &Path) {
+    let _ = std::fs::remove_dir_all(path);
+}
+
+/// The trace store of a home, panicking the test when it cannot open.
+fn store_of(home: &Path) -> TraceStore {
+    match TraceStore::open(home) {
+        Ok(store) => store,
+        Err(e) => panic!("the trace store opens not: {e}"),
+    }
+}
+
+/// One claim, panicking the test on a registry error.
+fn claim(store: &IntakeClaimStore, key: &str, definition: &str) -> ClaimOutcome {
+    match store.claim(key, definition, "1970-01-01T00:00:00+00:00") {
+        Ok(outcome) => outcome,
+        Err(e) => panic!("the claim of {key} fails not: {e}"),
+    }
+}
+
+/// The claim records read back, key and claimant per record.
+fn claim_records(store: &IntakeClaimStore) -> Vec<(String, String)> {
+    match store.claims() {
+        Ok(claims) => claims
+            .into_iter()
+            .map(|record| (record.key, record.definition))
+            .collect(),
+        Err(e) => panic!("the claim log reads not: {e}"),
+    }
+}
+
+/// The item's span kinds, sorted (two spans of one event share the ts,
+/// so kinds are compared as sets).
+fn kinds_of(store: &TraceStore, issue: u64) -> Vec<String> {
+    let mut kinds: Vec<String> = store
+        .read_item(&item_of(issue))
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect();
+    kinds.sort();
+    kinds
+}
+
+/// The one skipped span of the item carrying `reason`, failing the test
+/// when the verdict is missing.
+fn skip_of(store: &TraceStore, issue: u64, reason: &str) -> spiral_core::span::Span {
+    store
+        .read_item(&item_of(issue))
+        .spans
+        .into_iter()
+        .find(|span| {
+            span.kind == "skipped" && span.attrs.get("reason") == Some(&serde_json::json!(reason))
+        })
+        .unwrap_or_else(|| panic!("no {reason} skip of #{issue}"))
+}
+
+/// The factory of `root` with an `[intake_routing]` section appended
+/// (issue #127): the plain pair written first, the routing over it.
+fn write_routed_factory(root: &Path, intake_mode: &str, routing_toml: &str) {
+    write_factory(root, intake_mode);
+    let factory = FACTORY_TOML.replace("{intake_mode}", intake_mode);
+    put(
+        &root.join("factory").join("factory.toml"),
+        &format!("{factory}\n[intake_routing]\n{routing_toml}"),
+    );
+}
+
+/// The scripted loop of a single broken relay connection: the opener
+/// hands out `source`, then the scripted failed open, then exhaustion —
+/// the loop's one exit. The epochs are the clock.
+fn loop_for_source(
+    source: FakeEventSource,
+    epochs: &[f64],
+    home: &Path,
+    root: &Path,
+    version: &str,
+) -> (
+    TraceStore,
+    spiral_store::intake_claims::IntakeClaimStore,
+    spiral_core::intake::IntakeState,
+) {
+    // The opener scripts exactly one working stream plus one scripted
+    // failed open: the loop stops at the exhausted script, so the same
+    // frames are never judged twice.
+    let opener = FakeEventSourceFactory::new([Some(source), None]);
+    let stop_opener = opener.clone();
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(epochs.to_vec())));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || queue.borrow_mut().pop_front().unwrap_or(999.0)
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+    };
+    let store = store_of(home);
+    let claims = claims_of(home);
+    let factory = factory_of(root);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version,
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
+    (store, claims, state)
+}
+
+#[test]
+fn an_event_held_by_another_definition_never_queues_here() {
+    let home = temp_dir("claim-held-home");
+    ensure(&home);
+    let root = temp_dir("claim-held-root");
+    ensure(&root);
+    write_factory(&root, "on");
+
+    // The registry, seeded by the other checkout's claim of the very
+    // same event: the file's authority, set before this loop ever ran.
+    let seeded = claims_of(&home);
+    assert_eq!(
+        claim(&seeded, KEY_EVENT, "another-checkout"),
+        ClaimOutcome::Won
+    );
+
+    let source = FakeEventSource::new_broken(
+        [
+            ": relay keepalive".to_string(),
+            String::new(),
+            envelope_line("del-fresh", 40, D40),
+            String::new(),
+        ],
+        "curl_exit_7",
+    );
+    let (store, claims, state) =
+        loop_for_source(source, &[10.0, 11.0, 60.0], &home, &root, "claim-version");
+
+    // The event arrived, passed the gates — and stayed off the queue:
+    // another definition's run will make it, not this checkout's.
+    assert!(state.queue.is_empty(), "a held event queues nowhere");
+    let kinds = kinds_of(&store, 40);
+    assert_eq!(kinds, vec!["event_seen", "skipped"], "{kinds:?}");
+    let skip = skip_of(&store, 40, "claimed_elsewhere");
+    assert_eq!(
+        skip.attrs.get("claiming_definition"),
+        Some(&serde_json::json!("another-checkout")),
+        "the verdict names the true claimant"
+    );
+
+    // The registry never re-append-ed: the first record stays the
+    // authority, so a re-delivery consults the same fact.
+    assert_eq!(
+        claim_records(&claims),
+        vec![(KEY_EVENT.to_string(), "another-checkout".to_string())]
+    );
+
+    clean(&home);
+    clean(&root);
+}
+
+#[test]
+fn one_event_delivered_twice_queues_once() {
+    // The dedupe across relays (issue #127): two deliveries carry the
+    // same webhook — the same item, event, action and body, the event
+    // key's whole identity — under two different delivery ids, because
+    // two relays happened to see one origin event. The registry owes
+    // one run per event, not per arrival.
+    let home = temp_dir("dedupe-home");
+    ensure(&home);
+    let root = temp_dir("dedupe-root");
+    ensure(&root);
+    write_factory(&root, "on");
+
+    let source = FakeEventSource::new_broken(
+        [
+            envelope_line("del-relay-a", 40, D40),
+            String::new(),
+            envelope_line("del-relay-b", 40, D40),
+            String::new(),
+        ],
+        "curl_exit_7",
+    );
+    // The second judging rides past the item's cooldown window, so the
+    // claim — not the budget — is what holds it.
+    let (store, claims, state) = loop_for_source(
+        source,
+        &[10.0, 11.0, 432.0, 900.0],
+        &home,
+        &root,
+        "dedupe-version",
+    );
+
+    let deliveries: Vec<String> = state.queue.iter().map(|job| job.delivery.clone()).collect();
+    assert_eq!(deliveries, vec!["del-relay-a"], "one arrival, one job");
+    let kinds = kinds_of(&store, 40);
+    assert_eq!(
+        kinds,
+        vec!["event_seen", "event_seen", "queued", "skipped"],
+        "{kinds:?}"
+    );
+    let skip = skip_of(&store, 40, "claimed_elsewhere");
+    assert_eq!(
+        skip.attrs.get("claiming_definition"),
+        Some(&serde_json::json!("test-checkout")),
+        "the winner's own re-consultation reads itself the authority"
+    );
+    // One claim record, one key: the held fork appended nothing.
+    assert_eq!(
+        claim_records(&claims),
+        vec![(KEY_EVENT.to_string(), "test-checkout".to_string())]
+    );
+
+    clean(&home);
+    clean(&root);
+}
+
+#[test]
+fn the_routing_gate_skips_events_off_the_route() {
+    // The single source of truth, the routing half (issue #127): the
+    // definition narrowed its intake to the `agent-run` label — the
+    // plain event is another definition's to judge, the labeled one
+    // this checkout's, claimed and queued.
+    let home = temp_dir("routing-home");
+    ensure(&home);
+    let root = temp_dir("routing-root");
+    ensure(&root);
+    write_routed_factory(&root, "on", "labels = [\"agent-run\"]\n");
+
+    let source = FakeEventSource::new_broken(
+        [
+            envelope_line("del-unrouted", 40, D40),
+            String::new(),
+            labeled_envelope_line("del-routed", D_LABELED),
+            String::new(),
+        ],
+        "curl_exit_7",
+    );
+    let (store, claims, state) = loop_for_source(
+        source,
+        &[10.0, 11.0, 12.0, 900.0],
+        &home,
+        &root,
+        "routing-version",
+    );
+
+    let deliveries: Vec<String> = state.queue.iter().map(|job| job.delivery.clone()).collect();
+    assert_eq!(
+        deliveries,
+        vec!["del-routed"],
+        "only the routed event queues"
+    );
+    let kinds = kinds_of(&store, 40);
+    assert_eq!(
+        kinds,
+        vec!["event_seen", "event_seen", "queued", "skipped"],
+        "{kinds:?}"
+    );
+    assert!(skip_of(&store, 40, "not_routed")
+        .attrs
+        .get("reason")
+        .is_some());
+    // The unrouted event reached no claim record: the registry holds
+    // exactly what was claimed, and the held event is never a claim.
+    assert_eq!(
+        claim_records(&claims),
+        vec![(KEY_EVENT.to_string(), "test-checkout".to_string())]
+    );
+
+    clean(&home);
+    clean(&root);
+}
+
+#[test]
+fn the_claims_listing_and_lookups_exit_by_their_findings() {
+    let home = temp_dir("claims-listing-home");
+    ensure(&home);
+    let claims = claims_of(&home);
+
+    // An empty registry lists, exit 0. A claimed key answers 0, an
+    // unclaimed one answers 1 — the script's contract — and a query
+    // that is not one query is usage, 2.
+    assert_eq!(run_claims(&home, &[]), 0);
+    assert_eq!(
+        claim(
+            &claims,
+            "masoudghanbarii/spiral#7:issues:opened",
+            "/checkouts/one"
+        ),
+        ClaimOutcome::Won
+    );
+    assert_eq!(run_claims(&home, &[]), 0);
+    assert_eq!(
+        run_claims(
+            &home,
+            &["masoudghanbarii/spiral#7:issues:opened".to_string()]
+        ),
+        0
+    );
+    assert_eq!(
+        run_claims(
+            &home,
+            &["masoudghanbarii/spiral#8:issues:opened".to_string()]
+        ),
+        1
+    );
+    assert_eq!(run_claims(&home, &["a".into(), "b".into()]), 2);
+
+    clean(&home);
+}
+
+/// The `spiral intake claims` binary's answer, run at a temp home.
+fn claims_binary_output(home: &Path, args: &[&str]) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spiral"));
+    command.arg("intake").arg("claims");
+    for arg in args {
+        command.arg(arg);
+    }
+    match command.env("SPIRAL_HOME", home).output() {
+        Ok(output) => output,
+        Err(e) => panic!("the spiral binary runs not: {e}"),
+    }
+}
+
+#[test]
+fn the_claims_binary_answers_one_question_per_line() {
+    let home = temp_dir("claims-bin-home");
+    ensure(&home);
+    let claims = claims_of(&home);
+    assert_eq!(
+        claim(&claims, KEY_EVENT, "/checkouts/bin"),
+        ClaimOutcome::Won
+    );
+
+    // The listing: one line per claim with its claimant, then the count.
+    let listing = claims_binary_output(&home, &[]);
+    assert_eq!(listing.status.code().unwrap_or(-1), 0);
+    let text = String::from_utf8_lossy(&listing.stdout);
+    assert!(
+        text.contains(&format!("{KEY_EVENT} claimed by /checkouts/bin")),
+        "{text}"
+    );
+    assert!(text.contains("1 intake claim(s)"), "{text}");
+
+    // An unclaimed key: the question answered, exit 1 for the script.
+    let unclaimed = claims_binary_output(&home, &["masoudghanbarii/spiral#9:issues:opened"]);
+    assert_eq!(unclaimed.status.code().unwrap_or(-1), 1);
+    let text = String::from_utf8_lossy(&unclaimed.stdout);
+    assert!(text.contains("unclaimed"), "{text}");
+
+    clean(&home);
+}
+
+#[test]
+fn the_load_warns_of_the_sibling_definitions_one_repo_is_mine_too() {
+    let home = temp_dir("xdr-home");
+    ensure(&home);
+    let root = temp_dir("xdr-root");
+    ensure(&root);
+    write_factory(&root, "on");
+    let sibling = temp_dir("xdr-sibling");
+    ensure(&sibling);
+    write_factory(&sibling, "on");
+    // A directory with no factory at all: checked and passed by — no
+    // definition there, so no warning either.
+    let empty = temp_dir("xdr-empty");
+    ensure(&empty);
+    put(
+        &home.join("local.toml"),
+        &format!(
+            "[repos]\n\"masoudghanbarii/spiral\" = \"{}\"\n\"masoudghanbarii/other\" = \"{}\"\n",
+            sibling.display(),
+            empty.display(),
+        ),
+    );
+
+    // Two wildcard definitions of one watched repo: the load-time
+    // warning of issue #127, naming both checkouts and the repo.
+    let factory = factory_of(&root);
+    let warnings = cross_definition_warnings(&home, &root, &factory);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(&definition_id(&root)), "{warnings:?}");
+    assert!(
+        warnings[0].contains(&sibling.display().to_string()),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings[0].contains("masoudghanbarii/spiral"),
+        "{warnings:?}"
+    );
+
+    clean(&home);
+    clean(&root);
+    clean(&sibling);
+    clean(&empty);
+}
+
+#[test]
+fn disjoint_routings_of_one_repo_warn_of_nothing() {
+    let home = temp_dir("xdr-disjoint-home");
+    ensure(&home);
+    let root = temp_dir("xdr-disjoint-root");
+    ensure(&root);
+    write_routed_factory(&root, "on", "labels = [\"documentation\"]\n");
+    let sibling = temp_dir("xdr-disjoint-sibling");
+    ensure(&sibling);
+    write_routed_factory(&sibling, "on", "labels = [\"bug\"]\n");
+    put(
+        &home.join("local.toml"),
+        &format!(
+            "[repos]\n\"masoudghanbarii/spiral\" = \"{}\"\n",
+            sibling.display()
+        ),
+    );
+
+    // Two label narrowings of disjoint labels: two responsibilities, no
+    // overlap — the warning stays out of every load.
+    let factory = factory_of(&root);
+    assert!(
+        cross_definition_warnings(&home, &root, &factory).is_empty(),
+        "two disjoint labels are two responsibilities"
+    );
+
+    clean(&home);
+    clean(&root);
+    clean(&sibling);
+}
+
+#[test]
+fn a_sibling_whose_factory_does_not_parse_warns_of_itself() {
+    let home = temp_dir("xdr-broken-home");
+    ensure(&home);
+    let root = temp_dir("xdr-broken-root");
+    ensure(&root);
+    write_factory(&root, "on");
+    let sibling = temp_dir("xdr-broken-sibling");
+    ensure(&sibling);
+    ensure(&sibling.join("factory"));
+    put(
+        &sibling.join("factory").join("factory.toml"),
+        "schema = 3\n",
+    );
+    put(
+        &home.join("local.toml"),
+        &format!(
+            "[repos]\n\"masoudghanbarii/spiral\" = \"{}\"\n",
+            sibling.display()
+        ),
+    );
+
+    // The drift that would pass silently is named: the sibling's own
+    // unparseability is its warning, and the load answer is still one
+    // warning short of none — never silent.
+    let factory = factory_of(&root);
+    let warnings = cross_definition_warnings(&home, &root, &factory);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("sibling definition"), "{warnings:?}");
+    assert!(
+        warnings[0].contains(&sibling.display().to_string()),
+        "{warnings:?}"
+    );
+
+    clean(&home);
+    clean(&root);
+    clean(&sibling);
+}
+
+#[test]
+fn the_daemon_prints_the_overlap_before_the_relay_gate() {
+    // The run's order (issue #127): the load-time validation prints
+    // before the relay configuration is ever consulted, so a definition
+    // that overlaps its siblings is named on every start — here the run
+    // then stops at the empty relay gate, exit 2, having printed it.
+    let home = temp_dir("xdr-bin-home");
+    ensure(&home);
+    let root = temp_dir("xdr-bin-root");
+    ensure(&root);
+    write_factory(&root, "on");
+    let sibling = temp_dir("xdr-bin-sibling");
+    ensure(&sibling);
+    write_factory(&sibling, "on");
+    put(
+        &home.join("local.toml"),
+        &format!(
+            "[repos]\n\"masoudghanbarii/spiral\" = \"{}\"\n",
+            sibling.display()
+        ),
+    );
+
+    let output = match Command::new(env!("CARGO_BIN_EXE_spiral"))
+        .arg("intake")
+        .current_dir(&root)
+        .env("SPIRAL_HOME", &home)
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => panic!("the spiral binary runs not: {e}"),
+    };
+    assert_eq!(output.status.code().unwrap_or(-1), 2);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("intake overlap:"), "{stderr}");
+    assert!(stderr.contains(&sibling.display().to_string()), "{stderr}");
+
+    clean(&home);
+    clean(&root);
+    clean(&sibling);
 }

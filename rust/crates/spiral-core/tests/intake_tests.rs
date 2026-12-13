@@ -24,6 +24,7 @@ const SECRET: &str = "hook-secret";
 /// A factory with one watched target and the daemon's effective budgets.
 fn test_factory() -> Factory {
     Factory {
+        intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".into()],
@@ -635,6 +636,7 @@ fn admit_skips_queue_full_and_drops_the_new_job() {
     // the queue can overflow — the drop fires when the queue is already
     // full (a tighter knob, or queue state restored across a restart).
     let factory = Factory {
+        intake_routing: spiral_core::factory::IntakeRouting::default(),
         budgets: Budgets {
             retries_per_item: 3,
             run_minutes: 60,

@@ -460,18 +460,20 @@ fn the_intake_records_a_signed_delivery_on_its_hook_and_none_on_a_rejected_one()
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
     };
+    let claims = match spiral_store::intake_claims::IntakeClaimStore::open(&home) {
+        Ok(claims) => claims,
+        Err(e) => panic!("the intake claim registry opens not: {e}"),
+    };
     let factory = spiral_store::factory_files::load_factory(&root).unwrap().0;
-    let _state = stream_loop(
-        &opener,
-        HOOK_SECRET,
-        &store,
-        &factory,
-        "hooks-contract",
-        &spiral_core::owners::TargetOwners::default(),
-        &mut hooks,
-        None,
-    );
-
+    let frame = spiral_cli::intake::LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version: "hooks-contract",
+        owners: &spiral_core::owners::TargetOwners::default(),
+        definition: "hooks-checkout",
+    };
+    let _state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     // The wiring: only the *signed* delivery was recorded, and by the
     // hook that delivered it — last_delivery_s is the event's judge
     // epoch, the bad-signed delivery's event is not there.

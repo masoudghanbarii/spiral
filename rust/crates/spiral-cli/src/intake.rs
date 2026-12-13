@@ -30,9 +30,13 @@
 use spiral_core::error_classification::classify_transport;
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::intake::{
-    admit, event_seen_span, notify_only_span, parse_sse, queue_full_drop_span, queued_span,
-    skipped_span, stream_error_classified_span, stream_open_span, stream_recovered_span,
-    verify_signature_relayed, Admit, IntakeState, SkipReason, SseEvent, WebhookEvent,
+    admit, claimed_elsewhere_span, event_seen_span, notify_only_span, parse_sse,
+    queue_full_drop_span, queued_span, skipped_span, stream_error_classified_span,
+    stream_open_span, stream_recovered_span, verify_signature_relayed, Admit, IntakeState,
+    SkipReason, SseEvent, WebhookEvent,
+};
+use spiral_core::intake_registry::{
+    intake_event_key, overlap_warnings, ClaimOutcome, IntakeDefinition,
 };
 use spiral_core::lifecycle::iso;
 use spiral_core::owners::{AccountDirectory as OwnerAccountDirectory, TargetOwners};
@@ -44,10 +48,11 @@ use spiral_exec::github::{GhCli, GitHub};
 use spiral_exec::runner as builder_runner;
 use spiral_exec::stream::{reconnect_backoff_s, CurlEventSourceFactory, EventSource, SseOpener};
 use spiral_store::factory_files::{load_builder_prompt, load_factory};
+use spiral_store::intake_claims::IntakeClaimStore;
 use spiral_store::owner_directory::OwnerDirectory;
 use spiral_store::provenance::ProvenanceIndex;
 use spiral_store::trace::{spiral_home, TraceStore};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::serve;
 
@@ -64,9 +69,16 @@ pub fn run(flags: &[String]) -> i32 {
 /// [`run`] with the edges spelled out (the tests' in-process entry).
 /// The gates spawn nothing: mode and configuration are decided before
 /// any process exists or any connection is made.
+///
+/// `spiral intake claims [<key>]` inspects the cross-definition intake
+/// registry (issue #127) over the store home alone: no factory, no
+/// relay, no runner.
 pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
-    if let Some(other) = flags.first() {
-        eprintln!("spiral: unrecognized flag: {other}");
+    if let Some(first) = flags.first() {
+        if first == "claims" {
+            return run_claims(home, &flags[1..]);
+        }
+        eprintln!("spiral: unrecognized flag: {first}");
         return 2;
     }
 
@@ -87,6 +99,13 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
              set [modes] intake = \"on\" in factory.toml to turn it on"
         );
         return 2;
+    }
+    // The load-time intake routing validation (issue #127): this
+    // checkout's definition against every other definition's the local
+    // home knows, every overlap a warning — the registry keeps each
+    // event single-claimed either way, but drift never passes silently.
+    for warning in cross_definition_warnings(home, repo_root, &factory) {
+        eprintln!("spiral intake: {warning}");
     }
     // The relay configuration, from the local home only (issue #40).
     let (relay_url, hook_secret) = match intake_from_local_toml(&home.join(LOCAL_TOML)) {
@@ -121,6 +140,19 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         }
     };
 
+    // The cross-definition intake claim registry (issue #127): the
+    // append-only file side, under the same home. Unopenable, the
+    // intake cannot claim — and queuing without a claimable registry
+    // would bypass the single source of truth — so exit 1 like the
+    // trace store above.
+    let claims = match IntakeClaimStore::open(home) {
+        Ok(claims) => claims,
+        Err(e) => {
+            eprintln!("spiral intake: could not open the intake claim registry: {e}");
+            return 1;
+        }
+    };
+
     // The shipped connection: one `curl` per (re)connect, until the
     // interrupt. Neither the URL nor the secret is named past this
     // point — the loop's spans and messages carry classes only.
@@ -139,16 +171,17 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
     // names itself on stderr once.
     let gh = GhCli::new();
     let wiring = build_runner_wiring(home, repo_root, &factory, &version, &gh, &store);
-    stream_loop(
-        &opener,
-        &hook_secret,
-        &store,
-        &factory,
-        &version,
-        &owners,
-        &mut hooks,
-        wiring.as_ref(),
-    );
+    // The claiming definition's identifier (issue #127): the canonical
+    // checkout root, stable across restarts of the same daemon.
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        factory: &factory,
+        version: &version,
+        owners: &owners,
+        definition: &definition_id(repo_root),
+    };
+    stream_loop(&opener, &hook_secret, &frame, &mut hooks, wiring.as_ref());
     0
 }
 
@@ -349,6 +382,140 @@ fn intake_from_local_toml(path: &Path) -> Option<(String, String)> {
     Some((config.relay_url, config.hook_secret))
 }
 
+/// The claiming definition's identifier (issue #127): the canonical
+/// checkout root when the file system canonicalizes it, the path as
+/// named otherwise. Stable across a daemon's restarts, and a checkout
+/// moved elsewhere is a new definition — honest for claiming.
+pub fn definition_id(repo_root: &Path) -> String {
+    match std::fs::canonicalize(repo_root) {
+        Ok(path) => path.to_string_lossy().into_owned(),
+        Err(_) => repo_root.to_string_lossy().into_owned(),
+    }
+}
+
+/// `~` at the path's front to the process's `HOME`; an empty `HOME`
+/// leaves the path untouched.
+fn expand_home(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(stripped) = text.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() {
+                return PathBuf::from(home).join(stripped);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// The load-time intake routing validation (issue #127): this checkout's
+/// definition, first, then every other definition's factory the local
+/// home's `[repos]` table names — a sibling checkout with a
+/// `factory/factory.toml` that parses. One warning per overlapping
+/// (pair, repository); a sibling whose factory is present but does not
+/// parse warns about itself. A sibling without a factory directory is
+/// no definition and no warning.
+pub fn cross_definition_warnings(home: &Path, repo_root: &Path, factory: &Factory) -> Vec<String> {
+    let own = IntakeDefinition {
+        id: definition_id(repo_root),
+        targets: factory.target.iter().map(|t| t.repo.clone()).collect(),
+        routing: factory.intake_routing.clone(),
+    };
+    let local_toml = match std::fs::read_to_string(home.join(LOCAL_TOML)) {
+        Ok(text) => text,
+        Err(_) => return Vec::new(),
+    };
+    let Some(runner_home) = spiral_core::runner::runner_home_config(&local_toml) else {
+        return Vec::new();
+    };
+    let mut definitions = vec![own];
+    let mut warnings = Vec::new();
+    for path in runner_home.repos.into_values() {
+        let path = expand_home(Path::new(&path));
+        if std::fs::canonicalize(&path)
+            .is_ok_and(|canonical| canonical.to_string_lossy() == definitions[0].id.as_str())
+        {
+            continue;
+        }
+        if !path.join("factory").join("factory.toml").is_file() {
+            continue;
+        }
+        match load_factory(&path) {
+            Ok((sibling, _, _)) => definitions.push(IntakeDefinition {
+                id: path.to_string_lossy().into_owned(),
+                targets: sibling.target.iter().map(|t| t.repo.clone()).collect(),
+                routing: sibling.intake_routing.clone(),
+            }),
+            Err(e) => warnings.push(format!(
+                "sibling definition {}: the factory reads not: {e}",
+                path.display()
+            )),
+        }
+    }
+    warnings.extend(overlap_warnings(&definitions));
+    warnings
+}
+
+/// `spiral intake claims [<key>]` (issue #127): the cross-definition
+/// intake registry's inspection. Without a key, every current claim one
+/// line each, in claim order with the count; with a key, the claimant
+/// of one event, or that the event is unclaimed. The exit reflects the
+/// answer's presence for the one-key form (0 claimed, 1 unclaimed) so
+/// a script can act on it; the listing's exit is 0 with or without
+/// claims.
+pub fn run_claims(home: &Path, args: &[String]) -> i32 {
+    match args {
+        [] => {
+            let claims = match IntakeClaimStore::open(home).and_then(|store| store.claims()) {
+                Ok(claims) => claims,
+                Err(e) => {
+                    eprintln!("spiral intake claims: the intake claim registry reads not: {e}");
+                    return 1;
+                }
+            };
+            if claims.is_empty() {
+                println!("spiral intake claims: no intake claims");
+                return 0;
+            }
+            for claim in &claims {
+                println!(
+                    "{} claimed by {} at {}",
+                    claim.key, claim.definition, claim.ts
+                );
+            }
+            println!(
+                "{} intake claim(s) in {}",
+                claims.len(),
+                home.join("intake").join("claims.jsonl").display()
+            );
+            0
+        }
+        [key] => {
+            let claims = match IntakeClaimStore::open(home).and_then(|store| store.claims()) {
+                Ok(claims) => claims,
+                Err(e) => {
+                    eprintln!("spiral intake claims: the intake claim registry reads not: {e}");
+                    return 1;
+                }
+            };
+            let registry = spiral_core::intake_registry::IntakeRegistry::from_claims(claims);
+            match registry.claimant(key) {
+                Some(definition) => {
+                    println!("{key} claimed by {definition}");
+                    0
+                }
+                None => {
+                    println!("{key} unclaimed");
+                    1
+                }
+            }
+        }
+        [..] => {
+            eprintln!("spiral: usage: spiral intake claims [<event-key>]");
+            2
+        }
+    }
+}
+
 /// The reconnector loop's injectable edges (the tests call the loop
 /// with a scripted opener and a scripted clock; the shipped command
 /// uses the real clock, a real sleep and a run that never stops):
@@ -387,25 +554,46 @@ pub struct RunnerWiring<'a> {
     pub github: Option<&'a dyn GitHub>,
 }
 
+/// The judged frame's context (issues #40 and #127): everything a
+/// frame's events are judged against — the trace store the spans land
+/// in, the cross-definition claim registry the queueing claims against,
+/// and the pipeline definition (the parsed factory, the version string
+/// the factory carries, and the claiming definition's id, the canonical
+/// checkout root). One struct, so the loop's signature stays narrow.
+pub struct LoopFrame<'a> {
+    /// The trace store.
+    pub store: &'a TraceStore,
+    /// The intake claim registry (`spiral intake claims` inspects it).
+    pub claims: &'a IntakeClaimStore,
+    /// The parsed pipeline definition.
+    pub factory: &'a Factory,
+    /// The factory version over the definition's files.
+    pub version: &'a str,
+    /// The owner resolutions of the factory's targets (issue #126).
+    pub owners: &'a TargetOwners,
+    /// The claiming definition's id (the canonical checkout root).
+    pub definition: &'a str,
+}
+
 /// The intake loop (issue #40). Until `stop`: open the stream, emit
 /// `stream_open` (the first connect) or `stream_recovered` (a reopen
 /// after a break, with the gap in seconds), frame the lines into events
-/// and judge each through the gates. A break or a failed open is a
-/// `stream_error` span with a safe class; the next attempt waits
+/// and judge each through the gates, then the cross-definition claim
+/// (issue #127) before anything is queued. A break or a failed open is
+/// a `stream_error` span with a safe class; the next attempt waits
 /// [`reconnect_backoff_s`] seconds — 1 after the first break, doubling
 /// to 60. The loop returns the intake state it ended with (the tests'
 /// evidence; the shipped command lets it go with the process).
-#[allow(clippy::too_many_arguments)]
 pub fn stream_loop<O: SseOpener>(
     opener: &O,
     secret: &str,
-    store: &TraceStore,
-    factory: &Factory,
-    version: &str,
-    owners: &TargetOwners,
+    frame: &LoopFrame<'_>,
     hooks: &mut LoopHooks<'_>,
     runner: Option<&RunnerWiring<'_>>,
 ) -> IntakeState {
+    // The loop itself spans and stamps with the store and the version
+    // only; the frame's whole judging surface rides into judge_frame.
+    let LoopFrame { store, version, .. } = frame;
     let mut state = IntakeState::default();
     let mut attempt: u64 = 0;
     let mut ever_opened = false;
@@ -439,14 +627,11 @@ pub fn stream_loop<O: SseOpener>(
                                 // A blank line closes a frame — an SSE
                                 // frame with nothing in it is no event.
                                 if !pending.is_empty() {
-                                    let frame = std::mem::take(&mut pending);
+                                    let frame_lines = std::mem::take(&mut pending);
                                     judge_frame(
-                                        &parse_sse(&frame),
+                                        &parse_sse(&frame_lines),
                                         secret,
-                                        store,
-                                        factory,
-                                        version,
-                                        owners,
+                                        frame,
                                         &mut state,
                                         hooks,
                                         runner,
@@ -460,14 +645,11 @@ pub fn stream_loop<O: SseOpener>(
                             // A last frame without a trailing blank is
                             // still a frame.
                             if !pending.is_empty() {
-                                let frame = std::mem::take(&mut pending);
+                                let frame_lines = std::mem::take(&mut pending);
                                 judge_frame(
-                                    &parse_sse(&frame),
+                                    &parse_sse(&frame_lines),
                                     secret,
-                                    store,
-                                    factory,
-                                    version,
-                                    owners,
+                                    frame,
                                     &mut state,
                                     hooks,
                                     runner,
@@ -527,21 +709,26 @@ pub fn stream_loop<O: SseOpener>(
 /// Judge every event of one SSE frame (issue #40; the gates run in the
 /// order the issue gives): the transport's signature gate first, the
 /// delivery's being-seen bookkeeping, then the nine-gate [`admit`],
-/// every verdict with its own span. One event's problems are never the
-/// loop's: an append that fails is a stderr line, and the stream goes
-/// on.
-#[allow(clippy::too_many_arguments)]
+/// then the cross-definition claim (issue #127) before anything is
+/// queued — every verdict with its own span. One event's problems are
+/// never the loop's: an append that fails is a stderr line, and the
+/// stream goes on.
 fn judge_frame(
     events: &[SseEvent],
     secret: &str,
-    store: &TraceStore,
-    factory: &Factory,
-    version: &str,
-    owners: &TargetOwners,
+    frame: &LoopFrame<'_>,
     state: &mut IntakeState,
     hooks: &mut LoopHooks<'_>,
     runner: Option<&RunnerWiring<'_>>,
 ) {
+    let LoopFrame {
+        store,
+        claims,
+        factory,
+        version,
+        owners,
+        definition,
+    } = frame;
     for sse in events {
         let webhook = WebhookEvent::parse(sse);
         // The transport gate (snapshot §1): fail-closed. A missing
@@ -635,6 +822,61 @@ fn judge_frame(
                             append(store, &span);
                             continue;
                         }
+                    }
+                }
+                // The cross-definition claim (issue #127): the gates —
+                // `admit` and the owner gate — passed, so the registry
+                // decides before anything is queued — the single source
+                // of truth across every definition of the local home. An
+                // event the payload does not fix an identity for cannot
+                // be claimed, so it cannot be queued either; a held key
+                // is another definition's run to make; a registry that
+                // reads or writes not is a bypass waiting, so the event
+                // drops.
+                let key = match intake_event_key(&webhook) {
+                    Some(key) => key,
+                    None => {
+                        state.record_seen(&webhook.delivery, epoch);
+                        append(
+                            store,
+                            &skipped_span(
+                                &webhook,
+                                SkipReason::RegistryUnavailable,
+                                None,
+                                &stamp(epoch),
+                                version,
+                            ),
+                        );
+                        continue;
+                    }
+                };
+                let claim_ts = stamp(epoch);
+                match claims.claim(&key, definition, &claim_ts) {
+                    Ok(ClaimOutcome::Held {
+                        definition: claimant,
+                    }) => {
+                        state.record_seen(&webhook.delivery, epoch);
+                        append(
+                            store,
+                            &claimed_elsewhere_span(&webhook, &claimant, &claim_ts, version),
+                        );
+                        continue;
+                    }
+                    Ok(ClaimOutcome::Won) => {}
+                    Err(e) => {
+                        state.record_seen(&webhook.delivery, epoch);
+                        eprintln!("spiral intake: the intake claim registry writes not: {e}");
+                        append(
+                            store,
+                            &skipped_span(
+                                &webhook,
+                                SkipReason::RegistryUnavailable,
+                                None,
+                                &stamp(epoch),
+                                version,
+                            ),
+                        );
+                        continue;
                     }
                 }
                 // The queue carries the bookkeeping with it (the seen
