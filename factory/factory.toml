@@ -168,6 +168,14 @@ reviewers = []
 # the `spiral template` / `spiral workspace` contracts add 85 panicking
 # calls (the regression tests' expectations); every other limit is
 # untouched.
+# issue #143: the ratchet moves for the test-isolation helpers - the
+# test_support module's guard/fresh-store/leak-assertion regressions add
+# 9 panicking calls (fixtures and verdicts only); every other limit is
+# untouched.
+# issue #143: the ratchet moves for the test-isolation helpers — the
+# test_support module's guard/fresh-store/leak-assertion regressions add
+# 9 panicking calls (fixtures and verdicts only); every other limit is
+# untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -176,8 +184,8 @@ limit = 34
 since = "2026-12-13T10:51:59Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2436
-since = "2026-12-13T18:26:55Z"
+limit = 2445
+since = "2026-12-13T21:12:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
