@@ -255,6 +255,14 @@ pub struct Factory {
     /// The `[[target]]` tables, in file order; absent means no target.
     #[serde(default)]
     pub target: Vec<Target>,
+    /// The `[quality_budget]` table (spiral #116): the ratcheting
+    /// baseline of static quality metrics — `capture` measures the
+    /// codebase into it, `factory check` (the CI gate) enforces it,
+    /// `check`/`propose` compare and suggest the lowering. Optional;
+    /// absent means no quality gate, so existing configurations stay
+    /// valid.
+    #[serde(default)]
+    pub quality_budget: Option<crate::quality::QualityBudget>,
 }
 
 impl Factory {
@@ -381,6 +389,13 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                  minimal/low/medium/high"
             ));
         }
+    }
+
+    // The quality budget (spiral #116): the known-metric, non-empty and
+    // duplicate-free rule of the section — the same messages the
+    // capture's load would raise.
+    if let Some(budget) = &factory.quality_budget {
+        errors.extend(crate::quality::quality_budget_errors(budget));
     }
 
     let mut seen = Vec::new();

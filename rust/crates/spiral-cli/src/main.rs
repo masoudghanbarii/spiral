@@ -9,7 +9,8 @@
 //! analysis command (ADR-0001 D8, issue #37). `spiral experiment list`
 //! prints the experiment ledger (ADR-0001 D8 H3, issue #38). `spiral
 //! automation` is the declarative automation lifecycle (issue #101).
-//! `spiral` with no subcommand prints usage and exits 2.
+//! `spiral verify quality` is the ratcheting code-quality budget
+//! (issue #116). `spiral` with no subcommand prints usage and exits 2.
 
 use spiral_cli::analyze;
 use spiral_cli::assignment;
@@ -51,7 +52,7 @@ fn main() {
         Some("stage-index") => std::process::exit(stage_index::run(&argv[1..])),
         Some("metrics") => std::process::exit(metrics::run(&argv[1..])),
         Some("migrate") => std::process::exit(migrate::run(&argv[1..])),
-        Some("verify") => std::process::exit(verify::run(&argv[2..])),
+        Some("verify") => std::process::exit(verify::run(&argv[1..])),
         Some("update") => std::process::exit(update::run(&argv[1..])),
         Some("--version") | Some("-V") => println!("{}", update::version_string()),
         Some("-h") | Some("--help") | Some("help") => print!("{}", serve::USAGE),

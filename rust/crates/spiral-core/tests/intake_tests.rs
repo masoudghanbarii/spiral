@@ -71,6 +71,7 @@ fn test_factory() -> Factory {
             deploy_workflow: None,
             rollback_input: None,
         }],
+        quality_budget: None,
     }
 }
 

@@ -3,12 +3,17 @@
 //! (default: the current directory), and prints one JSON line —
 //! `{"ok": true, "version": "…"}` with exit 0, or `{"ok": false,
 //! "errors": [...]}` with every problem and exit 2. `scripts/ci.sh full`
-//! runs this against the committed factory files.
+//! runs this against the committed factory files. When the definition
+//! carries a `[quality_budget]` (spiral #116), the check also enforces
+//! it against the codebase: every metric above its limit joins the
+//! errors and fails the step, so a PR that regresses a metric cannot
+//! pass CI — the verification-pipeline gate.
 
 use serde_json::json;
 use spiral_store::factory_files::load_factory;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use crate::quality::enforce_quality_budget;
 use crate::serve;
 
 /// Run one factory check; returns the process exit code.
@@ -58,9 +63,19 @@ fn check(flags: &[String]) -> i32 {
     }
 
     match load_factory(PathBuf::from(&root).as_path()) {
-        Ok((_, _, version)) => {
-            println!("{}", json!({ "ok": true, "version": version }));
-            0
+        Ok((factory, _, version)) => {
+            let errors = match enforce_quality_budget(Path::new(&root), &factory) {
+                Ok(Some(errors)) => errors,
+                Ok(None) => Vec::new(),
+                Err(e) => vec![e],
+            };
+            if errors.is_empty() {
+                println!("{}", json!({ "ok": true, "version": version }));
+                0
+            } else {
+                println!("{}", json!({ "ok": false, "errors": errors }));
+                2
+            }
         }
         Err(e) => {
             println!("{}", json!({ "ok": false, "errors": e.errors }));

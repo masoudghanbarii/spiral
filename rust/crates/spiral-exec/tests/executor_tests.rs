@@ -208,6 +208,7 @@ fn factory() -> Factory {
             paths: vec!["scripts/ci.sh".into()],
         },
         target: Vec::new(),
+        quality_budget: None,
     }
 }
 

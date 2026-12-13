@@ -1,7 +1,9 @@
 //! `spiral verify` — the delivery-quality sweep (ADR-0001 D8/H1 lineage,
-//! spiral #91/#92/#93). `spiral verify deliveries` scores every closed
-//! issue of each factory target on the Delivery Quality Score and appends
-//! one span per issue (`delivery_verified` / `delivery_gap`).
+//! spiral #91/#92/#93) and the code-quality budget (spiral #116).
+//! `spiral verify deliveries` scores every closed issue of each factory
+//! target on the Delivery Quality Score and appends one span per issue
+//! (`delivery_verified` / `delivery_gap`); `spiral verify quality` is the
+//! ratcheting quality-budget edge (capture / check / propose).
 //!
 //! Mode-gated per D10 via `[modes].delivery`: `off` → exit 2; `shadow` →
 //! compute, report, spans, print the gap issues it would open; `on` →
@@ -42,8 +44,25 @@ fn parse_u64(flags: &[String], key: &str, default: u64) -> u64 {
     default
 }
 
+/// `spiral verify deliveries|quality …` — the subcommand dispatcher.
+pub fn run(args: &[String]) -> i32 {
+    let usage = |message: &str| -> i32 {
+        eprint!(
+            "spiral: {message}\n\nusage: spiral verify deliveries [--repo <owner/repo>] [--limit N]\n\n{}",
+            crate::quality::USAGE
+        );
+        2
+    };
+    match args.first().map(String::as_str) {
+        Some("deliveries") => deliveries(&args[1..]),
+        Some("quality") => crate::quality::run(&args[1..]),
+        Some(other) => usage(&format!("unrecognized subcommand: verify {other}\n")),
+        None => usage("expected `verify deliveries` or `verify quality`\n"),
+    }
+}
+
 /// `spiral verify deliveries [--repo <owner/repo>] [--limit N]`.
-pub fn run(flags: &[String]) -> i32 {
+fn deliveries(flags: &[String]) -> i32 {
     let mut gh = GhDeliverySource::default();
     sweep(flags, &mut gh, None)
 }
