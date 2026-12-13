@@ -20,6 +20,7 @@ pub mod ingest;
 pub mod intake;
 pub mod metrics;
 pub mod migrate;
+pub mod owner;
 pub mod page;
 pub mod quality;
 pub mod release_check;

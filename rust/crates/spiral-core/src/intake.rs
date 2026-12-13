@@ -506,6 +506,12 @@ pub struct IntakeJob {
     /// `None` when the body was not a JSON object — a queued job always
     /// has one (a payload without an item cannot pass the gates).
     pub payload: Option<Value>,
+    /// The target's resolved owner (issue #126): the email the factory
+    /// speaks — never an opaque account id. `None` when the target
+    /// names no owner (or the job was built before the resolution
+    /// wired); the queued span carries it as `attrs.owner`, the run
+    /// spans inherit it.
+    pub owner: Option<String>,
 }
 
 /// Why a gate skipped the event. Variants in gate order; `as_str` gives
@@ -536,6 +542,12 @@ pub enum SkipReason {
     /// transport gate's verdict, fail-closed on a missing header too.
     /// `admit` never returns it — the runner verifies before it admits.
     BadSignature,
+    /// The target's owner does not resolve (issue #126): the account
+    /// is unknown, inactive, not human, or disconnected — the reason's
+    /// detail rides the span's `owner_reason` attribute, the configured
+    /// email rides `owner`. The gate is directory-dependent, so the
+    /// intake judges it, `admit` does not.
+    OwnerUnresolved,
 }
 
 impl SkipReason {
@@ -553,6 +565,7 @@ impl SkipReason {
             SkipReason::HourlyCap => "hourly_cap",
             SkipReason::QueueFull => "queue_full",
             SkipReason::BadSignature => "bad_signature",
+            SkipReason::OwnerUnresolved => "owner_unresolved",
         }
     }
 }
@@ -731,6 +744,10 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         delivery: event.delivery.clone(),
         queued_epoch: now,
         payload: event.body.clone(),
+        // An owner-less target needs no resolution; a target with one
+        // has it resolved by the intake (the directory-dependent gate)
+        // before the job is queued.
+        owner: None,
     })
 }
 
@@ -804,6 +821,12 @@ pub fn event_seen_span(event: &WebhookEvent, ts: &str, factory: &str) -> Span {
 pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
     let mut attrs = event_attrs_event(&job.event, &job.action, &job.delivery);
     attrs.insert("queued_epoch".into(), json!(job.queued_epoch));
+    // The owner identity (issue #126): the resolved email rides the
+    // queued span — the intake-time spelling the fold and the API later
+    // surface. Absent for an owner-less target, never an empty string.
+    if let Some(owner) = &job.owner {
+        attrs.insert("owner".into(), json!(owner));
+    }
     let mut span = intake_span(
         format!("queued|{}", job.delivery),
         ts,

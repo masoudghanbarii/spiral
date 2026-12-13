@@ -533,6 +533,7 @@ pub fn run_one(
             version,
             pinned.map(|p| p.agent_id.as_str()),
             material.issue_url.as_deref(),
+            job.owner.as_deref(),
         ),
     );
 

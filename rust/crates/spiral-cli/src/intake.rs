@@ -35,13 +35,16 @@ use spiral_core::intake::{
     verify_signature_relayed, Admit, IntakeState, SkipReason, SseEvent, WebhookEvent,
 };
 use spiral_core::lifecycle::iso;
+use spiral_core::owners::{AccountDirectory as OwnerAccountDirectory, TargetOwners};
 use spiral_core::provenance::{creating_run, RunFlight};
+use spiral_core::serde_json::json;
 use spiral_core::span::Span;
 use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::github::{GhCli, GitHub};
 use spiral_exec::runner as builder_runner;
 use spiral_exec::stream::{reconnect_backoff_s, CurlEventSourceFactory, EventSource, SseOpener};
 use spiral_store::factory_files::{load_builder_prompt, load_factory};
+use spiral_store::owner_directory::OwnerDirectory;
 use spiral_store::provenance::ProvenanceIndex;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::path::Path;
@@ -98,6 +101,18 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         }
     };
 
+    // The owner identity resolution (issue #126): every target `owner`
+    // must resolve at load time against the account directory — active
+    // membership, a human account, a connected subscription, each
+    // failure named on stderr. One target's failure never blocks its
+    // neighbours: the intake runs, and rejects the unresolved targets'
+    // events with the named reason. A directory that does not read at
+    // all is fail-closed, and only when the factory carries an owner.
+    let owners = match load_owner_resolutions(home, &factory) {
+        Ok(owners) => owners,
+        Err(exit) => return exit,
+    };
+
     let store = match TraceStore::open(home) {
         Ok(store) => store,
         Err(e) => {
@@ -130,10 +145,51 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         &store,
         &factory,
         &version,
+        &owners,
         &mut hooks,
         wiring.as_ref(),
     );
     0
+}
+
+/// The owner resolutions of the factory's targets (issue #126), loaded
+/// once at intake start: the account directory read from the spiral
+/// home, the pure resolution over it. A factory without owners never
+/// touches the directory (the empty resolutions are final). A factory
+/// with owners but an unreadable or foreign-schema directory, or a
+/// duplicate-carrying one, fails closed: the intake refuses to run —
+/// exit 2 — because accepting events for targets it cannot identify an
+/// accountable human for is exactly the silent substitution the feature
+/// exists to prevent.
+fn load_owner_resolutions(home: &Path, factory: &Factory) -> Result<TargetOwners, i32> {
+    if !factory.target.iter().any(|target| target.owner.is_some()) {
+        return Ok(TargetOwners::default());
+    }
+    let directory = match OwnerDirectory::open(home) {
+        Ok(directory) => directory,
+        Err(e) => {
+            eprintln!("spiral intake: cannot open the account directory: {e}");
+            return Err(2);
+        }
+    };
+    let accounts = match directory.accounts() {
+        Ok(accounts) => accounts,
+        Err(e) => {
+            eprintln!("spiral intake: cannot read the account directory: {e}");
+            return Err(2);
+        }
+    };
+    let resolutions = match OwnerAccountDirectory::build(accounts) {
+        Ok(directory) => directory.resolve_targets(factory),
+        Err(message) => {
+            eprintln!("spiral intake: {message}");
+            return Err(2);
+        }
+    };
+    for (repo, error) in &resolutions.failures {
+        eprintln!("spiral intake: the owner of {repo} is unresolved: {error}");
+    }
+    Ok(resolutions)
 }
 
 /// Assemble the runner side (issue #41): the runner home out of `$SPIRAL_HOME`'s
@@ -339,12 +395,14 @@ pub struct RunnerWiring<'a> {
 /// [`reconnect_backoff_s`] seconds — 1 after the first break, doubling
 /// to 60. The loop returns the intake state it ended with (the tests'
 /// evidence; the shipped command lets it go with the process).
+#[allow(clippy::too_many_arguments)]
 pub fn stream_loop<O: SseOpener>(
     opener: &O,
     secret: &str,
     store: &TraceStore,
     factory: &Factory,
     version: &str,
+    owners: &TargetOwners,
     hooks: &mut LoopHooks<'_>,
     runner: Option<&RunnerWiring<'_>>,
 ) -> IntakeState {
@@ -388,6 +446,7 @@ pub fn stream_loop<O: SseOpener>(
                                         store,
                                         factory,
                                         version,
+                                        owners,
                                         &mut state,
                                         hooks,
                                         runner,
@@ -408,6 +467,7 @@ pub fn stream_loop<O: SseOpener>(
                                     store,
                                     factory,
                                     version,
+                                    owners,
                                     &mut state,
                                     hooks,
                                     runner,
@@ -477,6 +537,7 @@ fn judge_frame(
     store: &TraceStore,
     factory: &Factory,
     version: &str,
+    owners: &TargetOwners,
     state: &mut IntakeState,
     hooks: &mut LoopHooks<'_>,
     runner: Option<&RunnerWiring<'_>>,
@@ -542,7 +603,40 @@ fn judge_frame(
         }
 
         match admit(&webhook, state, factory, epoch) {
-            Admit::Queue(job) => {
+            Admit::Queue(mut job) => {
+                // The owner gate (issue #126): a target that names an
+                // owner queues only a resolved one — the resolved email
+                // rides the job and its queued span; an unresolved owner
+                // rejects this target's event with the named reason (its
+                // own `skipped` span, detail in `owner_reason`) and no
+                // other target ever feels it. No silent substitution:
+                // the event never queues owner-less.
+                let repo_full = format!("{}/{}", job.item.owner, job.item.repo);
+                if let Some(configured) = factory
+                    .target(&repo_full)
+                    .and_then(|target| target.owner.as_deref())
+                {
+                    match owners.identity_for(&repo_full) {
+                        Some(identity) => job.owner = Some(identity.email.clone()),
+                        None => {
+                            state.record_seen(&webhook.delivery, epoch);
+                            let mut span = skipped_span(
+                                &webhook,
+                                SkipReason::OwnerUnresolved,
+                                None,
+                                &stamp(epoch),
+                                version,
+                            );
+                            span.attrs.insert("owner".into(), json!(configured));
+                            if let Some(error) = owners.failure_for(&repo_full) {
+                                span.attrs
+                                    .insert("owner_reason".into(), json!(error.code()));
+                            }
+                            append(store, &span);
+                            continue;
+                        }
+                    }
+                }
                 // The queue carries the bookkeeping with it (the seen
                 // record, the item's last-enqueue time, the hourly cap
                 // window).

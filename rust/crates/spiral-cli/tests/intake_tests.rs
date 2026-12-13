@@ -283,6 +283,7 @@ fn the_loop_judges_events_and_lives_through_a_break() {
         &store,
         &factory_of(&root),
         "loop-version",
+        &spiral_core::owners::TargetOwners::default(),
         &mut hooks,
         None,
     );
@@ -471,6 +472,7 @@ fn the_loop_recovered_gap_counts_the_whole_outage() {
         &store,
         &factory_of(&root),
         "gap-version",
+        &spiral_core::owners::TargetOwners::default(),
         &mut hooks,
         None,
     );
@@ -555,6 +557,7 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
         &store,
         &factory_of(&root),
         "wire-version",
+        &spiral_core::owners::TargetOwners::default(),
         &mut hooks,
         Some(&wiring),
     );
@@ -631,6 +634,7 @@ fn an_unwired_loop_queues_without_comments() {
         &store,
         &factory_of(&root),
         "unwire-version",
+        &spiral_core::owners::TargetOwners::default(),
         &mut hooks,
         None,
     );
@@ -756,6 +760,7 @@ fn a_self_identified_followup_is_stamped_with_the_inflight_run() {
         &store,
         &factory_of(&root),
         "provenance-version",
+        &spiral_core::owners::TargetOwners::default(),
         &mut hooks,
         Some(&wiring),
     );
@@ -811,6 +816,188 @@ fn a_self_identified_followup_is_stamped_with_the_inflight_run() {
     // in-flight work itself.
     assert!(store.read_item(&item_of(41)).spans.is_empty());
 
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// The owner gate (issue #126)
+// ---------------------------------------------------------------------------
+
+/// One more clock epoch helper: the stream-loop tests script the clock
+/// one call per event or stream edge.
+#[test]
+fn the_owner_gate_queues_the_resolved_and_skips_the_unresolved() {
+    let home = temp_dir("owner-home");
+    std::fs::create_dir_all(&home).unwrap();
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("owner-root");
+    std::fs::create_dir_all(&root).unwrap();
+    write_factory(&root, "on");
+    // The target names an owner: the intake resolves it at start.
+    std::fs::write(
+        root.join("factory/factory.toml"),
+        FACTORY_TOML
+            .replace("{intake_mode}", "on")
+            .replace("cd = false", "cd = false\nowner = \"who@example.com\""),
+    )
+    .unwrap();
+    let factory = spiral_store::factory_files::load_factory(&root).unwrap().0;
+
+    // A directory that carries the owner: the resolution answers.
+    let directory =
+        spiral_core::owners::AccountDirectory::build(vec![spiral_core::owners::Account::human(
+            1,
+            "who@example.com",
+            "Masoud Ghanbari",
+        )])
+        .unwrap();
+    let owners = directory.resolve_targets(&factory);
+
+    let source = FakeEventSource::new_broken(
+        [envelope_line("del-ok1", 40, D40), String::new()],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source)]);
+    let stop_opener = opener.clone();
+    let epochs: Vec<f64> = vec![10.0, 11.0, 60.0];
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(epochs)));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let sleeps = Rc::new(RefCell::new(Vec::new()));
+    let mut sleep_fn = {
+        let sleeps = Rc::clone(&sleeps);
+        move |seconds: u64| sleeps.borrow_mut().push(seconds)
+    };
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+    };
+    let store = TraceStore::open(&home).unwrap();
+    let state = stream_loop(
+        &opener,
+        HOOK_SECRET,
+        &store,
+        &factory,
+        "owner-version",
+        &owners,
+        &mut hooks,
+        None,
+    );
+
+    // The resolved job queues, and the resolved email — never the
+    // opaque id — is what it carries.
+    assert_eq!(state.queue.len(), 1);
+    assert_eq!(state.queue[0].owner.as_deref(), Some("who@example.com"));
+    drop(state);
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_owner_gate_skips_the_unresolved_and_leaves_no_queue_entry() {
+    // The same fixture, but the directory is empty: the owner does not
+    // resolve, and the gate rejects this target's event with the named
+    // reason while the rest of the intake is untouched.
+    let home = temp_dir("owner-fail-home");
+    std::fs::create_dir_all(&home).unwrap();
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("owner-fail-root");
+    std::fs::create_dir_all(root.join("factory")).unwrap();
+    std::fs::write(
+        root.join("factory/factory.toml"),
+        FACTORY_TOML
+            .replace("{intake_mode}", "on")
+            .replace("cd = false", "cd = false\nowner = \"who@example.com\""),
+    )
+    .unwrap();
+    let invariants = INVARIANTS_TOML;
+    std::fs::write(root.join("factory/invariants.toml"), invariants).unwrap();
+    let factory = spiral_store::factory_files::load_factory(&root).unwrap().0;
+    // An empty directory: known-but-absent.
+    let directory = spiral_core::owners::AccountDirectory::default();
+    let owners = directory.resolve_targets(&factory);
+    assert_eq!(owners.failures.len(), 1, "the fixture is a failing one");
+
+    let source = FakeEventSource::new_broken(
+        [envelope_line("del-ok1", 40, D40), String::new()],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source)]);
+    let stop_opener = opener.clone();
+    let epochs: Vec<f64> = vec![10.0, 11.0, 60.0];
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(epochs)));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let sleeps = Rc::new(RefCell::new(Vec::new()));
+    let mut sleep_fn = {
+        let sleeps = Rc::clone(&sleeps);
+        move |seconds: u64| sleeps.borrow_mut().push(seconds)
+    };
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+    };
+    let store = TraceStore::open(&home).unwrap();
+    let state = stream_loop(
+        &opener,
+        HOOK_SECRET,
+        &store,
+        &factory,
+        "owner-fail-version",
+        &owners,
+        &mut hooks,
+        None,
+    );
+
+    // No queue entry; one skipped span with the configured email on
+    // `owner` and the named reason on `owner_reason`.
+    assert!(state.queue.is_empty(), "the job never queued");
+    drop(state);
+    let spans = store.read_item(&item_of(40)).spans;
+    let skipped: Vec<&spiral_core::span::Span> =
+        spans.iter().filter(|s| s.kind == "skipped").collect();
+    assert_eq!(skipped.len(), 1, "one skip: {spans:?}");
+    let attrs = &skipped[0].attrs;
+    assert_eq!(
+        attrs
+            .get("reason")
+            .and_then(spiral_core::serde_json::Value::as_str),
+        Some("owner_unresolved"),
+        "the gate's reason"
+    );
+    assert_eq!(
+        attrs
+            .get("owner")
+            .and_then(spiral_core::serde_json::Value::as_str),
+        Some("who@example.com"),
+        "the configured email, never a placeholder"
+    );
+    assert_eq!(
+        attrs
+            .get("owner_reason")
+            .and_then(spiral_core::serde_json::Value::as_str),
+        Some("unknown_email"),
+        "the directory's verdict"
+    );
     std::fs::remove_dir_all(home).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }

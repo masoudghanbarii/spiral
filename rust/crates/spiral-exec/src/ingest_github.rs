@@ -1080,6 +1080,7 @@ mod tests {
             soak_paths: Vec::new(),
             deploy_workflow: Some(String::from("deploy.yml")),
             rollback_input: Some(String::from("deploy_tag")),
+            owner: None,
         }
     }
 
@@ -1184,6 +1185,7 @@ mod tests {
             soak_paths: Vec::new(),
             deploy_workflow: None,
             rollback_input: None,
+            owner: None,
         }
     }
 

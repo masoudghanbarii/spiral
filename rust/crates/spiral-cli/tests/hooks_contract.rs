@@ -467,6 +467,7 @@ fn the_intake_records_a_signed_delivery_on_its_hook_and_none_on_a_rejected_one()
         &store,
         &factory,
         "hooks-contract",
+        &spiral_core::owners::TargetOwners::default(),
         &mut hooks,
         None,
     );

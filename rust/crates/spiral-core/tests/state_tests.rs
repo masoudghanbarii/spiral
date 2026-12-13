@@ -640,7 +640,6 @@ fn fold_keeps_the_issue_url_unset_when_no_run_carries_one() {
         json!({}),
     )]);
     assert_eq!(view.issue_url, None);
-
     // A blank one is as good as none.
     for url in ["", "   "] {
         let view = fold(&[sp(
@@ -690,4 +689,46 @@ fn fold_keeps_the_newest_carried_issue_url() {
         view.issue_url.as_deref(),
         Some("https://github.com/octo/spiral/issues/121")
     );
+}
+
+// ------------------------------------------------- owner (issue #126)
+
+/// The fold hands the first-carried non-empty `attrs.owner` to the view
+/// (issue #126): the intake-time spelling of the item's owner, the same
+/// email the queued span carried — read exactly as the other first_in
+/// fields, and `None` (absent, not empty) for a pre-#126 item.
+#[test]
+fn fold_reads_the_owner_the_intake_first_carried() {
+    // The queued span carries it; a later, different owner never wins.
+    let view = fold(&[
+        sp(
+            "2026-12-13T08:00:00Z",
+            "queued",
+            Some(126),
+            json!({"owner": "who@example.com"}),
+        ),
+        sp(
+            "2026-12-13T09:00:00Z",
+            "run_started",
+            Some(127),
+            json!({"owner": "later@example.com"}),
+        ),
+    ]);
+    assert_eq!(view.owner.as_deref(), Some("who@example.com"));
+}
+
+#[test]
+fn fold_keeps_the_owner_unset_when_no_span_carries_one() {
+    // No owner attribute at all.
+    let view = fold(&[sp("2026-12-13T08:00:00Z", "queued", Some(126), json!({}))]);
+    assert_eq!(view.owner, None, "absent, never a placeholder");
+
+    // An empty one never lands either: only a non-empty spelling counts.
+    let view = fold(&[sp(
+        "2026-12-13T08:00:00Z",
+        "queued",
+        Some(126),
+        json!({"owner": ""}),
+    )]);
+    assert_eq!(view.owner, None);
 }
