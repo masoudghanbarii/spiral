@@ -836,12 +836,18 @@ pub fn run_one(
             &prompt,
             timeout_s,
         );
-        let (code, session, duration_s) = match result {
-            Ok(exit) => (exit.code, exit.session, exit.duration_s),
+        let (code, terminating_signal, terminator, session, duration_s) = match result {
+            Ok(exit) => (
+                exit.code,
+                exit.terminating_signal,
+                exit.terminator,
+                exit.session,
+                exit.duration_s,
+            ),
             // A spawn failure is an attempt that never came back: the
             // core's recorded exit code for one (the daemon's rc for a
             // missing model was its chain moving on — same shape).
-            Err(_) => (-1, None, 0.0),
+            Err(_) => (-1, None, None, None, 0.0),
         };
         // The execution-time enforcement (issue #105), the safety net:
         // the model actually invoked — after whatever fallback-chain
@@ -885,6 +891,8 @@ pub fn run_one(
                 duration_s,
                 session.as_deref(),
                 effort_text,
+                terminating_signal,
+                terminator.as_deref(),
                 &ts,
                 version,
             ),

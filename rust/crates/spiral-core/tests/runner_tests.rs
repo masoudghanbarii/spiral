@@ -116,6 +116,8 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             15.0,
             Some("ses_a1"),
             None,
+            None,
+            None,
             TS[1],
             VERSION,
         ),
@@ -127,6 +129,8 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             0,
             20.0,
             Some("ses_b1"),
+            None,
+            None,
             None,
             TS[3],
             VERSION,
@@ -156,7 +160,9 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             None,
         ),
         run_elapsed_warning_span(&item, 2, 10, TS[6], VERSION),
-        agent_exit_span(&item, 0, "alpha", 124, 3600.0, None, None, TS[7], VERSION),
+        agent_exit_span(
+            &item, 0, "alpha", 124, 3600.0, None, None, None, None, TS[7], VERSION,
+        ),
         model_retry_span(&item, 2, 0, "alpha", 124, TS[8], VERSION),
         run_finished_span(2, "timeout", None, None, None, 3600.5, TS[9], VERSION),
     ]

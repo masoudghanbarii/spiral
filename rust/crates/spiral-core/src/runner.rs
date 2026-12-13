@@ -653,7 +653,10 @@ pub fn model_retry_span(
 /// omission. This Rust-runner attempt's applied reasoning-effort
 /// (issue #105) goes into `effort` — absent, not `null`, when none was
 /// applied; `attempt` is the id's discriminator again: two attempts on
-/// one item never share an id.
+/// one item never share an id. Issue #145 adds the signal forensics:
+/// `terminating_signal` (the POSIX signal that ended the attempt) and
+/// `terminator` (`runner` = the timeout kill, `external` = anything the
+/// runner did not send) — both absent when the child exited normally.
 #[allow(clippy::too_many_arguments)]
 pub fn agent_exit_span(
     item: &ItemRef,
@@ -663,6 +666,8 @@ pub fn agent_exit_span(
     duration_s: f64,
     session: Option<&str>,
     effort: Option<&str>,
+    terminating_signal: Option<i32>,
+    terminator: Option<&str>,
     ts: &str,
     factory_version: &str,
 ) -> Span {
@@ -675,6 +680,12 @@ pub fn agent_exit_span(
     }
     if let Some(effort) = effort {
         attrs.insert("effort".into(), json!(effort));
+    }
+    if let Some(sig) = terminating_signal {
+        attrs.insert("terminating_signal".into(), json!(sig));
+    }
+    if let Some(who) = terminator {
+        attrs.insert("terminator".into(), json!(who));
     }
     runner_span(
         format!("agent_exit:{}:{attempt}", item_key(item)),
@@ -1375,6 +1386,8 @@ mod tests {
             12.34,
             Some("ses_abc"),
             Some("medium"),
+            None,
+            None,
             "2026-12-10T21:00:00Z",
             "v0.2.0",
         );
@@ -1399,6 +1412,8 @@ mod tests {
             "beta",
             0,
             12.0,
+            None,
+            None,
             None,
             None,
             "2026-12-10T21:00:00Z",

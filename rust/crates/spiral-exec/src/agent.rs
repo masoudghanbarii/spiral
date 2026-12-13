@@ -71,8 +71,20 @@ impl std::error::Error for AgentError {}
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AgentExit {
     /// The child's exit code; `124` when the timeout killed it (the
-    /// daemon's rc for a timed-out run), `-1` when none was readable.
+    /// daemon's rc for a timed-out run), `-1` when none was readable
+    /// (which today is exactly the signal-death case: the POSIX status
+    /// of a process killed by a signal carries no code).
     pub code: i64,
+    /// Issue #145 — the signal that terminated the child, when it died
+    /// to a signal (`WIFSIGNALED`): the forensic record of how the
+    /// attempt ended. `None` on a normal exit or when unreadable.
+    pub terminating_signal: Option<i32>,
+    /// Issue #145 — who ended the attempt: `"runner"` when this
+    /// runner's own timeout kill closed in, `"external"` when the child
+    /// died to a signal nothing the runner sent can explain (an
+    /// operator, an OOM-ish killer, a lost terminal session). `None`
+    /// on a normal exit.
+    pub terminator: Option<String>,
     /// The stream's session id, when the run named one (`ses…`).
     pub session: Option<String>,
     /// The full path of the run transcript the child's output went to.
@@ -377,11 +389,35 @@ impl AgentRunner for OpenCodeRunner {
                 if !finished {
                     // TERM the group, one grace pause, then KILL; the
                     // run reports 124, the daemon's timed-out rc.
+                    // (Issue #145: this kill is recorded as the runner
+                    // terminating the attempt — the terminator field
+                    // below carries it.)
                     kill_group(pid, true);
                     std::thread::sleep(Duration::from_secs(3));
                     kill_group(pid, false);
                 }
                 let status = child.wait().map_err(|e| AgentError::Spawn(e.to_string()))?;
+                // Issue #145: a child that died TO A SIGNAL carries its
+                // terminating signal in the POSIX status (`WIFSIGNALED`) —
+                // the forensic record of how the attempt ended when the
+                // runner did not end it (or did). The exit code of such a
+                // status is unreadable and stays `-1`, exactly as before.
+                #[cfg(unix)]
+                let terminating_signal = std::os::unix::process::ExitStatusExt::signal(&status);
+                #[cfg(not(unix))]
+                let terminating_signal: Option<i32> = None;
+                let terminator: Option<String> = if !finished {
+                    Some("runner".into())
+                } else if terminating_signal.is_some() {
+                    // The runner never sent this one: an operator, an
+                    // OOM-ish killer, a lost terminal session — the
+                    // audit trail's "who ended it" answer where the
+                    // sender is recoverable, and the signal number is
+                    // the only provenance the OS exposes here.
+                    Some("external".into())
+                } else {
+                    None
+                };
                 let code: i64 = if !finished {
                     124
                 } else {
@@ -389,14 +425,18 @@ impl AgentRunner for OpenCodeRunner {
                 };
                 Ok((
                     code,
+                    terminating_signal,
+                    terminator,
                     started.elapsed().as_secs_f64(),
                     session_from_log(&log_path),
                 ))
             }
         };
         match outcome {
-            Ok((code, duration_s, session)) => Ok(AgentExit {
+            Ok((code, terminating_signal, terminator, duration_s, session)) => Ok(AgentExit {
                 code,
+                terminating_signal,
+                terminator,
                 session,
                 log: log_path.to_string_lossy().into_owned(),
                 duration_s,
@@ -657,7 +697,13 @@ fn temp_serial() -> u64 {
 /// same as a missing one.
 fn opencode_path_from_local_toml(path: &std::path::Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
-    let value: toml::Value = text.parse().ok()?;
+    // A local.toml is a TOML *document* (a table with keys), not a single
+    // standalone value: `text.parse::<toml::Value>()` treats the input as a
+    // bare value and fails on the first key (`unexpected content`),
+    // silently disabling the custom opencode_path ever since the toml 0.9
+    // bump (`toml::from_str::<toml::Value>` parses the document — issue
+    // #145's test found it).
+    let value: toml::Value = toml::from_str(&text).ok()?;
     value
         .get("opencode_path")
         .and_then(|entry| entry.as_str())
@@ -818,6 +864,7 @@ impl AgentRunner for FakeAgentRunner {
             session: (code == 0).then(|| format!("ses_fake-{model}")),
             log: "fake-run.log".into(),
             duration_s: 0.0,
+            ..Default::default()
         })
     }
 

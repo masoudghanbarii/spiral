@@ -13,3 +13,6 @@ spiral-store = { path = "../spiral-store" }
 
 # Third-party dependencies stay within the ADR-0001 D13 list (serde /
 # serde_json / toml); spiral-exec needs serde_json for the gh --json output.
+
+[dev-dependencies]
+tempfile = "3"
