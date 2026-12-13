@@ -1010,28 +1010,48 @@ mod tests {
     #[test]
     fn concurrent_allocations_serialise_and_the_loser_is_refused() {
         // The advisory-lock regression (issue #128): eight threads
-        // race for the same name; exactly one wins, seven are
-        // refused, no allocation deadlocks or double-holds.
+        // line up on a start barrier and race for the same name. The
+        // winner holds its lease until every racer has attempted, so
+        // every loser met a fresh lease and was refused — no
+        // allocation double-holds, nothing deadlocks, and a winner
+        // that released early could never hand the name to a
+        // late-spawning thread outside the race.
         let home = TempHome::new("lock");
         let home_path = home.0.clone();
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let winners = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let losers = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let start = std::sync::Arc::new(std::sync::Barrier::new(8));
         let mut handles = Vec::new();
         for _ in 0..8 {
+            let attempts = attempts.clone();
             let winners = winners.clone();
             let losers = losers.clone();
+            let start = start.clone();
             let home_path = home_path.clone();
             handles.push(std::thread::spawn(move || {
+                start.wait();
                 match allocate_name(&home_path, "ws-race", 1_000.0, 60.0, "racer") {
                     Ok(_lease) => {
-                        // Held until the thread body ends; the Drop
-                        // releases it.
+                        // Attempted; hold the lease until all eight
+                        // have.
+                        attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        while attempts.load(std::sync::atomic::Ordering::SeqCst) < 8 {
+                            std::thread::yield_now();
+                        }
                         winners.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
                     Err(WorkspaceFail::NameTaken { .. }) => {
+                        attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         losers.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
-                    Err(other) => panic!("unexpected allocation failure: {other:?}"),
+                    Err(other) => {
+                        // Counted even on the way out: a winner's
+                        // hold-spin must not wait on a panicking
+                        // racer.
+                        attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        panic!("unexpected allocation failure: {other:?}")
+                    }
                 }
             }));
         }
