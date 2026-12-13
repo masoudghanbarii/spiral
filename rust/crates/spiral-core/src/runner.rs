@@ -551,12 +551,19 @@ pub fn run_started_span(
     log_name: &str,
     ts: &str,
     factory_version: &str,
+    agent: Option<&str>,
 ) -> Span {
     let mut attrs = Map::new();
     attrs.insert("event".into(), json!(event));
     attrs.insert("action".into(), json!(action));
     attrs.insert("models".into(), json!(chain));
     attrs.insert("log".into(), json!(log_name));
+    // The assignment (issue #107): which rotation member the run was
+    // pinned to at dequeue. Absent on an unpinned run — the same schema
+    // an unassigned run of the single-agent fleet carried.
+    if let Some(agent) = agent {
+        attrs.insert("agent".into(), json!(agent));
+    }
     let mut span = runner_span(
         format!("run_started:{}:{run}", item_key(item)),
         ts,
@@ -1002,6 +1009,7 @@ mod tests {
             "20261210T205655Z-run12-spiral-i41.log",
             "2026-12-10T20:56:55Z",
             "v0.2.0",
+            None,
         );
         assert_eq!(span.kind, "run_started");
         assert_eq!(span.stage, Stage::Build);

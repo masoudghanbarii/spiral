@@ -11,7 +11,7 @@ use spiral_exec::credproxy::{
     ProxyService, Rejection, UpstreamError, UpstreamRequest, UpstreamResponse,
 };
 use spiral_exec::github::FakeGitHub;
-use spiral_exec::runner::{run_one, RunOutcome, RunnerConfig};
+use spiral_exec::runner::{run_one, serve, JobQueue, RunOutcome, RunnerConfig};
 use spiral_store::credentials::{CredentialStore, KeySource, LeaseCheck, LeaseGate};
 use spiral_store::trace::TraceStore;
 use std::collections::VecDeque;
@@ -21,7 +21,9 @@ use std::sync::{Arc, Mutex};
 use spiral_core::intake::IntakeJob;
 use spiral_core::runner::RunnerHome;
 use spiral_core::span::ItemRef;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 // ------------------------------------------------------------ fakes
 
@@ -734,6 +736,7 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
         }),
         catalog: None,
         efforts: BTreeMap::new(),
+        assignment: None,
     }
 }
 
@@ -747,6 +750,7 @@ fn no_proxy_config() -> RunnerConfig {
         proxy: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        assignment: None,
     }
 }
 
@@ -775,7 +779,17 @@ fn run_one_leases_releases_and_reports() {
     let cfg = proxy_config(&path, &credential, false);
     let mut now = clock(&[1000.0, 1000.0, 1000.0, 1001.0, 1100.0, 1105.0, 1105.0]);
 
-    let outcome = run_one(&gh, &agent, &trace, &cfg, None, &job(998.0), 102, &mut now);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        &job(998.0),
+        102,
+        None,
+        &mut now,
+    );
 
     match &outcome {
         RunOutcome::Finished { status, .. } if status == "success" => {}
@@ -823,7 +837,17 @@ fn run_one_refused_credential_never_starts_the_run() {
     let cfg = proxy_config(&path, &credential, true);
     let mut now = clock(&[1000.0]);
 
-    let outcome = run_one(&gh, &agent, &trace, &cfg, None, &job(998.0), 103, &mut now);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        &job(998.0),
+        103,
+        None,
+        &mut now,
+    );
 
     match outcome {
         RunOutcome::LeaseRefused { repo, reason } => {
@@ -856,7 +880,17 @@ fn proxy_none_keeps_the_old_path() {
     let cfg = no_proxy_config();
     let mut now = clock(&[1000.0, 1000.0, 1100.0]);
 
-    let outcome = run_one(&gh, &agent, &trace, &cfg, None, &job(998.0), 104, &mut now);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        &job(998.0),
+        104,
+        None,
+        &mut now,
+    );
     assert!(matches!(outcome, RunOutcome::Finished { .. }));
     let kinds: Vec<String> = trace
         .read_item(&item())
@@ -886,4 +920,209 @@ fn activate(store: &Arc<Mutex<CredentialStore>>, lease: &str, now: f64) {
     inner
         .activate_lease(lease, &format!("receipt:{lease}"), now)
         .expect("the receipt activates");
+}
+
+// --------------------------------------- the assignment pin (issue #107)
+
+/// Regression (the runner wiring): a run dispatched with a rotation pin
+/// leases the PINNED member's credential — not the config's default —
+/// and its run-started span records the assigned agent.
+#[test]
+fn run_one_pins_the_lease_and_span_to_the_rotation_member() {
+    let n = serial();
+    let path = temp_json("pinned-lease", n);
+    let (id_a, id_b) = {
+        let mut store = CredentialStore::open(&path).expect("the store opens");
+        let a = store
+            .add_credential("member-a", "opencode", TOKEN_A, &KEY, 10.0)
+            .expect("member-a adds");
+        let b = store
+            .add_credential(
+                "member-b",
+                "opencode",
+                "sk-member-token-beta-0001",
+                &KEY,
+                10.0,
+            )
+            .expect("member-b adds");
+        (a, b)
+    };
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let trace = TraceStore::open(std::env::temp_dir().join(format!(
+        "spiral-credproxy-tests-{}-trace-pinned-{n}",
+        std::process::id() as u64
+    )))
+    .expect("the trace store opens");
+    // The config's default credential is member-a's; the pin names b.
+    let cfg = proxy_config(&path, &id_a, false);
+    let pinned = spiral_core::assignment::Assignment {
+        agent_id: "agent-b".to_string(),
+        credential: id_b.clone(),
+    };
+    let mut now = clock(&[1000.0, 1000.0, 1001.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        &job(998.0),
+        102,
+        Some(&pinned),
+        &mut now,
+    );
+
+    match &outcome {
+        RunOutcome::Finished { status, .. } if status == "success" => {}
+        other => panic!("the pinned run finished successfully, got {other:?}"),
+    }
+    // The lease rode the pinned member's credential, not the default.
+    let store = CredentialStore::open(&path).expect("the store reopens");
+    let lease = store.lease_id_by_run(102).expect("the run leased");
+    assert_eq!(
+        store.lease_credential(&lease),
+        Some(id_b),
+        "the pinned member's credential owns the run"
+    );
+    // The span says who ran it.
+    let spans = trace.read_item(&item()).spans;
+    let started = spans
+        .iter()
+        .find(|s| s.kind == "run_started")
+        .expect("the run started");
+    assert_eq!(
+        started.attrs.get("agent").and_then(|v| v.as_str()),
+        Some("agent-b")
+    );
+}
+
+/// Regression (the serve loop): each dequeued run pins to the
+/// rotation's next eligible agent, round-robin — and a duplicated
+/// delivery (the intake restarted and forgot its guard) dispatches
+/// UNPINNED instead of spending a second turn.
+#[test]
+fn serve_pins_each_dispatch_and_skips_a_duplicate_delivery() {
+    let n = serial();
+    let path = temp_json("rotation-serve", n);
+    let (id_a, id_b) = {
+        let mut store = CredentialStore::open(&path).expect("the store opens");
+        let a = store
+            .add_credential("member-a", "opencode", TOKEN_A, &KEY, 10.0)
+            .expect("member-a adds");
+        let b = store
+            .add_credential(
+                "member-b",
+                "opencode",
+                "sk-member-token-beta-0001",
+                &KEY,
+                10.0,
+            )
+            .expect("member-b adds");
+        (a, b)
+    };
+
+    // The rotation: two connected members over the same credential
+    // store the proxy leases from.
+    let assignment_home = std::env::temp_dir().join(format!(
+        "spiral-credproxy-tests-{}-assignment-{n}",
+        std::process::id() as u64
+    ));
+    {
+        let store = spiral_store::assignment_store::AssignmentStore::open(&assignment_home)
+            .expect("the assignment store opens");
+        for (agent, credential) in [("agent-a", &id_a), ("agent-b", &id_b)] {
+            let revision = store.state().expect("the state reads").revision();
+            store
+                .mutate(revision, |state| {
+                    state.add_member(
+                        spiral_core::assignment::AgentMember::connected(agent, credential),
+                        state.revision,
+                    )
+                })
+                .map_err(|e| format!("{e:?}"))
+                .expect("the member joins");
+        }
+    }
+
+    // Three jobs: del-one, del-two, and del-one AGAIN (a redelivery
+    // the restarted intake forgot to gate).
+    let queue = JobQueue::new();
+    let mut first = job(0.0);
+    first.delivery = "del-one".into();
+    queue.push(first);
+    let mut second = job(5.0);
+    second.delivery = "del-two".into();
+    queue.push(second);
+    let mut third = job(9.0);
+    third.delivery = "del-one".into();
+    queue.push(third);
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let trace = TraceStore::open(std::env::temp_dir().join(format!(
+        "spiral-credproxy-tests-{}-trace-serve-{n}",
+        std::process::id() as u64
+    )))
+    .expect("the trace store opens");
+    let cfg = RunnerConfig {
+        assignment: Some(spiral_exec::runner::AssignmentConfig {
+            home: assignment_home.clone(),
+        }),
+        ..proxy_config(&path, &id_a, false)
+    };
+    // Stop once the queue is dry: one call per loop iteration (the
+    // loop's opening check covers the three pops plus the dry check).
+    let served_count = Rc::new(RefCell::new(0u64));
+    let counter = Rc::clone(&served_count);
+    let mut stop = move || {
+        *counter.borrow_mut() += 1;
+        *counter.borrow() > 4
+    };
+    // A strictly increasing clock: the run-started stamps then sort in
+    // dispatch order, so the pinned-agent ledger reads back in order.
+    let curve: Vec<f64> = (0..60).map(|i| i as f64 * 0.25).collect();
+    let mut now = clock(&curve);
+
+    let served = serve(
+        &queue, &gh, &agent, &trace, &cfg, &mut stop, &mut now, false,
+    );
+
+    assert_eq!(served, 3, "every job ran, pinned or not");
+    // The dispatch ledger: del-one → agent-a, del-two → agent-b, and
+    // the redelivered del-one → NOBODY (no second turn).
+    let spans = trace.read_item(&item()).spans;
+    let agents: Vec<Option<&str>> = spans
+        .iter()
+        .filter(|s| s.kind == "run_started")
+        .map(|s| s.attrs.get("agent").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(agents.len(), 3);
+    assert_eq!(agents[0], Some("agent-a"));
+    assert_eq!(agents[1], Some("agent-b"));
+    assert_eq!(agents[2], None, "the duplicate ran unpinned");
+    // The rotation's own state: two turns consumed, the pointer parked
+    // past the last pick (wrapped to 0), the duplicate remembered.
+    let store = spiral_store::assignment_store::AssignmentStore::open(&assignment_home)
+        .expect("the assignment store reopens");
+    let state = store.state().expect("the state reads");
+    assert_eq!(state.pointer, 0);
+    assert_eq!(
+        state.seen,
+        vec!["del-one".to_string(), "del-two".to_string()]
+    );
+    // Every leased credential matched the member its run was pinned to;
+    // the unpinned duplicate rode the config's default (member-a).
+    let credential_store = CredentialStore::open(&path).expect("the credential store reopens");
+    let leased = |run: u64| {
+        let lease = credential_store
+            .lease_id_by_run(run)
+            .expect("the run leased");
+        credential_store.lease_credential(&lease)
+    };
+    assert_eq!(leased(1).as_deref(), Some(id_a.as_str()));
+    assert_eq!(leased(2).as_deref(), Some(id_b.as_str()));
+    assert_eq!(leased(3).as_deref(), Some(id_a.as_str()));
 }
