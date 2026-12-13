@@ -237,6 +237,17 @@ pub trait GitHub {
         body: &str,
         labels: &[&str],
     ) -> Result<u64, GhError>;
+    /// Open a pull request on `repo` (issue #128): the workspace setup's
+    /// result — `title`/`body`, head `head` on base `base`. Returns the
+    /// PR gh answered with (number, URL, head sha).
+    fn create_pull_request(
+        &self,
+        repo: &str,
+        title: &str,
+        head: &str,
+        base: &str,
+        body: &str,
+    ) -> Result<PullRequest, GhError>;
     /// The open issues of `repo` carrying `label` (issue #37): the
     /// engine analysis reads its own improvement issues back, to skip
     /// the signatures one open issue already covers. In gh's order.
@@ -589,6 +600,24 @@ pub struct IssueCall {
     pub created_at: String,
 }
 
+/// One `create_pull_request` call, recorded by [`FakeGitHub`]
+/// (issue #128): the workspace setup's PR, exactly as it asked for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrCreateCall {
+    /// The repository the PR went to, `owner/name`.
+    pub repo: String,
+    /// The PR title, exactly as asked.
+    pub title: String,
+    /// The head branch the PR opened.
+    pub head: String,
+    /// The base branch the PR opened onto.
+    pub base: String,
+    /// The PR body, exactly as asked.
+    pub body: String,
+    /// The number the fake answered with (`4000 + n`, issue #128).
+    pub number: u64,
+}
+
 /// One repository-hook call, recorded by [`FakeGitHub`] (issue #108):
 /// the hook effect the sync asked for, in call order. The secret is
 /// *never* recorded — a create call's shape is the url, never the
@@ -605,6 +634,13 @@ pub struct HookCall {
     /// The relay url on a create call; empty on a delete.
     pub url: String,
 }
+
+/// The queued conflict responses per `(repo, head)` (issue #128): each
+/// creation attempt on that pair consumes one; an exhausted queue
+/// creates the PR. `None` on the attempt means success.
+type PrCreateFlaws = std::cell::RefCell<
+    std::collections::BTreeMap<(String, String), std::collections::VecDeque<Option<GhError>>>,
+>;
 
 /// The in-memory [`GitHub`] (ADR-0001 D2): the tests' fake. Everything
 /// unconfigured answers read-only defaults — no PR for a branch, no checks,
@@ -668,6 +704,12 @@ pub struct FakeGitHub {
     /// The id the next created hook answers (`create_repo_hook`,
     /// issue #108): created hooks number from 9000.
     next_hook: std::cell::Cell<u64>,
+    /// Every `create_pull_request` call, in call order (issue #128).
+    pr_creates: std::cell::RefCell<Vec<PrCreateCall>>,
+    /// The queued conflict responses per `(repo, head)` (issue #128):
+    /// each creation attempt on that pair consumes one; an exhausted
+    /// queue creates the PR. `None` on the attempt means success.
+    pr_create_flaws: PrCreateFlaws,
     failing_repo: Option<String>,
     /// Total calls, `Cell` because the trait reads through `&self`.
     calls: std::cell::Cell<u64>,
@@ -762,6 +804,44 @@ impl FakeGitHub {
     pub fn with_failing_repo(mut self, repo: &str) -> Self {
         self.failing_repo = Some(repo.into());
         self
+    }
+
+    /// Queue the failure responses of `create_pull_request` per
+    /// `(repo, head)` (issue #128): the fake answers each attempt with
+    /// the queue's next response (`None` = success), then creates
+    /// freely once the queue is exhausted — the conflict race a PR
+    /// creation retries through.
+    pub fn with_pr_create_failures(
+        self,
+        repo: &str,
+        head: &str,
+        flaws: Vec<Option<GhError>>,
+    ) -> Self {
+        self.pr_create_flaws
+            .borrow_mut()
+            .entry((repo.into(), head.into()))
+            .or_default()
+            .extend(flaws);
+        self
+    }
+
+    /// Queue `count` conflict responses for `create_pull_request` per
+    /// `(repo, head)` (issue #128), each the same conflict error — the
+    /// two in-flight creations a setup's PR retry races through.
+    pub fn with_conflict_creates(
+        self,
+        repo: &str,
+        head: &str,
+        count: usize,
+        conflict: GhError,
+    ) -> Self {
+        self.with_pr_create_failures(repo, head, vec![Some(conflict); count])
+    }
+
+    /// Every `create_pull_request` call recorded so far, in call order
+    /// (issue #128).
+    pub fn pr_creates(&self) -> Vec<PrCreateCall> {
+        self.pr_creates.borrow().clone()
     }
 
     /// How many GitHub calls were made in total.
@@ -1208,6 +1288,51 @@ impl GitHub for FakeGitHub {
             })
             .collect();
         Ok(issues)
+    }
+
+    /// Open the pull request (issue #128): the queued flaw for
+    /// `(repo, head)` answers first (a conflict the creation retries
+    /// through), then the fake creates — numbered from 4000, clear of
+    /// configured PRs — and every call reads back through
+    /// [`FakeGitHub::pr_creates`].
+    fn create_pull_request(
+        &self,
+        repo: &str,
+        title: &str,
+        head: &str,
+        base: &str,
+        body: &str,
+    ) -> Result<PullRequest, GhError> {
+        self.fail(repo)?;
+        let next_flaw = self
+            .pr_create_flaws
+            .borrow_mut()
+            .get_mut(&(repo.to_string(), head.to_string()))
+            .and_then(|flaws| flaws.pop_front());
+        match next_flaw {
+            Some(Some(fail)) => return Err(fail),
+            Some(None) => {} // the configured success answer
+            None => {}
+        }
+        let number = 4000 + self.pr_creates.borrow().len() as u64;
+        let answer = PullRequest {
+            number,
+            title: title.into(),
+            body: Some(body.into()),
+            head_sha: String::new(),
+            state: "open".into(),
+            created_at: String::new(),
+            merged_at: None,
+        };
+        self.pr_creates.borrow_mut().push(PrCreateCall {
+            repo: repo.into(),
+            title: title.into(),
+            head: head.into(),
+            base: base.into(),
+            body: body.into(),
+            number,
+        });
+        Ok(answer)
     }
 }
 
@@ -1865,6 +1990,57 @@ impl GitHub for GhCli {
                 ))
             })?;
         Ok(number)
+    }
+
+    /// Open the pull request (issue #128): `gh pr create --head <head>
+    /// --base <base> --title <title> --body <body> -R <repo> --json
+    /// number,url` — the number and URL the answer carries.
+    fn create_pull_request(
+        &self,
+        repo: &str,
+        title: &str,
+        head: &str,
+        base: &str,
+        body: &str,
+    ) -> Result<PullRequest, GhError> {
+        let args = vec![
+            "pr".to_string(),
+            "create".to_string(),
+            "-R".into(),
+            repo.into(),
+            "--head".into(),
+            head.into(),
+            "--base".into(),
+            base.into(),
+            "--title".into(),
+            title.into(),
+            "--body".into(),
+            body.into(),
+            "--json".into(),
+            "number,url".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        let number = value
+            .get("number")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| GhError::Json("pr create: no number".into()))?;
+        // gh's URL rides the answer; the setup record derives its own
+        // owner/repo#n URL from the number, so the read needs nothing
+        // more from this call.
+        let _ = value
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        Ok(PullRequest {
+            number,
+            title: title.into(),
+            body: Some(body.into()),
+            head_sha: String::new(),
+            state: "open".into(),
+            created_at: String::new(),
+            merged_at: None,
+        })
     }
 }
 

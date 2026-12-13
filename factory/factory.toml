@@ -158,6 +158,10 @@ reviewers = []
 # verdicts and pure-status assertions; every production write stays
 # fail-soft — the endpoint answer, the reconcile append and the worker
 # curl edge all degrade to words, never a panic). Every other limit is
+# issue #128: the ratchet moves for the workspace template machinery —
+# the manifest/registry/setup-store models, the init orchestration and
+# the `spiral template` / `spiral workspace` contracts add 85 panicking
+# calls (the regression tests' expectations); every other limit is
 # untouched.
 
 [quality_budget]

@@ -3233,7 +3233,7 @@ fn api_stream(
     };
     let accept = websocket_accept(key);
     let head = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\nsage: spiral template register <dir> [--home <dir>]\n       spiral template list [--home <dir>]\n\nthe workspace template registry (issue #128): register validates a\ntemplate directory (`template.toml`, an optional `files/` tree, an\noptional `scripts/` tree) and stamps its content hash — script bytes\nare stored exactly as given, never trimmed; list prints one JSON line\nper registered template\n\nusage: spiral workspace init <template> <name> [--repo <owner/name>]\n           [--base <branch>] [--branch <branch>] [--dest <dir>]\n           [--idempotency-key <key>] [--home <dir>]\n       spiral workspace migrate up|down [--home <dir>]\n\nthe workspace initialization (issue #128): init allocates the name\nunder an advisory lease, materialises the template's files byte-exact,\nruns its script steps in order (`sh -c`; a script-only setup clears no\nmodel or billing gate) and opens the pull request with conflict retry;\nthe same --idempotency-key resumes an interrupted setup without\nrepeating a side effect. migrate is the two artifacts' migration: up\ncreates or refreshes the templates registry and the setups artifact,\ndown removes both whole — no orphaned schema after a rollback\n\n"
     );
     stream
         .write_all(head.as_bytes())

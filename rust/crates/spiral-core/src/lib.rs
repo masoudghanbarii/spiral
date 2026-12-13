@@ -46,6 +46,7 @@ pub mod transcript;
 pub mod trigger_engine;
 pub mod verify;
 pub mod watch;
+pub mod workspace;
 
 /// The JSON vocabulary `span.attrs` is spelt in, re-exported so tests and
 /// tools that build spans can name it as `spiral_core::serde_json` without

@@ -22,3 +22,4 @@ pub mod sandbox_http;
 pub mod sandbox_manager;
 pub mod sandbox_provider;
 pub mod stream;
+pub mod workspace;
