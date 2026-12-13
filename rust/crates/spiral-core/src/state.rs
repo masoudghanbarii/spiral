@@ -89,7 +89,10 @@ pub struct ItemView {
     /// Task-to-run provenance (issue #113): the run that created the
     /// item and the automation that executed it — the item's
     /// first-carried stamp (`provenance::first_run`). Unset fields stay
-    /// unset: a pre-#113 item serialises exactly as before.
+    /// unset: a pre-#113 item serialises exactly as before. The
+    /// automation's name is display data (issue #117): the fold speaks
+    /// it plain, stripped of any markdown link syntax, and a name that
+    /// strips to nothing is no name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by_run: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -297,7 +300,13 @@ pub fn fold(spans: &[Span]) -> ItemView {
     // transitions the fold walks (`provenance::first_run`).
     let provenance = crate::provenance::first_run(spans);
     view.created_by_run = provenance.created_by_run;
-    view.created_by_automation = provenance.created_by_automation;
+    // The automation's name is display data (issue #117): the pill it
+    // paints from speaks the name, never the markup — and a name that
+    // strips to nothing is no name.
+    view.created_by_automation = provenance
+        .created_by_automation
+        .map(|name| crate::run_summary::plain_label(&name))
+        .filter(|name| !name.is_empty());
     // The owner identity (issue #126): the intake-time spelling, the
     // first span that carried one — read after the span loop in the
     // same one place as its siblings (`owners::first_in`).

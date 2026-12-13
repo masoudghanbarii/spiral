@@ -13,12 +13,20 @@
 //!    from explicit stage metadata alone — never from label text, so
 //!    an automation named `verify-nightly-sweep` never substring-matches
 //!    the built-in `verify` column.
+//!
+//! The issue's follow-up traps, locked the same way: a name that
+//! carries markdown link syntax speaks only its text in every
+//! plain-text context (badges, tooltips, summary lines); and every
+//! count the summaries carry — the fold's run list, the fleet's badge
+//! rows, the timeline's partition — speaks for the individual runs,
+//! never the groups they arrived in.
 
 use spiral_core::app::{
-    detail, group_header, update, AppState, Effect, InspectorTab, Msg, RunTail, RunView,
+    detail, fleet, group_header, update, AppState, Effect, InspectorTab, Msg, RunTail, RunView,
 };
 use spiral_core::run_summary::{
-    run_column_key, run_label, snapshot_status, transcript_withheld, Snapshot, SnapshotStatus,
+    plain_label, run_column_key, run_label, snapshot_status, transcript_withheld, Snapshot,
+    SnapshotStatus,
 };
 use spiral_core::scorecard::{Outcome, Scorecard};
 use spiral_core::serde_json::json;
@@ -352,24 +360,7 @@ fn the_timeline_group_carries_the_whole_label_and_the_header_leads_with_it() {
         Some("verify-nightly-sweep"),
         "the label is the automation's name, whole"
     );
-    let cards = vec![Scorecard {
-        item: Some(item()),
-        run: 11,
-        factory: String::new(),
-        model: None,
-        fallbacks: 0,
-        ci_runs: 0,
-        ci_red: 0,
-        first_pass_ci: None,
-        verdicts_failed: 0,
-        duration_s: None,
-        time_to_green_s: None,
-        outcome: Outcome::Answered,
-        finished_ts: None,
-        escaped: false,
-        source_identity: None,
-        issue_url: None,
-    }];
+    let cards = vec![answered(11)];
     assert_eq!(
         group_header(group, &cards),
         "verify-nightly-sweep · Run 11 · answered"
@@ -384,4 +375,202 @@ fn the_timeline_group_carries_the_whole_label_and_the_header_leads_with_it() {
         .expect("run 11 groups");
     assert_eq!(group.label, None);
     assert_eq!(group_header(group, &cards), "Run 11 · answered");
+}
+
+/// One finished scorecard for run `run`, the `answered` outcome the
+/// header assertions below read.
+fn answered(run: u64) -> Scorecard {
+    Scorecard {
+        item: Some(item()),
+        run,
+        factory: String::new(),
+        model: None,
+        fallbacks: 0,
+        ci_runs: 0,
+        ci_red: 0,
+        first_pass_ci: None,
+        verdicts_failed: 0,
+        duration_s: None,
+        time_to_green_s: None,
+        outcome: Outcome::Answered,
+        finished_ts: None,
+        escaped: false,
+        source_identity: None,
+        issue_url: None,
+    }
+}
+
+#[test]
+fn a_markdown_link_name_speaks_only_its_text() {
+    // Regression (issue #117, the plain-text trap): a run name that
+    // carries markdown link syntax paints only its text in every
+    // plain-text context — badges, tooltips, summary lines. The URL is
+    // markup and never leaks; a name that merely looks like markdown
+    // (no complete link) keeps every byte it came with.
+    assert_eq!(
+        run_label(
+            Some("[nightly verify](https://ci.example/sweep/1)"),
+            "issues/opened"
+        ),
+        "nightly verify"
+    );
+    // An image-syntax name collapses the same way — its alt text speaks.
+    assert_eq!(
+        run_label(Some("![sweep](https://img.example/s.png)"), "issues/opened"),
+        "sweep"
+    );
+    // Text around links keeps its shape; each of several links
+    // collapses to its own text.
+    assert_eq!(
+        run_label(
+            Some("check [docs](https://doc.example), then [ci](https://ci.example)"),
+            "issues/opened"
+        ),
+        "check docs, then ci"
+    );
+    // Nested links collapse to the innermost text — what an operator
+    // would have read.
+    assert_eq!(
+        run_label(
+            Some("[[a](https://b.example)](https://c.example)"),
+            "issues/opened"
+        ),
+        "a"
+    );
+    // Unmatched brackets are not links: nothing is mangled.
+    assert_eq!(
+        run_label(Some("[not a link"), "issues/opened"),
+        "[not a link"
+    );
+    assert_eq!(
+        run_label(Some("[odd ]( gap"), "issues/opened"),
+        "[odd ]( gap"
+    );
+    // A name that strips to nothing is no name: the fallback stands.
+    assert_eq!(
+        run_label(Some("[](https://x.example)"), "issues/opened"),
+        "issues/opened"
+    );
+    // A plain name passes through exactly as before.
+    assert_eq!(
+        run_label(Some("verify-nightly-sweep"), "issues/opened"),
+        "verify-nightly-sweep"
+    );
+    // Deep nesting unwinds layer by layer, to the innermost text — a
+    // loop's way, never the stack's: a crafted name can nest as deeply
+    // as it likes and the fold still answers.
+    let mut deep = String::from("core");
+    for _ in 0..500 {
+        deep = format!("[{deep}](https://x.example)");
+    }
+    assert_eq!(plain_label(&deep), "core");
+}
+
+#[test]
+fn a_markdown_link_name_leads_the_header_as_its_text() {
+    // The plain-text trap through the detail fold (issue #117): the
+    // group's label and the header the desktop paints carry the
+    // automation's text, never its markup — while the board column key
+    // still resolves from the stage metadata alone, untouched by what
+    // the name says.
+    let mut spans = spans_finished();
+    spans.insert(
+        0,
+        sp(
+            "2026-12-01T09:00:00Z",
+            "run_started",
+            Some(11),
+            json!({
+                "model": "claude-3",
+                "automation": "[nightly verify](https://ci.example/sweep/1)",
+                "stage": "sweep"
+            }),
+        ),
+    );
+    spans.remove(1); // the label comes from the earliest start anyway
+    let d = detail(&item(), &spans);
+    let group = d
+        .groups
+        .iter()
+        .find(|g| g.run == Some(11))
+        .expect("run 11 groups");
+    assert_eq!(
+        group.label.as_deref(),
+        Some("nightly verify"),
+        "the label is the name's text, never the markdown"
+    );
+    let cards = vec![answered(11)];
+    assert_eq!(
+        group_header(group, &cards),
+        "nightly verify · Run 11 · answered"
+    );
+    // The column key is the stage metadata's, never the label's.
+    assert_eq!(run_column_key(Some("sweep"), "verify"), "sweep");
+}
+
+#[test]
+fn the_counts_speak_for_the_runs_not_the_groups() {
+    // Regression (issue #117, the counting trap): grouped and ungrouped
+    // runs alike count as individual runs everywhere the summaries
+    // count — the fold carries every distinct run number, the detail
+    // timeline partitions every span exactly once across its groups,
+    // and the fleet's badge rows count every item, not the shape the
+    // runs arrived in. Nothing counts a group in a run's place.
+    let spans = vec![
+        // A runless span before any run: the "before first run" group.
+        sp("2026-12-01T08:55:00Z", "event_seen", None, json!({})),
+        // Runs 11 and 12, each grouped by its own window.
+        sp(
+            "2026-12-01T09:00:00Z",
+            "run_started",
+            Some(11),
+            json!({ "model": "claude-3" }),
+        ),
+        sp(
+            "2026-12-01T09:05:00Z",
+            "run_finished",
+            Some(11),
+            json!({ "status": "success", "duration_s": 12.0 }),
+        ),
+        sp(
+            "2026-12-01T09:10:00Z",
+            "run_started",
+            Some(12),
+            json!({ "model": "claude-3" }),
+        ),
+        // Run 13: spans but no `run_started` — the ungrouped orphan.
+        sp(
+            "2026-12-01T09:20:00Z",
+            "run_finished",
+            Some(13),
+            json!({ "status": "failed", "duration_s": 4.0 }),
+        ),
+    ];
+    let d = detail(&item(), &spans);
+    assert_eq!(
+        d.view.runs,
+        vec![11, 12, 13],
+        "the fold counts three individual runs, not the two groups"
+    );
+    // The timeline groups partition the spans — grouped or not, every
+    // span sits in exactly one group, and one group carries each run.
+    let total: usize = d.groups.iter().map(|g| g.rows.len()).sum();
+    assert_eq!(total, spans.len(), "every span sits in exactly one group");
+    let run_runs: Vec<u64> = d.groups.iter().filter_map(|g| g.run).collect();
+    assert_eq!(run_runs, vec![11, 12, 13], "one group per individual run");
+
+    // The fleet's badge rows count the items: the two-run item and the
+    // one-run item are two records, however their runs grouped.
+    let solo = vec![sp(
+        "2026-12-01T09:30:00Z",
+        "run_finished",
+        Some(13),
+        json!({ "status": "success", "duration_s": 8.0 }),
+    )];
+    let rows = fleet(&[d.view, detail(&item(), &solo).view]);
+    assert_eq!(rows.len(), 1, "one repo, both items folded into it");
+    assert_eq!(
+        rows[0].total, 2,
+        "the badge counts two items — a grouped pair and a solo run"
+    );
 }

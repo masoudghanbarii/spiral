@@ -711,16 +711,19 @@ fn latest_criteria(spans: &[Span]) -> Vec<CriterionResult> {
 /// (issue #117): the display label a custom automation named the run
 /// by. The span attrs copy the daemon line's keys losslessly, so any
 /// `automation` the run's metadata had lands here whole — earliest
-/// start wins when a run id was reused. Empty or blank is no name.
+/// start wins when a run id was reused. Empty or blank is no name, and
+/// the name renders as plain text (issue #117's plain-text trap):
+/// markdown link syntax a name carries is stripped to its text, so the
+/// timeline's headers and the fleet's labels speak the name, never the
+/// markup.
 fn automation_label(spans: &[Span], run: u64) -> Option<String> {
     spans
         .iter()
         .filter(|s| s.run == Some(run) && s.kind == "run_started")
         .min_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)))
         .and_then(|s| s.attrs.get("automation").and_then(|v| v.as_str()))
-        .map(str::trim)
+        .map(|name| crate::run_summary::plain_label(name.trim()))
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 pub fn group_header(group: &TimelineGroup, scorecards: &[Scorecard]) -> String {

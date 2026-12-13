@@ -307,6 +307,58 @@ fn a_run_row_carries_the_automations_name_and_stage_key() {
 }
 
 #[test]
+fn a_markdown_link_automation_reaches_the_dashboard_plain() {
+    // Regression (issue #117, the plain-text trap): the payload the
+    // dashboard paints from carries the automation's text — the name —
+    // and never its markdown. A run named by a link template shows its
+    // name in the label cell, not the markup; the stage key passes
+    // through whole, machine data as ever.
+    let (t0, t2) = (100.0, 111.5);
+    let p = build(
+        vec![one_text(vec![
+            run_line_kw(
+                t0,
+                2,
+                "masoudghanbarii/R",
+                30,
+                &[
+                    (
+                        "automation",
+                        Value::String("[nightly verify](https://ci.example/sweep/1)".into()),
+                    ),
+                    ("stage", Value::String("sweep".into())),
+                ],
+            ),
+            finish_line_kw(t2, 2, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    let r = &p["recent_runs"][0];
+    assert_eq!(
+        r["automation"],
+        serde_json::json!("nightly verify"),
+        "the display label speaks the name, stripped of its markdown"
+    );
+    assert_eq!(r["stage"], serde_json::json!("sweep"));
+
+    // The ledger's finish truth answers the same: a run labelled there
+    // by a link-named automation displays only the name.
+    let ledger = serde_json::json!({"runs": [{"ts": ts(t2), "ts_epoch": t2, "run_id": 5,
+        "repo": "masoudghanbarii/R", "issue": 30, "status": "success",
+        "duration_s": 12.0,
+        "automation": "[nightly verify](https://ci.example/sweep/1)", "stage": "sweep"}]});
+    let p = build(
+        vec![one_text(vec![run_line(t0, 5)])],
+        Some(ledger),
+        Some(t2 + 1.0),
+    );
+    let r = &p["recent_runs"][0];
+    assert_eq!(r["automation"], serde_json::json!("nightly verify"));
+    assert_eq!(r["stage"], serde_json::json!("sweep"));
+}
+
+#[test]
 fn test_pair_exited_not_recorded() {
     let (t0, t1, now) = (100.0, 110.0, 200.0);
     let p = build(

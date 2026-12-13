@@ -25,7 +25,10 @@
 //!    never consulted. A custom automation named `verify-nightly-sweep`
 //!    thereby keeps its full name everywhere and stays in the column
 //!    its metadata names (here: `sweep`); no code path substring-matches
-//!    built-in keys.
+//!    built-in keys. And a name is spoken, not shown as markup: any
+//!    markdown link syntax a name carries is stripped down to its text
+//!    ([`plain_label`]), so badges, tooltips and summary lines stay
+//!    plain.
 //!
 //! Pure: takes data and returns data — the edges (serve, the store, the
 //! worker) do every byte of I/O and hand the results here.
@@ -140,14 +143,119 @@ pub fn transcript_withheld(status: Option<SnapshotStatus>) -> bool {
     )
 }
 
+/// A display label's plain-text form (issue #117): markdown link
+/// syntax has no place in the badges, tooltips and summary lines a run
+/// label paints — an automation named by a link template (`[nightly
+/// sweep](https://…)`) should reach the operator as the name, not the
+/// markup. Every complete inline link (`[text](url)`; `![text](url)`
+/// for an image) collapses to its text, and a link nested inside a
+/// label collapses too; a bracket that never closes (or a `]` not
+/// followed by `(`) passes through untouched, so a name that merely
+/// looks like markdown keeps every byte. The URL is dropped, never
+/// shown: a plain-text context carries what an operator reads. The
+/// stripping runs to a fixpoint — one pass per nesting layer — so a
+/// crafted `[[[…](…)](…)]` label unwinds without walking the stack
+/// (the scanner recurses never: a name is operator data, and depth in
+/// the fold is a failure the display must never borrow). Pure.
+pub fn plain_label(name: &str) -> String {
+    // No `[` is no possible link: the name returns as it came.
+    if !name.contains('[') {
+        return name.to_string();
+    }
+    let mut current = name.to_string();
+    loop {
+        match strip_links_pass(&current) {
+            Some(stripped) => current = stripped,
+            // A pass that finds no complete link is the fixpoint: the
+            // name is as plain as the scanner can make it.
+            None => return current,
+        }
+    }
+}
+
+/// One [`plain_label`] pass over `s`: every complete `[…](…)` found is
+/// replaced by its label text, and `Some` is returned when anything
+/// changed. Nested links collapse one layer per pass (`[[a](u)](v)`
+/// names `a` after two), and each changed pass is strictly shorter
+/// than its input — every link loses its `](url)` shape — so the loop
+/// above always lands. `None` when no complete link remains.
+fn strip_links_pass(s: &str) -> Option<String> {
+    let s: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut changed = false;
+    let mut i = 0;
+    while i < s.len() {
+        // A link starts at `[` (or `![`, an image). From there the
+        // scanner looks for the whole `[label](url)` shape — anything
+        // else leaves the characters exactly as they came.
+        let image = s[i] == '!' && s.get(i + 1) == Some(&'[');
+        if image || s[i] == '[' {
+            let bracket = if image { i + 1 } else { i };
+            if let Some((label_end, after)) = link_text_end(&s, bracket) {
+                let label: String = s[bracket + 1..label_end].iter().collect();
+                out.push_str(&label);
+                i = after;
+                changed = true;
+                continue;
+            }
+        }
+        out.push(s[i]);
+        i += 1;
+    }
+    changed.then_some(out)
+}
+
+/// Where the `[…](…)` shape opened at `bracket` ends: `Some((label_end,
+/// after))` — the label spans `bracket + 1..label_end` and the link
+/// closes after `after` — or `None` when the shape never completes.
+/// The label may carry nested links; the URL may carry balanced
+/// parentheses of its own — anything else is simply not a link.
+fn link_text_end(s: &[char], bracket: usize) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    let mut i = bracket + 1;
+    while i < s.len() {
+        match s[i] {
+            '[' => depth += 1,
+            ']' if depth == 0 => {
+                // A link's `]` is immediately followed by `(`.
+                if s.get(i + 1) != Some(&'(') {
+                    return None;
+                }
+                // The URL runs to the balanced `)`.
+                let mut parens = 0usize;
+                let mut j = i + 2;
+                while j < s.len() {
+                    match s[j] {
+                        '(' => parens += 1,
+                        ')' if parens == 0 => return Some((i, j + 1)),
+                        ')' => parens -= 1,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                return None;
+            }
+            ']' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// A run's display label (issue #117): the automation's own name when
 /// the run's metadata carries one, otherwise the built-in fallback the
 /// caller computed. The name is used whole — never trimmed into a
-/// match, never substring-matched against stage keys. An empty or blank
-/// automation name is no name.
+/// match, never substring-matched against stage keys — and rendered as
+/// plain text ([`plain_label`]): a name that carries markdown link
+/// syntax speaks its text, never its markup. An empty or blank
+/// automation name — before or after the stripping — is no name.
 pub fn run_label(automation: Option<&str>, fallback: &str) -> String {
     match automation {
-        Some(name) if !name.trim().is_empty() => name.trim().to_string(),
+        Some(name) => match plain_label(name.trim()) {
+            label if !label.trim().is_empty() => label,
+            _ => fallback.to_string(),
+        },
         _ => fallback.to_string(),
     }
 }

@@ -487,6 +487,79 @@ mod tests {
     }
 
     #[test]
+    fn a_group_of_runs_counts_itself_run_by_run_per_stage() {
+        // Regression (issue #117, the stage-badge trap): one item whose
+        // runs touch several stages is one card on the board, but one
+        // [`StageRun`] per (stage, run) in the stage lists. Each
+        // stage's list counts exactly the runs that touched it — never
+        // the item's whole run set, never the group.
+        let item = "masoudghanbarii/spiral#117";
+        let rows = vec![
+            // Run 11: build only.
+            span(
+                item,
+                11,
+                Stage::Build,
+                "2026-12-13T10:00:00Z",
+                "run_started",
+            ),
+            // Run 12: both stages.
+            span(
+                item,
+                12,
+                Stage::Build,
+                "2026-12-13T10:01:00Z",
+                "run_started",
+            ),
+            span(
+                item,
+                12,
+                Stage::Verify,
+                "2026-12-13T10:02:00Z",
+                "ci_completed",
+            ),
+            // Run 13: verify only.
+            span(
+                item,
+                13,
+                Stage::Verify,
+                "2026-12-13T10:03:00Z",
+                "run_started",
+            ),
+        ];
+        let build = stage_rows(&rows, Stage::Build, None, None);
+        let verify = stage_rows(&rows, Stage::Verify, None, None);
+        let build_runs: Vec<u64> = build.iter().map(|entry| entry.run).collect();
+        let verify_runs: Vec<u64> = verify.iter().map(|entry| entry.run).collect();
+        assert_eq!(
+            build_runs,
+            vec![12, 11],
+            "build's list sees exactly the two runs that touched it, newest first"
+        );
+        assert_eq!(
+            verify_runs,
+            vec![13, 12],
+            "verify's list sees exactly the two runs that touched it, newest first"
+        );
+        // Every entry counts its own stage's spans, one each here.
+        for entry in build.iter().chain(verify.iter()) {
+            assert_eq!(
+                entry.touches, 1,
+                "run {} in stage {:?}",
+                entry.run, entry.stage
+            );
+        }
+        // Nothing was lost or double-counted across the group: the
+        // per-stage lists together hold every span exactly once.
+        let counted: usize = build.iter().chain(verify.iter()).map(|e| e.touches).sum();
+        assert_eq!(
+            counted,
+            rows.len(),
+            "every span counts once, in its own stage"
+        );
+    }
+
+    #[test]
     fn cursor_round_trip_and_corrupt_input() {
         let cursor = Cursor {
             ts: (2026, 12, 13, 10, 0, 0, 0),

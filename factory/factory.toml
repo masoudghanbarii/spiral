@@ -116,22 +116,27 @@ reviewers = []
 # signature gains the owner-resolutions parameter, carrying the
 # function's existing `#[allow(clippy::too_many_arguments)]` —
 # the suppression limit itself is untouched.
-# Every other limit is untouched.
+# issue #117: the ratchet moves for the follow-up traps — the
+# plain-text label regressions (the run label, the timeline header,
+# the lifecycle payload) and the flat-count and stage-count
+# regressions add one more panicking call, a test verdict over the
+# detail fold; the production path stays flat, stripping pure. Every
+# other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 33
-since = "2026-12-13T09:41:46Z"
+since = "2026-12-13T10:04:52Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 1981
-since = "2026-12-13T09:41:46Z"
+limit = 1982
+since = "2026-12-13T10:04:52Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-13T09:41:46Z"
+since = "2026-12-13T10:04:52Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-13T09:41:46Z"
+since = "2026-12-13T10:04:52Z"

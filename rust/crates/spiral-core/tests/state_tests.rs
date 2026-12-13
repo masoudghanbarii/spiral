@@ -592,6 +592,33 @@ fn fold_carries_the_first_carried_provenance_across_transitions() {
     assert_eq!(view.state, Some(ItemState::Seen));
 }
 
+/// The provenance pill speaks the automation's name, never its markup
+/// (issue #117, the plain-text trap): a creator stamped by a
+/// link-template name reaches the dashboard as the name's text, and a
+/// stamp that carries markup only — no readable name — is no name.
+#[test]
+fn a_link_named_creators_provenance_reaches_the_view_plain() {
+    let mut stamped = sp("2026-12-10T09:00:00Z", "event_seen", None, json!({}));
+    stamped.created_by_run = Some(452);
+    stamped.created_by_automation = Some("[nightly agent](https://ci.example/agent)".into());
+    let view = fold(&[stamped]);
+    assert_eq!(
+        view.created_by_automation.as_deref(),
+        Some("nightly agent"),
+        "the pill speaks the name, stripped of its markdown"
+    );
+    assert_eq!(view.created_by_run, Some(452), "the run id rides untouched");
+
+    // Markup with no name is no name: the pill drops out entirely.
+    let mut markup_only = sp("2026-12-10T09:00:00Z", "event_seen", None, json!({}));
+    markup_only.created_by_automation = Some("[](https://x.example)".into());
+    let view = fold(&[markup_only]);
+    assert_eq!(
+        view.created_by_automation, None,
+        "a name that strips to nothing is no name"
+    );
+}
+
 /// A pre-#113 item's view serialises exactly as before (no provenance
 /// keys at all); a stamped one exposes the two fields flat, the names
 /// the work-item API endpoint serves (issue #113).

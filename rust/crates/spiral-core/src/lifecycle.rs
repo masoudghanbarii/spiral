@@ -425,6 +425,22 @@ fn entry_ts(entry: &Value) -> Option<f64> {
     }
 }
 
+/// The `automation` display label one record carries (issue #117), as
+/// plain text: the name is what an operator reads, so any markdown
+/// link syntax it carries is stripped down to its text
+/// ([`crate::run_summary::plain_label`]) and never leaks into the
+/// dashboard's badges, tooltips or rows. A record that carries no
+/// readable string name contributes the value unchanged — only a real
+/// name's content is made plain.
+fn automation_display(entry: &Value) -> Value {
+    match entry.get("automation").and_then(Value::as_str) {
+        Some(name) if !name.trim().is_empty() => {
+            Value::String(crate::run_summary::plain_label(name))
+        }
+        _ => entry.get("automation").cloned().unwrap_or(Value::Null),
+    }
+}
+
 /// Backfill a run row's own metadata from a paired record (issue #117):
 /// `automation` (the display label a custom automation names the run by)
 /// and `stage` (the board column key, separate from the label). A value
@@ -440,7 +456,15 @@ fn backfill_run_metadata(o: &mut Map<String, Value>, src: &Value) {
             continue;
         }
         if truthy(src.get(key).unwrap_or(&Value::Null)) {
-            o.insert(key.into(), src.get(key).cloned().unwrap_or(Value::Null));
+            // The display label speaks its text, never its markup
+            // (issue #117); the stage key passes through verbatim —
+            // machine data, never painted.
+            let value = if key == "automation" {
+                automation_display(src)
+            } else {
+                src.get(key).cloned().unwrap_or(Value::Null)
+            };
+            o.insert(key.into(), value);
         }
     }
 }
@@ -481,13 +505,11 @@ fn new_run(entry: &Value) -> Value {
         entry.get("log").cloned().unwrap_or(nul.clone()),
     );
     // The run's own metadata (issue #117): a custom automation's name
-    // is the display label; the stage key is separate, for board
-    // placement and filtering. Both pass through only when the run's
-    // metadata carries them — the pure layer never guesses.
-    r.insert(
-        "automation".into(),
-        entry.get("automation").cloned().unwrap_or(nul.clone()),
-    );
+    // is the display label — spoken as plain text, never markup — and
+    // the stage key is separate, for board placement and filtering.
+    // Both pass through only when the run's metadata carries them —
+    // the pure layer never guesses.
+    r.insert("automation".into(), automation_display(entry));
     r.insert(
         "stage".into(),
         entry.get("stage").cloned().unwrap_or(nul.clone()),
@@ -679,11 +701,9 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
         entry.get("status").cloned().unwrap_or(nul.clone()),
     );
     // The finish's own metadata (issue #117): an automation-dispatched
-    // finish carries the same name and stage key the run's start did.
-    r.insert(
-        "automation".into(),
-        entry.get("automation").cloned().unwrap_or(nul.clone()),
-    );
+    // finish carries the same name (plain text, never markup) and the
+    // same stage key the run's start did.
+    r.insert("automation".into(), automation_display(entry));
     r.insert(
         "stage".into(),
         entry.get("stage").cloned().unwrap_or(nul.clone()),
@@ -1210,11 +1230,8 @@ fn ledger_only_run(row: &Value) -> Value {
     r.insert("exit_duration_s".into(), nul.clone());
     r.insert("status".into(), nul.clone());
     // The ledger row's metadata (issue #117): same names, same rule —
-    // pass through what the row carries, guess nothing.
-    r.insert(
-        "automation".into(),
-        row.get("automation").cloned().unwrap_or(nul.clone()),
-    );
+    // the display label speaks its text, the stage stays machine data.
+    r.insert("automation".into(), automation_display(row));
     r.insert(
         "stage".into(),
         row.get("stage").cloned().unwrap_or(nul.clone()),
