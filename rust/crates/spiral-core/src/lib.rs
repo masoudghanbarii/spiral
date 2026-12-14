@@ -42,6 +42,7 @@ pub mod signatures;
 pub mod span;
 pub mod stage_history;
 pub mod state;
+pub mod stdout_sanitizer;
 pub mod stuck;
 pub mod transcript;
 pub mod trigger_engine;
