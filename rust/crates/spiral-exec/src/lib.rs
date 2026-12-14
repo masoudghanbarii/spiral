@@ -10,6 +10,7 @@
 
 pub mod agent;
 pub mod audit;
+pub mod checkrun;
 pub mod credproxy;
 pub mod deliveries;
 pub mod executor;

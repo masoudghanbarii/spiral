@@ -183,6 +183,10 @@ pub enum EffectError {
     Gh(GhError),
     /// The verifier's agent run failed.
     Agent(AgentError),
+    /// The verification's check-run twin failed (issue #253): bounded
+    /// permission retries exhausted, or a surfaced gh error (a dead
+    /// repository, a parse miss) that never silently drops the write.
+    CheckRun(crate::checkrun::PublishError),
 }
 
 impl std::fmt::Display for EffectError {
@@ -190,6 +194,7 @@ impl std::fmt::Display for EffectError {
         match self {
             EffectError::Gh(e) => write!(f, "github: {e}"),
             EffectError::Agent(e) => write!(f, "agent: {e}"),
+            EffectError::CheckRun(e) => write!(f, "check run: {e}"),
         }
     }
 }
@@ -222,9 +227,20 @@ fn perform(
             state,
             description,
             ..
-        } => gh
-            .set_status(repo, sha, context, state.name(), description)
-            .map_err(EffectError::Gh),
+        } => {
+            // The commit status stays the source of truth (issue #26).
+            gh.set_status(repo, sha, context, state.name(), description)
+                .map_err(EffectError::Gh)?;
+            // The check-run twin (issue #253): the same fact in GitHub's
+            // check-run shape — a spinner while the verification runs, a
+            // terminal conclusion when it delivers. The write recovers
+            // through its stable external id, so a retried action
+            // (the executor's `action_failed` path) never duplicates the
+            // run; the previous cycle's still-running spinner, when the
+            // trail shows one, is completed `cancelled` first — a
+            // superseded push leaves no stale pending check.
+            publish_status_check_run(gh, store, action).map_err(EffectError::CheckRun)
+        }
         Action::PostComment {
             repo, issue, body, ..
         } => gh.comment(repo, *issue, body).map_err(EffectError::Gh),
@@ -619,6 +635,105 @@ fn contradiction_span(repo: &str, tag: &str, now: &str, factory_version: &str) -
         factory_version,
         attrs,
     )
+}
+
+/// Publish the check-run twin of a status write (issue #253): the
+/// verification status's context is the check's name, its state maps
+/// one-to-one onto the publisher's phases — `pending` a spinner
+/// ([`Phase::Started`](crate::checkrun::Phase)), the verdict a
+/// `success`/`failure` conclusion — and its description the output
+/// summary. The previous verification cycle (the item's trail of
+/// settled actions and verdicts carries every shas it keyed to), when
+/// it differs from this commit, rides the request as its stale cycle:
+/// a still-running spinner of the superseded push is completed
+/// `cancelled` before the new one opens.
+fn publish_status_check_run(
+    gh: &dyn GitHub,
+    store: &TraceStore,
+    action: &Action,
+) -> Result<(), crate::checkrun::PublishError> {
+    let Action::SetStatus {
+        item,
+        repo,
+        sha,
+        context,
+        state,
+        description,
+        ..
+    } = action
+    else {
+        // The twin rides only the verification status write (issue
+        // #26's one effect); any other action has no check run.
+        return Ok(());
+    };
+    let work_item = format!("{}/{}#{}", item.owner, item.repo, item.issue);
+    // The previous verification cycle, when the trail shows one: its
+    // commit and the external id the publisher supersedes it under.
+    let prior = previous_cycle_sha(store, item, sha);
+    let prior_id = prior
+        .as_deref()
+        .map(|prior| crate::checkrun::verification_external_id(&work_item, prior));
+    let stale: Vec<crate::checkrun::Stale> = match (&prior, &prior_id) {
+        (Some(prior), Some(id)) => vec![crate::checkrun::Stale {
+            sha: prior,
+            external_id: id,
+        }],
+        _ => Vec::new(),
+    };
+    let external_id = crate::checkrun::verification_external_id(&work_item, sha);
+    let request = crate::checkrun::Request {
+        repo,
+        name: context,
+        external_id: &external_id,
+        sha,
+        phase: match state {
+            spiral_core::decide::StatusState::Pending => crate::checkrun::Phase::Started,
+            spiral_core::decide::StatusState::Success => crate::checkrun::Phase::Succeeded,
+            spiral_core::decide::StatusState::Failure | spiral_core::decide::StatusState::Error => {
+                crate::checkrun::Phase::Failed
+            }
+        },
+        summary: description,
+        stale: &stale,
+        attempts: crate::checkrun::ATTEMPTS,
+    };
+    let published = crate::checkrun::publish(gh, &request)?;
+    if let Err(reason) = published.written {
+        // Skips are correct, not failures — one line each, for the
+        // transcript the operator reads.
+        eprintln!(
+            "spiral executor: check run {}: skipped ({reason})",
+            published.id
+        );
+    }
+    Ok(())
+}
+
+/// The latest verification sha of the item's trail that is not the
+/// current one (issue #253): the last span in store order whose
+/// `attrs.sha` names a different commit — a settled action (`done`,
+/// `shadow` or `abandoned`) or a `verdict`. `None` when this item has
+/// never verified another commit, or only verified this one.
+fn previous_cycle_sha(store: &TraceStore, item: &ItemRef, sha: &str) -> Option<String> {
+    store
+        .read_item(item)
+        .spans
+        .iter()
+        .rfind(|span| {
+            (spiral_core::decide::is_settled_kind(&span.kind) || span.kind == "verdict")
+                && span
+                    .attrs
+                    .get("sha")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|span_sha| !span_sha.is_empty() && span_sha != sha)
+                    .unwrap_or(false)
+        })
+        .and_then(|span| {
+            span.attrs
+                .get("sha")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
 }
 
 /// The independent verifier's pass over one commit head (issue #29):
