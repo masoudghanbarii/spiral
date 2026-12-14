@@ -971,3 +971,66 @@ fn table_row_run_requeued_is_queued() {
     ]);
     assert_eq!(state_of(&view), Some(ItemState::Verifying));
 }
+
+// ------------------------------------------------ the check result surfacing
+
+/// The newest `ci_completed`'s conclusion is surfaced (`ci_conclusion`,
+/// issue #258): a check failure shows where the item is shown, never
+/// left buried in the span log.
+#[test]
+fn the_newest_check_conclusion_is_surfaced_in_the_view() {
+    let view = one(
+        "2026-12-10T21:00:00Z",
+        "ci_completed",
+        json!({"pr": 77, "sha": "abc123", "conclusion": "failure"}),
+    );
+    assert_eq!(view.ci_conclusion.as_deref(), Some("failure"));
+    assert_eq!(view.head_sha.as_deref(), Some("abc123"));
+    // A later round's conclusion supersedes the earlier one.
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "ci_completed",
+            Some(11),
+            json!({"sha": "abc123", "conclusion": "failure"}),
+        ),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "ci_completed",
+            Some(11),
+            json!({"sha": "def456", "conclusion": "success"}),
+        ),
+    ]);
+    assert_eq!(view.ci_conclusion.as_deref(), Some("success"));
+    assert_eq!(view.head_sha.as_deref(), Some("def456"));
+    // No readable conclusion leaves the field unset (a span with no
+    // conclusion never invents one) — and an earlier conclusion stays
+    // when the newer span carries none.
+    let view = one(
+        "2026-12-10T21:00:00Z",
+        "ci_completed",
+        json!({"sha": "abc123"}),
+    );
+    assert_eq!(view.ci_conclusion, None);
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "ci_completed",
+            Some(11),
+            json!({"sha": "abc123", "conclusion": "failure"}),
+        ),
+        sp("2026-12-10T21:05:00Z", "ci_completed", Some(11), json!({})),
+    ]);
+    assert_eq!(view.ci_conclusion.as_deref(), Some("failure"));
+    // An empty conclusion attr is not a conclusion.
+    let view = one(
+        "2026-12-10T21:00:00Z",
+        "ci_completed",
+        json!({"sha": "abc123", "conclusion": ""}),
+    );
+    assert_eq!(view.ci_conclusion, None);
+    // A pre-#258 item serialises without the field at all.
+    let view = one("2026-12-10T21:00:00Z", "run_started", json!({}));
+    let value: Value = serde_json::to_value(&view).unwrap();
+    assert!(value.get("ci_conclusion").is_none(), "unset stays absent");
+}

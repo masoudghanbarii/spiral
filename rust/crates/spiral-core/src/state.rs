@@ -143,6 +143,13 @@ pub struct ItemView {
     /// supersession token an approval must carry to satisfy the gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_token: Option<String>,
+    /// The newest `ci_completed` span's `attrs.conclusion` (issue #258):
+    /// `success` or `failure` — the check failure the tracker answers
+    /// with, surfaced where the item is shown instead of left buried in
+    /// the span log. `None` while no readable check result exists; a
+    /// later round's conclusion supersedes the earlier one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_conclusion: Option<String>,
 }
 
 /// Chronological sort key of a span timestamp (the tuple [`Span::ts_key`]
@@ -276,6 +283,17 @@ pub fn fold(spans: &[Span]) -> ItemView {
             "ci_completed" => {
                 if let Some(sha) = attr_sha(span) {
                     view.head_sha = Some(sha);
+                }
+                // The check result itself is surfaced (issue #258): the
+                // newest round's conclusion wins — a failure stays
+                // visible in the view until a later round succeeds.
+                if let Some(conclusion) = span
+                    .attrs
+                    .get("conclusion")
+                    .and_then(|v| v.as_str())
+                    .filter(|c| !c.is_empty())
+                {
+                    view.ci_conclusion = Some(conclusion.to_string());
                 }
             }
             "pr_opened" => {
