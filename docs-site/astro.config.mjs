@@ -14,6 +14,7 @@ export default defineConfig({
         github: "https://github.com/masoudghanbarii/spiral",
       },
       sidebar: [
+        "features",
         {
           label: "Factory",
           items: [
