@@ -2080,7 +2080,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             moved_selection(state, &before);
             effects
         }
-        Msg::DetailLoaded(detail) => {
+        Msg::DetailLoaded(boxed_detail) => {
+            let detail = *boxed_detail;
             // The shown run is the (new) subject's latest run; a refreshed
             // detail that moved the run starts the transcript over, a same
             // run's keeps its blocks and tail offset (ADR-0001 A4).
@@ -2092,7 +2093,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     ..RunView::default()
                 };
             }
-            state.detail = Some(*detail);
+            state.detail = Some(detail);
             // A different item's rows must not surface another item's
             // unfolded `attrs`; the new detail starts collapsed.
             state.expanded.clear();
