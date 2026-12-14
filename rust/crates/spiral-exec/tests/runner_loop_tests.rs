@@ -3,6 +3,7 @@
 //! FakeGitHub's recorded comments/labels/assignees, the FakeAgentRunner's
 //! builder calls and the trace store's spans.
 
+use spiral_core::governance::DiffSummary;
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::{run_log_name, worktree_name};
@@ -887,6 +888,472 @@ fn an_unreadable_worktree_fails_open() {
     assert!(comments[1]
         .body
         .contains("🏁 **Issue agent · run 7 · done** · `alpha`"));
+}
+
+// --------------------------------------------------- the anti-churn
+// ------------------------------------------------------ gate (#180)
+
+/// A run whose agent commits but whose measured diff the gate rejects
+/// is failed, not succeeded — the done note and the issue close never
+/// fire (the empty-run precedent), and the verdict spans the item.
+#[test]
+fn a_cosmetic_diff_is_rejected_by_the_anti_churn_gate() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(3)
+        .with_diff_summary(DiffSummary {
+            files_changed: 6,
+            lines_added: 5,
+            ..DiffSummary::default()
+        });
+    let store = store("anti-churn-reject");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "failed".into()
+        }
+    );
+    // The trail: the gate's verdict span sits on the item after the
+    // run's own spans.
+    assert_eq!(
+        item_kinds(&store),
+        [
+            "run_started",
+            "context_assembled",
+            "skill_decision",
+            "agent_exit",
+            "anti_churn"
+        ]
+    );
+    let trace = store.read_item(&item());
+    let gate = &trace.spans[4];
+    assert_eq!(gate.kind, "anti_churn");
+    assert_eq!(gate.run, Some(7));
+    assert_eq!(attr(gate, "reason"), &serde_json::json!("anti-churn"));
+    assert_eq!(attr(gate, "class"), &serde_json::json!("cosmetic"));
+    assert_eq!(attr(gate, "files_changed"), &serde_json::json!(6));
+    assert_eq!(attr(gate, "lines_added"), &serde_json::json!(5));
+    assert_eq!(
+        attr(gate, "worktree"),
+        &serde_json::json!(worktree_name(&item(), &ts0()))
+    );
+    // The finished record says failed, still naming the model.
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(attr(finished[0], "status"), &serde_json::json!("failed"));
+    // The comments: start, then the gate's fail — no done comment, and
+    // no issue close rode along.
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 2);
+    assert!(comments[1].body.contains("The anti-churn gate rejected"));
+    assert!(comments[1].body.contains("class `cosmetic`"));
+    let labels = gh.labels();
+    assert_eq!(labels.len(), 2);
+    assert!(labels[0].added && !labels[1].added, "label came off");
+}
+
+/// A run the gate accepts is a success end to end: no gate span, the
+/// done note, the issue close.
+#[test]
+fn a_substantive_diff_runs_and_is_accepted() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(3)
+        .with_diff_summary(DiffSummary {
+            files_changed: 6,
+            lines_added: 320,
+            lines_removed: 40,
+            ..DiffSummary::default()
+        });
+    let store = store("anti-churn-pass");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert_eq!(
+        item_kinds(&store),
+        [
+            "run_started",
+            "context_assembled",
+            "skill_decision",
+            "agent_exit"
+        ],
+        "no gate span on an accepted diff"
+    );
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 2);
+    assert!(comments[1]
+        .body
+        .contains("🏁 **Issue agent · run 7 · done**"));
+}
+
+/// The reject word travels for every churn class: the comment names
+/// the class, the span carries it.
+#[test]
+fn the_gate_names_each_churn_class() {
+    for (label, summary) in [
+        (
+            "speculative",
+            DiffSummary {
+                files_changed: 2,
+                lines_added: 24,
+                new_types: 2,
+                ..DiffSummary::default()
+            },
+        ),
+        (
+            "coverage-padding",
+            DiffSummary {
+                files_changed: 6,
+                lines_added: 5,
+                lines_removed: 2,
+                removed_asserts: 1,
+                ..DiffSummary::default()
+            },
+        ),
+        (
+            "megadiff",
+            DiffSummary {
+                files_changed: 40,
+                lines_added: 900,
+                lines_removed: 700,
+                ..DiffSummary::default()
+            },
+        ),
+    ] {
+        let gh = FakeGitHub::new();
+        let agent = FakeAgentRunner::new()
+            .with_build_exit("alpha", 0)
+            .with_worktree_commits(3)
+            .with_diff_summary(summary);
+        let name = format!("anti-churn-class-{label}");
+        let store = store(&name);
+        let cfg = config(&["alpha"]);
+        let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+        let outcome = run_one(
+            &gh,
+            &agent,
+            &store,
+            &cfg,
+            None,
+            None,
+            &job(998.0),
+            7,
+            None,
+            &mut now,
+        );
+
+        assert_eq!(
+            outcome,
+            RunOutcome::Finished {
+                run: 7,
+                status: "failed".into()
+            },
+            "{label} is rejected"
+        );
+        let trace = store.read_item(&item());
+        let gate = &trace.spans[4];
+        assert_eq!(attr(gate, "class"), &serde_json::json!(label));
+        let comments = gh.comments();
+        assert!(comments[1].body.contains(&format!("class `{label}`")));
+    }
+}
+
+/// An unmeasurable diff (`None`) never fails a run — measured commits,
+/// no readable diff: the gate fails open and the success path stands.
+#[test]
+fn an_unmeasurable_diff_fails_open() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(3);
+    let store = store("anti-churn-open");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert!(item_kinds(&store).contains(&"run_started".to_string()));
+    assert!(
+        !item_kinds(&store).contains(&"anti_churn".to_string()),
+        "no gate span on an unmeasurable diff"
+    );
+}
+
+/// A run failed before the gate (no exit, no measured commits) never
+/// reaches the churn gate: the empty-run and the anti-churn gates
+/// split the exits — zero commits is #177's matter, commits with a
+/// rejected diff #180's.
+#[test]
+fn an_all_models_failed_run_carries_no_gate_verdict() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", -1)
+        .with_diff_summary(DiffSummary {
+            files_changed: 40,
+            lines_added: 900,
+            ..DiffSummary::default()
+        });
+    let store = store("anti-churn-not-reached");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert!(
+        !item_kinds(&store).contains(&"anti_churn".to_string()),
+        "the gate never judged a run that did not start"
+    );
+}
+
+/// The stop rule: two consecutive churn-rejected runs on one item park
+/// it — the trail's last window joins the earlier one, the parked span
+/// rides the item (the fold's existing arm) and one Warn comment names
+/// the rule.
+#[test]
+fn two_consecutive_anti_churn_rejections_park_the_item() {
+    use spiral_core::state::{fold, ItemState};
+
+    let gh = FakeGitHub::new();
+    let store = store("anti-churn-park");
+    let cfg = config(&["alpha"]);
+    // One continuously increasing ramp: `now()` pops through both runs
+    // from the same queue, so each recorded span carries a distinct
+    // second and the trail reads append order. A backdated elapsed
+    // warning never fires: the ramp never reaches a ten-minute mark.
+    let ramp: Vec<f64> = (0..80).map(|i| 1000.0 + f64::from(i)).collect();
+    let mut now = clock(&ramp);
+
+    let first = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(3)
+        .with_diff_summary(DiffSummary {
+            files_changed: 6,
+            lines_added: 5,
+            ..DiffSummary::default()
+        });
+    run_one(
+        &gh,
+        &first,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let second = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(3)
+        .with_diff_summary(DiffSummary {
+            files_changed: 2,
+            lines_added: 24,
+            new_types: 2,
+            ..DiffSummary::default()
+        });
+    run_one(
+        &gh,
+        &second,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        8,
+        None,
+        &mut now,
+    );
+
+    // The kinds: two runs' trails, the second ending in the park.
+    //
+    // Two groups share one captured timestamp (the runner stamps them
+    // from a single ts), so the store's canonical order (by ts, then
+    // id — ADR-0001 D4) breaks those ties by id, which is deterministic
+    // but not the append order: run 8's `skill_decision` reads before
+    // `context_assembled`, and the `parked` verdict before its
+    // `anti_churn` span.
+    //
+    // Run 8's `agent_exit` is absent: that span's id carries the
+    // attempt but not the run (the daemon's shape), so the store's
+    // duplicate append drops the second run's — a pre-existing trail
+    // shape the stop rule is built to read around (the accepted-run
+    // signal comes from the fleet's `run_finished` records, keyed by
+    // run number).
+    assert_eq!(
+        item_kinds(&store),
+        [
+            "run_started",
+            "context_assembled", // run 7: shares the context ts with…
+            "skill_decision",    // …the skill decision; id order reads well
+            "agent_exit",
+            "anti_churn", // run 7, cosmetic
+            "run_started",
+            "skill_decision",    // run 8's tie: id order puts the skill…
+            "context_assembled", // …decision first
+            // run 8's agent_exit is deduped away (see above)
+            "parked",     // the stop rule's verdict — id order puts it…
+            "anti_churn", // …before the gate span it shares the ts with
+        ]
+    );
+    let trace = store.read_item(&item());
+    // The park span by kind, not by trail tail: it shares the gate
+    // span's ts, so the store reads the id-tie with `parked` first.
+    let parked = trace
+        .spans
+        .iter()
+        .rev()
+        .find(|span| span.kind == "parked")
+        .expect("the park span");
+    assert_eq!(
+        attr(parked, "reason"),
+        &serde_json::json!("anti-churn-parked")
+    );
+    assert_eq!(
+        attr(parked, "classes"),
+        &serde_json::json!(["cosmetic", "speculative"])
+    );
+    // The fold: the item parks — no further run starts on it.
+    let spans: Vec<_> = store.read_item(&item()).spans.to_vec();
+    assert_eq!(fold(&spans).state, Some(ItemState::Parked));
+    // The comments: start + fail (run 7), start + fail + warn (run 8).
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 5);
+    assert!(comments[4].body.contains("Anti-churn stop rule"));
+    assert!(comments[4].body.contains("parked after 2 churn-rejected"));
+}
+
+/// A substantive run between rejections resets the streak: the stop
+/// rule parks only on consecutive rejections.
+#[test]
+fn a_substantive_run_resets_the_anti_churn_streak() {
+    let gh = FakeGitHub::new();
+    let store = store("anti-churn-reset");
+    let cfg = config(&["alpha"]);
+    // Three runs, each on a strictly later clock block. The asserts
+    // read counts, not trail order — the stop rule's history is
+    // run-keyed, so tie-broken spans don't matter here.
+    let mut now = clock(&[
+        1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0, 2000.0, 2005.0, 2000.0, 2100.0, 2105.0,
+        2105.0, 3000.0, 3005.0, 3000.0, 3100.0, 3105.0, 3105.0, 3105.0, 3105.0,
+    ]);
+
+    let rejected = DiffSummary {
+        files_changed: 6,
+        lines_added: 5,
+        ..DiffSummary::default()
+    };
+    let accepted = DiffSummary {
+        files_changed: 6,
+        lines_added: 320,
+        ..DiffSummary::default()
+    };
+    for run in [7_u64, 8, 9] {
+        let summary = if run == 8 { accepted } else { rejected };
+        let agent = FakeAgentRunner::new()
+            .with_build_exit("alpha", 0)
+            .with_worktree_commits(3)
+            .with_diff_summary(summary);
+        run_one(
+            &gh,
+            &agent,
+            &store,
+            &cfg,
+            None,
+            None,
+            &job(998.0),
+            run,
+            None,
+            &mut now,
+        );
+    }
+
+    let kinds = item_kinds(&store);
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| *kind == &"anti_churn".to_string())
+            .count(),
+        2,
+        "runs 7 and 9 churn, run 8 substantive"
+    );
+    assert!(
+        !kinds.contains(&"parked".to_string()),
+        "the substantive run reset the streak — no park"
+    );
 }
 
 // --------------------------------------------------------- odd corners

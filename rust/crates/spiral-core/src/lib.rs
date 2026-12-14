@@ -24,6 +24,7 @@ pub mod error_classification;
 pub mod experiment;
 pub mod factory;
 pub mod force_start;
+pub mod governance;
 pub mod hooks;
 pub mod ingest_daemon;
 pub mod intake;

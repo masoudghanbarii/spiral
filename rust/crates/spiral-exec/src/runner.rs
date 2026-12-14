@@ -22,9 +22,11 @@
 
 use crate::agent::AgentRunner;
 use crate::github::GitHub;
+use serde_json::Value;
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
 use spiral_core::context::ContextPropagationConfig;
+use spiral_core::governance::{classify, stop_rule, ChurnClass};
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::{
@@ -1210,9 +1212,32 @@ pub fn run_one(
     } else {
         false
     };
+    // The anti-churn gate (issue #180): a run with commits but with a
+    // diff the gate labels churn — cosmetic, speculative,
+    // coverage-padding or megadiff — is a failure too. The gate runs
+    // after the empty-run gate (its measured diff assumes measured
+    // commits) and before any verdict is recorded, reads the agent's
+    // measured `DiffSummary` — never the agent's own answer — and
+    // fails open: a diff its reader could not measure never fails a
+    // run. The verdict travels as the `(class, reason)` pair the
+    // comment arm and the span append both read.
+    let churn = if started.is_some() && !empty_run {
+        agent
+            .worktree_diff_summary(std::path::Path::new(repo_dir), &wt)
+            .map(|summary| (summary, classify(&summary, &Default::default())))
+    } else {
+        None
+    };
+    let gate_reject = churn
+        .as_ref()
+        .and_then(|(_, verdict)| (!verdict.accepted).then_some((verdict.class, verdict.reason)));
     let (status, model, session): (&str, Option<&str>, Option<&str>) = match &started {
         Some((model, session)) => {
-            let verdict = if empty_run { "failed" } else { "success" };
+            let verdict = if empty_run || gate_reject.is_some() {
+                "failed"
+            } else {
+                "success"
+            };
             (verdict, Some(model.as_str()), session.as_deref())
         }
         None => {
@@ -1232,8 +1257,8 @@ pub fn run_one(
         session.map(str::to_string),
     );
 
-    match (&started, empty_run) {
-        (Some((model, session)), false) => {
+    match (&started, empty_run, gate_reject.as_ref()) {
+        (Some((model, session)), false, None) => {
             let note = match summary_posted(github, &repo_full, item.issue, run) {
                 Ok(true) => {
                     "the agent's full analysis is in its `· summary` comment above.".to_string()
@@ -1260,7 +1285,7 @@ pub fn run_one(
                 ),
             );
         }
-        (Some((model, session)), true) => {
+        (Some((model, session)), true, _) => {
             // The empty-run failure (issue #177): the done note and the
             // issue close never fire — there is no work to report and
             // nothing to close on. The reviewer-facing wording names
@@ -1284,7 +1309,33 @@ pub fn run_one(
                 ),
             );
         }
-        (None, _) => {
+        (Some((model, session)), false, Some((class, reason))) => {
+            // The churn failure (issue #180): the done note and the
+            // issue close never fire — a diff the anti-churn gate
+            // rejected is nothing to publish and never merges. The
+            // wording names the class and the gate, so a rejected
+            // no-op never reads as a success (the empty-run
+            // precedent).
+            let display = display_model(model);
+            let session_text = session.as_deref().unwrap_or("unknown");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    display,
+                    &format!(
+                        "The anti-churn gate rejected the run's diff — class `{}`, \
+                         {reason} (issue #180): nothing to publish, no PR, no merge. \
+                         Session `{session_text}`, transcript `{transcript}` (local).",
+                        class.as_str(),
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+        (None, _, _) => {
             let attempts_text = tried
                 .iter()
                 .map(|(model, code)| format!("{model} (exit {code})"))
@@ -1325,6 +1376,60 @@ pub fn run_one(
                 version,
             ),
         );
+    }
+    // The anti-churn gate's verdict span (issue #180): an item-side
+    // fact — the fold reads it and flips the item `Failed` (the
+    // empty-run precedent), so the ingest pass never opens, verifies,
+    // reviews or merges on a churn branch. An unmeasurable diff (the
+    // gate's fail-open) leaves no span: only a measured verdict is
+    // recorded. The span carries the class, the five measures and the
+    // worktree the gate read.
+    if let Some((summary, verdict)) = churn.as_ref().filter(|(_, verdict)| !verdict.accepted) {
+        append(
+            store,
+            &spiral_core::governance::anti_churn_span(
+                item, run, &wt, verdict, summary, &ts, version,
+            ),
+        );
+        // The stop rule (issue #180): the runner-loop's park decision,
+        // keyed on recent run classification — an item the gate keeps
+        // rejecting parks with the trail's `parked` span (the fold's
+        // existing arm), so no further run churns until its tail
+        // turns substantive. An unreadable trail is an empty
+        // history: the park only fires on evidence the trail tells.
+        let history = churn_history(store, item);
+        if stop_rule(&history, spiral_core::governance::DEFAULT_PARK_AFTER_RUNS) {
+            append(
+                store,
+                &spiral_core::governance::governance_parked_span(
+                    item, run, &wt, &history, &ts, version,
+                ),
+            );
+            // A park a human can see: the gate's comments said why
+            // each run failed; one Warn comment names the stop rule
+            // — a silent park would read as an agent that wandered
+            // off.
+            let park_display = started
+                .as_ref()
+                .map(|(model, _)| display_model(model))
+                .unwrap_or("none");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Warn,
+                    run,
+                    park_display,
+                    &format!(
+                        "Anti-churn stop rule: parked after {} churn-rejected \
+                         runs (issue #180) — no further run starts until a run \
+                         produces substantive work.",
+                        spiral_core::governance::rejected_tail(&history),
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
     }
     append(
         store,
@@ -1376,6 +1481,71 @@ pub fn run_one(
         run,
         status: status.to_string(),
     }
+}
+
+/// The item's churn history, oldest first (issue #180): the classes
+/// the trail tells, one per run, as the anti-churn gate's stop rule
+/// reads it.
+///
+///   - A run whose gate recorded an `anti_churn` span carries that
+///     class — the label the trail spells; a label the gate does not
+///     spell is no verdict.
+///   - A run whose fleet record ended `success` is an accepted run:
+///     the gate measured and said substantive.
+///   - Every other run — never started, a pre-gate failure, an
+///     empty-run failure, a timeout — is no verdict: skipped, neither
+///     churn nor substance, and the stop rule never counts it.
+///
+/// The runs considered are the `run_started` spans' run numbers; the
+/// accepted runs come from the fleet trail's `run_finished` records
+/// (the run's authoritative terminal status, keyed by run number).
+/// An unreadable trail reads as an empty history — the park only
+/// fires on evidence the trail tells.
+fn churn_history(store: &TraceStore, item: &ItemRef) -> Vec<ChurnClass> {
+    let started: Vec<u64> = store
+        .read_item(item)
+        .spans
+        .iter()
+        .filter(|span| span.kind == "run_started")
+        .filter_map(|span| span.run)
+        .collect();
+    let rejected: Vec<(u64, ChurnClass)> = store
+        .read_item(item)
+        .spans
+        .iter()
+        .filter(|span| span.kind == "anti_churn")
+        .filter_map(|span| {
+            let run = span.run?;
+            span.attrs
+                .get("class")
+                .and_then(Value::as_str)
+                .and_then(ChurnClass::from_label)
+                .map(|class| (run, class))
+        })
+        .collect();
+    let accepted: Vec<u64> = store
+        .fleet_spans()
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .filter(|span| span.attrs.get("status").and_then(Value::as_str) == Some("success"))
+        .filter_map(|span| span.run)
+        .collect();
+    started
+        .iter()
+        .filter_map(|run| {
+            let verdict = rejected
+                .iter()
+                .find(|(churn_run, _)| churn_run == run)
+                .map(|(_, class)| *class);
+            verdict.or_else(|| {
+                if accepted.contains(run) {
+                    Some(ChurnClass::Substantive)
+                } else {
+                    None
+                }
+            })
+        })
+        .collect()
 }
 
 /// The daemon's `round(x, 1)`, as `(text, number)` — the done comment's
