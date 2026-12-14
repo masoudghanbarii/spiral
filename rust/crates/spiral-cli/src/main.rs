@@ -19,6 +19,7 @@
 use spiral_cli::analyze;
 use spiral_cli::assignment;
 use spiral_cli::automation;
+use spiral_cli::batch;
 use spiral_cli::ci;
 use spiral_cli::credproxy;
 use spiral_cli::experiment;
@@ -46,6 +47,7 @@ fn main() {
         Some("serve") => serve_cmd(&argv[1..]),
         Some("ci") => std::process::exit(ci::run(&argv[1..])),
         Some("assignment") => std::process::exit(assignment::run(&argv[1..])),
+        Some("batch") => std::process::exit(batch::run(&argv[1..])),
         Some("automation") => std::process::exit(automation::run(&argv[1..])),
         Some("credproxy") => std::process::exit(credproxy::run(&argv[1..])),
         Some("ingest") => std::process::exit(ingest::run(&argv[1..])),

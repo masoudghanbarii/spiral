@@ -9,6 +9,7 @@ pub mod attribution;
 pub mod authz;
 pub mod automation;
 pub mod automation_yaml;
+pub mod batch;
 pub mod capabilities;
 pub mod chat;
 pub mod ci;

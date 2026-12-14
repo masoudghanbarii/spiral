@@ -11,6 +11,7 @@
 pub mod analyze;
 pub mod assignment;
 pub mod automation;
+pub mod batch;
 pub mod ci;
 pub mod connection_lifecycle;
 pub mod credproxy;

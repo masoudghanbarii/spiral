@@ -217,21 +217,28 @@ reviewers = []
 # hygiene, scope-ceiling, long-task and publication-step verdicts) add
 # 21 panicking calls (test verdicts only; the recovery paths themselves
 # answer words, never a panic). Every other limit is untouched.
+# issue #264: the ratchet moves for the batch orchestration layer — the
+# pure `spiral_core::batch` state-machine regressions (concurrency,
+# fresh worktrees, retry, timeout kills, the sliding-window PR cap, the
+# JSONL export), the CLI verb and live endpoint contract regressions
+# and the store round-trip add 84 panicking calls (test and contract
+# verdicts only; the production paths answer words and Result, never a
+# panic). Every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 36
-since = "2026-12-14T07:39:43Z"
+since = "2026-12-14T13:25:02Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2699
-since = "2026-12-14T12:45:52Z"
+limit = 2783
+since = "2026-12-14T13:25:02Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-13T10:51:59Z"
+since = "2026-12-14T13:25:02Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-13T10:51:59Z"
+since = "2026-12-14T13:25:02Z"
