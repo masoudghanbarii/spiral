@@ -105,6 +105,7 @@ fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerCon
         factory_version: "test-factory".into(),
         proxy: None,
         permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
         assignment: None,

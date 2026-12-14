@@ -15,6 +15,7 @@
 
 use crate::github::wait_for;
 use serde_json::Value;
+use spiral_core::governance::DiffSummary;
 use spiral_test_timing::WallClock;
 use std::io::{Read, Seek};
 use std::process::{Command, Stdio};
@@ -174,6 +175,24 @@ pub trait AgentRunner {
     /// and the gate fails open: a run is never failed for a worktree
     /// its reader could not see. The default: never readable.
     fn worktree_commit_count(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<u64> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The five measures of the run's worktree diff (issue #180): the
+    /// file count, the added/removed lines, the new type declarations
+    /// and the net deleted test assertions — the anti-churn gate's
+    /// `DiffSummary`, read from git (`diff --numstat` for the counts,
+    /// a bounded `-U0` patch scan for the declarations and asserts).
+    /// `None` when the diff cannot be read — no worktree, no branches,
+    /// git missing — and the gate fails open: a run is never failed
+    /// for a worktree its reader could not see. The default: never
+    /// readable.
+    fn worktree_diff_summary(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<DiffSummary> {
         let _ = (repo_dir, worktree);
         None
     }
@@ -482,6 +501,149 @@ impl AgentRunner for OpenCodeRunner {
         }
         Some(total)
     }
+
+    /// The run's measured diff (issue #180): per worktree branch — the
+    /// collision variants included, every branch counts its lines —
+    /// the numstat read gives the file and line counts, and a bounded
+    /// `-U0` patch scan the new type declarations and the net deleted
+    /// test assertions. The scan runs only while the summed totals sit
+    /// under the gate's megadiff ceiling: a branch whose totals alone
+    /// already decide `megadiff` never gets its huge patch read. Any
+    /// unreadable piece (no git, no branch, no parse) is `None` — the
+    /// gate fails open.
+    fn worktree_diff_summary(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<DiffSummary> {
+        let base = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
+        let branches = self.worktree_branches(repo_dir, worktree);
+        if branches.is_empty() {
+            // No worktree branch: an empty diff. The empty-run gate
+            // (issue #177) owns this shape; the anti-churn gate never
+            // sees it in a real run.
+            return Some(DiffSummary::default());
+        }
+        let mut summary = DiffSummary::default();
+        let mut added_asserts = 0_u64;
+        for branch in branches {
+            let numstat = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "diff",
+                    "--numstat",
+                    &format!("{base}..{branch}"),
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            for line in String::from_utf8_lossy(&numstat.stdout).lines() {
+                let mut columns = line.splitn(3, '\t');
+                let added = columns.next().unwrap_or("-");
+                let removed = columns.next().unwrap_or("-");
+                // A tab in the path's tail belongs to the name; the
+                // counts are the first two cells. A binary file reads
+                // `-` in both: it counts as a file, never lines.
+                match (added.parse::<u64>(), removed.parse::<u64>()) {
+                    (Ok(added), Ok(removed)) => {
+                        summary.files_changed += 1;
+                        summary.lines_added += added;
+                        summary.lines_removed += removed;
+                    }
+                    _ => summary.files_changed += 1,
+                }
+            }
+            // The patch scan, bounded: a branch whose summed totals
+            // already exceed the megadiff ceiling is decided by its
+            // counts alone — `megadiff` — and its huge patch is never
+            // read.
+            if summary.lines_changed() > spiral_core::governance::MAX_LINES_CHANGED {
+                continue;
+            }
+            let patch = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "diff",
+                    "-U0",
+                    &format!("{base}..{branch}"),
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            for line in String::from_utf8_lossy(&patch.stdout).lines() {
+                // The `-U0` headers (`+++ <path>` / `--- <path>`) are
+                // never content; a source line that begins with three
+                // markers and a space is misread rather than parsed —
+                // the heuristic's documented edge.
+                if line.starts_with("+++ ") || line == "+++" {
+                    continue;
+                }
+                if line.starts_with("--- ") || line == "---" {
+                    continue;
+                }
+                if let Some(rest) = line.strip_prefix('+') {
+                    // An added line: the declaration scan, and the
+                    // assert twin that offsets its own removal — a
+                    // moved test counts in both directions.
+                    if carried_test_assertion(rest) {
+                        added_asserts += 1;
+                    }
+                    let text = rest.trim();
+                    let stripped = text.strip_prefix("pub ").unwrap_or(text);
+                    if starts_type_declaration(stripped) {
+                        summary.new_types += 1;
+                    }
+                } else if let Some(rest) = line.strip_prefix('-') {
+                    // A removed line: the coverage the diff took
+                    // away, counted down again above when the diff
+                    // moved the assert instead of deleting it.
+                    if carried_test_assertion(rest) {
+                        summary.removed_asserts += 1;
+                    }
+                }
+            }
+        }
+        // A moved test's `#[test]` twin offsets its removal — only the
+        // net deletions are the coverage the diff took away.
+        summary.removed_asserts = summary.removed_asserts.saturating_sub(added_asserts);
+        Some(summary)
+    }
+}
+
+/// Whether one source line declares a new type (issue #180): the
+/// `struct`/`enum`/`trait`/`type` keywords at line start in
+/// definition position — a leading `pub ` already stripped by the
+/// caller. A line that merely uses a type never declares one; the
+/// heuristic the anti-churn gate's speculative rule reads.
+fn starts_type_declaration(text: &str) -> bool {
+    ["struct ", "enum ", "trait ", "type "]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
+
+/// Whether one source line carries a test assertion or test
+/// scaffolding (issue #180): the assertion macros, the panics and the
+/// `#[test]` attributes — the coverage a run may not take away. The
+/// diff's net over moved-and-deleted lines is what the gate reads.
+fn carried_test_assertion(text: &str) -> bool {
+    [
+        "assert!",
+        "assert_eq!",
+        "assert_ne!",
+        "assert_matches!",
+        "panic!",
+        "#[test]",
+        "#[tokio::test]",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 impl OpenCodeRunner {
@@ -786,6 +948,9 @@ pub struct FakeAgentRunner {
     /// The count `worktree_commit_count` answers with (issue #177);
     /// `None` is the unreadable worktree the gate fails open on.
     worktree_commits: Option<u64>,
+    /// The summary `worktree_diff_summary` answers with (issue #180);
+    /// `None` is the unreadable diff the gate fails open on.
+    diff_summary: Option<DiffSummary>,
 }
 
 impl FakeAgentRunner {
@@ -847,6 +1012,15 @@ impl FakeAgentRunner {
         self.worktree_commits = Some(count);
         self
     }
+
+    /// Configure what `worktree_diff_summary` answers (issue #180):
+    /// the measured five-count `DiffSummary` the anti-churn gate's
+    /// `classify` reads. The default (unset) is `None` — the
+    /// unreadable diff the gate fails open on.
+    pub fn with_diff_summary(mut self, summary: DiffSummary) -> Self {
+        self.diff_summary = Some(summary);
+        self
+    }
 }
 
 impl AgentRunner for FakeAgentRunner {
@@ -901,6 +1075,14 @@ impl AgentRunner for FakeAgentRunner {
 
     fn worktree_commit_count(&self, _repo_dir: &std::path::Path, _worktree: &str) -> Option<u64> {
         self.worktree_commits
+    }
+
+    fn worktree_diff_summary(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+    ) -> Option<DiffSummary> {
+        self.diff_summary
     }
 }
 
@@ -1124,6 +1306,180 @@ mod tests {
         let count = OpenCodeRunner::with_binary("opencode")
             .worktree_commit_count(&repo, "issue-41-251213120003");
         assert_eq!(count, Some(0));
+    }
+
+    // ------------------------------------------------ the anti-churn
+    // -------------------------------------------- gate's git read (#180)
+
+    /// Overwrite one file in the worktree checkout and commit it — the
+    /// content is the change under test (issue #180). The fixture's
+    /// worktrees are created `--no-checkout` (the commit-count tests
+    /// read branches, not trees), so the index is seeded from HEAD
+    /// first: the commit keeps the branch's existing files — only the
+    /// written file is the change.
+    fn commit_content(repo: &std::path::Path, name: &str, rel: &str, content: &str) {
+        let dir = repo.join("wt").join(name);
+        commit_in(dir, rel, content);
+    }
+
+    /// Commit one file on `master` before the worktree branches — the
+    /// base content a worktree change modifies or deletes (issue #180).
+    /// The worktree diff reads `master..branch`, so a deleted line has
+    /// to sit in the base tree to be a deletion.
+    fn commit_on_master(repo: &std::path::Path, rel: &str, content: &str) {
+        let dir = repo.to_path_buf();
+        commit_in(dir, rel, content);
+    }
+
+    /// The commit worker behind the two fixtures: a `.git`-clean
+    /// staging of one file's content in one checkout, committed as
+    /// "the change".
+    fn commit_in(dir: std::path::PathBuf, rel: &str, content: &str) {
+        let file = dir.join(rel);
+        std::fs::create_dir_all(
+            file.parent()
+                .expect("the file's parent inside the checkout"),
+        )
+        .expect("the file's directory");
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        if dir.join(".git").is_dir() || dir.join(".git").is_file() {
+            run(&["reset", "--hard", "HEAD"]);
+        }
+        std::fs::write(&file, content).expect("the file's content");
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "the change"]);
+    }
+
+    /// A feature's diff measures its counts and its declarations: one
+    /// file, the added lines, two new types, no assertions touched
+    /// (issue #180).
+    #[test]
+    fn worktree_diff_summary_reads_the_numstat_and_the_declarations() {
+        const FEATURE: &str = "pub struct Ship;\npub enum Kind {\n    Alpha,\n}\nfn main() {}\n";
+        let repo = git_repo("diff-feature");
+        add_worktree(&repo, "issue-180-251214090000");
+        commit_content(&repo, "issue-180-251214090000", "src/ship.rs", FEATURE);
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090000");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 5,
+                lines_removed: 0,
+                new_types: 2,
+                removed_asserts: 0,
+            })
+        );
+    }
+
+    /// A diff that deletes a test's assertion lines carries them in
+    /// `removed_asserts` — the coverage the gate holds the line on
+    /// (issue #180). The test file sits in the base tree; the worktree
+    /// commit deletes the test block.
+    #[test]
+    fn worktree_diff_summary_counts_deleted_assertions() {
+        const WITH_TESTS: &str =
+            "pub struct Ship;\nfn main() {}\n#[test]\nfn t() {\n    assert_eq!(1 + 1, 2);\n}\n";
+        const WITHOUT_TESTS: &str = "pub struct Ship;\nfn main() {}\nfn helper() {}\n";
+        let repo = git_repo("diff-asserts");
+        commit_on_master(&repo, "src/t.rs", WITH_TESTS);
+        add_worktree(&repo, "issue-180-251214090001");
+        commit_content(&repo, "issue-180-251214090001", "src/t.rs", WITHOUT_TESTS);
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090001");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 1,
+                lines_removed: 4,
+                new_types: 0,
+                removed_asserts: 2,
+            })
+        );
+    }
+
+    /// A test the diff moved — the same assertion deleted here, added
+    /// there — nets zero: only real deletions are the coverage the
+    /// gate holds the line on (issue #180). The assertion sits in the
+    /// base tree; the worktree commit moves it to the bottom.
+    #[test]
+    fn worktree_diff_summary_nets_a_moved_assertion_to_zero() {
+        const BEFORE: &str = "pub struct Ship;\nassert_eq!(1 + 1, 2);\nfn main() {}\n";
+        const AFTER: &str = "pub struct Ship;\nfn main() {}\nassert_eq!(1 + 1, 2);\n";
+        let repo = git_repo("diff-moved");
+        commit_on_master(&repo, "src/t.rs", BEFORE);
+        add_worktree(&repo, "issue-180-251214090002");
+        commit_content(&repo, "issue-180-251214090002", "src/t.rs", AFTER);
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090002");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 1,
+                lines_removed: 1,
+                new_types: 0,
+                removed_asserts: 0,
+            })
+        );
+    }
+
+    /// A branch whose summed totals already stand above the megadiff
+    /// ceiling is decided by its counts alone — the huge patch is never
+    /// read, so its declarations stay zero (issue #180).
+    #[test]
+    fn worktree_diff_summary_skips_the_patch_scan_above_the_ceiling() {
+        let mut big = String::new();
+        for line in 0..1_600 {
+            big.push_str(&format!("pub const L{line}: usize = {line};\n"));
+        }
+        let repo = git_repo("diff-mega");
+        add_worktree(&repo, "issue-180-251214090003");
+        commit_content(&repo, "issue-180-251214090003", "src/big.rs", &big);
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090003");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 1_600,
+                lines_removed: 0,
+                new_types: 0,
+                removed_asserts: 0,
+            }),
+            "1 600 declarations in, but the patch scan never ran"
+        );
+    }
+
+    /// No worktree branch is a measured empty diff; an unreadable
+    /// repository (no git) is `None` — the gate fails open (issue
+    /// #180).
+    #[test]
+    fn worktree_diff_summary_fails_open_without_a_repo() {
+        let repo = git_repo("diff-empty");
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090004");
+        assert_eq!(summary, Some(DiffSummary::default()));
+
+        let nowhere =
+            std::env::temp_dir().join(format!("spiral-agent-nowhere-{}", std::process::id()));
+        std::fs::create_dir_all(&nowhere).expect("the empty directory");
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&nowhere, "issue-180-251214090005");
+        assert_eq!(summary, None);
     }
 
     // ------------------------------------------------- the capped capture

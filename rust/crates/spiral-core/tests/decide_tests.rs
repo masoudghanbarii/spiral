@@ -121,6 +121,7 @@ fn empty_factory() -> Factory {
         // Issue #157: no manifest in the fixture — the permission
         // layer is inert, the runs behave exactly as before.
         permissions: Default::default(),
+        merge: None,
     }
 }
 

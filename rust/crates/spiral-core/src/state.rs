@@ -372,6 +372,16 @@ pub fn fold(spans: &[Span]) -> ItemView {
                     state = Some(ItemState::Failed);
                 }
             }
+            // The anti-churn gate (issue #180): a run whose measured
+            // diff the gate rejected (cosmetic, speculative,
+            // coverage-padding, megadiff) fails — the empty-run
+            // precedent. Only a `Building` item flips, for the same
+            // reason the empty-run gate only flips one.
+            "anti_churn" => {
+                if state == Some(ItemState::Building) {
+                    state = Some(ItemState::Failed);
+                }
+            }
             // The permission gate (issue #157): a run the operator
             // manifest stopped before anything ran. The counter is the
             // distinct class the API and dashboard read; the flip is

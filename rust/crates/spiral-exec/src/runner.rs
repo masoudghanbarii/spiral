@@ -22,9 +22,11 @@
 
 use crate::agent::AgentRunner;
 use crate::github::GitHub;
+use serde_json::Value;
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
 use spiral_core::context::ContextPropagationConfig;
+use spiral_core::governance::{classify, stop_rule, ChurnClass};
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::{
@@ -96,6 +98,13 @@ pub struct RunnerConfig {
     /// nothing: the runs behave exactly as before the manifest
     /// existed.
     pub permissions: spiral_core::permissions::Permissions,
+    /// The merge step's required-scope manifest (issue #246): the
+    /// factory's `[merge]` table, the token permissions the merge
+    /// mutation needs, as the operator's GitHub App installation
+    /// provides them. `None` (the table absent) is the default — the
+    /// gate runs nowhere and every run behaves exactly as before a
+    /// manifest existed; `Some` arms the pre-merge gate.
+    pub merge_manifest: Option<spiral_core::merge_permissions::MergeManifest>,
     /// The capability catalog the run validates against (issue #105):
     /// `None` is a cold cache — a configured level then reads unknown
     /// and, under the runner's downgrade posture, runs effortless.
@@ -193,6 +202,26 @@ pub enum RunOutcome {
         run: u64,
         /// The capability id the manifest did not authorize.
         capability: String,
+        /// The first line of the human diagnostic (the full one is on
+        /// the item's trail).
+        reason: String,
+    },
+    /// The merge step's token-scope gate stopped the run (issue #246):
+    /// the merge mutation issues under the daemon token's scopes and
+    /// the gate proved them missing (`deny`) or unprovable
+    /// (`unverified`) before the chain walk. The run's own record
+    /// exists (the `run_started`, the `permission_check` verdict and
+    /// the failed `run_finished`, all attributable); nothing was
+    /// attempted — no agent, no worktree work, no push, no merge
+    /// mutation — and the run's lease, sandbox lease and in-flight
+    /// slot are all gone again.
+    MergePermissionDenied {
+        /// The repo full name the run was for.
+        repo: String,
+        /// The run's id.
+        run: u64,
+        /// The gate's verdict: `deny` or `unverified`.
+        verdict: String,
         /// The first line of the human diagnostic (the full one is on
         /// the item's trail).
         reason: String,
@@ -857,6 +886,115 @@ pub fn run_one(
         _ => {}
     }
 
+    // The merge step's token-scope gate (issue #246): armed by the
+    // factory's `[merge]` table, the daemon token's effective
+    // permissions are introspected and compared against the
+    // required-scope manifest BEFORE the chain walk — the merge
+    // mutation is never issued by a token whose scopes are missing,
+    // or whose scopes cannot be proved (fail closed: "the merge
+    // worked before" is never a substitute for proof). Like the
+    // permission gate above, the check runs after the `run_started`
+    // span (the stopped run is attributable) and before any agent
+    // work: a stop is no attempt, no push, no mutation. The inert
+    // posture (the `[merge]` table absent) is no code path at all:
+    // the runs proceed exactly as before.
+    if let Some(manifest) = &config.merge_manifest {
+        // The manifest resolves once; the load-time factory check
+        // refuses an unparseable one, and this runner-side read is
+        // the belt-and-braces fail closed: the verdict is
+        // `unverified` and names the manifest, never a guess.
+        let (scopes, verdict) = match manifest.effective() {
+            Ok(scopes) => {
+                let verdict = match github.token_permissions() {
+                    Ok(permissions) => spiral_core::merge_permissions::check(&scopes, &permissions),
+                    Err(e) => spiral_core::merge_permissions::Check::Unverified {
+                        reason: e.to_string(),
+                    },
+                };
+                (scopes, verdict)
+            }
+            Err(e) => (
+                spiral_core::merge_permissions::MergeScopes::default(),
+                spiral_core::merge_permissions::Check::Unverified {
+                    reason: format!("factory.toml: merge.required_scopes: {e}"),
+                },
+            ),
+        };
+        let t_end = now();
+        let ts = iso(Some(t_end)).unwrap_or_default();
+        // The verdict span (issue #246): the merge-stage fact on the
+        // item's trail — the fold's, the scorecards' and the
+        // dashboard's distinct class, allow and stop alike.
+        append(
+            store,
+            &spiral_core::merge_permissions::permission_check_span(
+                item, run, &verdict, &scopes, &ts, version,
+            ),
+        );
+        if !verdict.is_allow() {
+            let diagnostic = verdict
+                .diagnostic()
+                .unwrap_or_else(|| "merge permission check failed".to_string());
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    "none",
+                    &format!("{diagnostic} See transcript `{transcript}` (local)."),
+                    &config.home.marker,
+                ),
+            );
+            // The run's failure record (the daemon's ledger order): the
+            // verdict span, then the finish.
+            append(
+                store,
+                &run_finished_span(
+                    run,
+                    "failed",
+                    None,
+                    None,
+                    None,
+                    t_end - job.queued_epoch,
+                    &ts,
+                    version,
+                ),
+            );
+            // The cleanup, in every outcome: the sandbox (the worktree
+            // went to work for nothing — the fleet takes it back), the
+            // in-flight visibility, the in-flight slot, the credential
+            // lease and the scoped token.
+            if let (Some(runtime), Some(lease)) = (sandbox, sandbox_lease.take()) {
+                runtime.teardown(lease, "failed", t_end);
+            }
+            let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
+            if !config.home.login.is_empty() {
+                let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
+            }
+            if let Some(queue) = queue {
+                queue.set_current(None);
+            }
+            if let Some(ticket) = lease.take() {
+                ticket.finish(t_end);
+            }
+            if let Some(ticket) = rotation.as_ref() {
+                ticket.finish();
+            }
+            eprintln!(
+                "spiral runner: merge permission denied for {repo_full}#{issue}: {}",
+                diagnostic,
+                issue = item.issue
+            );
+            return RunOutcome::MergePermissionDenied {
+                repo: repo_full,
+                run,
+                verdict: verdict.verdict().to_string(),
+                reason: diagnostic.lines().next().unwrap_or_default().to_string(),
+            };
+        }
+    }
+
     // The pre-run validation (issue #105): the configured effort of the
     // chain's first model is checked against the catalog before the run
     // dispatches — an adjusted level is warned here, and what was proven
@@ -1210,9 +1348,32 @@ pub fn run_one(
     } else {
         false
     };
+    // The anti-churn gate (issue #180): a run with commits but with a
+    // diff the gate labels churn — cosmetic, speculative,
+    // coverage-padding or megadiff — is a failure too. The gate runs
+    // after the empty-run gate (its measured diff assumes measured
+    // commits) and before any verdict is recorded, reads the agent's
+    // measured `DiffSummary` — never the agent's own answer — and
+    // fails open: a diff its reader could not measure never fails a
+    // run. The verdict travels as the `(class, reason)` pair the
+    // comment arm and the span append both read.
+    let churn = if started.is_some() && !empty_run {
+        agent
+            .worktree_diff_summary(std::path::Path::new(repo_dir), &wt)
+            .map(|summary| (summary, classify(&summary, &Default::default())))
+    } else {
+        None
+    };
+    let gate_reject = churn
+        .as_ref()
+        .and_then(|(_, verdict)| (!verdict.accepted).then_some((verdict.class, verdict.reason)));
     let (status, model, session): (&str, Option<&str>, Option<&str>) = match &started {
         Some((model, session)) => {
-            let verdict = if empty_run { "failed" } else { "success" };
+            let verdict = if empty_run || gate_reject.is_some() {
+                "failed"
+            } else {
+                "success"
+            };
             (verdict, Some(model.as_str()), session.as_deref())
         }
         None => {
@@ -1232,8 +1393,8 @@ pub fn run_one(
         session.map(str::to_string),
     );
 
-    match (&started, empty_run) {
-        (Some((model, session)), false) => {
+    match (&started, empty_run, gate_reject.as_ref()) {
+        (Some((model, session)), false, None) => {
             let note = match summary_posted(github, &repo_full, item.issue, run) {
                 Ok(true) => {
                     "the agent's full analysis is in its `· summary` comment above.".to_string()
@@ -1260,7 +1421,7 @@ pub fn run_one(
                 ),
             );
         }
-        (Some((model, session)), true) => {
+        (Some((model, session)), true, _) => {
             // The empty-run failure (issue #177): the done note and the
             // issue close never fire — there is no work to report and
             // nothing to close on. The reviewer-facing wording names
@@ -1284,7 +1445,33 @@ pub fn run_one(
                 ),
             );
         }
-        (None, _) => {
+        (Some((model, session)), false, Some((class, reason))) => {
+            // The churn failure (issue #180): the done note and the
+            // issue close never fire — a diff the anti-churn gate
+            // rejected is nothing to publish and never merges. The
+            // wording names the class and the gate, so a rejected
+            // no-op never reads as a success (the empty-run
+            // precedent).
+            let display = display_model(model);
+            let session_text = session.as_deref().unwrap_or("unknown");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    display,
+                    &format!(
+                        "The anti-churn gate rejected the run's diff — class `{}`, \
+                         {reason} (issue #180): nothing to publish, no PR, no merge. \
+                         Session `{session_text}`, transcript `{transcript}` (local).",
+                        class.as_str(),
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+        (None, _, _) => {
             let attempts_text = tried
                 .iter()
                 .map(|(model, code)| format!("{model} (exit {code})"))
@@ -1325,6 +1512,60 @@ pub fn run_one(
                 version,
             ),
         );
+    }
+    // The anti-churn gate's verdict span (issue #180): an item-side
+    // fact — the fold reads it and flips the item `Failed` (the
+    // empty-run precedent), so the ingest pass never opens, verifies,
+    // reviews or merges on a churn branch. An unmeasurable diff (the
+    // gate's fail-open) leaves no span: only a measured verdict is
+    // recorded. The span carries the class, the five measures and the
+    // worktree the gate read.
+    if let Some((summary, verdict)) = churn.as_ref().filter(|(_, verdict)| !verdict.accepted) {
+        append(
+            store,
+            &spiral_core::governance::anti_churn_span(
+                item, run, &wt, verdict, summary, &ts, version,
+            ),
+        );
+        // The stop rule (issue #180): the runner-loop's park decision,
+        // keyed on recent run classification — an item the gate keeps
+        // rejecting parks with the trail's `parked` span (the fold's
+        // existing arm), so no further run churns until its tail
+        // turns substantive. An unreadable trail is an empty
+        // history: the park only fires on evidence the trail tells.
+        let history = churn_history(store, item);
+        if stop_rule(&history, spiral_core::governance::DEFAULT_PARK_AFTER_RUNS) {
+            append(
+                store,
+                &spiral_core::governance::governance_parked_span(
+                    item, run, &wt, &history, &ts, version,
+                ),
+            );
+            // A park a human can see: the gate's comments said why
+            // each run failed; one Warn comment names the stop rule
+            // — a silent park would read as an agent that wandered
+            // off.
+            let park_display = started
+                .as_ref()
+                .map(|(model, _)| display_model(model))
+                .unwrap_or("none");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Warn,
+                    run,
+                    park_display,
+                    &format!(
+                        "Anti-churn stop rule: parked after {} churn-rejected \
+                         runs (issue #180) — no further run starts until a run \
+                         produces substantive work.",
+                        spiral_core::governance::rejected_tail(&history),
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
     }
     append(
         store,
@@ -1376,6 +1617,71 @@ pub fn run_one(
         run,
         status: status.to_string(),
     }
+}
+
+/// The item's churn history, oldest first (issue #180): the classes
+/// the trail tells, one per run, as the anti-churn gate's stop rule
+/// reads it.
+///
+///   - A run whose gate recorded an `anti_churn` span carries that
+///     class — the label the trail spells; a label the gate does not
+///     spell is no verdict.
+///   - A run whose fleet record ended `success` is an accepted run:
+///     the gate measured and said substantive.
+///   - Every other run — never started, a pre-gate failure, an
+///     empty-run failure, a timeout — is no verdict: skipped, neither
+///     churn nor substance, and the stop rule never counts it.
+///
+/// The runs considered are the `run_started` spans' run numbers; the
+/// accepted runs come from the fleet trail's `run_finished` records
+/// (the run's authoritative terminal status, keyed by run number).
+/// An unreadable trail reads as an empty history — the park only
+/// fires on evidence the trail tells.
+fn churn_history(store: &TraceStore, item: &ItemRef) -> Vec<ChurnClass> {
+    let started: Vec<u64> = store
+        .read_item(item)
+        .spans
+        .iter()
+        .filter(|span| span.kind == "run_started")
+        .filter_map(|span| span.run)
+        .collect();
+    let rejected: Vec<(u64, ChurnClass)> = store
+        .read_item(item)
+        .spans
+        .iter()
+        .filter(|span| span.kind == "anti_churn")
+        .filter_map(|span| {
+            let run = span.run?;
+            span.attrs
+                .get("class")
+                .and_then(Value::as_str)
+                .and_then(ChurnClass::from_label)
+                .map(|class| (run, class))
+        })
+        .collect();
+    let accepted: Vec<u64> = store
+        .fleet_spans()
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .filter(|span| span.attrs.get("status").and_then(Value::as_str) == Some("success"))
+        .filter_map(|span| span.run)
+        .collect();
+    started
+        .iter()
+        .filter_map(|run| {
+            let verdict = rejected
+                .iter()
+                .find(|(churn_run, _)| churn_run == run)
+                .map(|(_, class)| *class);
+            verdict.or_else(|| {
+                if accepted.contains(run) {
+                    Some(ChurnClass::Substantive)
+                } else {
+                    None
+                }
+            })
+        })
+        .collect()
 }
 
 /// The daemon's `round(x, 1)`, as `(text, number)` — the done comment's

@@ -179,6 +179,76 @@ fn table_row_empty_run_off_building_is_ignored() {
     assert_eq!(state_of(&view), Some(ItemState::Verifying));
 }
 
+/// `anti_churn` from `Building` → `Failed` (issue #180): the
+/// anti-churn gate's verdict terminates a run the gate rejected the
+/// same way the empty-run gate's does — the ingest pass never
+/// opens, verifies or merges on a churn branch.
+#[test]
+fn table_row_anti_churn_from_building_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "anti_churn",
+            Some(11),
+            json!({"reason": "anti-churn", "class": "cosmetic"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// An `anti_churn` while the state is not `Building` leaves it alone
+/// (issue #180): the churn-rejection precedent — an item already
+/// verifying carries an earlier round's real work.
+#[test]
+fn table_row_anti_churn_off_building_is_ignored() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "anti_churn",
+            Some(11),
+            json!({"reason": "anti-churn"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+/// The stop rule's park span (issue #180): the fold's existing
+/// `parked` arm folds the item `Parked` — the empty-run path keeps
+/// the item `Failed`, the park ends the item's churn loop at `Parked`.
+#[test]
+fn the_park_span_folds_the_item_parked() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "anti_churn",
+            Some(11),
+            json!({"reason": "anti-churn", "class": "cosmetic"}),
+        ),
+        sp("2026-12-10T21:02:00Z", "run_started", Some(12), json!({})),
+        sp(
+            "2026-12-10T21:03:00Z",
+            "anti_churn",
+            Some(12),
+            json!({"reason": "anti-churn", "class": "megadiff"}),
+        ),
+        sp(
+            "2026-12-10T21:04:00Z",
+            "parked",
+            Some(12),
+            json!({"reason": "anti-churn-parked"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Parked));
+}
+
 /// `release_published` → `Released`, only from `Merged`.
 #[test]
 fn table_row_release_published_from_merged_is_released() {
