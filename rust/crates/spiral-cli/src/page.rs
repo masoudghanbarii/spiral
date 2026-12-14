@@ -1,5 +1,6 @@
 //! spiral_cli::page — the single-file dashboard (inline HTML/JS,
-//! no CDN, auto-refresh every 5s). Byte-identical to the Python constant.
+//! no CDN, auto-refreshed: the active-run poll runs fast while the fleet
+//! works and backs off exponentially while idle, issue #260).
 
 pub const PAGE: &str = r#"""
 <!doctype html>
@@ -39,7 +40,7 @@ button.rbtn:disabled{cursor:not-allowed;color:var(--dim);opacity:.55}
 timeline{font-size:11px}
 </style></head><body>
 <h1>issue-agent — lifecycle</h1>
-<div class="sub">local · loopback 127.0.0.1 only · refreshes every 5s · <span id="refreshed">—</span></div>
+<div class="sub">local · loopback 127.0.0.1 only · 5s while runs are active, backoff while idle · <span id="refreshed">—</span></div>
 <div id="warnbar"></div>
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
@@ -105,7 +106,25 @@ esc(String(r.repo||'').split('/')[1]||r.repo||'—')+'</td>'+
 const TH='<tr><th>status</th><th>issue</th><th>repo</th><th>event</th><th>run</th><th>started</th><th>total run time</th><th>transcript</th></tr>';
 async function poll(){try{const res=await fetch('/api/lifecycle',{cache:'no-store'});
 if(!res.ok)throw new Error('HTTP '+res.status);
-const d=await res.json();render(d);}catch(e){document.getElementById('refreshed').textContent='fetch failed: '+e;}}
+const d=await res.json();render(d);
+// The active-run poll's cadence (issue #260): runs in flight or queued
+// read fast at POLL_FAST_MS; an idle board doubles its interval up to
+// POLL_MAX_MS, so a dashboard left open alone does not cost the trace
+// store a fixed 5-second read every five seconds of the day. A failed
+// read returns to the fast cadence so a transient fault cannot hide a
+// run that just started.
+pollDelayMs=((d.in_flight&&d.in_flight.length)||(d.queue&&d.queue.length))?POLL_FAST_MS:Math.min(pollDelayMs*2,POLL_MAX_MS);
+document.getElementById('refreshed').textContent+=' · poll '+fmtS(pollDelayMs/1000);}
+catch(e){document.getElementById('refreshed').textContent='fetch failed: '+e;pollDelayMs=POLL_FAST_MS;}
+finally{schedulePoll();}}
+// The backoff controller: one timer, armed each read with the last read's
+// verdict — and at least POLL_FAST_MS — re-arms itself until the page is
+// closed. `poll()` reads once; `schedulePoll()` reads forever.
+const POLL_FAST_MS=5000;
+const POLL_MAX_MS=48000;
+let pollDelayMs=POLL_FAST_MS;
+let pollTimer=null;
+function schedulePoll(){if(!pollTimer)pollTimer=setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
 function render(d){
 document.getElementById('refreshed').textContent='updated '+shortIso(d.generated_ts)+
 ' · parse_errors='+esc(d.parse_errors);
@@ -305,7 +324,7 @@ async function pollMetrics(){try{const res=await fetch('/api/metrics',{cache:'no
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderMetrics(await res.json());}catch(e){document.getElementById('metrics').innerHTML=
 '<span class="dim">metrics fetch failed: '+esc(String(e))+'</span>';}}
-poll();setInterval(poll,5000);
+poll();
 pollItems();setInterval(pollItems,5000);
 initStageEvents();
 initRetryEvents();
