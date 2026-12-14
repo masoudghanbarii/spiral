@@ -1,10 +1,10 @@
 //! Safety-layer regressions (issue #234): stdout sanitization across
 //! chunk boundaries, NUL stripping, and the durable admission ledger.
 
-use spiral_core::intake::{admit, IntakeState, WebhookEvent};
-use std::collections::VecDeque;
-use spiral_core::stdout_sanitizer::{decode_field, decode_stream, encode_chunk, encode_stream};
 use spiral_core::factory::Factory;
+use spiral_core::intake::{admit, IntakeState, WebhookEvent};
+use spiral_core::stdout_sanitizer::{decode_field, decode_stream, encode_chunk, encode_stream};
+use std::collections::VecDeque;
 
 // ── layer 1: stdout sanitization ─────────────────────────────────────────
 
@@ -106,7 +106,10 @@ fn test_factory() -> Factory {
             cooldown_seconds: 420,
             max_pending: 12,
         },
-        models: Models { chain: vec![], efforts: Default::default() },
+        models: Models {
+            chain: vec![],
+            efforts: Default::default(),
+        },
         release: Release { quiet_minutes: 60 },
         watch: Watch {
             minutes: 10,
