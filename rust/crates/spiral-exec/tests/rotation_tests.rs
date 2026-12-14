@@ -65,6 +65,7 @@ impl FakeAuthority {
         Ok(Issued {
             token: token.to_string(),
             expires_in_seconds: expires_in,
+            scopes: Vec::new(),
         })
     }
 
@@ -142,6 +143,7 @@ fn config(dir: &Path, authority: Arc<dyn TokenAuthority>) -> RotationConfig {
         token_path: dir.join("token"),
         receipt_path: dir.join("receipt"),
         receipt: ReceiptMode::Inline,
+        refresh_budget_seconds: 30.0,
         mounts: vec![BindMount::readonly(
             dir.display().to_string(),
             "/run/spiral/credentials",
@@ -500,7 +502,21 @@ fn d_token_endpoint_redirects_are_refused_not_followed() {
         Issued {
             token: "s1".into(),
             expires_in_seconds: Some(120.0),
+            scopes: Vec::new(),
         }
+    );
+    // A grant that declares its authorization names carries them.
+    let scoped = parse_authority_response(
+        concat!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+            "{\"token\":\"s1\",\"expires_in\":120,\"scopes\":[\"tools:read\",\"tools:list\"]}"
+        )
+        .as_bytes(),
+    )
+    .expect("the scoped grant parses");
+    assert_eq!(
+        scoped.scopes,
+        vec!["tools:read".to_string(), "tools:list".to_string()]
     );
     // Shaped wrong: refused, never guessed at.
     assert!(matches!(

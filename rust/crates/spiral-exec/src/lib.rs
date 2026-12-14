@@ -16,6 +16,7 @@ pub mod executor;
 pub mod github;
 pub mod ingest_github;
 pub mod prober;
+pub mod recovery;
 pub mod rotation;
 pub mod runner;
 pub mod sandbox;

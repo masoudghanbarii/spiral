@@ -190,6 +190,12 @@ reviewers = []
 # route-permission contract regressions and the store round-trip add 62
 # panicking calls (test and contract verdicts only; the endpoints'
 # answers stay words, never a panic). Every other limit is untouched.
+# issue #114: the ratchet moves for the credential refresh recovery —
+# the eight additional-pitfall regressions in `recovery_tests.rs` (the
+# event gate's never-called probe, the classification, budget, no-re-run,
+# hygiene, scope-ceiling, long-task and publication-step verdicts) add
+# 21 panicking calls (test verdicts only; the recovery paths themselves
+# answer words, never a panic). Every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -198,8 +204,8 @@ limit = 36
 since = "2026-12-14T07:39:43Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2538
-since = "2026-12-14T09:20:00Z"
+limit = 2559
+since = "2026-12-14T09:44:15Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

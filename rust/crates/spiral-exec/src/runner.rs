@@ -706,6 +706,12 @@ pub fn run_one(
                 ));
             };
             if let Err(fail) = ticket.checkpoint(now, &mut bounded_sleep) {
+                // The log hygiene (issue #114 — the additional
+                // pitfalls, pitfall 5): the failure's reason is
+                // scrubbed through the live token before it reaches a
+                // comment, a log line or the run's outcome — a
+                // credential never echoes into persisted output.
+                let reason = crate::recovery::scrub(&fail.reason(), ticket.current().token());
                 let _ = github.comment(
                     &repo_full,
                     item.issue,
@@ -717,12 +723,12 @@ pub fn run_one(
                             "Token renewal failed: {} — halting the run \
                              (issue #114: the agent never works on stale or \
                              unrenewable credentials).",
-                            fail.reason()
+                            reason
                         ),
                         &config.home.marker,
                     ),
                 );
-                eprintln!("spiral runner: token renewal failed: {}", fail.reason());
+                eprintln!("spiral runner: token renewal failed: {}", reason);
                 break;
             }
         }
