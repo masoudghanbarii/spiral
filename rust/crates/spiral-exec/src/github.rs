@@ -1896,10 +1896,10 @@ impl GitHub for GhCli {
             "number,title,headRefOid,state,createdAt,mergedAt".into(),
         ];
         let value = self.gh_json(&args)?;
-        let mut prs = parse_pr_list(&value)?;
-        // One view answers one row; odd shapes are read failures, never
-        // truths.
-        Ok(prs.pop())
+        // One view answers ONE object; the list parser's array shape is
+        // a different command. A single row parsed from the object, an
+        // error class on anything else — never a misread.
+        Ok(parse_pr_view(&value))
     }
 
     fn checks(&self, repo: &str, pr: u64) -> Result<Vec<Check>, GhError> {
@@ -2612,6 +2612,34 @@ fn nested_string(value: &Value, field: &str, key: &str) -> Option<String> {
         .and_then(|inner| inner.get(key))
         .and_then(Value::as_str)
         .map(str::to_string)
+}
+
+/// gh's `pr view --json number,title,headRefOid,state,createdAt,mergedAt`:
+/// ONE object, the reconciliation pass's per-row read (issue #182).
+/// A value that is not that object answers `None` — the host carries no
+/// such row (a removed PR), never a misread state.
+fn parse_pr_view(value: &Value) -> Option<PullRequest> {
+    let number = value.get("number")?.as_u64()?;
+    Some(PullRequest {
+        number,
+        title: value
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        body: None,
+        head_sha: as_string(value.get("headRefOid"), "pr headRefOid").unwrap_or_default(),
+        state: value
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_lowercase(),
+        created_at: as_string(value.get("createdAt"), "pr createdAt").unwrap_or_default(),
+        merged_at: value
+            .get("mergedAt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
 }
 
 /// gh's `pr list --json number,title,body,headRefOid,state,createdAt,mergedAt`.
