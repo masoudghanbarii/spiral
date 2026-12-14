@@ -237,24 +237,38 @@ reviewers = []
 # the publisher answers words and Result, never a panic). The lint
 # suppressions limit is untouched (the publisher needs none). Every
 # other limit is untouched.
+# issue #246: the ratchet moves for the merge step's token-scope gate —
+# the pure `spiral_core::merge_permissions` regressions (the parse, the
+# check, the span and the factory `[merge]` round-trips) and the
+# runner's deny/allow/unverified/inert verdicts add 34 panicking calls
+# (test verdicts only; the production paths answer words, enums and
+# Result, never a panic). Every other limit is untouched.
 
 
 
 
-[quality_budget]
+# issue #180: the ratchet moves for the agent governance gate — the
+# diff-measurement git fixtures in the runner agent's test module and
+# the gate's span-attr reads add 8 panicking calls (test verdicts and
+# fixtures only; the gate and the measurement answer words and Option,
+# never a panic).
+# issue #182: the sync plane's regression tests add 137 more (test
+# verdicts and fixtures only; the sync paths answer words and data,
+# never a panic). Every other limit is untouched.
+
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 36
-since = "2026-12-14T22:31:14Z"
+since = "2026-12-14T23:09:49Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2910
-since = "2026-12-14T22:31:14Z"
+limit = 3089
+since = "2026-12-14T23:14:59Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-14T22:31:14Z"
+since = "2026-12-14T23:09:49Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-14T22:31:14Z"
+since = "2026-12-14T23:09:49Z"

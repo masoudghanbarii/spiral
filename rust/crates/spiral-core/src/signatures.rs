@@ -69,7 +69,9 @@ const SAMPLE_LIMIT: usize = 5;
 ///   - `verdict` with `overall` of `fail` or `error`,
 ///   - `action_failed`, `parked`, `rolled_back`, `escaped_defect`,
 ///   - `empty_run` (issue #177), the empty-run gate's no-commits
-///     verdict, signing on its `reason` alone.
+///     verdict, signing on its `reason` alone,
+///   - `anti_churn` (issue #180), the anti-churn gate's rejected-diff
+///     verdict, its detail the class's reason the `note` spells.
 ///
 /// The detail is the first of `attrs.error`, `attrs.status`,
 /// `attrs.note`, `attrs.reason` that exists, normalised (digits, hashes
@@ -92,6 +94,7 @@ pub fn signature(span: &Span) -> Option<String> {
         ),
         "action_failed" | "parked" | "rolled_back" | "escaped_defect" => true,
         "empty_run" => true,
+        "anti_churn" => true,
         _ => false,
     };
     if !failing {

@@ -827,6 +827,7 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         factory_version: "test-factory".into(),
         proxy: None,
         permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: std::collections::BTreeMap::new(),
         assignment: None,

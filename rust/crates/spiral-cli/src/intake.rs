@@ -59,6 +59,9 @@ use spiral_core::owners::{AccountDirectory as OwnerAccountDirectory, TargetOwner
 use spiral_core::provenance::{creating_run, RunFlight};
 use spiral_core::serde_json::json;
 use spiral_core::span::Span;
+use spiral_core::sync::{
+    event_kind_of, sync_enqueued_span, AttemptFence, InboxEventKind, SourceRowInput,
+};
 use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::github::{GhCli, GitHub};
 use spiral_exec::runner as builder_runner;
@@ -67,6 +70,7 @@ use spiral_store::factory_files::{load_builder_prompt, load_factory, load_skills
 use spiral_store::intake_claims::IntakeClaimStore;
 use spiral_store::owner_directory::OwnerDirectory;
 use spiral_store::provenance::ProvenanceIndex;
+use spiral_store::sync::SyncStore;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::path::{Path, PathBuf};
 
@@ -169,6 +173,13 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         }
     };
 
+    // The sync store (issue #182): the `sync/` artifact's presence turns
+    // the durable enqueue on. Absent — the artifact was never stood up —
+    // the intake behaves exactly as before (the observe-first plane;
+    // `spiral sync up` is its activation, the reload cycle re-reads it).
+    let sync_store = SyncStore::open(home);
+    let sync: Option<&SyncStore> = sync_store.present().then_some(&sync_store);
+
     // The shipped connection: one `curl` per (re)connect, until the
     // interrupt. Neither the URL nor the secret is named past this
     // point — the loop's spans and messages carry classes only. The
@@ -224,6 +235,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
             version: &version,
             owners: &owners,
             definition: &definition_id(repo_root),
+            sync,
         };
         // The hooks are rebuilt per cycle: the watcher is borrowed by
         // the hook only while the stream runs, so the cycle's adoption
@@ -448,6 +460,11 @@ fn build_runner_wiring<'a>(
         // the default, the gate resolves inert, the runs are exactly
         // as before.
         permissions: factory.permissions.clone(),
+        // The merge manifest (issue #246): the factory's `[merge]`
+        // table as the operator wrote it — absent is the default, the
+        // merge-scope gate runs nowhere, the runs are exactly as
+        // before.
+        merge_manifest: factory.merge.clone(),
         // The capability catalog (issue #105): the file-backed cache
         // under the Spiral home; an unreadable store is a cold cache —
         // the runs validate against what the catalog can prove, and a
@@ -1036,6 +1053,10 @@ pub struct LoopFrame<'a> {
     pub owners: &'a TargetOwners,
     /// The claiming definition's id (the canonical checkout root).
     pub definition: &'a str,
+    /// The sync store (issue #182), when the `sync/` artifact is present
+    /// under the home: the durable enqueue's edge. `None` keeps the
+    /// intake exactly as before (the observe-first activation).
+    pub sync: Option<&'a SyncStore>,
 }
 
 /// The intake loop (issue #40). Until `stop`: open the stream, emit
@@ -1062,6 +1083,15 @@ pub fn stream_loop<O: SseOpener>(
     let mut ever_opened = false;
     let mut broken_at: Option<f64> = None;
     let mut pending: Vec<String> = Vec::new();
+
+    // The durable inbox's recovery (issue #182): the pending rows of an
+    // interrupted attempt replay exactly once at the start — the durable
+    // seen-ledger preloaded first, so an already-judged delivery meets
+    // the duplicate gate and never re-queues its run.
+    if let Some(sync) = frame.sync {
+        preload_durable_seen(store, &mut state);
+        replay_inbox(sync, frame, &mut state, hooks, runner);
+    }
 
     loop {
         // The hot-reload check (issue #155): the outer loop top, before
@@ -1199,11 +1229,20 @@ pub fn stream_loop<O: SseOpener>(
 /// order the issue gives): the transport's signature gate first, the
 /// delivery's being-seen bookkeeping, the commit-hash normalisation
 /// against the store's known commits (issue #139), then the eleven-gate
-/// [`admit`],
-/// then the cross-definition claim (issue #127) before anything is
-/// queued — every verdict with its own span. One event's problems are
-/// never the loop's: an append that fails is a stderr line, and the
-/// stream goes on.
+/// [`admit`], then the cross-definition claim (issue #127) before
+/// anything is queued — every verdict with its own span. One event's
+/// problems are never the loop's: an append that fails is a stderr line,
+/// and the stream goes on.
+///
+/// The durable enqueue (issue #182) rides the frame's head: the **signed
+/// events of a bound repository go into the durable inbox first — one
+/// batched flush per binding** (the burst window's one write commitment,
+/// never a per-event write) — then the attempt anchors, then the push
+/// coalescing, then this judging, then the boundary's completion (the
+/// consumed seqs leave the record in one commit). A kill mid-frame
+/// leaves the rows in the record: the next start replays them (the
+/// durable seen-ledger keeps an already-judged delivery from
+/// re-queuing its run).
 fn judge_frame(
     events: &[SseEvent],
     secret: &str,
@@ -1214,12 +1253,18 @@ fn judge_frame(
 ) {
     let LoopFrame {
         store,
-        claims,
         factory,
         version,
-        owners,
         definition,
+        sync,
+        ..
     } = frame;
+
+    // -- the pre-pass: parse + verify (the transport gate) ------------------
+    // Identical with and without the sync store: the signed events
+    // continue to `judge_signed`, the bad-signature events carry their
+    // span and stop here exactly as before.
+    let mut signed: Vec<WebhookEvent> = Vec::new();
     for sse in events {
         let webhook = WebhookEvent::parse(sse);
         // The transport gate (snapshot §1): fail-closed. A missing
@@ -1239,6 +1284,151 @@ fn judge_frame(
             );
             continue;
         }
+        signed.push(webhook);
+    }
+
+    // -- the durable enqueue + attempt anchor + coalescing (issue #182) ----
+    // The frame's rows per binding, ONE batched flush per repo (the
+    // burst window's one write), the coalescing collapsing superseded
+    // pushes (the rows an already-started attempt anchors stand), and
+    // the claim the boundary completion reads.
+    let mut consumed: Vec<(String, AttemptFence, Vec<u64>)> = Vec::new();
+    let coalesced_away: &mut std::collections::HashSet<(String, String)> =
+        &mut std::collections::HashSet::new();
+    if let Some(sync) = sync {
+        let epoch_frame = (hooks.now)();
+        let mut by_repo: std::collections::BTreeMap<String, Vec<SourceRowInput>> =
+            std::collections::BTreeMap::new();
+        for webhook in &signed {
+            if let Some(source) = webhook.repo() {
+                if factory.target(source).is_some() && !webhook.delivery.is_empty() {
+                    by_repo
+                        .entry(source.to_string())
+                        .or_default()
+                        .push(durable_row(webhook));
+                }
+            }
+        }
+        for (repo, rows) in by_repo {
+            // The enqueue: one committed write for the whole batch; a
+            // failed commit leaves the record exactly as before (the
+            // rollback) and this frame degrades to judging as before —
+            // the stderr note names the gap.
+            let enqueued = match sync.enqueue_batch(&repo, &rows, epoch_frame, None) {
+                Ok(enqueued) => enqueued,
+                Err(e) => {
+                    eprintln!("spiral intake: the durable enqueue failed for {repo}: {e}");
+                    continue;
+                }
+            };
+            if !enqueued.is_empty() {
+                append(
+                    store,
+                    &sync_enqueued_span(
+                        &repo,
+                        enqueued.len(),
+                        Some((
+                            enqueued.first().expect("non-empty").seq,
+                            enqueued.last().expect("non-empty").seq,
+                        )),
+                        &stamp(epoch_frame),
+                        version,
+                    ),
+                );
+            }
+            // The coalescing at the processing boundary, before the
+            // anchor claim: the unanchored superseded pushes collapse to
+            // the latest head, the rows of a live attempt stand. The
+            // coalesced deliveries' events leave the frame's judging —
+            // the record's rows are the truth they were superseded by.
+            let seqs_before: std::collections::HashSet<u64> =
+                enqueued.iter().map(|row| row.seq).collect();
+            if sync.coalesce(&repo).unwrap_or(0) > 0 {
+                if let Some(record) = sync.source(&repo) {
+                    let surviving: std::collections::HashSet<u64> =
+                        record.rows.iter().map(|row| row.seq).collect();
+                    for row in &enqueued {
+                        if !surviving.contains(&row.seq) {
+                            coalesced_away.insert((repo.clone(), row.delivery.clone()));
+                        }
+                    }
+                }
+            }
+            // The attempt: the frame's claim under its own generation —
+            // the anchor the coalescing preserved the positions under,
+            // the fence the boundary completion revalidates.
+            let seqs: Vec<u64> = {
+                let after: std::collections::HashSet<u64> = sync
+                    .source(&repo)
+                    .map(|record| record.rows.iter().map(|row| row.seq).collect())
+                    .unwrap_or_default();
+                let mut seqs: Vec<u64> = seqs_before
+                    .into_iter()
+                    .filter(|seq| after.contains(seq))
+                    .collect();
+                seqs.sort_unstable();
+                seqs
+            };
+            match sync.begin_attempt(&repo, definition, (hooks.now)()) {
+                Ok(fence) => consumed.push((repo, fence, seqs)),
+                Err(e) => {
+                    // A fresh foreign claim holds the record (another
+                    // worker, another replica): the frame judges, and
+                    // the rows the winner's attempt then consumes read
+                    // back what this frame's spans already say.
+                    let _ = e;
+                }
+            }
+        }
+    }
+
+    // -- the judging (unchanged semantics, per signed event) ---------------
+    for webhook in &signed {
+        if let Some(source) = webhook.repo() {
+            if coalesced_away.contains(&(source.to_string(), webhook.delivery.clone())) {
+                // Coalesced to a newer head before the attempt claimed
+                // it: no judgement of a superseded push.
+                continue;
+            }
+        }
+        judge_signed(webhook, frame, state, hooks, runner);
+    }
+
+    // -- the boundary completion (issue #182) ------------------------------
+    // One commit per binding: the consumed rows leave the record, the
+    // cursor advances, the claim drops. A stale fence refuses — the
+    // winner consumed them — and nothing is written.
+    for (repo, fence, seqs) in consumed {
+        let Some(sync) = sync else {
+            continue;
+        };
+        // A stale fence (the winner consumed the rows) writes nothing;
+        // this frame's spans stand either way.
+        let _ = sync.complete_attempt(&repo, &seqs, &fence, (hooks.now)());
+    }
+}
+
+/// One signed event's judging — the pre-existing per-event body the
+/// frame loop ran for every verified delivery (`event_seen` through the
+/// [`admit`] match, the owner gate and the cross-definition claim
+/// included), unchanged in every verdict.
+fn judge_signed(
+    webhook: &WebhookEvent,
+    frame: &LoopFrame<'_>,
+    state: &mut IntakeState,
+    hooks: &mut LoopHooks<'_>,
+    runner: Option<&RunnerWiring<'_>>,
+) {
+    let LoopFrame {
+        store,
+        claims,
+        factory,
+        version,
+        owners,
+        definition,
+        sync: _sync,
+    } = frame;
+    {
         // A signed delivery is seen, whatever the gates then say — the
         // event's arrival span, before the read-only [`admit`].
         let epoch = (hooks.now)();
@@ -1252,7 +1442,7 @@ fn judge_frame(
         let provenance = match runner {
             Some(wiring) => wiring.queue.current().and_then(|current| {
                 creating_run(
-                    &webhook,
+                    webhook,
                     &wiring.marker,
                     Some(RunFlight {
                         run: current.run,
@@ -1262,7 +1452,7 @@ fn judge_frame(
             }),
             None => None,
         };
-        let mut seen = event_seen_span(&webhook, &stamp(epoch), version);
+        let mut seen = event_seen_span(webhook, &stamp(epoch), version);
         if let Some(found) = &provenance {
             found.apply_to(&mut seen);
         }
@@ -1288,7 +1478,7 @@ fn judge_frame(
         // besides), so correlation never happens silently and the
         // mismatch is on the record. Observed, not rejected: the gates
         // beneath still judge the event as themselves.
-        if let Some(seed) = spiral_core::loop_guard::webhook_commit_sha(&webhook) {
+        if let Some(seed) = spiral_core::loop_guard::webhook_commit_sha(webhook) {
             let known = known_commits(store);
             if spiral_core::loop_guard::normalize_commit_sha(seed, &known).is_none() {
                 eprintln!(
@@ -1296,7 +1486,7 @@ fn judge_frame(
                 );
                 append(
                     store,
-                    &unmatched_webhook_span(&webhook, seed, &stamp(epoch), version),
+                    &unmatched_webhook_span(webhook, seed, &stamp(epoch), version),
                 );
             }
         }
@@ -1306,7 +1496,7 @@ fn judge_frame(
         // read-only judge counts it.
         state.prune_runs_by_item(epoch, factory.loop_guard.count_window_seconds);
 
-        match admit(&webhook, state, factory, epoch) {
+        match admit(webhook, state, factory, epoch) {
             Admit::Queue(mut job) => {
                 // The owner gate (issue #126): a target that names an
                 // owner queues only a resolved one — the resolved email
@@ -1325,7 +1515,7 @@ fn judge_frame(
                         None => {
                             state.record_seen(&webhook.delivery, epoch);
                             let mut span = skipped_span(
-                                &webhook,
+                                webhook,
                                 SkipReason::OwnerUnresolved,
                                 None,
                                 &stamp(epoch),
@@ -1337,7 +1527,7 @@ fn judge_frame(
                                     .insert("owner_reason".into(), json!(error.code()));
                             }
                             append(store, &span);
-                            continue;
+                            return;
                         }
                     }
                 }
@@ -1350,21 +1540,21 @@ fn judge_frame(
                 // is another definition's run to make; a registry that
                 // reads or writes not is a bypass waiting, so the event
                 // drops.
-                let key = match intake_event_key(&webhook) {
+                let key = match intake_event_key(webhook) {
                     Some(key) => key,
                     None => {
                         state.record_seen(&webhook.delivery, epoch);
                         append(
                             store,
                             &skipped_span(
-                                &webhook,
+                                webhook,
                                 SkipReason::RegistryUnavailable,
                                 None,
                                 &stamp(epoch),
                                 version,
                             ),
                         );
-                        continue;
+                        return;
                     }
                 };
                 let claim_ts = stamp(epoch);
@@ -1375,9 +1565,9 @@ fn judge_frame(
                         state.record_seen(&webhook.delivery, epoch);
                         append(
                             store,
-                            &claimed_elsewhere_span(&webhook, &claimant, &claim_ts, version),
+                            &claimed_elsewhere_span(webhook, &claimant, &claim_ts, version),
                         );
-                        continue;
+                        return;
                     }
                     Ok(ClaimOutcome::Won) => {}
                     Err(e) => {
@@ -1386,14 +1576,14 @@ fn judge_frame(
                         append(
                             store,
                             &skipped_span(
-                                &webhook,
+                                webhook,
                                 SkipReason::RegistryUnavailable,
                                 None,
                                 &stamp(epoch),
                                 version,
                             ),
                         );
-                        continue;
+                        return;
                     }
                 }
                 // The queue carries the bookkeeping with it (the seen
@@ -1442,7 +1632,7 @@ fn judge_frame(
                 state.record_seen(&webhook.delivery, epoch);
                 append(
                     store,
-                    &queue_full_drop_span(&webhook, &stamp(epoch), version),
+                    &queue_full_drop_span(webhook, &stamp(epoch), version),
                 );
             }
             Admit::Skip(reason) => {
@@ -1452,9 +1642,9 @@ fn judge_frame(
                 // named, the per-item ceiling carrying its counts.
                 if let Some(guard_reason) = reason.loop_guard_reason() {
                     let span =
-                        loop_guard_span(&webhook, guard_reason, state, factory, epoch, version);
+                        loop_guard_span(webhook, guard_reason, state, factory, epoch, version);
                     append(store, &span);
-                    continue;
+                    return;
                 }
                 // The cooldown carries the remaining seconds it holds
                 // (snapshot §7); the other reasons carry nothing.
@@ -1466,13 +1656,103 @@ fn judge_frame(
                 };
                 append(
                     store,
-                    &skipped_span(&webhook, reason, remaining, &stamp(epoch), version),
+                    &skipped_span(webhook, reason, remaining, &stamp(epoch), version),
                 );
             }
             Admit::NotifyOnly => {
                 state.record_seen(&webhook.delivery, epoch);
-                append(store, &notify_only_span(&webhook, &stamp(epoch), version));
+                append(store, &notify_only_span(webhook, &stamp(epoch), version));
             }
+        }
+    }
+    let _ = claims;
+}
+
+/// The crash recovery's replay (issue #182): every binding's pending
+/// rows re-judge exactly once, under a fresh attempt — the coalescing
+/// at the boundary first (superseded pushes collapse), then the rows in
+/// seq order through the usual judging, then one consumption commit.
+/// A row whose delivery the durable seen-ledger holds (already judged
+/// before the kill) meets its duplicate gate: the replay never
+/// re-queues its run.
+fn replay_inbox(
+    sync: &SyncStore,
+    frame: &LoopFrame<'_>,
+    state: &mut IntakeState,
+    hooks: &mut LoopHooks<'_>,
+    runner: Option<&RunnerWiring<'_>>,
+) {
+    for binding in sync.bindings() {
+        let repo = binding.repo.clone();
+        let Ok(_first) = sync.begin_attempt(&repo, frame.definition, (hooks.now)()) else {
+            // Someone else holds the record: their attempt owns the rows.
+            continue;
+        };
+        let _dropped = sync.coalesce(&repo);
+        let Some(record) = sync.source(&repo) else {
+            continue;
+        };
+        for row in &record.rows {
+            // The row is the transport's durably received event: the
+            // synthetic webhook carries its event type, delivery and
+            // body — the signature gate is NOT re-run (the row exists
+            // because the gate passed at receipt), the gates judge.
+            let webhook = WebhookEvent {
+                event: row.event_name().to_string(),
+                delivery: row.delivery.clone(),
+                signature: None,
+                body: row.body_json(),
+            };
+            judge_signed(&webhook, frame, state, hooks, runner);
+        }
+        let seqs: Vec<u64> = record.rows.iter().map(|row| row.seq).collect();
+        let _ = sync.complete_attempt(&repo, &seqs, &_first, (hooks.now)());
+    }
+}
+
+/// One webhook event's durable row shape (the burst window's input):
+/// the delivery id, the event type and action, the row kind, the push
+/// head and the raw body — never a secret, never a signature header.
+fn durable_row(webhook: &WebhookEvent) -> SourceRowInput {
+    let event = webhook.event.clone();
+    let kind = event_kind_of(&event);
+    let mut row = SourceRowInput::new(webhook.delivery.clone(), event, kind)
+        .with_action(webhook.action().map(|a: &str| a.to_string()));
+    if kind == InboxEventKind::Push {
+        // The head the coalescing collapses to (the loop guard's sha
+        // read is the same fact).
+        row.head = spiral_core::loop_guard::webhook_commit_sha(webhook).map(String::from);
+    }
+    if let Some(body) = &webhook.body {
+        row.body = Some(body.to_string());
+    }
+    row
+}
+
+/// The durable seen-ledger's preload (issue #182): the `event_seen`
+/// spans' delivery ids — the batch fetch's one pass and the fleet file's
+/// — so a replayed row meets its already-judged delivery in this state
+/// and the duplicate gate skips it. `record_seen`'s 7-day retention
+/// keeps the map bounded.
+fn preload_durable_seen(store: &TraceStore, state: &mut IntakeState) {
+    let mut spans = store.fleet_spans();
+    if let Ok(batch) = store.read_all_items() {
+        spans.extend(batch.into_spans().0.into_values().flatten());
+    }
+    for span in spans {
+        if span.kind != "event_seen" {
+            continue;
+        }
+        let delivery = span
+            .attrs
+            .get("delivery")
+            .and_then(serde_json::Value::as_str)
+            .map(String::from);
+        let Some(delivery) = delivery else {
+            continue;
+        };
+        if let Some(epoch) = spiral_core::watch::ts_epoch(&span.ts) {
+            state.record_seen(&delivery, epoch as f64);
         }
     }
 }

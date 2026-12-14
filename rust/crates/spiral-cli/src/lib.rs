@@ -32,6 +32,7 @@ pub mod run;
 pub mod score;
 pub mod serve;
 pub mod stage_index;
+pub mod sync;
 pub mod template;
 pub mod test_support;
 pub mod triggers;
