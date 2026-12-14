@@ -5,7 +5,8 @@
 
 use serde_json::{json, Value};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
-use spiral_core::state::{fold, ItemState, ItemView};
+use spiral_core::state::{fold, fold_batch, ItemState, ItemView};
+use std::collections::BTreeMap;
 
 const ITEM: &str = "masoudghanbarii/spiral#14";
 
@@ -1033,4 +1034,152 @@ fn the_newest_check_conclusion_is_surfaced_in_the_view() {
     let view = one("2026-12-10T21:00:00Z", "run_started", json!({}));
     let value: Value = serde_json::to_value(&view).unwrap();
     assert!(value.get("ci_conclusion").is_none(), "unset stays absent");
+}
+
+// ------------------------------------------------- the batch fold (#179)
+
+/// A span for an arbitrary item (the batch fold's map keys are items).
+fn sp_of(item: &ItemRef, ts: &str, kind: &str, run: Option<u64>, attrs: serde_json::Value) -> Span {
+    Span::new(
+        span_id("daemon", &format!("{ts}:{kind}:{}", item.issue)),
+        ts.into(),
+        Some(item.clone()),
+        run,
+        Stage::Intake,
+        kind,
+        "daemon",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+fn ref_of(n: u64) -> ItemRef {
+    ItemRef {
+        owner: "masoudghanbarii".into(),
+        repo: "spiral".into(),
+        issue: n,
+    }
+}
+
+/// The batch fold folds every item in one pass, per-item results exactly
+/// `fold`'s — the parity the listing rewires stand on.
+#[test]
+fn fold_batch_parity_with_per_item_fold() {
+    let a = ref_of(1);
+    let b = ref_of(2);
+    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    spans_by_item.insert(
+        a.clone(),
+        vec![
+            sp_of(
+                &a,
+                "2026-12-10T21:00:00Z",
+                "run_started",
+                Some(11),
+                json!({}),
+            ),
+            sp_of(
+                &a,
+                "2026-12-10T21:01:00Z",
+                "verdict",
+                Some(11),
+                json!({"overall": "fail"}),
+            ),
+        ],
+    );
+    spans_by_item.insert(
+        b.clone(),
+        vec![sp_of(
+            &b,
+            "2026-12-10T21:02:00Z",
+            "queued",
+            Some(12),
+            json!({}),
+        )],
+    );
+    let folded = fold_batch(&spans_by_item);
+    assert_eq!(folded.len(), 2);
+    assert_eq!(folded[&a], fold(&spans_by_item[&a]));
+    assert_eq!(folded[&b], fold(&spans_by_item[&b]));
+    // The fail verdict counts a retry and holds the item `Building` —
+    // per-item fold semantics carried through the batch map.
+    assert_eq!(folded[&a].state, Some(ItemState::Building));
+    assert_eq!(folded[&a].retries, 1);
+    assert_eq!(folded[&b].state, Some(ItemState::Queued));
+}
+
+/// A view the fold left item-less (nothing in the file carried a ref)
+/// adopts its map key — the store-file-authoritative fill rule every
+/// listing loop used to inline, now uniform in the one pass. A span's own
+/// ref still wins over the key where present (parity with per-item fold:
+/// the fill only ever fills, never overrides).
+#[test]
+fn fold_batch_fills_the_item_from_the_store_file_key() {
+    // The fill path: an empty file folds to the default view (`item`
+    // unset), and the batch fold fills it from the map key.
+    let mut empty_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    empty_by_item.insert(ref_of(9), vec![]);
+    let folded = fold_batch(&empty_by_item);
+    assert_eq!(folded[&ref_of(9)].item, Some(ref_of(9)));
+    assert_eq!(folded[&ref_of(9)].state, None);
+
+    // The no-override path: a span's own ref wins over the map key — a
+    // file of `key` holding a span that carries `other` folds to
+    // `view.item == other`, exactly what a per-item `fold` produced.
+    let key = ref_of(7);
+    let other = ref_of(8);
+    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    spans_by_item.insert(
+        key.clone(),
+        vec![sp_of(
+            &other,
+            "2026-12-10T21:00:00Z",
+            "queued",
+            Some(11),
+            json!({}),
+        )],
+    );
+    let folded = fold_batch(&spans_by_item);
+    assert_eq!(folded[&key].item, Some(other.clone()));
+}
+
+/// Order and emptiness of the batch fold: keys iterate in the map's
+/// canonical order; an empty map folds empty.
+#[test]
+fn fold_batch_order_and_empty_input() {
+    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    spans_by_item.insert(
+        ref_of(3),
+        vec![sp_of(
+            &ref_of(3),
+            "2026-12-10T21:00:00Z",
+            "queued",
+            Some(11),
+            json!({}),
+        )],
+    );
+    spans_by_item.insert(
+        ref_of(1),
+        vec![sp_of(
+            &ref_of(1),
+            "2026-12-10T21:00:00Z",
+            "queued",
+            Some(11),
+            json!({}),
+        )],
+    );
+    spans_by_item.insert(
+        ref_of(2),
+        vec![sp_of(
+            &ref_of(2),
+            "2026-12-10T21:00:00Z",
+            "queued",
+            Some(11),
+            json!({}),
+        )],
+    );
+    let folded = fold_batch(&spans_by_item);
+    let keys: Vec<u64> = folded.keys().map(|i| i.issue).collect();
+    assert_eq!(keys, vec![1, 2, 3], "canonical order, one pass");
+    assert!(fold_batch(&BTreeMap::new()).is_empty());
 }

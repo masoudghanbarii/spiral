@@ -428,6 +428,142 @@ fn test_workitems_empty_store_is_empty_list_with_200() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The N+1 regression seam (issue #179): a 100-item fleet answers the
+/// queue snapshot with a **constant** number of store read operations —
+/// `trace_reads` counts them, one bulk fetch regardless of fleet size —
+/// while every row still agrees with the per-item reference the old
+/// read loop computed (fold + the store-file item fill, `run_count` from
+/// the fold's run list), and parse errors still surface.
+#[test]
+fn test_workitems_hundred_item_store_batches_the_reads() {
+    let home = tmp_path("workitems-batch-100");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for n in 1..=100u64 {
+            let item = format!("masoudghanbarii/spiral#{n}");
+            store
+                .append(&work_span(
+                    &item,
+                    Some(100 + n),
+                    &format!("2026-12-10T21:{:02}:{:02}Z", n % 60, n / 60),
+                    "run_started",
+                    serde_json::json!({}),
+                ))
+                .unwrap();
+            store
+                .append(&work_span(
+                    &item,
+                    Some(100 + n),
+                    &format!("2026-12-10T22:{:02}:{:02}Z", n % 60, n / 60),
+                    "queued",
+                    serde_json::json!({}),
+                ))
+                .unwrap();
+        }
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    // The constant: one bulk fetch's store operations — the per-item
+    // pattern this replaced would read 101 (the listing + one per item).
+    assert!(
+        payload["trace_reads"].as_u64().unwrap() <= 4,
+        "the queue snapshot must stay O(1) in store operations, got {}",
+        payload["trace_reads"]
+    );
+    // The whole fleet came through, each row agreeing with the per-item
+    // reference (`fold` of that item's file): state, runs, last activity.
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 100);
+    let store = TraceStore::open(&std::path::PathBuf::from(&home)).unwrap();
+    for row in items {
+        let label = row["item"].as_str().unwrap();
+        let trace = store.read_item(&label.parse().unwrap());
+        let view = spiral_core::state::fold(&trace.spans);
+        assert_eq!(row["state"], "building");
+        assert_eq!(row["run_count"], serde_json::json!(view.runs.len()));
+        assert_eq!(row["last_ts"], serde_json::to_value(&view.last_ts).unwrap());
+    }
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The batch fetch's per-item parity over a **mixed** store — present,
+/// malformed lines and the row build's additive keys — against the
+/// endpoint the per-item loop served, on the same bytes of store (issue
+/// #179): the payload's read-shape keys are unchanged except the new
+/// additive `trace_reads`.
+#[test]
+fn test_workitems_payload_parity_with_the_per_item_reference() {
+    let home = tmp_path("workitems-batch-parity");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // Two well-formed items and one bad line mid-file: the tolerant
+        // reader and the error count must ride through the batch fetch.
+        for (item, ts, kind) in [
+            ("masoudghanbarii/spiral#1", "2026-12-10T21:00:00Z", "queued"),
+            (
+                "masoudghanbarii/spiral#2",
+                "2026-12-10T21:01:00Z",
+                "run_started",
+            ),
+            ("masoudghanbarii/spiral#2", "2026-12-10T21:02:00Z", "queued"),
+        ] {
+            store
+                .append(&work_span(item, Some(7), ts, kind, serde_json::json!({})))
+                .unwrap();
+        }
+        let bad = std::fs::OpenOptions::new()
+            .append(true)
+            .open(std::path::Path::new(&home).join("traces/masoudghanbarii__spiral/2.jsonl"))
+            .unwrap();
+        use std::io::Write as _;
+        writeln!(&bad, "{{\"ts\": broken").unwrap();
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["parse_errors"], serde_json::json!(1));
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    // Per-item reference, the old loop's exact computation.
+    let store = TraceStore::open(&std::path::PathBuf::from(&home)).unwrap();
+    for row in items {
+        let label = row["item"].as_str().unwrap();
+        let trace = store.read_item(&label.parse().unwrap());
+        let mut view = spiral_core::state::fold(&trace.spans);
+        if view.item.is_none() {
+            view.item = Some(label.parse().unwrap());
+        }
+        assert_eq!(row["state"], serde_json::to_value(&view.state).unwrap());
+        assert_eq!(row["last_ts"], serde_json::to_value(&view.last_ts).unwrap());
+        assert_eq!(row["runs"], serde_json::to_value(&view.runs).unwrap());
+        // The row build's additive keys are all present.
+        for key in [
+            "run_count",
+            "latest_run_status",
+            "last_outcome",
+            "retry",
+            "manual_run",
+        ] {
+            assert!(row.get(key).is_some(), "row lost the {key} key");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Two items fold to their views, newest `last_ts` first, snake_case
 /// states, and malformed lines are counted in `parse_errors`.
 #[test]

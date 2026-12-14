@@ -358,15 +358,18 @@ pub(crate) fn effective_mode(factory: &Factory, capability: Capability, evidence
 /// repeat effect from happening. The release decisions read the span
 /// history too, for the soaked items and the last rollback (issue #33).
 pub(crate) fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>) {
-    let mut spans = Vec::new();
-    match store.list_items() {
-        Ok(items) => {
-            for item in items {
-                spans.extend(store.read_item(&item).spans);
-            }
+    let mut spans = match store.read_all_items() {
+        Ok(batch) => batch
+            .into_spans()
+            .0
+            .into_values()
+            .flatten()
+            .collect::<Vec<Span>>(),
+        Err(e) => {
+            eprintln!("spiral run: could not list work items: {e}");
+            Vec::new()
         }
-        Err(e) => eprintln!("spiral run: could not list work items: {e}"),
-    }
+    };
     // The fleet file holds the item-less spans — the watch's probes and
     // deploy facts, and the watch actions' own key-guarding spans
     // (issue #34) — and they decide like any other span.
@@ -401,18 +404,15 @@ fn link_defect_pass(
     now: &str,
 ) -> (usize, usize) {
     // The store's item spans, as the linker reads them: per item, in the
-    // reader's order (`ts`, then `id`).
-    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
-    let items = match store.list_items() {
-        Ok(items) => items,
+    // reader's order (`ts`, then `id`) — the batch fetch's one pass
+    // (issue #179).
+    let spans_by_item: BTreeMap<ItemRef, Vec<Span>> = match store.read_all_items() {
+        Ok(batch) => batch.into_spans().0,
         Err(e) => {
             eprintln!("spiral run: escaped-defect linking: could not list work items: {e}");
             return (0, 0);
         }
     };
-    for item in items {
-        spans_by_item.insert(item.clone(), store.read_item(&item).spans);
-    }
     let links = link_defects(views, &spans_by_item, &store.fleet_spans());
     let (mut linked, mut recorded) = (0usize, 0usize);
     for link in links {
@@ -489,18 +489,15 @@ fn experiment_pass(
     factory_version: &str,
     now: &str,
 ) {
-    // The item traces, the scorecards they fold into, and the ledger.
-    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
-    let items = match store.list_items() {
-        Ok(items) => items,
+    // The item traces, the scorecards they fold into, and the ledger —
+    // the batch fetch's one pass (issue #179).
+    let spans_by_item: BTreeMap<ItemRef, Vec<Span>> = match store.read_all_items() {
+        Ok(batch) => batch.into_spans().0,
         Err(e) => {
             eprintln!("spiral run: experiment ledger: could not list work items: {e}");
             return;
         }
     };
-    for item in items {
-        spans_by_item.insert(item.clone(), store.read_item(&item).spans);
-    }
     let all_scorecards: Vec<Scorecard> = spans_by_item
         .values()
         .flat_map(|spans| scorecards(spans))

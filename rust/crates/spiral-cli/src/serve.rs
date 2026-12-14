@@ -677,14 +677,19 @@ pub fn collect_payload(options: &Options) -> Value {
     enrich_run_snapshots(&mut payload, &stats);
     // Issue #93: the delivery-quality rows (the verify-deliveries sweep's
     // spans) surface here — one row per shipped issue, plus the fleet
-    // summary.
+    // summary. The batch fetch reads the whole fleet in one pass (issue
+    // #179); a store that cannot list contributes nothing, exactly as
+    // the per-item scan it replaced degraded.
     if let Ok(store) = TraceStore::open(spiral_home()) {
-        let mut spans = Vec::new();
-        if let Ok(items) = store.list_items() {
-            for item in items {
-                spans.extend(store.read_item(&item).spans);
-            }
-        }
+        let spans = match store.read_all_items() {
+            Ok(batch) => batch
+                .into_spans()
+                .0
+                .into_values()
+                .flatten()
+                .collect::<Vec<Span>>(),
+            Err(_) => Vec::new(),
+        };
         let rows = spiral_core::delivery::delivery_quality_rows(&spans);
         if let Some(o) = payload.as_object_mut() {
             o.insert(
@@ -1113,10 +1118,15 @@ pub fn workitems_payload(home: &str) -> Value {
         Ok(store) => store,
         Err(e) => return on_error(format!("trace store: {e}")),
     };
-    let list = match store.list_items() {
-        Ok(list) => list,
+    // The batch query layer (issue #179): every item's trace in one bulk
+    // fetch — one store query replacing the listing + per-item reads the
+    // endpoint used to run against a growing fleet.
+    let batch = match store.read_all_items() {
+        Ok(batch) => batch,
         Err(e) => return on_error(format!("trace store listing: {e}")),
     };
+    let trace_reads = batch.stats.store_ops;
+    let (spans_by_item, parse_errors) = batch.into_spans();
     // The trigger rules table (issue #141): loaded once, the same read
     // the manual-run endpoint makes — every row's `manual_run` field
     // folds the same configuration the backend acts on.
@@ -1126,22 +1136,19 @@ pub fn workitems_payload(home: &str) -> Value {
     /// Chronological sort key of a span timestamp — the tuple
     /// [`spiral_core::span::ts_key`] returns (an alias for bookkeeping).
     type TsKey = (u64, u64, u64, u64, u64, u64, u64);
-    let mut parse_errors: usize = 0;
+    // The batch fold (issue #179): every item's view from the one pass;
+    // the store file's item ref fills any view the fold left item-less.
+    let views = spiral_core::state::fold_batch(&spans_by_item);
     let mut rows: Vec<(Option<TsKey>, String, Value)> = Vec::new();
-    for item in list {
-        let trace = store.read_item(&item);
-        parse_errors += trace.parse_errors;
-        let mut view: ItemView = state::fold(&trace.spans);
-        if view.item.is_none() {
-            view.item = Some(item); // the store file's item ref is authoritative
-        }
+    for (item, spans) in &spans_by_item {
+        let view = &views[item];
         // The pipeline-board card context (issue #103): run count,
         // latest run status and the last finished run's outcome —
         // additive keys on the folded view.
-        let latest = latest_run_status(&trace.spans);
+        let latest = latest_run_status(spans);
         let mut last_outcome: Option<Outcome> = None;
         let mut last_finished: Option<TsKey> = None;
-        for card in scorecards(&trace.spans) {
+        for card in scorecards(spans) {
             if card.outcome == Outcome::InFlight {
                 continue;
             }
@@ -1163,7 +1170,7 @@ pub fn workitems_payload(home: &str) -> Value {
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_default();
-        let mut row = serde_json::to_value(&view).unwrap_or_default();
+        let mut row = serde_json::to_value(view).unwrap_or_default();
         if let Some(obj) = row.as_object_mut() {
             obj.insert("run_count".into(), serde_json::json!(view.runs.len()));
             obj.insert(
@@ -1181,7 +1188,7 @@ pub fn workitems_payload(home: &str) -> Value {
             // The retry button's state (issue #115): the pure fold of the
             // same spans — whether a retry is allowed right now, why not,
             // and the pending/attempt linkage of a submitted retry.
-            let retry = spiral_core::retry::status(&trace.spans);
+            let retry = spiral_core::retry::status(spans);
             obj.insert(
                 "retry".into(),
                 serde_json::to_value(retry).unwrap_or(Value::Null),
@@ -1192,7 +1199,7 @@ pub fn workitems_payload(home: &str) -> Value {
             let configured = view.item.as_ref().is_some_and(|item_ref| {
                 spiral_core::force_start::trigger_configured(&trigger_rules, item_ref)
             });
-            let manual_run = spiral_core::force_start::status(&trace.spans, configured);
+            let manual_run = spiral_core::force_start::status(spans, configured);
             obj.insert(
                 "manual_run".into(),
                 serde_json::to_value(manual_run).unwrap_or(Value::Null),
@@ -1205,6 +1212,12 @@ pub fn workitems_payload(home: &str) -> Value {
     serde_json::json!({
         "items": items,
         "parse_errors": parse_errors,
+        // The batch layer's operation counts (issue #179): the store
+        // read operations this build issued — a fixed small number per
+        // request (one bulk fetch), where the per-item pattern grew with
+        // the fleet. The N+1 regression seam; the desktop's freshness
+        // signal.
+        "trace_reads": trace_reads,
     })
 }
 
@@ -1264,17 +1277,20 @@ pub fn scorecards_payload(home: &str) -> Value {
         Ok(store) => store,
         Err(e) => return on_error(format!("trace store: {e}")),
     };
-    let list = match store.list_items() {
-        Ok(list) => list,
+    // The batch query layer (issue #179): one bulk fetch for the whole
+    // fleet, the spans read per item from it (never one store query per
+    // item).
+    let batch = match store.read_all_items() {
+        Ok(batch) => batch,
         Err(e) => return on_error(format!("trace store listing: {e}")),
     };
+    let (spans_by_item, _) = batch.into_spans();
     /// Chronological sort key of a span timestamp (an alias for
     /// bookkeeping here).
     type TsKey = (u64, u64, u64, u64, u64, u64, u64);
     let mut rows: Vec<(Option<TsKey>, String, u64, Scorecard)> = Vec::new();
-    for item in list {
-        let trace = store.read_item(&item);
-        for mut card in scorecards(&trace.spans) {
+    for (item, spans) in &spans_by_item {
+        for mut card in scorecards(spans) {
             if card.outcome == Outcome::InFlight {
                 continue; // finished runs only (ADR-0001 F7)
             }
@@ -2437,21 +2453,24 @@ fn reviews_payload(home: &PathBuf) -> Value {
         Ok(store) => store,
         Err(e) => return on_error(format!("trace store: {e}")),
     };
-    let list = match store.list_items() {
-        Ok(list) => list,
+    // The batch query layer (issue #179): the whole fleet in one bulk
+    // fetch — the review spans and their folds read from it, never one
+    // store query per item.
+    let batch = match store.read_all_items() {
+        Ok(batch) => batch,
         Err(e) => return on_error(format!("trace store listing: {e}")),
     };
+    let parse_errors = batch.parse_errors();
+    let (spans_by_item, _) = batch.into_spans();
+    let views = state::fold_batch(&spans_by_item);
     let factory = review_factory();
-    let mut parse_errors: usize = 0;
     let mut rows: Vec<Value> = Vec::new();
-    for item in list {
-        let trace = store.read_item(&item);
-        parse_errors += trace.parse_errors;
-        if !trace.spans.iter().any(spiral_core::review::is_review_span) {
+    for (item, spans) in &spans_by_item {
+        if !spans.iter().any(spiral_core::review::is_review_span) {
             continue;
         }
-        let view: ItemView = state::fold(&trace.spans);
-        let row = review_row(&item.to_string(), &trace.spans, &view, &factory);
+        let view = &views[item];
+        let row = review_row(&item.to_string(), spans, view, &factory);
         rows.push(row);
     }
     serde_json::json!({"reviews": rows, "parse_errors": parse_errors})
@@ -2768,15 +2787,20 @@ fn collect_sessions(
 ) -> (Vec<spiral_core::chat::ChatSession>, usize) {
     let mut sessions = Vec::new();
     let parse_errors = 0usize;
-    let items = store.list_items().unwrap_or_default();
-    for item in items {
-        if let Some(want) = filter {
-            if &item != want {
-                continue;
-            }
-        }
-        let trace = store.read_item(&item);
-        sessions.extend(spiral_core::chat::sessions_from_spans(&trace.spans));
+    // The batch query layer (issue #179): a filtered listing reads its
+    // one item through the explicit-identifier fetch, an unfiltered one
+    // reads the whole fleet in a single bulk pass — never one store
+    // query per item. A store that cannot list has no sessions, exactly
+    // as the per-item scan degraded.
+    let spans_by_item = match filter {
+        Some(want) => store.read_items(std::slice::from_ref(want)).into_spans().0,
+        None => store
+            .read_all_items()
+            .map(|batch| batch.into_spans().0)
+            .unwrap_or_default(),
+    };
+    for (_, spans) in &spans_by_item {
+        sessions.extend(spiral_core::chat::sessions_from_spans(spans));
     }
     // Newest opened session first (ISO timestamps sort), ties by id.
     sessions.sort_by(|a, b| {

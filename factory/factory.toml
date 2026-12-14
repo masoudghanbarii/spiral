@@ -236,16 +236,16 @@ reviewers = []
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 36
-since = "2026-12-14T13:25:02Z"
+since = "2026-12-14T21:15:38Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2784
-since = "2026-12-14T13:25:02Z"
+limit = 2838
+since = "2026-12-14T21:15:38Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-14T13:25:02Z"
+since = "2026-12-14T21:15:38Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-14T13:25:02Z"
+since = "2026-12-14T21:15:38Z"

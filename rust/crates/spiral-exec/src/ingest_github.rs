@@ -22,7 +22,7 @@ use serde_json::{json, Map, Value};
 use spiral_core::factory::Target;
 use spiral_core::review;
 use spiral_core::span::{span_id, ts_key, validate_ts, ItemRef, Span, Stage};
-use spiral_core::state::{fold, ItemState, ItemView};
+use spiral_core::state::{fold_batch, ItemState, ItemView};
 use spiral_core::watch::DEPLOY_COMPLETED;
 use spiral_store::trace::{AppendStatus, TraceStore};
 
@@ -69,15 +69,14 @@ pub struct IngestReport {
 
 /// Fold every work item of the store into its [`ItemView`] — the ingest
 /// side of the fold (the server has its own reading in `spiral-cli`): the
-/// items of `store` in [`list_items`](TraceStore::list_items) order, each
-/// folded from its spans by the pure [`fold`].
+/// items of `store` in the reader's canonical order, each folded from its
+/// spans by the pure `fold` — through the batch fetch's one pass (issue
+/// #179): one store query, never one per item.
 pub fn views_from_store(store: &TraceStore) -> std::io::Result<Vec<(ItemRef, ItemView)>> {
-    let mut views = Vec::new();
-    for item in store.list_items()? {
-        let trace = store.read_item(&item);
-        views.push((item, fold(&trace.spans)));
-    }
-    Ok(views)
+    let batch = store.read_all_items()?;
+    let (spans_by_item, _) = batch.into_spans();
+    let folded = fold_batch(&spans_by_item);
+    Ok(folded.into_iter().collect())
 }
 
 /// Run one GitHub ingest pass over `views` (ADR-0001 F6). The `now` stamp

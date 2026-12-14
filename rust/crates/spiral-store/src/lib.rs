@@ -22,5 +22,6 @@ pub mod stage_history;
 pub mod stage_index;
 pub mod template_store;
 pub mod trace;
+pub mod trace_batch;
 pub mod trace_index;
 pub mod trigger_state;

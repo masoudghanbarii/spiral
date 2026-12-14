@@ -17,6 +17,7 @@ use crate::span::{ItemRef, Span};
 use crate::verify::{verdict_from_span, Overall};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 /// The lifecycle state of a work item (ADR-0001 D5), serialised in
 /// snake_case. `Answered` is the side exit for a successful run that needs
@@ -163,6 +164,7 @@ type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 pub fn fold(spans: &[Span]) -> ItemView {
     let mut view = ItemView::default();
     let mut state: Option<ItemState> = None;
+
     // A `pr_merged` has been folded, and whether a `release_published`
     // came after the latest such merge (the "unreleased" bookkeeping).
     let mut released_after_merge = false;
@@ -457,6 +459,30 @@ pub fn fold(spans: &[Span]) -> ItemView {
     view.owner = crate::owners::first_in(spans);
     view.state = state;
     view
+}
+
+/// The batch fold (issue #179): fold many work items' spans in **one**
+/// pass, producing the per-item [`ItemView`] map the fleet listings read.
+/// The store-file's item reference is authoritative — a view the fold
+/// left without an item reference (no item-bearing span in the file)
+/// adopts its key — the exact rule every listing loop inlined per item,
+/// now applied uniformly in the one pass. Iteration order is the map's
+/// (owner, repo, issue — the reader's canonical order), and per-item
+/// results are exactly `fold`'s: parity with the single-item calls the
+/// batch map replaces is pinned by test.
+///
+/// Pure (ADR-0001 D2): data in, data out — no I/O, no clock.
+pub fn fold_batch(spans_by_item: &BTreeMap<ItemRef, Vec<Span>>) -> BTreeMap<ItemRef, ItemView> {
+    spans_by_item
+        .iter()
+        .map(|(item, spans)| {
+            let mut view = fold(spans);
+            if view.item.is_none() {
+                view.item = Some(item.clone());
+            }
+            (item.clone(), view)
+        })
+        .collect()
 }
 
 /// An attribute as a run/pr number: a JSON number, or a numeric string.

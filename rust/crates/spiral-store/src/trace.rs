@@ -26,11 +26,11 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// Directory names under the store home (ADR-0001 D4).
-const TRACES: &str = "traces";
+pub(crate) const TRACES: &str = "traces";
 /// Directory name for per-source ingest positions (ADR-0001 D4).
-const CURSORS: &str = "cursors";
+pub(crate) const CURSORS: &str = "cursors";
 /// The subdirectory of `traces/` holding spans that belong to no work item.
-const FLEET: &str = "_fleet";
+pub(crate) const FLEET: &str = "_fleet";
 
 /// The store's home (ADR-0001 D4, issue #82): `$SPIRAL_HOME` when set
 /// (and non-empty), otherwise the platform's app-support folder — on macOS
@@ -212,6 +212,27 @@ impl TraceStore {
         read_file(&self.item_path(item))
     }
 
+    /// The batch query layer's all-items fetch (issue #179): every work
+    /// item's trace in one bulk pass — one store query replacing the
+    /// `list_items` + per-item `read_item` loop the fleet listings ran,
+    /// results in the reader's canonical order with the same per-file
+    /// read semantics. Directory-listing errors propagate exactly like
+    /// `list_items`' did; file reads stay tolerant (absent and unreadable
+    /// files are empty traces). See [`crate::trace_batch`].
+    pub fn read_all_items(&self) -> io::Result<crate::trace_batch::BatchTraces> {
+        crate::trace_batch::read_all(&self.home)
+    }
+
+    /// The batch query layer's explicit-identifier fetch (issue #179):
+    /// the given items deduplicated (first occurrence wins) and chunked
+    /// at [`crate::trace_batch::DEFAULT_CHUNK`], each chunk one bulk
+    /// fetch merged transparently into one map — absent items reading as
+    /// empty traces exactly like [`Self::read_item`]. An empty identifier
+    /// set issues zero queries. See [`crate::trace_batch`].
+    pub fn read_items(&self, items: &[ItemRef]) -> crate::trace_batch::BatchTraces {
+        crate::trace_batch::read_named(&self.home, items, crate::trace_batch::DEFAULT_CHUNK)
+    }
+
     /// Everything for one fleet day, in `read_item`'s shape. A day never
     /// seen (or a `date` that is not `yyyy-mm-dd`) returns an empty trace.
     pub fn read_fleet(&self, date: &str) -> ItemTrace {
@@ -323,8 +344,9 @@ fn date_of(ts: &str) -> Result<&str, io::Error> {
 }
 
 /// Read every line of one trace file into spans, or an empty trace when
-/// the file does not exist.
-fn read_file(path: &Path) -> ItemTrace {
+/// the file does not exist. Shared with the batch query layer (issue
+/// #179), which must keep the exact reader semantics.
+pub(crate) fn read_file(path: &Path) -> ItemTrace {
     let mut trace = ItemTrace::default();
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
