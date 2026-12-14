@@ -466,9 +466,11 @@ fn the_intake_records_a_signed_delivery_on_its_hook_and_none_on_a_rejected_one()
         Err(e) => panic!("the intake claim registry opens not: {e}"),
     };
     let factory = spiral_store::factory_files::load_factory(&root).unwrap().0;
+    let admissions = spiral_store::intake_admissions::IntakeAdmissionStore::open(&home).unwrap();
     let frame = spiral_cli::intake::LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "hooks-contract",
         owners: &spiral_core::owners::TargetOwners::default(),

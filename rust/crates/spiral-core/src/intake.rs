@@ -28,6 +28,7 @@
 //! process: time arrives as `now`, bytes arrive as parameters (ADR-0001
 //! D2).
 
+use crate::admission::{Disposition, LedgerEntry};
 use crate::factory::Factory;
 use crate::span::{span_id, ItemRef, Span, Stage};
 use hmac::{Hmac, Mac};
@@ -66,7 +67,7 @@ pub const NOTIFY_ONLY_ACTIONS: &[(&str, &[&str])] = &[("issues", &["closed", "st
 const DELIVERY_RETENTION: f64 = 7.0 * 24.0 * 3600.0;
 
 /// The hourly-cap window, in seconds (snapshot §8): 1 hour.
-const HOUR_WINDOW: f64 = 3600.0;
+pub const HOUR_WINDOW: f64 = 3600.0;
 
 /// Whether the event type's action is subscribed (snapshot §4).
 pub fn is_subscribed(event: &str, action: &str) -> bool {
@@ -623,6 +624,17 @@ pub enum SkipReason {
     /// it (the registry is an edge: the file side lives in
     /// `spiral_store::intake_claims`).
     ClaimedElsewhere,
+    /// The admission ledger (issues #234, #249): the event is already
+    /// admitted — a durable record exists under the event's admission
+    /// key, whatever its disposition (the failed-acknowledgement one
+    /// included) and whatever happened to the job it queued. One
+    /// event, at most one run; the ledger refuses the rest.
+    AlreadyAdmitted,
+    /// The admission ledger cannot account for the event (issue #249):
+    /// a ledger that reads or writes not. Queueing would bypass the
+    /// durable admission record, so the event drops instead — the
+    /// ledger edge's fail-closed verdict, like the registry's.
+    AdmissionUnavailable,
     /// The intake registry cannot account for the event (issue #127):
     /// a claim that could not be consulted or recorded, or an event
     /// with no claimable identity. Queuing would bypass the registry,
@@ -656,7 +668,8 @@ impl SkipReason {
     /// `agent_self_comment`, `cooldown`, `hourly_cap`, `queue_full`,
     /// `bad_signature`, `not_routed`, `claimed_elsewhere`,
     /// `registry_unavailable`, `owner_unresolved`, `agent_self_identity`,
-    /// `bot_identity`, `runs_per_item`.
+    /// `bot_identity`, `runs_per_item`, `already_admitted`,
+    /// `admission_unavailable`.
     pub fn as_str(&self) -> &'static str {
         match self {
             SkipReason::RepoNotWatched => "repo_not_watched",
@@ -675,6 +688,8 @@ impl SkipReason {
             SkipReason::AgentSelfIdentity => "agent_self_identity",
             SkipReason::BotIdentity => "bot_identity",
             SkipReason::RunsPerItem => "runs_per_item",
+            SkipReason::AlreadyAdmitted => "already_admitted",
+            SkipReason::AdmissionUnavailable => "admission_unavailable",
         }
     }
 
@@ -739,6 +754,17 @@ pub struct IntakeState {
     /// carries the admission epoch and, for the audit, the item it was
     /// admitted for. Cleared only by the ledger's own prune.
     pub admissions: BTreeMap<String, AdmissionEntry>,
+    /// Issue #249: the durable ADMISSION ledger's folded view, keyed by
+    /// the event's admission key — the delivery-independent identity
+    /// (`crate::admission::admission_key`), one entry whatever relay
+    /// carried the event or GUID it rode. The FILE
+    /// (`spiral_store::intake_admissions`, `intake/admissions.jsonl`)
+    /// is the authority: the intake seeds this map from it at startup
+    /// and refolds it on every ledger consult, and the pure gates read
+    /// only the map (ADR-0001 D5). A deletion of job history touches
+    /// neither the file nor this cache — both outlive everything the
+    /// job lifecycle clears.
+    pub durable_admissions: BTreeMap<String, LedgerEntry>,
 }
 
 /// One durable admission record (issue #234, safety layer 2).
@@ -778,6 +804,95 @@ impl IntakeState {
     /// job deletion cannot re-open the admission.
     pub fn was_admitted(&self, delivery: &str) -> bool {
         self.admissions.contains_key(delivery)
+    }
+
+    /// Issue #249: fold one ledger entry into the durable view (the
+    /// seeded startup view or a consult's re-read). The file is the
+    /// authority — this map is the cache the pure gates read.
+    pub fn record_durable_entry(&mut self, entry: LedgerEntry) {
+        self.durable_admissions.insert(entry.key.clone(), entry);
+    }
+
+    /// Issue #249: record the event's admission under its durable key.
+    /// First-record-wins over the map too: a re-arrival updates nothing
+    /// (the entry's identity, admission epoch and disposition stay the
+    /// first record's until a consult's re-read folds the file's
+    /// authority through).
+    pub fn record_durable_admission(
+        &mut self,
+        key: &str,
+        delivery: Option<&str>,
+        item: Option<&str>,
+        now: f64,
+    ) {
+        self.durable_admissions
+            .entry(key.to_string())
+            .or_insert_with(|| LedgerEntry {
+                key: key.to_string(),
+                delivery: delivery.map(str::to_string),
+                item: item.map(str::to_string),
+                run: None,
+                admitted_at: now,
+                disposition: Disposition::Admitted,
+                recency: now,
+                admitted_ts: String::new(),
+                tag: String::new(),
+            });
+    }
+
+    /// Issue #249: note the run id the event's job took at enqueue. A
+    /// note for a key the map holds not creates the entry — a consumed
+    /// event's note can arrive after a seed missed it, and the run is
+    /// evidence either way.
+    pub fn record_durable_run(&mut self, key: &str, run: u64, now: f64) {
+        let entry = self
+            .durable_admissions
+            .entry(key.to_string())
+            .or_insert_with(|| LedgerEntry {
+                key: key.to_string(),
+                delivery: None,
+                item: None,
+                run: None,
+                admitted_at: now,
+                disposition: Disposition::Admitted,
+                recency: now,
+                admitted_ts: String::new(),
+                tag: String::new(),
+            });
+        entry.run = Some(run);
+        entry.recency = now;
+    }
+
+    /// Issue #249: note the event job's acknowledgement disposition.
+    /// The entry is never removed by a disposition — a
+    /// failed-acknowledgement note keeps the event consumed (pitfall
+    /// 2), and a later acknowledgement still wins the recency the
+    /// compaction reads.
+    pub fn record_durable_disposition(&mut self, key: &str, disposition: Disposition, now: f64) {
+        let entry = self
+            .durable_admissions
+            .entry(key.to_string())
+            .or_insert_with(|| LedgerEntry {
+                key: key.to_string(),
+                delivery: None,
+                item: None,
+                run: None,
+                admitted_at: now,
+                disposition,
+                recency: now,
+                admitted_ts: String::new(),
+                tag: String::new(),
+            });
+        entry.disposition = disposition;
+        entry.recency = now;
+    }
+
+    /// Issue #249: whether the durable ledger views the event as
+    /// admitted — every disposition counts (pitfall 2): a
+    /// failed-acknowledgement entry refuses re-admission exactly like a
+    /// successful one.
+    pub fn was_durable_admitted(&self, key: &str) -> bool {
+        self.durable_admissions.contains_key(key)
     }
 
     /// Record a queued run: the delivery seen, the item's last enqueu,
@@ -909,6 +1024,22 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
     // cannot erase the record that prevents a duplicate run.
     if state.was_admitted(&event.delivery) {
         return Admit::Skip(SkipReason::DuplicateDelivery);
+    }
+
+    // 3.6. Issues #234 and #249: the admission ledger's durable view.
+    // The event's admission key is its delivery-independent identity
+    // with the body's own occurrence fixed onto it, so a redelivery on
+    // a fresh GUID — a new relay, a restart having forgotten the GUID
+    // window, a user re-delivering — still reads as one consumed event.
+    // Every disposition counts (pitfall 2): a failed-acknowledgement
+    // entry refuses re-admission exactly like a successful one. A
+    // payload that fixes no identity skips the gate (the claim
+    // registry's own identity check refuses it later — events are
+    // never queued without a claimable identity).
+    if let Some(key) = crate::admission::admission_key(event) {
+        if state.was_durable_admitted(&key) {
+            return Admit::Skip(SkipReason::AlreadyAdmitted);
+        }
     }
 
     // 4. The loop guard's author identity (issue #139): who the sender

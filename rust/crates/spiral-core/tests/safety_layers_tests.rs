@@ -75,6 +75,82 @@ fn delete_then_readmit_is_refused_by_the_durable_ledger() {
     ));
 }
 
+/// The delivery-independent identity (issue #249, handoff step 1): the
+/// same occurrence redelivered on a FRESH GUID — every GUID-keyed
+/// ledger and delivery window wiped, history deleted — is still
+/// refused, and every disposition refuses: a failed acknowledgement
+/// re-admits nothing. A genuinely new occurrence admits again.
+#[test]
+fn a_fresh_guid_redelivery_is_refused_by_the_admission_key() {
+    use spiral_core::admission::{admission_key, Disposition};
+    use spiral_core::intake::SkipReason;
+
+    let data = r#"{"action": "opened", "repository": {"full_name": "masoudghanbarii/spiral"}, "issue": {"number": 249, "title": "the ledger"}, "sender": {"login": "masoudghanbarii"}}"#;
+    let parse = |delivery: &str| {
+        WebhookEvent::parse(&spiral_core::intake::SseEvent {
+            event: "issues".into(),
+            delivery: delivery.into(),
+            signature: None,
+            data: data.into(),
+        })
+    };
+    let first = parse("del-249-a");
+    let redelivered = parse("del-249-b");
+    let factory = test_factory();
+    let mut state = IntakeState::default();
+
+    // The two deliveries carry one identity: one body, one occurrence.
+    let key = admission_key(&first).unwrap();
+    assert_eq!(admission_key(&redelivered).as_ref(), Some(&key));
+
+    // The first delivery admits and queues; the ledger learns the run
+    // and the failed acknowledgement.
+    let job = match admit(&first, &state, &factory, 100.0) {
+        spiral_core::intake::Admit::Queue(job) => job,
+        other => panic!("the first admission should queue, got {other:?}"),
+    };
+    state.record_queued(job, 100.0);
+    state.record_durable_admission(
+        &key,
+        Some("del-249-a"),
+        Some("masoudghanbarii/spiral#249"),
+        100.0,
+    );
+    state.record_durable_run(&key, 7, 101.0);
+    state.record_durable_disposition(&key, Disposition::FailedAcknowledgement, 102.0);
+
+    // The naive cleanup the issue warns about: the queue empties, the
+    // delivery window and the GUID ledger are cleared.
+    state.queue = VecDeque::new();
+    state.deliveries.clear();
+    state.admissions.clear();
+
+    // The redelivery: refused under its OWN reason, the entry's
+    // disposition irrelevant — every disposition refuses.
+    match admit(&redelivered, &state, &factory, 200.0) {
+        spiral_core::intake::Admit::Skip(SkipReason::AlreadyAdmitted) => {}
+        other => panic!("the redelivery should skip as already admitted, got {other:?}"),
+    }
+
+    // A genuinely new occurrence — different body — admits again once
+    // the item's own cooldown has passed.
+    let later = WebhookEvent::parse(&spiral_core::intake::SseEvent {
+        event: "issues".into(),
+        delivery: "del-249-c".into(),
+        signature: None,
+        data: r#"{"action": "opened", "repository": {"full_name": "masoudghanbarii/spiral"}, "issue": {"number": 249, "title": "the ledger, edited"}, "sender": {"login": "masoudghanbarii"}}"#.into(),
+    });
+    assert_ne!(
+        admission_key(&later).as_ref(),
+        Some(&key),
+        "a new occurrence keys fresh"
+    );
+    match admit(&later, &state, &factory, 1100.0) {
+        spiral_core::intake::Admit::Queue(_) => {}
+        other => panic!("a new occurrence should queue, got {other:?}"),
+    }
+}
+
 /// A minimal factory for the admission test (one watched target, trusted
 /// author, the daemon's effective budgets), mirroring intake_tests's.
 fn test_factory() -> Factory {

@@ -356,9 +356,11 @@ fn the_loop_judges_events_and_lives_through_a_break() {
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "loop-version",
         owners: &owners,
@@ -552,9 +554,11 @@ fn the_agents_own_unmarked_comment_cannot_loop_the_intake() {
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "loop-version",
         owners: &owners,
@@ -678,9 +682,11 @@ fn a_runaway_item_stops_at_the_run_count_ceiling() {
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "loop-version",
         owners: &owners,
@@ -820,9 +826,11 @@ fn a_sha_no_known_commit_explains_is_named_not_dropped() {
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "loop-version",
         owners: &owners,
@@ -875,6 +883,13 @@ fn factory_of(root: &Path) -> spiral_core::factory::Factory {
 /// The claim registry of the local home, open for the loop tests (the
 /// factory.toml quality budget counts panicking calls, so the shared
 /// helper panics once instead of once per call site).
+fn admissions_of(home: &Path) -> spiral_store::intake_admissions::IntakeAdmissionStore {
+    match spiral_store::intake_admissions::IntakeAdmissionStore::open(home) {
+        Ok(admissions) => admissions,
+        Err(e) => panic!("the admission ledger opens not: {e}"),
+    }
+}
+
 fn claims_of(home: &Path) -> spiral_store::intake_claims::IntakeClaimStore {
     match spiral_store::intake_claims::IntakeClaimStore::open(home) {
         Ok(claims) => claims,
@@ -938,9 +953,11 @@ fn the_loop_recovered_gap_counts_the_whole_outage() {
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "gap-version",
         owners: &owners,
@@ -1026,9 +1043,11 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "wire-version",
         owners: &owners,
@@ -1105,9 +1124,11 @@ fn an_unwired_loop_queues_without_comments() {
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "unwire-version",
         owners: &owners,
@@ -1234,9 +1255,11 @@ fn a_self_identified_followup_is_stamped_with_the_inflight_run() {
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "provenance-version",
         owners: &owners,
@@ -1361,9 +1384,11 @@ fn the_owner_gate_queues_the_resolved_and_skips_the_unresolved() {
     };
     let store = TraceStore::open(&home).unwrap();
     let claims = claims_of(&home);
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "owner-version",
         owners: &owners,
@@ -1434,9 +1459,11 @@ fn the_owner_gate_skips_the_unresolved_and_leaves_no_queue_entry() {
     };
     let store = TraceStore::open(&home).unwrap();
     let claims = claims_of(&home);
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "owner-fail-version",
         owners: &owners,
@@ -1634,9 +1661,11 @@ fn loop_for_source(
     let claims = claims_of(home);
     let factory = factory_of(root);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version,
         owners: &owners,
@@ -1737,13 +1766,22 @@ fn one_event_delivered_twice_queues_once() {
         vec!["event_seen", "event_seen", "queued", "skipped"],
         "{kinds:?}"
     );
-    let skip = skip_of(&store, 40, "claimed_elsewhere");
+    let skip = skip_of(&store, 40, "already_admitted");
+    // Issue #249: the ledger is the pre-queue authority — the second
+    // relay's copy of the same occurrence refuses at the admission
+    // ledger, with the disposition the first delivery's entry holds
+    // (no wiring here: admitted, run-less).
     assert_eq!(
-        skip.attrs.get("claiming_definition"),
-        Some(&serde_json::json!("test-checkout")),
-        "the winner's own re-consultation reads itself the authority"
+        skip.attrs.get("disposition"),
+        Some(&serde_json::json!("admitted")),
+        "the refusal names the entry's disposition"
     );
-    // One claim record, one key: the held fork appended nothing.
+    assert!(
+        !skip.attrs.contains_key("admitted_run"),
+        "no wiring, no run ever noted"
+    );
+    // One claim record, one key: the held fork appended nothing — to
+    // the registry or the ledger.
     assert_eq!(
         claim_records(&claims),
         vec![(KEY_EVENT.to_string(), "test-checkout".to_string())]
@@ -2042,4 +2080,220 @@ fn the_daemon_prints_the_overlap_before_the_relay_gate() {
     clean(&home);
     clean(&root);
     clean(&sibling);
+}
+
+// ---------------------------------------------------------------------------
+// The durable event-admission ledger (issue #249)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_durable_ledger_refuses_a_redelivery_after_the_jobs_are_gone() {
+    let home = temp_dir("ledger-lifecycle-home");
+    ensure(&home);
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("ledger-lifecycle-root");
+    ensure(&root);
+    write_factory(&root, "on");
+
+    let body = plain_body(51);
+
+    // LOOP 1: the occurrence admits, queues, takes its run id and its
+    // queued-ack comment lands — the ledger holds the whole truth.
+    let source = FakeEventSource::new_broken(
+        [envelope_of("del-ledger-1", D51, &body), String::new()],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source)]);
+    let stop_opener = opener.clone();
+    let fake = spiral_exec::github::FakeGitHub::new();
+    let wiring = RunnerWiring {
+        queue: spiral_exec::runner::JobQueue::new(),
+        chain: vec!["test/model".to_string()],
+        marker: "<!-- probe-runner -->".to_string(),
+        provenance: spiral_store::provenance::ProvenanceIndex::new(),
+        github: Some(&fake),
+        runner: None,
+    };
+    let clock = Rc::new(RefCell::new(1.0f64));
+    let mut now_fn = {
+        let clock = Rc::clone(&clock);
+        move || {
+            let mut now = clock.borrow_mut();
+            let current = *now;
+            *now += 11.0;
+            current
+        }
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: None,
+    };
+    let store = store_of(&home);
+    let claims = claims_of(&home);
+    let factory = factory_of(&root);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "ledger-version",
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    let state1 = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
+    assert_eq!(state1.queue.len(), 1, "the first delivery queues");
+    assert_eq!(
+        admissions.records().unwrap().len(),
+        3,
+        "lead, run, acknowledged"
+    );
+    // The run id the first delivery's job took — read off the ledger's
+    // own fold, the run counter itself being the process's.
+    let run_a = admissions
+        .entries()
+        .unwrap()
+        .iter()
+        .find(|entry| entry.item.as_deref() == Some("masoudghanbarii/spiral#51"))
+        .unwrap()
+        .run
+        .unwrap();
+
+    // COMPLETE, then DELETE the job lifecycle: the queue is in-memory
+    // and dies with the loop the way a drain-and-reload does; the
+    // fresh loop below carries none of it. The ledger file is all
+    // that outlives the job history — the issue's whole point.
+    drop(state1);
+    drop(wiring);
+
+    // LOOP 2: fresh everything in the same home. The SAME occurrence
+    // redelivered on a fresh GUID is refused without consulting the
+    // job lifecycle at all; a genuinely new occurrence still admits.
+    let source2 = FakeEventSource::new_broken(
+        [
+            envelope_of("del-ledger-2", D51, &body),
+            String::new(),
+            envelope_of(
+                "del-ledger-3",
+                D50,
+                &marked_body(50, 452, "<!-- probe-runner -->"),
+            ),
+            String::new(),
+        ],
+        "curl_exit_7",
+    );
+    let opener2 = FakeEventSourceFactory::new([Some(source2)]);
+    let stop_opener2 = opener2.clone();
+    let fake2 = spiral_exec::github::FakeGitHub::new();
+    let wiring2 = RunnerWiring {
+        queue: spiral_exec::runner::JobQueue::new(),
+        chain: vec!["test/model".to_string()],
+        marker: "<!-- probe-runner -->".to_string(),
+        provenance: spiral_store::provenance::ProvenanceIndex::new(),
+        github: Some(&fake2),
+        runner: None,
+    };
+    let mut now_fn2 = {
+        let clock = Rc::clone(&clock);
+        move || {
+            let mut now = clock.borrow_mut();
+            let current = *now;
+            *now += 11.0;
+            current
+        }
+    };
+    let mut sleep_fn2 = |_: u64| {};
+    let mut stop_fn2 = move || stop_opener2.is_exhausted();
+    let mut hooks2 = LoopHooks {
+        now: &mut now_fn2,
+        sleep: &mut sleep_fn2,
+        stop: &mut stop_fn2,
+        factory_changed: None,
+    };
+    let store2 = store_of(&home);
+    let claims2 = claims_of(&home);
+    let admissions2 = admissions_of(&home);
+    let frame2 = LoopFrame {
+        store: &store2,
+        claims: &claims2,
+        admissions: &admissions2,
+        factory: &factory,
+        version: "ledger-version",
+        owners: &owners,
+        definition: "test-checkout",
+    };
+    let state2 = stream_loop(&opener2, HOOK_SECRET, &frame2, &mut hooks2, Some(&wiring2));
+
+    // The same occurrence never re-queued; the new one did.
+    assert_eq!(state2.queue.len(), 1, "only the new occurrence queues");
+    assert_eq!(
+        state2.queue.front().unwrap().item,
+        item_of(50),
+        "the survivor is the new occurrence"
+    );
+
+    // The refusal names its consumed truth: the run the first
+    // delivery took and the disposition it ended under.
+    let skip = skip_of(&store2, 51, "already_admitted");
+    assert_eq!(
+        skip.attrs.get("disposition"),
+        Some(&serde_json::json!("acknowledged")),
+        "the skip names the disposition"
+    );
+    assert_eq!(
+        skip.attrs.get("admitted_run"),
+        Some(&serde_json::json!(run_a)),
+        "the skip names the run the first delivery took"
+    );
+    assert_eq!(
+        kinds_of(&store2, 51),
+        vec!["event_seen", "event_seen", "queued", "skipped"],
+        "loop 1 queued the event, loop 2 saw and skipped the redelivery"
+    );
+
+    // The write-once ledger: loop 2 appended notes for the new
+    // occurrence only, never for the refused one.
+    assert_eq!(
+        admissions2.records().unwrap().len(),
+        6,
+        "lead+run+ack per occurrence, no re-admission writes"
+    );
+    let entries = admissions2.entries().unwrap();
+    let first = entries
+        .iter()
+        .find(|entry| entry.item.as_deref() == Some("masoudghanbarii/spiral#51"))
+        .unwrap();
+    assert_eq!(first.run, Some(run_a), "the run the first delivery took");
+    assert_eq!(
+        first.disposition,
+        spiral_core::admission::Disposition::Acknowledged
+    );
+    assert_eq!(
+        first.recency, first.admitted_at,
+        "one frame's notes share the judgement epoch"
+    );
+    let second_entry = entries
+        .iter()
+        .find(|entry| entry.item.as_deref() == Some("masoudghanbarii/spiral#50"))
+        .unwrap();
+    assert!(
+        second_entry.run.is_some(),
+        "the fresh loop notes its own run"
+    );
+    assert_eq!(
+        second_entry.disposition,
+        spiral_core::admission::Disposition::Acknowledged
+    );
+
+    // The claim registry saw one claim per occurrence: the refused
+    // redelivery never re-claimed and never touched the ledger.
+    assert_eq!(claim_records(&claims2).len(), 2);
+
+    clean(&home);
+    clean(&root);
 }

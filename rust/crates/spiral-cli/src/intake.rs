@@ -40,6 +40,10 @@
 //! `factory_reload_rejected` diagnostic named in full, and the daemon
 //! keeps working on its current wiring.
 
+use spiral_core::admission::{
+    admission_key, admission_key_from_job, admission_retention, orphaned, AdmissionRecord,
+    Disposition,
+};
 use spiral_core::error_classification::classify_transport;
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::intake::{
@@ -48,7 +52,7 @@ use spiral_core::intake::{
     notify_only_span, parse_sse, queue_full_drop_span, queued_span, run_requeued_span,
     skipped_span, stream_error_classified_span, stream_open_span, stream_recovered_span,
     unmatched_webhook_span, verify_signature_relayed, Admit, IntakeJob, IntakeState, SkipReason,
-    SseEvent, WebhookEvent,
+    SseEvent, WebhookEvent, HOUR_WINDOW,
 };
 use spiral_core::intake_registry::{
     intake_event_key, overlap_warnings, ClaimOutcome, IntakeDefinition,
@@ -64,6 +68,7 @@ use spiral_exec::github::{GhCli, GitHub};
 use spiral_exec::runner as builder_runner;
 use spiral_exec::stream::{reconnect_backoff_s, CurlEventSourceFactory, EventSource, SseOpener};
 use spiral_store::factory_files::{load_builder_prompt, load_factory, load_skillset};
+use spiral_store::intake_admissions::{AdmissionOutcome, IntakeAdmissionStore};
 use spiral_store::intake_claims::IntakeClaimStore;
 use spiral_store::owner_directory::OwnerDirectory;
 use spiral_store::provenance::ProvenanceIndex;
@@ -169,6 +174,48 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         }
     };
 
+    // The event-admission ledger (issue #249): the append-only file
+    // side, under the same home. Unopenable, the intake cannot admit —
+    // queuing without the ledger would bypass the durable dedupe — so
+    // exit 1 like the trace store and the claim registry above.
+    let admissions = match IntakeAdmissionStore::open(home) {
+        Ok(admissions) => admissions,
+        Err(e) => {
+            eprintln!("spiral intake: could not open the admission ledger: {e}");
+            return 1;
+        }
+    };
+
+    // The ledger's startup (issue #249, pitfalls 3 and 4): compact
+    // inside the retention window — at least fourteen days and twice
+    // the configured cooldown, so every record outlives the 7-day
+    // delivery prune and every cooldown window — then reconcile: the
+    // run-less admitted entries older than an hour are WARNED, never
+    // acted on. Consumed either way: the ledger refuses their event
+    // forever, so no re-admission can resurrect the work.
+    let startup_now = serve::system_now_f64();
+    match admissions.compact(admission_retention(factory.budgets.cooldown_seconds), startup_now)
+    {
+        Ok(0) => {}
+        Ok(removed) => eprintln!(
+            "spiral intake: the admission ledger compacted away {removed} record(s) past the retention window"
+        ),
+        Err(e) => eprintln!("spiral intake: could not compact the admission ledger: {e}"),
+    }
+    match admissions.entries() {
+        Ok(entries) => {
+            let orphans = orphaned(&entries, startup_now, HOUR_WINDOW);
+            if !orphans.is_empty() {
+                eprintln!(
+                    "spiral intake: the admission ledger holds {} run-less admitted event(s) (consumed, never queued; the intake may have died between admission and enqueue): {}",
+                    orphans.len(),
+                    orphans.join(", ")
+                );
+            }
+        }
+        Err(e) => eprintln!("spiral intake: could not read the admission ledger: {e}"),
+    }
+
     // The shipped connection: one `curl` per (re)connect, until the
     // interrupt. Neither the URL nor the secret is named past this
     // point — the loop's spans and messages carry classes only. The
@@ -208,7 +255,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         // onto this cycle's fresh queue — a fresh run id per job,
         // recorded as `run_requeued` spans. First cycle: nothing waits.
         if let Some(wire) = &wiring {
-            requeue_pending(wire, &waiting, &version, &store);
+            requeue_pending(wire, &waiting, &version, &store, &admissions);
             waiting.clear();
         } else if !waiting.is_empty() {
             eprintln!(
@@ -220,6 +267,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         let frame = LoopFrame {
             store: &store,
             claims: &claims,
+            admissions: &admissions,
             factory: &factory,
             version: &version,
             owners: &owners,
@@ -265,7 +313,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
                 let final_wiring =
                     build_runner_wiring(home, repo_root, &new_factory, &new_version, &gh, &store);
                 if let Some(wire) = final_wiring {
-                    requeue_pending(&wire, &drained, &version, &store);
+                    requeue_pending(&wire, &drained, &version, &store, &admissions);
                     // Run to empty: wait for the queue, then for the
                     // last in-flight job to record, then stop the
                     // runner and join it.
@@ -768,12 +816,16 @@ fn drain_wiring(
 /// the queue's own counter — and one `run_requeued` span records the
 /// hand-over (`from_run` old, `run` new). The requeue is a hand-off, not
 /// a new admission: it never re-enters the gates, and the queued-ack
-/// comment of the first admission stands.
+/// comment of the first admission stands. The admission ledger (issue
+/// #249) learns the fresh run id the enqueue answers — the requeued
+/// job's entry is the requeue's, so a startup reconcile never mistakes
+/// a drained job for a run-less one.
 fn requeue_pending(
     wire: &RunnerWiring<'_>,
     waiting: &[(IntakeJob, u64)],
     version: &str,
     store: &TraceStore,
+    admissions: &IntakeAdmissionStore,
 ) {
     for (job, from_run) in waiting {
         let (run, _) = wire.queue.push(job.clone());
@@ -782,6 +834,23 @@ fn requeue_pending(
             store,
             &run_requeued_span(job, *from_run, run, &stamp(epoch), version),
         );
+        if let Some(key) = admission_key_from_job(job) {
+            let note = AdmissionRecord {
+                event_key: key,
+                at: epoch,
+                delivery: None,
+                item: None,
+                run: Some(run),
+                disposition: None,
+                ts: stamp(epoch),
+                tag: String::new(),
+            };
+            if let Err(e) = admissions.note(&note) {
+                eprintln!(
+                    "spiral intake: the admission ledger notes the requeue's run id not: {e}"
+                );
+            }
+        }
     }
 }
 
@@ -1028,6 +1097,12 @@ pub struct LoopFrame<'a> {
     pub store: &'a TraceStore,
     /// The intake claim registry (`spiral intake claims` inspects it).
     pub claims: &'a IntakeClaimStore,
+    /// The event-admission ledger (issue #249): the cross-restart,
+    /// cross-relay, cross-lifecycle dedupe authority, consulted before
+    /// the claim registry, appended by every admission, noted with the
+    /// enqueue's run id and the acknowledgement's disposition, and
+    /// compacted at startup inside its retention window.
+    pub admissions: &'a IntakeAdmissionStore,
     /// The parsed pipeline definition.
     pub factory: &'a Factory,
     /// The factory version over the definition's files.
@@ -1058,6 +1133,19 @@ pub fn stream_loop<O: SseOpener>(
     // only; the frame's whole judging surface rides into judge_frame.
     let LoopFrame { store, version, .. } = frame;
     let mut state = IntakeState::default();
+    // Issue #249: the durable admission ledger's folded view, seeded
+    // once from the file — the file is the authority; the pure gates
+    // read this cache, and every consult re-folds the file's truth
+    // over it. A ledger that reads not keeps the cache empty and names
+    // the failure: the per-admission consult still sees the file.
+    match frame.admissions.entries() {
+        Ok(entries) => {
+            for entry in entries {
+                state.record_durable_entry(entry);
+            }
+        }
+        Err(e) => eprintln!("spiral intake: could not seed the admission ledger's view: {e}"),
+    }
     let mut attempt: u64 = 0;
     let mut ever_opened = false;
     let mut broken_at: Option<f64> = None;
@@ -1215,6 +1303,7 @@ fn judge_frame(
     let LoopFrame {
         store,
         claims,
+        admissions,
         factory,
         version,
         owners,
@@ -1342,6 +1431,7 @@ fn judge_frame(
                     }
                 }
                 // The cross-definition claim (issue #127): the gates —
+                // The cross-definition claim (issue #127): the gates —
                 // `admit` and the owner gate — passed, so the registry
                 // decides before anything is queued — the single source
                 // of truth across every definition of the local home. An
@@ -1396,6 +1486,92 @@ fn judge_frame(
                         continue;
                     }
                 }
+                // The event-admission ledger (issue #249): the claim is
+                // this definition's and it is WON, so the event is about
+                // to run — the ledger decides before anything is queued.
+                // The consult sits after the claim's Won so a
+                // claim-HELD event (another definition's run to make)
+                // never touches the ledger — an event queued nowhere
+                // must burn no admission. The event's admission key is
+                // its delivery-independent identity with the body's own
+                // occurrence fixed onto it, and the ledger's
+                // consult-append-re-read answers for exactly one racing
+                // writer. An entry under the key — every disposition
+                // counts, and whatever happened to the job it queued —
+                // refuses the event (pitfalls 1 and 2); a ledger that
+                // reads or writes not is a bypass waiting, so the event
+                // drops, fail-closed like the claim registry's refusal
+                // above.
+                let akey = match admission_key(&webhook) {
+                    Some(key) => key,
+                    None => {
+                        state.record_seen(&webhook.delivery, epoch);
+                        append(
+                            store,
+                            &skipped_span(
+                                &webhook,
+                                SkipReason::AdmissionUnavailable,
+                                None,
+                                &stamp(epoch),
+                                version,
+                            ),
+                        );
+                        continue;
+                    }
+                };
+                let lead = AdmissionRecord {
+                    event_key: akey.clone(),
+                    at: epoch,
+                    delivery: Some(webhook.delivery.clone()),
+                    item: Some(job.item.to_string()),
+                    run: None,
+                    disposition: Some(Disposition::Admitted),
+                    ts: stamp(epoch),
+                    tag: admission_tag(&webhook.delivery, epoch),
+                };
+                match admissions.admit(&lead) {
+                    Err(e) => {
+                        state.record_seen(&webhook.delivery, epoch);
+                        eprintln!("spiral intake: the admission ledger writes not: {e}");
+                        append(
+                            store,
+                            &skipped_span(
+                                &webhook,
+                                SkipReason::AdmissionUnavailable,
+                                None,
+                                &stamp(epoch),
+                                version,
+                            ),
+                        );
+                        continue;
+                    }
+                    Ok(AdmissionOutcome::Held { entry }) => {
+                        // Already admitted — every disposition counts
+                        // (pitfall 2). The skip names the consumed
+                        // truth: the entry's run and disposition.
+                        state.record_durable_entry(entry.clone());
+                        let mut span = skipped_span(
+                            &webhook,
+                            SkipReason::AlreadyAdmitted,
+                            None,
+                            &stamp(epoch),
+                            version,
+                        );
+                        if let Some(run) = entry.run {
+                            span.attrs.insert("admitted_run".into(), json!(run));
+                        }
+                        span.attrs
+                            .insert("disposition".into(), json!(entry.disposition.as_str()));
+                        append(store, &span);
+                        continue;
+                    }
+                    Ok(AdmissionOutcome::Won) => {
+                        // The consult's append leads the key: fold the
+                        // admission into the pure side's view as the
+                        // file's authority answered it.
+                        state.record_durable_entry(lead.as_entry());
+                    }
+                }
                 // The queue carries the bookkeeping with it (the seen
                 // record, the item's last-enqueue time, the hourly cap
                 // window).
@@ -1415,6 +1591,24 @@ fn judge_frame(
                 // unqueues a job.
                 if let Some(wiring) = runner {
                     let (run, position) = wiring.queue.push(job.clone());
+                    // Issue #249: the admission learns its job's run id,
+                    // recorded the moment the enqueue answered it. The
+                    // note is warn-only — the run ran either way, and
+                    // the pure side's view folds it regardless.
+                    state.record_durable_run(&akey, run, epoch);
+                    let run_note = AdmissionRecord {
+                        event_key: akey.clone(),
+                        at: epoch,
+                        delivery: None,
+                        item: None,
+                        run: Some(run),
+                        disposition: None,
+                        ts: stamp(epoch),
+                        tag: String::new(),
+                    };
+                    if let Err(e) = admissions.note(&run_note) {
+                        eprintln!("spiral intake: the admission ledger notes the run id not: {e}");
+                    }
                     if let Some(github) = wiring.github {
                         let current = wiring.queue.current();
                         let message = builder_runner::queue_ack_message(
@@ -1424,16 +1618,46 @@ fn judge_frame(
                             epoch,
                         );
                         let repo_full = format!("{}/{}", job.item.owner, job.item.repo);
-                        let _ = github.comment(
-                            &repo_full,
-                            job.item.issue,
-                            &builder_runner::queued_ack_comment(
-                                run,
-                                &wiring.chain,
-                                &message,
-                                &wiring.marker,
-                            ),
-                        );
+                        // Issue #249 (pitfall 2): the queued-ack comment's
+                        // outcome is noted on the ledger — acknowledged,
+                        // or failed-acknowledgement with the entry kept:
+                        // the event is consumed whatever came of the
+                        // comment, and nothing re-admits it. Warn-only
+                        // either way: a failed comment never unqueues a
+                        // job.
+                        let acked = github
+                            .comment(
+                                &repo_full,
+                                job.item.issue,
+                                &builder_runner::queued_ack_comment(
+                                    run,
+                                    &wiring.chain,
+                                    &message,
+                                    &wiring.marker,
+                                ),
+                            )
+                            .is_ok();
+                        let disposition = if acked {
+                            Disposition::Acknowledged
+                        } else {
+                            Disposition::FailedAcknowledgement
+                        };
+                        state.record_durable_disposition(&akey, disposition, epoch);
+                        let disposition_note = AdmissionRecord {
+                            event_key: akey.clone(),
+                            at: epoch,
+                            delivery: None,
+                            item: None,
+                            run: None,
+                            disposition: Some(disposition),
+                            ts: stamp(epoch),
+                            tag: String::new(),
+                        };
+                        if let Err(e) = admissions.note(&disposition_note) {
+                            eprintln!(
+                                "spiral intake: the admission ledger notes the disposition not: {e}"
+                            );
+                        }
                     }
                 }
             }
@@ -1464,10 +1688,22 @@ fn judge_frame(
                     }),
                     _ => None,
                 };
-                append(
-                    store,
-                    &skipped_span(&webhook, reason, remaining, &stamp(epoch), version),
-                );
+                let mut span = skipped_span(&webhook, reason, remaining, &stamp(epoch), version);
+                // The refusing entry's evidence (issue #249): a
+                // re-arrival the pure gate refused names the run and
+                // disposition it was already admitted under.
+                if reason == SkipReason::AlreadyAdmitted {
+                    if let Some(key) = admission_key(&webhook) {
+                        if let Some(entry) = state.durable_admissions.get(&key) {
+                            if let Some(run) = entry.run {
+                                span.attrs.insert("admitted_run".into(), json!(run));
+                            }
+                            span.attrs
+                                .insert("disposition".into(), json!(entry.disposition.as_str()));
+                        }
+                    }
+                }
+                append(store, &span);
             }
             Admit::NotifyOnly => {
                 state.record_seen(&webhook.delivery, epoch);
@@ -1539,4 +1775,19 @@ fn append(store: &TraceStore, span: &Span) {
 /// stream goes on.
 fn stamp(epoch: f64) -> String {
     iso(Some(epoch)).unwrap_or_default()
+}
+
+/// The lead admission record's per-attempt tag (issue #249, pitfall 5):
+/// unique to one writer's attempt — the delivery, the event's epoch,
+/// the process, and the attempt's sequence — so of any number of
+/// racing writers of one event (fresh relays, a redelivery burst)
+/// exactly one finds its own tag leading the key's records and answers
+/// admitted, and the rest read the winner's entry.
+fn admission_tag(delivery: &str, epoch: f64) -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!(
+        "{delivery};{epoch};{};{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    )
 }

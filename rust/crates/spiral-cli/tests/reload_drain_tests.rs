@@ -11,6 +11,7 @@
 use spiral_cli::intake::{stream_loop, FactoryWatch, LoopFrame, LoopHooks};
 use spiral_core::factory::Mode;
 use spiral_exec::stream::{FakeEventSource, FakeEventSourceFactory};
+use spiral_store::intake_admissions::IntakeAdmissionStore;
 use spiral_store::intake_claims::IntakeClaimStore;
 use spiral_store::trace::TraceStore;
 use std::cell::RefCell;
@@ -419,9 +420,11 @@ fn a_change_seen_at_a_judged_frame_ends_the_stream_without_an_error() {
     };
     let (factory, _, version) = spiral_store::factory_files::load_factory(&root).unwrap();
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = IntakeAdmissionStore::open(&home).unwrap();
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: &version,
         owners: &owners,
@@ -510,9 +513,11 @@ fn a_change_seen_at_the_reconnect_ends_the_cycle_without_a_second_error() {
     };
     let (factory, _, version) = spiral_store::factory_files::load_factory(&root).unwrap();
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = IntakeAdmissionStore::open(&home).unwrap();
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: &version,
         owners: &owners,
