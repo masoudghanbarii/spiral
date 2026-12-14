@@ -484,6 +484,10 @@ fn verdict_overall(span: &Span) -> Option<String> {
 /// API's errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockReason {
+    /// Issue #146 (merge confidence): the pull request's head SHA diverged
+    /// from the commit that passed verification — unreviewed output would
+    /// merge. The run parks.
+    CommitDiverged,
     /// The gate is on, the verification passed, but no round is open
     /// yet (the request lands on the same pass, after this check).
     NotRequested,
@@ -505,6 +509,7 @@ impl BlockReason {
             BlockReason::NotApproved => "review_not_approved",
             BlockReason::ApprovalSuperseded => "review_approval_superseded",
             BlockReason::ReviewerInvalid => "reviewer_invalid",
+            BlockReason::CommitDiverged => "merge_commit_diverged",
         }
     }
 }
@@ -529,6 +534,23 @@ pub enum Verdict {
 /// the request, whose reviewer validates against the rules, with no
 /// [`REVIEW_REJECTED`] / [`REVIEW_DISMISSED`] span of the same token
 /// after the approval. Anything else is one of the block reasons.
+/// Issue #146 (merge confidence): the merge gate verifies the EXACT commit
+/// — the pull request's head must match the SHA that passed verification
+/// (`verified_sha`; `None` skips the check when the feed carries no sha).
+pub fn merge_verdict_checked(
+    spans: &[Span],
+    rules: Option<&ReviewRules>,
+    verified_sha: Option<&str>,
+    merge_sha: Option<&str>,
+) -> Verdict {
+    if let (Some(verified), Some(actual)) = (verified_sha, merge_sha) {
+        if !verified.is_empty() && !actual.is_empty() && verified != actual {
+            return Verdict::Block(BlockReason::CommitDiverged);
+        }
+    }
+    merge_verdict(spans, rules)
+}
+
 pub fn merge_verdict(spans: &[Span], rules: Option<&ReviewRules>) -> Verdict {
     let Some(rules) = rules else {
         return Verdict::Allow;
