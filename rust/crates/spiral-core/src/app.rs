@@ -2093,7 +2093,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     ..RunView::default()
                 };
             }
-            state.detail = Some(*detail);
+            state.detail = Some(detail);
             // A different item's rows must not surface another item's
             // unfolded `attrs`; the new detail starts collapsed.
             state.expanded.clear();

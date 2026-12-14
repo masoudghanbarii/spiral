@@ -71,46 +71,32 @@ pub fn to_jsonl(index: &KindIndex) -> String {
 /// Parses a sidecar back into the index; a malformed line is skipped
 /// (never a crash — the artifact is a cache, rebuildable by [`build`]).
 pub fn from_jsonl(raw: &str) -> KindIndex {
+    use serde_json::Value;
     let mut index: KindIndex = BTreeMap::new();
     for line in raw.lines() {
         if line.is_empty() {
             continue;
         }
-        let Some(kind_pos) = line.find("\"kind\":\"") else {
-            continue;
-        };
-        let kind_start = kind_pos + "\"kind\":\"".len();
-        let Some(kind_end) = line[kind_start..].find('"') else {
-            continue;
-        };
-        let kind = line[kind_start..kind_start + kind_end].to_string();
-        let Some(offsets_pos) = line.find("\"offsets\":[") else {
-            continue;
-        };
-        let list = &line[offsets_pos + "\"offsets\":[".len()..];
-        let Some(list_end) = list.rfind(']') else {
-            continue;
-        };
+        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(kind) = value.get("kind").and_then(Value::as_str) else { continue };
+        let Some(offsets) = value.get("offsets").and_then(Value::as_array) else { continue };
         let mut ranges = Vec::new();
-        for pair in list[..list_end].split(',') {
-            let pair = pair.trim().trim_start_matches('[').trim_end_matches(']');
-            let mut parts = pair.split(',');
-            let Some(off) = parts.next().and_then(|v| v.trim().parse().ok()) else {
+        for pair in offsets {
+            let Some(pair) = pair.as_array() else { continue };
+            if pair.len() != 2 {
                 continue;
-            };
-            let Some(len) = parts.next().and_then(|v| v.trim().parse().ok()) else {
-                continue;
-            };
+            }
+            let Some(off) = pair[0].as_u64() else { continue };
+            let Some(len) = pair[1].as_u64() else { continue };
             ranges.push((off, len));
         }
         if !ranges.is_empty() {
-            index.insert(kind, ranges);
+            index.insert(kind.to_string(), ranges);
         }
     }
     index
 }
 
-/// The sidecar path for an item file: `<item-file>.idx.jsonl`.
 pub fn sidecar_path(item_file: &Path) -> PathBuf {
     item_file.with_extension("idx.jsonl")
 }
