@@ -31,10 +31,10 @@
 use crate::factory::Factory;
 use crate::span::{span_id, ItemRef, Span, Stage};
 use hmac::{Hmac, Mac};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 
 /// The anti-loop marker every comment the daemon posts carries (snapshot
@@ -732,6 +732,22 @@ pub struct IntakeState {
     pub runs_by_item: HashMap<ItemRef, Vec<f64>>,
     /// The FIFO queue of admitted jobs (snapshot §9).
     pub queue: VecDeque<IntakeJob>,
+    /// Issue #234 (safety layer 2): the DURABLE admission ledger, keyed
+    /// by the event's dedupe identity (its delivery GUID) — independent
+    /// of a job's lifecycle, so deleting job history cannot erase the
+    /// record that prevents the same event from re-queueing. The entry
+    /// carries the admission epoch and, for the audit, the item it was
+    /// admitted for. Cleared only by the ledger's own prune.
+    pub admissions: BTreeMap<String, AdmissionEntry>,
+}
+
+/// One durable admission record (issue #234, safety layer 2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdmissionEntry {
+    /// The admission epoch.
+    pub admitted_at: f64,
+    /// The work item the event was admitted for.
+    pub item: ItemRef,
 }
 
 impl IntakeState {
@@ -743,11 +759,34 @@ impl IntakeState {
         self.prune_deliveries(now);
     }
 
+    /// Issue #234 (safety layer 2): admits an event into the durable
+    /// ledger. Called once per ADMITTED event (not merely seen) — the
+    /// entry survives terminal-job deletion, so a delete-then-re-admit
+    /// attempt is refused by [`IntakeState::was_admitted`] regardless of
+    /// job existence.
+    pub fn record_admission(&mut self, delivery: &str, item: &ItemRef, now: f64) {
+        self.admissions
+            .entry(delivery.to_string())
+            .or_insert(AdmissionEntry {
+                admitted_at: now,
+                item: item.clone(),
+            });
+    }
+
+    /// Issue #234: whether the durable ledger already holds this event's
+    /// admission — checked BEFORE the job-existence dedupe, so terminal
+    /// job deletion cannot re-open the admission.
+    pub fn was_admitted(&self, delivery: &str) -> bool {
+        self.admissions.contains_key(delivery)
+    }
+
     /// Record a queued run: the delivery seen, the item's last enqueu,
     /// the run timestamp (windowed), the item's count ledger (issue
     /// #139), and the job at the queue's tail.
     pub fn record_queued(&mut self, job: IntakeJob, now: f64) {
         self.record_seen(&job.delivery, now);
+        // Issue #234 (safety layer 2): the admitted event's durable record.
+        self.record_admission(&job.delivery, &job.item, now);
         self.last_run_by_item.insert(job.item.clone(), now);
         self.run_timestamps.push(now);
         self.run_timestamps
@@ -861,6 +900,14 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
 
     // 3. Delivery dedupe.
     if state.deliveries.contains_key(&event.delivery) {
+        return Admit::Skip(SkipReason::DuplicateDelivery);
+    }
+
+    // 3.5. Issue #234 (safety layer 2): the DURABLE admission ledger —
+    // independent of job lifecycle. A previously-admitted event whose job
+    // was deleted is still refused: the terminal history's deletion
+    // cannot erase the record that prevents a duplicate run.
+    if state.was_admitted(&event.delivery) {
         return Admit::Skip(SkipReason::DuplicateDelivery);
     }
 
