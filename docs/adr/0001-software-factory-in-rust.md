@@ -4,7 +4,7 @@
 - **Date:** 2026-12-10
 - **Decider:** repo owner
 - **Backlog:** [`docs/adr/0001/issues/`](0001/issues/) (one file per issue, opened on GitHub in waves)
-- **Reference flow:** [`docs/adr/0001/assets/reference-flow.mmd`](0001/assets/reference-flow.mmd) (the full target flow for one pipeline, NyxProtocol)
+- **Reference flow:** the target flow for one pipeline (the Mermaid asset was removed from the public tree — local topology)
 
 ## 1. Context
 
@@ -12,9 +12,9 @@
 
 | Piece | Where | What it does |
 |---|---|---|
-| `issue-agent` daemon | `~/repositories/issue-agent` (Python, outside this repo) | Receives GitHub `issues` and `issue_comment` webhooks through a relay, verifies the HMAC signature, dedupes, applies a per-issue cooldown and an hourly cap, queues, then runs one headless OpenCode agent at a time with a model fallback chain. The agent branches, opens a PR, waits for CI, merges, and closes the issue. |
+| `issue-agent` daemon | <local checkout path> (Python, outside this repo) | Receives GitHub `issues` and `issue_comment` webhooks through a relay, verifies the HMAC signature, dedupes, applies a per-issue cooldown and an hourly cap, queues, then runs one headless OpenCode agent at a time with a model fallback chain. The agent branches, opens a PR, waits for CI, merges, and closes the issue. |
 | Spiral dashboard | this repo, `scripts/` (Python), being ported to `rust/` by issue #7 | Read-only, loopback-only view of the daemon's `daemon.jsonl` and `ledger.json`: queue, in-flight runs, finished runs, stream health. |
-| Target pipelines | each watched repo | CI on pull requests. Some repos also have a release step and a deploy step (NyxProtocol: GitHub Release, then a deploy workflow with a release gate and a health check). |
+| Target pipelines | each watched repo | CI on pull requests. Some repos also have a release step and a deploy step (a release workflow with a release gate and a health check). |
 
 So the **event loop** (webhook to agent run) and the **agent loop** (model plus tools) already work. Three things are missing:
 
@@ -28,7 +28,7 @@ A fourth gap is the product shape. Spiral today is a web page served on loopback
 
 - **Autonomy is the goal.** No human approval is required to ship a change or to apply a factory improvement. Humans can comment, steer, or pause at any time, and that input is never a blocker.
 - **Rust is the implementation language** for all new code, including the desktop UI.
-- **CI runs locally.** CI is one script, `scripts/ci.sh`. A self-hosted runner on the owner's machine runs it for every pull request and every merge, as in NyxProtocol. GitHub schedules the job and shows the result. Until the runner and a Rust toolchain are set up on that machine, the same script runs on a GitHub-hosted runner.
+- **CI runs locally.** CI is one script, `scripts/ci.sh`. A self-hosted runner on the owner's machine runs it for every pull request and every merge, as the parent project does. GitHub schedules the job and shows the result. Until the runner and a Rust toolchain are set up on that machine, the same script runs on a GitHub-hosted runner.
 - **The implementing agents cannot edit CI.** The daemon's prompt forbids changes to `.github/workflows/**`, secrets, and CI configuration.
 - **The daemon is what builds Spiral.** Replacing it early would remove the tool doing the work.
 - **Local-first and private.** Traces contain repository content. Everything binds to loopback and stays on the machine.
@@ -295,7 +295,7 @@ Any other crate needs an amendment to this ADR. The HTTP server stays on `std::n
 
 ### D16. CI/CD
 
-The design follows NyxProtocol's pipeline: full checks once on the pull request, fast checks on `master`, a release gate that proves the released tree was tested, and delivery by the runner on the owner's machine. Three workflows and two scripts, all owner-maintained (D11).
+The design follows the parent project's pipeline: full checks once on the pull request, fast checks on `master`, a release gate that proves the released tree was tested, and delivery by the runner on the owner's machine. Three workflows and two scripts, all owner-maintained (D11).
 
 **Where jobs run.** Every job uses `runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}`. The owner sets the repository variable `CI_RUNNER` to `["self-hosted","hmac"]` once a runner is registered for this repository (`docs/runner-setup.md`). From then on CI, the release build and delivery all run on the owner's machine. Without the variable they run on GitHub-hosted runners, so the pipeline works before the runner exists and a missing runner never leaves pull requests queued.
 
@@ -318,7 +318,7 @@ On the self-hosted runner the build cache persists in `~/.cache/spiral-ci/target
 
 **`guard.yml`**, on `pull_request_target`. It fails a pull request from an `agent/*` branch that changes a frozen path. The workflow definition and the frozen list come from the base branch, and the pull request's code is never checked out, so a pull request cannot change its own guard.
 
-**`scripts/release_gate.sh <sha> <repo>`**, adapted from NyxProtocol's deploy gate. A commit passes when one of these holds:
+**`scripts/release_gate.sh <sha> <repo>`**, adapted from the parent project's deploy gate. A commit passes when one of these holds:
 
 1. it is the merge commit of a pull request whose final head commit has a green `ci` run with a successful `ci ok` job, and that head already contained `master`'s tip when it was merged, so the tested tree is the tree that landed, or
 2. a manually dispatched (full) `ci` run is green on the commit itself.
@@ -470,8 +470,8 @@ Owner tasks that agents cannot do (D11):
 | Iced (Elm-style, pure Rust) | A good architectural match, but its API changes a lot between releases, which costs build round trips for the builders. |
 | GPUI (Zed's framework) | Closest to Warp's feel, but pre-1.0, thinly documented, and the hardest for the current models to write blind. |
 | Dioxus desktop, Slint | A webview underneath (Dioxus), or a separate UI language and licence terms to manage (Slint). |
-| CI on GitHub-hosted runners only | The owner wants CI to run locally, as in NyxProtocol: no hosted minutes, a warm build cache, and delivery to the same machine. Hosted runners stay as the fallback while `CI_RUNNER` is unset. |
-| A container-based local CI script outside GitHub Actions (NyxProtocol's older `local-ci.sh`) | Its result is not attached to the pull request, so the builder's wait for green checks and the release gate would have nothing to read. The self-hosted runner gives local execution with the result on the pull request. |
+| CI on GitHub-hosted runners only | The owner wants CI to run locally, as the parent project does: no hosted minutes, a warm build cache, and delivery to the same machine. Hosted runners stay as the fallback while `CI_RUNNER` is unset. |
+| A container-based local CI script outside GitHub Actions (the parent project's older `local-ci.sh`) | Its result is not attached to the pull request, so the builder's wait for green checks and the release gate would have nothing to read. The self-hosted runner gives local execution with the result on the pull request. |
 | Human approval gates for plan, release, or improvements | Rejected by the autonomy goal. Replaced by verification, shadow modes, budgets, and rollback. |
 | Adopt a hosted factory product | Local models, private repos, and loopback-only operation are requirements. |
 

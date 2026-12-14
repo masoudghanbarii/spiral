@@ -2,7 +2,7 @@
 
 Status: **SHIPPED** — 15096bedc0773e543ac4420ad01567ac3162823e (2026-12-09). PR #1 merged after green CI (run 48419172769 + post-merge run 48419490768); released as `v0.1.0` (no-CD: release = tagged artifact; deployment = local run per README).
 
-Scope: the NEW repo `software_factory` only (`edea10f` seed: stdlib server + pure core, ubuntu-latest CI). Non-goals: any change to the `issue-agent` daemon (`/Users/hmac/repositories/issue-agent/agent_daemon.py`, read-only source of truth), any production/cloud deployment, any non-stdlib dependency.
+Scope: the NEW repo `software_factory` only (`edea10f` seed: stdlib server + pure core, ubuntu-latest CI). Non-goals: any change to the `issue-agent` daemon (`<issue-agent repo>/agent_daemon.py`, read-only source of truth), any production/cloud deployment, any non-stdlib dependency.
 
 ## Verbatim user scope decision (2026-12-09)
 
@@ -19,7 +19,7 @@ The visibility UI was originally prototyped inside the issue-agent visibility wo
 
 ## Incident (#38 silent-queue case)
 
-On 2026-12-09 21:49–21:55 UTC, NyxProtocol issue **#38** produced zero visible agent activity while the daemon was actively working:
+On 2026-12-09 21:49–21:55 UTC, parent-project issue **#38** produced zero visible agent activity while the daemon was actively working:
 
 ```
 21:49:27 notify_only  issue=38 action=status_changed        (silently ignored, by design)
@@ -69,6 +69,6 @@ Every hop is recorded in `issue-agent/logs/daemon.jsonl`, but **nothing renders 
 
 ## Cross-links
 
-- Daemon source of truth (read-only): `/Users/hmac/repositories/issue-agent/agent_daemon.py` (`log()` shape at `:58`, `Ledger` at `:106`, `run_started`/`model_retry`/`agent_exit`/`run_finished` at `:472-527`, smee kinds at `:254-298`).
+- Daemon source of truth (read-only): `<issue-agent repo>/agent_daemon.py` (`log()` shape at `:58`, `Ledger` at `:106`, `run_started`/`model_retry`/`agent_exit`/`run_finished` at `:472-527`, smee kinds at `:254-298`).
 - Incident evidence: `issue-agent/logs/daemon.jsonl` (#38 lines 2026-12-09 21:49–21:55 UTC; run_id=1 reuse 2026-12-08; smee gaierror stretch 2026-12-09 05:02 UTC).
 - Seeded prototype this completes: seed commit `edea10f` (scripts + CI + README).
