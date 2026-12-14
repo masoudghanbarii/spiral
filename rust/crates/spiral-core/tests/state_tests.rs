@@ -805,7 +805,7 @@ fn fold_keeps_the_owner_unset_when_no_span_carries_one() {
 /// optional reason in attrs, routed to this item (the runner/daemon's
 /// contract for the discrete-action failure record).
 fn failed_action(ts: &str, status: &str, run: Option<u64>) -> Span {
-    let mut span = sp(
+    sp(
         ts,
         "action_failed",
         run,
@@ -815,8 +815,7 @@ fn failed_action(ts: &str, status: &str, run: Option<u64>) -> Span {
             "status": status,
             "reason": if status == "ambiguous" { None } else { Some("patch does not apply".to_string()) },
         }),
-    );
-    span
+    )
 }
 
 /// A failed action flips a `Building` item to `Failed` at the span — and
