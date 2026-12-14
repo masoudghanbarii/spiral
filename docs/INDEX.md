@@ -1,5 +1,6 @@
 # Handoff index (newest first)
 
+- [2026-12-14 — issue #180: agent governance — GOVERNANCE.md (hard invariants, pillars, stop rule, improvement-PR intake), the anti-churn gate (pure module + runner enforcement before run_build acceptance) and the churn stop-rule park](handoffs/2026-12-14_issue180_agent_governance.md) — PARTIAL (2026-12-14)
 - [2026-12-14 — issue #179: batch query layer for the fleet listing endpoints — one-pass bulk trace reads, chunked explicit-id fetches, batch fold; N+1 eliminated from queue snapshot, scorecards, reviews, sessions, stage history, metrics and the fleet passes](handoffs/2026-12-14_issue179_batch_query_layer.md) — SHIPPED (2026-12-14)
 - [2026-12-13 — issue #151: per-action failure spans (action_failed) with counters and the in-run completion mask](handoffs/2026-12-13_issue151_action_failures.md) — SHIPPED (2026-12-13)
 - [2026-12-13 — issue #140: canonical run duration (total + phases) computed server-side per run; live and historical views share it](handoffs/2026-12-13_issue140_run_duration.md) — SHIPPED (2026-12-13)
