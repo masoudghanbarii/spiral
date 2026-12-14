@@ -31,6 +31,18 @@ type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 /// pull request), `PermissionDenied` for a run the permission gate
 /// stopped before anything ran (issue #157 — the distinct class, never
 /// a generic build failure), `Failed` everything else.
+///
+/// The lifecycle-resilience classes (issue #257) sit beside these:
+/// `Interrupted` is a run whose agent has left (`agent_exit`) but whose
+/// finish was never recorded — the stop the trace can prove without any
+/// daemon-generation context, never counted a failure; it is also
+/// exactly the population the run-record view flags
+/// `stale_restart`/`exited_not_recorded` in. `NoChangeNeeded` is a run
+/// whose only measured stop reason is the empty-run gate (issue #177)
+/// — the gate's own item-side flip is unchanged; the run outcome just
+/// stops reading the measured no-op as a generic build failure. Both
+/// are non-failure stops: [`Outcome::is_failure`] answers `false`, and
+/// the fleet metrics never count them as failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
@@ -39,7 +51,20 @@ pub enum Outcome {
     Parked,
     Answered,
     PermissionDenied,
+    Interrupted,
+    NoChangeNeeded,
     Failed,
+}
+
+impl Outcome {
+    /// Whether one outcome is a real failure (issue #257): the failure
+    /// classifier the fleet metrics and downstream consumers read — the
+    /// single place that decides what a "failure" is, so interrupted,
+    /// no-change-needed and the other non-failure stops never inflate
+    /// the failure numbers. Only [`Outcome::Failed`] is a failure.
+    pub fn is_failure(self) -> bool {
+        matches!(self, Outcome::Failed)
+    }
 }
 
 /// The deterministic summary of one run (ADR-0001 D8/F7, issue #17). Field
@@ -250,6 +275,13 @@ fn score_run(
     // span in the run scores the run as its own outcome class, whatever
     // its finish said — the run never attempted anything.
     let mut permission_denied = false;
+    // The lifecycle-resilience observations (issue #257): `agent_exit`
+    // without a following `run_finished` proves the run was interrupted
+    // (the agent left; the finish was never recorded — the run cannot be
+    // a live in-flight one), and an `empty_run` span is the measured
+    // no-op the outcome classifier may read as no-change-needed.
+    let mut agent_exit_seen = false;
+    let mut empty_run_seen = false;
     // The in-run action mask (issue #151), the scorecard's mirror of the
     // item fold's: a discrete agent action that failed or ended
     // ambiguously inside this run keeps a successful finish from being
@@ -321,6 +353,12 @@ fn score_run(
             "parked" => parked = true,
             // The gate's verdict (issue #157): the run never ran.
             "permission_denied" => permission_denied = true,
+            // The lifecycle facts (issue #257): the agent's exit and the
+            // measured empty worktree. Neither carries a verdict of its
+            // own — the outcome chain reads them together with the
+            // finish.
+            "agent_exit" => agent_exit_seen = true,
+            "empty_run" => empty_run_seen = true,
             "run_finished" => {
                 let status_success = attr_str(&span.attrs, "status").as_deref() == Some("success");
                 // The last `run_finished` of the run is its finish.
@@ -350,7 +388,17 @@ fn score_run(
         }
     }
     card.outcome = if finished.is_none() {
-        Outcome::InFlight
+        if agent_exit_seen {
+            // The interrupted stop (issue #257): the agent has left
+            // (`agent_exit` spans exist) and no `run_finished` was ever
+            // recorded — the run's process died with the daemon (the
+            // stale-restart / exited-not-recorded population) and can
+            // never be a live in-flight one again. A stop the trace
+            // proves on its own, never a failure.
+            Outcome::Interrupted
+        } else {
+            Outcome::InFlight
+        }
     } else if pr_merged {
         Outcome::Shipped
     } else if parked {
@@ -369,6 +417,24 @@ fn score_run(
                 if !pr_opened && !in_run_action_failed && !in_run_action_ambiguous =>
             {
                 Outcome::Answered
+            }
+            // The measured no-op (issue #257): the empty-run gate's own
+            // span (issue #177) was the only negative fact of the whole
+            // run — no red CI, no failed verdict, no failed or ambiguous
+            // action, no pull request. The run stopped because there was
+            // nothing to publish, which is exactly what issue #257
+            // separates from a real failure: the item-side flip the gate
+            // performed (state, issue #177) is unchanged; the *run*
+            // outcome stops reading the measured no-op as a build
+            // failure.
+            _ if empty_run_seen
+                && !pr_opened
+                && card.ci_red == 0
+                && card.verdicts_failed == 0
+                && !in_run_action_failed
+                && !in_run_action_ambiguous =>
+            {
+                Outcome::NoChangeNeeded
             }
             _ => Outcome::Failed,
         }

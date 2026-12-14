@@ -270,7 +270,7 @@ async function pollItems(){try{const res=await fetch('/api/workitems',{cache:'no
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderItems(await res.json());}catch(e){document.getElementById('workitems').innerHTML=
 '<span class="dim">work items fetch failed: '+esc(String(e))+'</span>';}}
-function cardOutcomePill(o){const cls=(o==='shipped'||o==='answered')?'ok':((o==='failed')?'bad':'warn');
+function cardOutcomePill(o){const cls=(o==='shipped'||o==='answered'||o==='no_change_needed')?'ok':((o==='failed')?'bad':'warn');
 return pill(cls,esc(String(o||'—').replace('_',' ')));}
 function renderScorecards(d){const el=document.getElementById('scorecards');
 const cards=d.scorecards||[];

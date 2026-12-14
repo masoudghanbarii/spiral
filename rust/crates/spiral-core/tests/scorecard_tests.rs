@@ -55,6 +55,46 @@ fn answered_run(run: u64) -> Vec<Span> {
     ]
 }
 
+/// The normal chain: start, the agent's exit, the runner's finish.
+fn answered_run_with_exit(run: u64) -> Vec<Span> {
+    let mut spans = answered_run(run);
+    // Inserted after the start: `scorecards` is order-independent.
+    spans.push(sp(
+        "2026-12-10T09:45:00Z",
+        "agent_exit",
+        Some(run),
+        json!({"exit_code": 0, "duration_s": 2700.0}),
+    ));
+    spans
+}
+
+/// A run the empty-run gate failed at the wire (issue #177): the agent
+/// left, its worktree read empty, the runner recorded the finish as
+/// `failed` — no `empty_run` span here yet (the caller appends it).
+fn failed_empty_run(run: u64) -> Vec<Span> {
+    vec![
+        sp("2026-12-10T09:00:00Z", "run_started", Some(run), json!({})),
+        sp(
+            "2026-12-10T09:45:00Z",
+            "agent_exit",
+            Some(run),
+            json!({"exit_code": 0, "duration_s": 2700.0}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(run),
+            json!({"status": "failed"}),
+        ),
+    ]
+}
+
+/// A runless-fact span inside run 5's window (GitHub-derived facts
+/// carry no run number).
+fn fit_ts(ts: &str, kind: &str, attrs: serde_json::Value) -> Span {
+    fact(ts, kind, attrs)
+}
+
 // ------------------------------------------------------------ the table
 
 /// `item` and `run` are the scorecard's identity.
@@ -616,6 +656,137 @@ fn in_flight_wins_over_a_merge() {
         fact("2026-12-10T09:30:00Z", "pr_merged", json!({})),
     ]);
     assert_eq!(cards[0].outcome, Outcome::InFlight);
+}
+
+// --------------------------------- the lifecycle resilience classes
+
+/// `interrupted` (issue #257): an `agent_exit` span with no following
+/// `run_finished` — the agent left, the finish was never recorded (the
+/// run's process died with the daemon, the stale-restart population) —
+/// and the outcome is the stop the trace proves on its own, never a
+/// live in-flight and never a failure.
+#[test]
+fn outcome_interrupted_when_the_agent_left_without_a_finish() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp(
+            "2026-12-10T09:40:00Z",
+            "agent_exit",
+            Some(5),
+            json!({"exit_code": 137, "duration_s": 2400.0}),
+        ),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::Interrupted);
+    assert!(!cards[0].outcome.is_failure());
+    assert_eq!(cards[0].finished_ts, None);
+}
+
+/// A live in-flight run stays `in_flight`: no `agent_exit` has arrived
+/// yet, only the start (and whatever mid-run facts).
+#[test]
+fn a_run_without_an_agent_exit_is_still_in_flight() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp(
+            "2026-12-10T09:30:00Z",
+            "run_elapsed_warning",
+            Some(5),
+            json!({"minutes": 3}),
+        ),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::InFlight);
+}
+
+/// `agent_exit` followed by `run_finished` is the normal chain — the
+/// interrupted class is only for the agent left with no finish.
+#[test]
+fn an_agent_exit_with_a_finish_is_not_interrupted() {
+    let cards = scorecards(&answered_run_with_exit(5));
+    assert_eq!(cards[0].outcome, Outcome::Answered);
+}
+
+/// `no_change_needed` (issue #257): the empty-run gate's own span has
+/// been the run's only negative fact — a recorded finish (the wire's
+/// `failed`, issue #177), no pull request, no red CI, no failed
+/// verdict, no failed or ambiguous action. The measured no-op is a
+/// stop the classifier never calls a failure. The item-side flip the
+/// gate performed (issue #177) is untouched: that fold reads the span
+/// itself, not the outcome.
+#[test]
+fn outcome_no_change_needed_on_the_measured_empty_run() {
+    let mut spans = failed_empty_run(5);
+    spans.push(fit_ts(
+        "2026-12-10T09:50:00Z",
+        "empty_run",
+        json!({"reason": "empty-run"}),
+    ));
+    let cards = scorecards(&spans);
+    assert_eq!(cards[0].outcome, Outcome::NoChangeNeeded);
+    assert!(!cards[0].outcome.is_failure());
+}
+
+/// The empty-run span alone does not soften a run that failed for its
+/// own reasons too: a red CI turn alongside the measured empty
+/// worktree is a real failure, not a no-change stop.
+#[test]
+fn an_empty_run_with_red_ci_still_fails() {
+    let mut spans = failed_empty_run(5);
+    spans.push(fit_ts(
+        "2026-12-10T09:50:00Z",
+        "empty_run",
+        json!({"reason": "empty-run"}),
+    ));
+    spans.push(fact(
+        "2026-12-10T09:55:00Z",
+        "ci_completed",
+        json!({"conclusion": "failure"}),
+    ));
+    let cards = scorecards(&spans);
+    assert_eq!(cards[0].outcome, Outcome::Failed);
+    assert!(cards[0].outcome.is_failure());
+}
+
+/// A failed action beside the measured empty worktree is a real
+/// failure too — the empty-run span is no excuse.
+#[test]
+fn an_empty_run_with_a_failed_action_still_fails() {
+    let mut spans = failed_empty_run(5);
+    spans.push(fit_ts(
+        "2026-12-10T09:50:00Z",
+        "empty_run",
+        json!({"reason": "empty-run"}),
+    ));
+    spans.push(fit_ts(
+        "2026-12-10T09:52:00Z",
+        "action_failed",
+        json!({"action": "commit", "status": "failed"}),
+    ));
+    let cards = scorecards(&spans);
+    assert_eq!(cards[0].outcome, Outcome::Failed);
+    assert!(cards[0].outcome.is_failure());
+}
+
+/// One `agent_exit` without a finish in a *later* run of the item does
+/// not disturb an earlier finished run: the class is per run.
+#[test]
+fn an_interrupted_run_of_one_run_number_leaves_the_others() {
+    let mut spans = answered_run_with_exit(1);
+    spans.push(sp(
+        "2026-12-10T12:00:00Z",
+        "run_started",
+        Some(2),
+        json!({}),
+    ));
+    spans.push(sp(
+        "2026-12-10T12:30:00Z",
+        "agent_exit",
+        Some(2),
+        json!({"exit_code": 15}),
+    ));
+    let cards = scorecards(&spans);
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0].outcome, Outcome::Answered);
+    assert_eq!(cards[1].outcome, Outcome::Interrupted);
 }
 
 // ----------------------------------------------------- run windows

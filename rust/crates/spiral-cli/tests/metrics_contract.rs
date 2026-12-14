@@ -255,6 +255,8 @@ const EXPECTED: &str = r#"{
     "verifier_pass_rate": 1.0,
     "park_rate": 0.0,
     "fail_rate": 0.3333333333333333,
+    "no_change_rate": 0.0,
+    "interrupted_rate": 0.0,
     "escaped_defect_rate": 0.5,
     "runs_per_shipped_item": 1.5,
     "median_duration_s": 3600.0
@@ -434,6 +436,8 @@ fn empty_store_yields_null_rates_on_both_surfaces() {
             "verifier_pass_rate",
             "park_rate",
             "fail_rate",
+            "no_change_rate",
+            "interrupted_rate",
             "escaped_defect_rate",
             "runs_per_shipped_item",
             "median_duration_s",

@@ -785,7 +785,8 @@ pub fn group_header(group: &TimelineGroup, scorecards: &[Scorecard]) -> String {
     }
 }
 
-/// One [`Outcome`]'s one word (issue #17's outcome vocabulary).
+/// One [`Outcome`]'s one word (issue #17's outcome vocabulary, the
+/// issue #257 classes included).
 fn outcome_word(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::InFlight => "in flight",
@@ -793,6 +794,8 @@ fn outcome_word(outcome: Outcome) -> &'static str {
         Outcome::Parked => "parked",
         Outcome::Answered => "answered",
         Outcome::PermissionDenied => "permission denied",
+        Outcome::Interrupted => "interrupted",
+        Outcome::NoChangeNeeded => "no changes needed",
         Outcome::Failed => "failed",
     }
 }
@@ -4037,6 +4040,9 @@ mod tests {
             Outcome::Parked => "parked",
             Outcome::Answered => "answered",
             Outcome::PermissionDenied => "permission denied",
+            Outcome::Interrupted | Outcome::NoChangeNeeded => {
+                unreachable!("the folded run below is failed")
+            }
             Outcome::Failed => "failed",
         };
         assert_eq!(group_header(&groups[0], &cards), format!("Run 11 · {word}"));
@@ -4130,6 +4136,9 @@ mod tests {
                     Outcome::Parked => "parked",
                     Outcome::Answered => "answered",
                     Outcome::PermissionDenied => "permission denied",
+                    Outcome::Interrupted | Outcome::NoChangeNeeded => {
+                        unreachable!("the folded run below is failed")
+                    }
                     Outcome::Failed => "failed",
                 }
             )

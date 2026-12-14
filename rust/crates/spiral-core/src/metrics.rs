@@ -3,7 +3,10 @@
 //! kept or reverted, so their definitions are exact:
 //!
 //!   - the window is the finished runs only — a scorecard whose outcome
-//!     is not `in_flight`; in-flight runs are excluded from every field;
+//!     is not `in_flight`; in-flight runs are excluded from every field.
+//!     The interrupted runs of issue #257 are no window exclusion: an
+//!     interrupted run left in flight forever and would otherwise hide
+//!     from every rate, so it stays in the window as a non-failure stop;
 //!   - an item counts as shipped when one of its runs has outcome
 //!     `shipped`;
 //!   - a rate with a zero denominator is `null`.
@@ -49,8 +52,23 @@ pub struct FleetMetrics {
     pub verifier_pass_rate: Option<f64>,
     /// Finished runs with outcome `parked` over the finished runs.
     pub park_rate: Option<f64>,
-    /// Finished runs with outcome `failed` over the finished runs.
+    /// Finished runs with outcome `failed` over the finished runs —
+    /// real failures only (issue #257): interrupted and
+    /// no-change-needed runs are stops the classifier never calls a
+    /// failure, so they do not inflate this rate.
     pub fail_rate: Option<f64>,
+    /// Finished runs with outcome `no_change_needed` over the finished
+    /// runs (issue #257): the measured no-ops — runs whose only stop
+    /// reason was the empty-run gate — a separate bucket beside the
+    /// failures, the way interrupted runs have been separated from
+    /// in-flight ones.
+    pub no_change_rate: Option<f64>,
+    /// Runs with outcome `interrupted` over every outcome but
+    /// in-flight (issue #257): the runs whose agent left without a
+    /// recorded finish — the scorecards' own spelling of the
+    /// `stale_restart` population the run-record view flags — shown so
+    /// a restart's loss is visible instead of silently excluded.
+    pub interrupted_rate: Option<f64>,
     /// Shipped runs with `escaped == true` over the shipped runs. A
     /// missing `escaped` field deserialises as false (the scorecard
     /// carries `serde(default)`), so old scorecards rate as unescaped.
@@ -97,6 +115,8 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
     let mut first_pass = (0usize, 0usize); // (true, set)
     let mut parked = 0usize;
     let mut failed = 0usize;
+    let mut no_change = 0usize;
+    let mut interrupted = 0usize;
     let mut verifier_ok = 0usize;
     let mut escaped = 0usize;
     let mut durations: Vec<f64> = Vec::new();
@@ -112,8 +132,17 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
         if card.outcome == Outcome::Parked {
             parked += 1;
         }
-        if card.outcome == Outcome::Failed {
+        // The classifier (issue #257): only a real failure counts — the
+        // non-failure stops (interrupted, no-change-needed) bucket into
+        // their own rates instead.
+        if card.outcome.is_failure() {
             failed += 1;
+        }
+        if card.outcome == Outcome::NoChangeNeeded {
+            no_change += 1;
+        }
+        if card.outcome == Outcome::Interrupted {
+            interrupted += 1;
         }
     }
     for card in &shipped {
@@ -136,6 +165,11 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
         verifier_pass_rate: rate(verifier_ok, shipped.len()),
         park_rate: rate(parked, runs),
         fail_rate: rate(failed, runs),
+        no_change_rate: rate(no_change, runs),
+        // The interrupted denominator is every non-in-flight card
+        // (`runs` already is), so an interrupted share never hides
+        // behind an empty finished-run window.
+        interrupted_rate: rate(interrupted, runs),
         escaped_defect_rate: rate(escaped, shipped.len()),
         runs_per_shipped_item: rate(runs, shipped_items.len()),
         median_duration_s: median(&mut durations),
