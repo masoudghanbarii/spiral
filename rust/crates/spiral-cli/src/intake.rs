@@ -352,7 +352,12 @@ fn build_runner_wiring<'a>(
     // and a pool-less runner: the runs never depend on the pool.
     let fleet_configured = spiral_core::runner::fleet_config(&home_text);
     let fleet_runtime = fleet_configured.as_ref().and_then(|fleet| {
-        match builder_runner::runtime_from_fleet(fleet, store.clone(), version) {
+        match builder_runner::runtime_from_fleet(
+            fleet,
+            store.clone(),
+            version,
+            spiral_exec::audit::fleet_audit_config(home),
+        ) {
             Some(manager) => Some(Box::new(manager) as Box<dyn builder_runner::SandboxRuntime>),
             None => {
                 eprintln!(

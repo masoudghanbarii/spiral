@@ -8,6 +8,13 @@
 //! failure degrades to running without a sandbox — the pool is a
 //! benefit, never a prerequisite.
 //!
+//! The audit tie-in (issue #145): when the manager carries an
+//! [`AuditConfig`](crate::audit::AuditConfig), every lease it hands
+//! back carries an audit shipper — the heartbeat pumps the spool of
+//! forwarded signal events, and the teardown flushes the shipper into
+//! the trace store *before* the sandbox is destroyed, so no evidence
+//! dies with the VM.
+//!
 //! The TTL rule (issue #122's mid-task-expiration pitfall): the
 //! effective TTL is the maximum of the configured default and the
 //! expected run duration plus the safety margin, capped at the maximum
@@ -21,6 +28,7 @@
 //! [`Provider`](crate::sandbox::Provider) — the tests use the
 //! in-memory [`crate::sandbox::FakeProvider`] and [`FakeSandboxRuntime`].
 
+use crate::audit::{AuditConfig, AuditShipper};
 use crate::sandbox::{
     sandbox_attr, sandbox_span, Provider, ResourceDefaults, SandboxError, SandboxSpec,
 };
@@ -29,6 +37,7 @@ use spiral_core::runner::FleetConfig;
 use spiral_core::span::ItemRef;
 use spiral_store::trace::TraceStore;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 // -------------------------------------------------------------- policy
 
@@ -97,8 +106,9 @@ impl Default for TtlPolicy {
 
 /// One run's sandbox hold, from provision to teardown (issue #122).
 /// The lease carries everything a teardown and a heartbeat need — the
-/// sandbox id, the run's identity, the accounting — and nothing secret.
-#[derive(Debug, Clone, PartialEq)]
+/// sandbox id, the run's identity, the accounting, the run's audit
+/// shipper (issue #145) — and nothing secret.
+#[derive(Debug, Clone)]
 pub struct SandboxLease {
     /// The provider's sandbox identifier.
     pub id: String,
@@ -117,6 +127,24 @@ pub struct SandboxLease {
     /// Whether the sandbox was found gone mid-run — heartbeats stop,
     /// the run continues (graceful expiration, issue #122).
     pub expired: bool,
+    /// The run's audit shipper (issue #145), `None` when audit is off:
+    /// the heartbeat pumps it, the teardown flushes it before the
+    /// destroy. Two leases' equality reads the lifecycle state only —
+    /// the shipper is not lease identity.
+    pub audit: Option<Arc<AuditShipper>>,
+}
+
+impl PartialEq for SandboxLease {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.item == other.item
+            && self.run == other.run
+            && self.ttl_seconds == other.ttl_seconds
+            && self.created_epoch == other.created_epoch
+            && self.expires_epoch == other.expires_epoch
+            && self.extended_seconds == other.extended_seconds
+            && self.expired == other.expired
+    }
 }
 
 impl SandboxLease {
@@ -168,6 +196,7 @@ pub struct LifecycleManager {
     policy: TtlPolicy,
     resources: ResourceDefaults,
     store: TraceStore,
+    audit: Option<AuditConfig>,
     factory_version: String,
 }
 
@@ -185,8 +214,18 @@ impl LifecycleManager {
             policy,
             resources,
             store,
+            audit: None,
             factory_version: factory_version.into(),
         }
+    }
+
+    /// Attach the audit configuration (issue #145): a builder step —
+    /// `Some(config)` arms every run's lease with an audit shipper
+    /// (pumped by the heartbeat, flushed by the teardown before the
+    /// destroy); `None` leaves the runner exactly as before.
+    pub fn with_audit(mut self, audit: Option<AuditConfig>) -> Self {
+        self.audit = audit;
+        self
     }
 
     /// The shipped manager out of the fleet configuration (issue #122's
@@ -336,6 +375,24 @@ impl SandboxRuntime for LifecycleManager {
                         ("ttl_seconds", serde_json::json!(ttl)),
                     ],
                 );
+                // The run's audit shipper (issue #145): armed when the
+                // audit configuration rides the manager, spool-tailing
+                // from this moment forward. The heartbeat pumps it, the
+                // teardown flushes it before the destroy; the optional
+                // pump thread only ships a long attempt sooner.
+                let audit = self.audit.as_ref().map(|cfg| {
+                    let shipper = Arc::new(cfg.shipper_for(
+                        self.store.clone(),
+                        item,
+                        run,
+                        Some(status.id.clone()),
+                        &self.factory_version,
+                    ));
+                    if cfg.pump_thread {
+                        shipper.spawn_pump(cfg.poll_interval_s);
+                    }
+                    shipper
+                });
                 Some(SandboxLease {
                     id: status.id,
                     item: item.clone(),
@@ -345,6 +402,7 @@ impl SandboxRuntime for LifecycleManager {
                     expires_epoch: now_epoch + ttl as f64,
                     extended_seconds: 0,
                     expired: false,
+                    audit,
                 })
             }
             Err(e) => {
@@ -361,6 +419,13 @@ impl SandboxRuntime for LifecycleManager {
     fn heartbeat(&self, lease: &mut SandboxLease, now_epoch: f64) {
         if lease.expired {
             return;
+        }
+        // The audit shipper's drain step (issue #145): a cheap
+        // lock-and-buffer poll between the attempts, flushing at the
+        // batch trigger — the near-real-time shipping without ever
+        // blocking the run.
+        if let Some(shipper) = &lease.audit {
+            shipper.pump(now_epoch);
         }
         let ts = iso(Some(now_epoch)).unwrap_or_default();
         let status = match self.provider.status(&lease.id) {
@@ -449,10 +514,23 @@ impl SandboxRuntime for LifecycleManager {
     }
 
     /// Teardown — success, failure or timeout (issue #122: reclaim in
-    /// every outcome): one destroy, one `sandbox_destroyed` span, the
-    /// destroy failure recorded and tolerated.
+    /// every outcome): the audit flush lands first (issue #145 — the
+    /// VM's forwarded signal events ship into the store *before* the
+    /// destroy, so no evidence dies with the VM), then one destroy,
+    /// one `sandbox_destroyed` span, the destroy failure recorded and
+    /// tolerated.
     fn teardown(&self, lease: SandboxLease, status: &str, now_epoch: f64) {
         let ts = iso(Some(now_epoch)).unwrap_or_default();
+        if let Some(shipper) = &lease.audit {
+            let summary = shipper.flush(now_epoch, "teardown");
+            shipper.stop();
+            if summary.dropped > 0 {
+                eprintln!(
+                    "spiral audit: {} buffered signal event(s) dropped at the cap before this flush",
+                    summary.dropped
+                );
+            }
+        }
         if let Err(e) = self.provider.destroy(&lease.id) {
             let attempt = lease.extended_seconds as usize + 3;
             self.error_span(&lease.item, lease.run, attempt, "destroy", &e, &ts);
@@ -477,13 +555,17 @@ impl SandboxRuntime for LifecycleManager {
 /// The shipped runtime out of the fleet configuration: a remote
 /// provider over curl with the config's credential from the environment
 /// (issue #122: credentials stored securely — the token never lands in
-/// the configuration file, the ledger or a log). `None` when the fleet
-/// is not configured or the credential environment variable is unset or
-/// empty — the runs then proceed exactly as before.
+/// the configuration file, the ledger or a log), and the audit
+/// configuration the caller resolved by their own gate (issue #145 —
+/// `Some(config)` arms every run's lease with an audit shipper).
+/// `None` when the fleet is not configured or the credential
+/// environment variable is unset or empty — the runs then proceed
+/// exactly as before.
 pub fn runtime_from_fleet(
     fleet: &FleetConfig,
     store: TraceStore,
     factory_version: &str,
+    audit: Option<AuditConfig>,
 ) -> Option<LifecycleManager> {
     let token = std::env::var(&fleet.token_env).ok()?;
     if token.trim().is_empty() {
@@ -494,12 +576,7 @@ pub fn runtime_from_fleet(
         token,
         Box::new(crate::sandbox_http::CurlTransport::new()),
     ));
-    Some(LifecycleManager::from_fleet(
-        provider,
-        fleet,
-        store,
-        factory_version,
-    ))
+    Some(LifecycleManager::from_fleet(provider, fleet, store, factory_version).with_audit(audit))
 }
 
 // --------------------------------------------------------- fake (tests)
@@ -577,6 +654,7 @@ impl SandboxRuntime for FakeSandboxRuntime {
             expires_epoch: _now_epoch + expected_run_seconds.max(1) as f64,
             extended_seconds: 0,
             expired: false,
+            audit: None,
         })
     }
 
@@ -886,6 +964,88 @@ mod tests {
             .join("\n");
         assert!(!all.contains(secret), "{all}");
         assert!(!all.contains("sk-live"), "{all}");
+    }
+
+    /// The audit tie-in end-to-end (issue #145): a lease armed from the
+    /// audit configuration, a heartbeat pump that buffers the spool's
+    /// forwarded signal event, and a teardown whose flush lands the
+    /// `signal_audit` and `signal_audit_flushed` spans in the store
+    /// with the sandbox's own identity — the destroy's ordering step,
+    /// no evidence dying with the VM.
+    #[test]
+    fn the_lease_carries_the_audit_shipper_and_the_teardown_flushes_before_destroy() {
+        let item = item();
+        let fake = crate::sandbox::FakeProvider::new().with_create_fallback("sb-audit");
+        let store = temp_store();
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("temp dir: {e:?}"));
+        let spool = dir.path().join("fleet.log");
+        std::fs::write(&spool, b"").unwrap_or_else(|e| panic!("empty spool: {e:?}"));
+        let manager = LifecycleManager::new(
+            Box::new(fake),
+            TtlPolicy::default(),
+            ResourceDefaults {
+                cpu: 2,
+                memory: 4096,
+                disk: 20,
+            },
+            store.clone(),
+            "test-factory",
+        )
+        .with_audit(Some(crate::audit::AuditConfig {
+            separation: crate::audit::default_user_separation(),
+            spool_path: spool.clone(),
+            shipper: crate::audit::AuditShipperConfig {
+                max_buffered: 8,
+                flush_batch: 100,
+            },
+            poll_interval_s: 2.0,
+            pump_thread: false,
+        }));
+        let now = 1_765_000_000.0;
+        let Some(mut lease) = manager.begin(&item, 21, 600, now) else {
+            panic!("a fallback provision works");
+        };
+        assert!(lease.audit.is_some(), "the audit config arms the lease");
+
+        // The signal event arrives on the spool after the lease anchored:
+        // the heartbeat's pump reads it, the buffer holds it.
+        let mut spool_file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&spool)
+            .unwrap_or_else(|e| panic!("open the spool for appending: {e:?}"));
+        use std::io::Write as _;
+        spool_file
+            .write_all(
+                br#"type=SYSCALL msg=audit(1657001685.727:558): arch=c000003e syscall=62 success=yes exit=0 a0=3b60 a1=9 a2=0 a3=0 ppid=1 pid=4217 auid=1000 uid=1000 comm="kill" exe="/usr/bin/kill" key="spiral-signal"
+type=OBJ_PID msg=audit(1657001685.727:558): opid=15200 oauid=-1 ouid=0 oses=-1 obj=system_u:system_r:httpd_t:s0 ocomm="httpd"
+"#,
+            )
+            .unwrap_or_else(|e| panic!("append the event: {e:?}"));
+        drop(spool_file);
+        manager.heartbeat(&mut lease, now + 1.0);
+
+        manager.teardown(lease, "success", now + 2.0);
+        let trace = store.read_item(&item);
+        let audit_kinds: Vec<&str> = trace
+            .spans
+            .iter()
+            .filter(|span| span.source == crate::audit::AUDIT_SOURCE)
+            .map(|span| span.kind.as_str())
+            .collect();
+        assert_eq!(
+            audit_kinds,
+            vec!["signal_audit", "signal_audit_flushed"],
+            "{audit_kinds:?}"
+        );
+        let signals: Vec<&spiral_core::span::Span> = trace
+            .spans
+            .iter()
+            .filter(|span| span.kind == "signal_audit")
+            .collect();
+        assert_eq!(signals[0].attrs["sandbox"], "sb-audit-1");
+        assert_eq!(signals[0].attrs["signal_name"], "SIGKILL");
+        assert_eq!(signals[0].attrs["sender_pid"], 4217);
+        assert_eq!(signals[0].run, Some(21));
     }
 
     /// No provider body — an edge proxy's WAF page in particular

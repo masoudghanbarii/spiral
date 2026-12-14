@@ -766,7 +766,7 @@ fn an_unreadable_credential_leaves_the_fleet_off() {
         token_env = "SPIRAL_NO_SUCH_TOKEN_ENV_9X"
     "#;
     let fleet = spiral_core::runner::fleet_config(fleet_text).expect("the fleet parses");
-    assert!(runtime_from_fleet(&fleet, store("no-token"), "test-factory").is_none());
+    assert!(runtime_from_fleet(&fleet, store("no-token"), "test-factory", None).is_none());
 }
 
 // ------------------------------------------------- the runner, e2e
