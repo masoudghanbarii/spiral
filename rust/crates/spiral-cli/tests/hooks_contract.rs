@@ -473,6 +473,7 @@ fn the_intake_records_a_signed_delivery_on_its_hook_and_none_on_a_rejected_one()
         version: "hooks-contract",
         owners: &spiral_core::owners::TargetOwners::default(),
         definition: "hooks-checkout",
+        sync: None,
     };
     let _state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     // The wiring: only the *signed* delivery was recorded, and by the

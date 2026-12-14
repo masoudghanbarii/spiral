@@ -363,6 +363,7 @@ fn the_loop_judges_events_and_lives_through_a_break() {
         version: "loop-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     // The queue: exactly the two signed events, in order.
@@ -559,6 +560,7 @@ fn the_agents_own_unmarked_comment_cannot_loop_the_intake() {
         version: "loop-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -685,6 +687,7 @@ fn a_runaway_item_stops_at_the_run_count_ceiling() {
         version: "loop-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -827,6 +830,7 @@ fn a_sha_no_known_commit_explains_is_named_not_dropped() {
         version: "loop-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
     };
     stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -945,6 +949,7 @@ fn the_loop_recovered_gap_counts_the_whole_outage() {
         version: "gap-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
     };
     let _ = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     let fleet = store.fleet_spans();
@@ -1033,6 +1038,7 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
         version: "wire-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
     // The intake's own ledger queued the job as before...
@@ -1112,6 +1118,7 @@ fn an_unwired_loop_queues_without_comments() {
         version: "unwire-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     assert_eq!(state.queue.len(), 1);
@@ -1241,6 +1248,7 @@ fn a_self_identified_followup_is_stamped_with_the_inflight_run() {
         version: "provenance-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
     // Both follow-ups queued (the marker gate guards the automation's
@@ -1368,6 +1376,7 @@ fn the_owner_gate_queues_the_resolved_and_skips_the_unresolved() {
         version: "owner-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -1441,6 +1450,7 @@ fn the_owner_gate_skips_the_unresolved_and_leaves_no_queue_entry() {
         version: "owner-fail-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -1641,6 +1651,7 @@ fn loop_for_source(
         version,
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     (store, claims, state)

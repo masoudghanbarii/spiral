@@ -159,6 +159,44 @@ pub fn run(flags: &[String]) -> i32 {
             }
         }
 
+        // 2c. The Git sync plane's reconciliation (issue #182): the
+        // bounded pass over the open PR rows, due-gated by the reconcile
+        // state's own gap and backoff. The `sync/` artifact's absence is
+        // silence (the observe-first activation, `spiral sync up`); a
+        // replica holding the coordination lock skips the pass and the
+        // next one takes it.
+        let sync_store = spiral_store::sync::SyncStore::open(&home);
+        if sync_store.present() {
+            // The sync store's fold: the same one-pass read the ingest
+            // ran above (the batch layer's query), now for the reconcile
+            // decisions of this pass.
+            if let Ok(views) = views_from_store(&store) {
+                match spiral_exec::sync_reconcile::run_reconcile_pass(
+                    spiral_exec::sync_reconcile::ReconcilePass {
+                        store: &store,
+                        sync_store: &sync_store,
+                        gh: &gh,
+                        targets: &factory.target,
+                        views: &views,
+                        bounds: spiral_core::sync::ReconcileBounds::default(),
+                        force: false,
+                        now: spiral_core::scorecard::rfc3339_utc_to_epoch(&now).unwrap_or_default(),
+                        now_utc: &now,
+                        factory_version: &factory_version,
+                    },
+                ) {
+                    Ok(report) if report.has_errors() => {
+                        eprintln!(
+                            "spiral run: reconcile surfaced {} sync error row(s)",
+                            report.errors.len()
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!("spiral run: reconcile: {e}"),
+                }
+            }
+        }
+
         // 3. Fold every item — fresh, so this pass's own GitHub facts
         // (`pr_opened` with its head SHA) count in the decision.
         let views = match views_from_store(&store) {

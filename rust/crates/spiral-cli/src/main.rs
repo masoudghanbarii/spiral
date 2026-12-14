@@ -37,6 +37,7 @@ use spiral_cli::run;
 use spiral_cli::score;
 use spiral_cli::serve::{self, Options, StartError};
 use spiral_cli::stage_index;
+use spiral_cli::sync;
 use spiral_cli::template;
 use spiral_cli::triggers;
 use spiral_cli::update;
@@ -62,6 +63,7 @@ fn main() {
         Some("release-check") => std::process::exit(release_check::run(&argv[1..])),
         Some("score") => std::process::exit(score::run(&argv[1..])),
         Some("stage-index") => std::process::exit(stage_index::run(&argv[1..])),
+        Some("sync") => std::process::exit(sync::run(&argv[1..])),
         Some("triggers") => std::process::exit(triggers::run(&argv[1..])),
         Some("metrics") => std::process::exit(metrics::run(&argv[1..])),
         Some("models") => std::process::exit(models::run(&argv[1..])),
