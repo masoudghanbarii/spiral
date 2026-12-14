@@ -5,6 +5,7 @@
 
 use serde_json::{json, Value};
 use spiral_core::ingest_daemon::{daemon_line_to_span, ledger_run_to_span, DAEMON_SOURCE};
+use spiral_core::runner::MODEL_SOURCE_FACTORY_CHAIN;
 use spiral_core::span::{span_id, ItemRef, SpanError, Stage};
 use spiral_core::state::{fold, ItemState};
 
@@ -50,8 +51,14 @@ fn run_started_becomes_a_build_span_with_item_run_and_source() {
     // `ts` normalised to UTC with a `Z` suffix, digits kept exactly.
     assert_eq!(span.ts, "2026-12-08T22:10:01Z");
     // Routed fields left attrs; everything else stayed, in record order.
+    // The model snapshot (issue #256) rides beside the chain, derived the
+    // same way the runner derives it: the resolved first-attempt entry and
+    // its source.
     let keys: Vec<&String> = span.attrs.keys().collect();
-    assert_eq!(keys, vec!["event", "action", "models"]);
+    assert_eq!(
+        keys,
+        vec!["event", "action", "models", "model", "model_source"]
+    );
     assert_eq!(
         span.attrs.get("event").and_then(Value::as_str),
         Some("issues")
@@ -59,6 +66,14 @@ fn run_started_becomes_a_build_span_with_item_run_and_source() {
     assert_eq!(
         span.attrs.get("action").and_then(Value::as_str),
         Some("opened")
+    );
+    assert_eq!(
+        span.attrs.get("model").and_then(Value::as_str),
+        Some("ollama-cloud/glm-5.3-flash:cloud")
+    );
+    assert_eq!(
+        span.attrs.get("model_source").and_then(Value::as_str),
+        Some(MODEL_SOURCE_FACTORY_CHAIN)
     );
     // The span is valid against the span schema as written.
     span.validate().expect("converted span passes validation");

@@ -10,6 +10,12 @@
 //! GitHub-derived kinds arrive with F6) leave the state unchanged, so a
 //! future span dialect never errors here (ADR-0001 D4: `kind` is open).
 //!
+//! The terminal-state gate (issue #256): a bare `run_started` record can
+//! never drag a delivered item (`Merged`, `Released`, `Live`, `Closed`,
+//! `RolledBack`) back to `Building` — the build phase only starts from the
+//! queue-side, build-side and review-side phases, so a late or
+//! intermediate run record cannot regress the board.
+//!
 //! Pure: takes data and returns data — no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
@@ -270,7 +276,27 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 Some(_) | None => {}
             },
             "run_started" => {
-                state = Some(ItemState::Building);
+                // The terminal-state gate (issue #256): a bare run record
+                // may only set the build phase when the item still sits in
+                // a queue-side, build-side or review-side phase. The
+                // terminal deliver phases — merged, released, live,
+                // closed, rolled back — never regress: a late or
+                // intermediate run record (a replayed event, a parallel
+                // automation, an old ledger row) must not drag a
+                // delivered item back to `Building` before an explicit
+                // phase signal does (`issue_reopened`, `force_started`,
+                // `retry_initiated` — the operator-initiated re-queue
+                // kinds). Everything else keeps today's behaviour.
+                if !matches!(
+                    state,
+                    Some(ItemState::Merged)
+                        | Some(ItemState::Released)
+                        | Some(ItemState::Live)
+                        | Some(ItemState::Closed)
+                        | Some(ItemState::RolledBack)
+                ) {
+                    state = Some(ItemState::Building);
+                }
                 // The run's origin (issue #121): the external issue URL
                 // the newest run carried, read straight off the span —
                 // never derived from the run number or the item ref.

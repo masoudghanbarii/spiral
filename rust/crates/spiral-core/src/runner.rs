@@ -56,6 +56,10 @@ pub const DEFAULT_LABEL: &str = "agent-run";
 /// default (the daemon's empty-chain-entry rendering).
 pub const DEFAULT_MODEL_NAME: &str = "opencode-default";
 
+/// The `model_source` of a run's model snapshot (issue #256): the model
+/// was resolved from the run's factory model chain at start.
+pub const MODEL_SOURCE_FACTORY_CHAIN: &str = "factory_chain";
+
 /// The builder prompt's character budget (`agent_daemon.py`'s
 /// `PROMPT_MAX`). [`render_builder_prompt`] never returns more.
 pub const RUNNER_PROMPT_MAX_CHARS: usize = 60_000;
@@ -559,6 +563,15 @@ fn item_key(item: &ItemRef) -> String {
 /// placeholder. The run record also declares the scope its usage
 /// costs are accounted at (issue #106): `workspace`, the default — the
 /// runner's figures are the run's, never the items the run touched.
+///
+/// The model snapshot (issue #256): `attrs.model` is the resolved chain
+/// entry the run's first attempt uses (the entry at index 0; `""` when
+/// the chain is empty — the builder's default model), and
+/// `attrs.model_source` names where it came from (`factory_chain`). The
+/// record is immutable: a later change of the workspace default or of
+/// the chain leaves it exactly as it was written, so the run's history
+/// always reads the model this run actually started with — never a
+/// retroactively substituted one.
 #[allow(clippy::too_many_arguments)]
 pub fn run_started_span(
     item: &ItemRef,
@@ -577,6 +590,13 @@ pub fn run_started_span(
     attrs.insert("event".into(), json!(event));
     attrs.insert("action".into(), json!(action));
     attrs.insert("models".into(), json!(chain));
+    // The model snapshot (issue #256): the resolved chain entry the
+    // run's first attempt uses, recorded once at start. An empty chain
+    // resolves to `""` — the builder's default model — so the snapshot
+    // is never absent, only possibly the default.
+    let resolved = next_model(chain, 0).unwrap_or("");
+    attrs.insert("model".into(), json!(resolved));
+    attrs.insert("model_source".into(), json!(MODEL_SOURCE_FACTORY_CHAIN));
     attrs.insert("log".into(), json!(log_name));
     // The assignment (issue #107): which rotation member the run was
     // pinned to at dequeue. Absent on an unpinned run — the same schema
