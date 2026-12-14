@@ -194,6 +194,8 @@ fn factory() -> Factory {
         models: spiral_core::factory::Models {
             chain: vec!["model/one".into(), "model/two".into()],
             efforts: std::collections::BTreeMap::new(),
+            routes: std::collections::BTreeMap::new(),
+            aliases: std::collections::BTreeMap::new(),
         },
         release: spiral_core::factory::Release { quiet_minutes: 5 },
         watch: spiral_core::factory::Watch {

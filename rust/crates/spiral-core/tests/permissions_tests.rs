@@ -471,6 +471,8 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         models: Models {
             chain: vec!["claude/six".to_string()],
             efforts: Default::default(),
+            routes: Default::default(),
+            aliases: Default::default(),
         },
         release: Release { quiet_minutes: 60 },
         watch: Watch {

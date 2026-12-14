@@ -649,3 +649,172 @@ fn a_factory_that_uses_its_tables_warns_not() {
         warnings(&factory)
     );
 }
+
+/// A definition parsed, the failure carried out as a message: the
+/// panicking-call budget counts expect calls, so tests spell their
+/// failures with `panic!` instead.
+fn parse_factory(text: &str) -> Factory {
+    match Factory::parse(text) {
+        Ok(factory) => factory,
+        Err(e) => panic!("the test factory parses: {e}"),
+    }
+}
+
+/// The export text of a definition.
+fn export(factory: &Factory) -> String {
+    match factory.to_toml() {
+        Ok(text) => text,
+        Err(e) => panic!("the export serialises: {e}"),
+    }
+}
+
+/// The tables pass validation.
+fn no_errors(factory: &Factory, invariants: &Invariants) {
+    match validate(factory, invariants) {
+        Ok(()) => {}
+        Err(errors) => panic!("the valid tables pass: {errors:?}"),
+    }
+}
+
+/// Validation catches the problem and names it.
+fn one_error_matching(invariants: &Invariants, text: &str, needle: &str) {
+    let factory = parse_factory(text);
+    match validate(&factory, invariants) {
+        Ok(()) => panic!("the problem is caught, not passed: {needle}"),
+        Err(errors) if errors.iter().any(|e| e.contains(needle)) => {}
+        Err(errors) => panic!("the named problem is absent: {needle:?}: {errors:?}"),
+    }
+}
+
+/// A factory definition with a ref-chain and one routes line.
+fn routes_factory(routes: &str) -> String {
+    factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+        "[models]\nchain = [\"m1\", \"m2\"]",
+        &format!("[models]\nchain = [\"prov/a\", \"prov/b\"]{routes}"),
+    )
+}
+
+/// The committed invariants, parsed.
+fn invariants_ok() -> Invariants {
+    match Invariants::parse(INVARIANTS_OK) {
+        Ok(invariants) => invariants,
+        Err(e) => panic!("the invariants parse: {e}"),
+    }
+}
+
+#[test]
+fn the_models_routes_table_validates() {
+    // Valid routes: a provider every chain entry carries, route names
+    // case-insensitive (issue #254).
+    let invariants = invariants_ok();
+    let factory = parse_factory(&routes_factory("\nroutes = { prov = \"Subscription\" }"));
+    no_errors(&factory, &invariants);
+
+    // A key no chain entry carries (a typo) is one error, not a silent
+    // no-op.
+    let factory = parse_factory(&routes_factory("\nroutes = { typo = \"subscription\" }"));
+    match validate(&factory, &invariants) {
+        Err(errors) => assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("models.routes key \"typo\"")),
+            "the typo is named: {errors:?}"
+        ),
+        Ok(()) => panic!("the typo is caught, not passed"),
+    }
+
+    // An unknown route value names the provider and the text.
+    let factory = parse_factory(&routes_factory("\nroutes = { prov = \"byo-key\" }"));
+    match validate(&factory, &invariants) {
+        Err(errors) => assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("models.routes for \"prov\" is \"byo-key\"")),
+            "the route is named: {errors:?}"
+        ),
+        Ok(()) => panic!("the route is caught, not passed"),
+    }
+}
+
+#[test]
+fn the_models_aliases_table_validates() {
+    let invariants = invariants_ok();
+
+    // Valid aliases: a bare key, a value another alias or a chain entry
+    // carries; the chain still dispatches (issue #254).
+    let ok = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+        "[models]\nchain = [\"m1\", \"m2\"]",
+        "[models]\nchain = [\"prov/a\", \"q\"]\naliases = { q = \"prov/b\" }",
+    );
+    no_errors(&parse_factory(&ok), &invariants);
+
+    // A key with a provider line is not a bare legacy name.
+    one_error_matching(
+        &invariants,
+        &factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+            "[models]\nchain = [\"m1\", \"m2\"]",
+            "[models]\nchain = [\"prov/a\"]\naliases = { \"prov/q\" = \"prov/a\" }",
+        ),
+        "models.aliases key \"prov/q\" is not a bare legacy model name",
+    );
+
+    // An empty value resolves to nothing.
+    one_error_matching(
+        &invariants,
+        &factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+            "[models]\nchain = [\"m1\", \"m2\"]",
+            "[models]\nchain = [\"prov/a\", \"q\"]\naliases = { q = \"\" }",
+        ),
+        "models.aliases for \"q\" is empty",
+    );
+
+    // A bare value no alias or chain entry carries is a dead end.
+    one_error_matching(
+        &invariants,
+        &factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+            "[models]\nchain = [\"m1\", \"m2\"]",
+            "[models]\nchain = [\"prov/a\"]\naliases = { q = \"ghost\" }",
+        ),
+        "models.aliases for \"q\" is \"ghost\"",
+    );
+}
+
+#[test]
+fn the_models_chain_must_resolve_into_a_dispatch_plan() {
+    // An alias cycle keeps the definition from passing validation: the
+    // problem is named before any run walks the chain (issue #254).
+    one_error_matching(
+        &invariants_ok(),
+        &factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+            "[models]\nchain = [\"m1\", \"m2\"]",
+            "[models]\nchain = [\"q\", \"r\"]\naliases = { q = \"r\", r = \"q\" }",
+        ),
+        "models.chain does not dispatch",
+    );
+}
+
+#[test]
+fn the_models_export_omits_absent_tables_and_round_trips() {
+    // The committed definition carries routes now; the export keeps
+    // them and `parse(to_toml())` still equals the loaded value
+    // (issue #126). A definition without the optional tables exports
+    // exactly the old shape.
+    let committed = committed_factory();
+    assert!(
+        !committed.models.routes.is_empty(),
+        "the committed factory carries the routes table (issue #254)"
+    );
+    let text = export(&committed);
+    let reparsed = parse_factory(&text);
+    assert_eq!(reparsed, committed, "the round-trip is lossless");
+    assert!(text.contains("[models.routes]"), "{text}");
+
+    let plain = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
+    let text = export(&plain);
+    assert!(
+        !text.contains("routes") && !text.contains("aliases"),
+        "the old shape is kept when the tables are absent: {text}"
+    );
+    let reparsed = parse_factory(&text);
+    assert_eq!(reparsed, plain, "the round-trip is lossless");
+}

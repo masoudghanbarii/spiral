@@ -24,6 +24,7 @@ runs_per_hour = 10
 
 [models]
 chain = ["ollama-cloud/glm-5.3-flash:cloud", "llamacpp/qwen4"]
+routes = { ollama-cloud = "subscription", llamacpp = "byok" }
 
 [release]
 quiet_minutes = 60

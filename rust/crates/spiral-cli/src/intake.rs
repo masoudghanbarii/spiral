@@ -422,9 +422,23 @@ fn build_runner_wiring<'a>(
             return None;
         }
     };
+    // The dispatch resolution (issue #254): the runner walks the chain
+    // resolved at dispatch time — priorities deduplicated, legacy aliases
+    // resolved, every entry route-stamped — never the raw declaration. A
+    // chain that resolves to nothing unwires the runner like any other
+    // unread piece: an ack comment promising runs that dispatch nowhere
+    // would lie. (`factory check` already validates the same resolution,
+    // so this is the fail-closed belt, not the only brace.)
+    let chain = match spiral_core::model_fallback::dispatch(&factory.models) {
+        Ok(plan) => spiral_core::model_fallback::models_of_plan(&plan),
+        Err(e) => {
+            eprintln!("spiral intake: the runner is unwired: the model chain dispatches not: {e}");
+            return None;
+        }
+    };
     let config = builder_runner::RunnerConfig {
         home: runner_home,
-        chain: factory.models.chain.clone(),
+        chain,
         run_minutes: factory.budgets.run_minutes,
         template,
         factory_version: version.to_string(),

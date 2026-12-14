@@ -109,6 +109,8 @@ fn test_factory() -> Factory {
         models: Models {
             chain: vec![],
             efforts: Default::default(),
+            routes: Default::default(),
+            aliases: Default::default(),
         },
         release: Release { quiet_minutes: 60 },
         watch: Watch {

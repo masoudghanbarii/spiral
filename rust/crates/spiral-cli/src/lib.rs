@@ -22,6 +22,7 @@ pub mod ingest;
 pub mod intake;
 pub mod metrics;
 pub mod migrate;
+pub mod models;
 pub mod owner;
 pub mod page;
 pub mod quality;

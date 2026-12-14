@@ -111,10 +111,11 @@ fn default_max_pending() -> u64 {
 }
 
 /// The `[models]` table of `factory.toml`: the model chain, first usable
-/// first (ADR-0001 D9), and the requested reasoning effort per model
+/// first (ADR-0001 D9), the requested reasoning effort per model
 /// (issue #105) — keyed by the chain-entry text (`provider/model`),
-/// the level's name as the value. A level the catalog cannot prove for
-/// the model is never sent as named: the runner downgrades it, with
+/// the level's name as the value — plus the funding routes
+/// (issue #254) and the legacy aliases. A level the catalog cannot prove
+/// for the model is never sent as named: the runner downgrades it, with
 /// the warning logged (the documented posture).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,6 +123,21 @@ pub struct Models {
     pub chain: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub efforts: BTreeMap<String, String>,
+    /// The providers' funding routes (issue #254), keyed by the
+    /// `provider/model` ref's provider part, one of
+    /// `subscription`/`hosted`/`byok` (case-insensitive) as the value.
+    /// A provider the table does not name is hosted; the empty chain
+    /// entry (the builder's default) needs no name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub routes: BTreeMap<String, String>,
+    /// The legacy aliases (issue #254): a bare model name (no `provider`
+    /// part, the chains of old definitions spell some models so) mapped
+    /// to the canonical `provider/model` text it dispatches as. The
+    /// dispatch-time resolution ([`crate::model_fallback`]) walks these,
+    /// one hop at a time; an aliased bare name is one error for an
+    /// explicit selection and a tolerated legacy entry for the chain.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aliases: BTreeMap<String, String>,
 }
 
 /// The `[release]` table of `factory.toml`.
@@ -653,6 +669,78 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                 "factory.toml: models.efforts for {model:?} is {effort:?} — one of \
                  minimal/low/medium/high"
             ));
+        }
+    }
+
+    // The funding routes (issue #254): every key must name a provider a
+    // chain entry carries (the `provider/model` ref's provider part —
+    // `""` and bare legacy names have none) and every value must be a
+    // route name (`subscription`/`hosted`/`byok`, case-insensitive). A
+    // table absent or empty stands: hosted is every provider's default.
+    let chain_providers: Vec<&str> = factory
+        .models
+        .chain
+        .iter()
+        .filter_map(|entry| crate::capabilities::parse_model_ref(entry))
+        .map(|(provider, _)| provider)
+        .collect();
+    for (provider, route) in &factory.models.routes {
+        if !chain_providers.contains(&provider.as_str()) {
+            errors.push(format!(
+                "factory.toml: models.routes key {provider:?} is not a models.chain \
+                 entry's provider"
+            ));
+        }
+        if crate::model_fallback::Route::parse(route).is_none() {
+            errors.push(format!(
+                "factory.toml: models.routes for {provider:?} is {route:?} — one of \
+                 subscription/hosted/byok"
+            ));
+        }
+    }
+
+    // The legacy aliases (issue #254): a key is a bare model name (no
+    // `/`, never empty) and a value is a `provider/model` ref, another
+    // alias or a chain-entry text — anything else resolves to nothing
+    // at dispatch time and is refused at the definition, where the
+    // problem is a config typo, not a run.
+    let model_texts: Vec<&str> = factory.models.chain.iter().map(String::as_str).collect();
+    for (name, value) in &factory.models.aliases {
+        if name.is_empty() || name.contains('/') {
+            errors.push(format!(
+                "factory.toml: models.aliases key {name:?} is not a bare legacy model name"
+            ));
+        }
+        if value.is_empty() {
+            errors.push(format!(
+                "factory.toml: models.aliases for {name:?} is empty"
+            ));
+        } else if value.contains('/') {
+            if crate::capabilities::parse_model_ref(value).is_none() {
+                errors.push(format!(
+                    "factory.toml: models.aliases for {name:?} is {value:?} — not a usable \
+                     provider/model ref"
+                ));
+            }
+        } else if !factory.models.aliases.contains_key(value)
+            && !model_texts.contains(&value.as_str())
+        {
+            errors.push(format!(
+                "factory.toml: models.aliases for {name:?} is {value:?} — a bare name no \
+                 alias or chain entry carries"
+            ));
+        }
+    }
+
+    // The dispatch resolution (issue #254): the declared chain must
+    // resolve into a dispatch plan — every route a route name, every
+    // alias resolvable, no cycles; the planner's error joins the
+    // definition's problems (the empty-chain error above already names
+    // the one the planner would repeat).
+    if !factory.models.chain.is_empty() {
+        match crate::model_fallback::dispatch(&factory.models) {
+            Ok(_) => {}
+            Err(e) => errors.push(format!("factory.toml: models.chain does not dispatch: {e}")),
         }
     }
 
