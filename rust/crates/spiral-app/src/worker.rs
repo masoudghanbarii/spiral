@@ -249,18 +249,21 @@ fn force_start_answer(status: u16, body: &str) -> Result<String, String> {
 }
 
 /// Fold every item the store holds, in the store's order (owner, repo,
-/// issue). Items whose fold lost their identity (an empty or vanished
-/// file) are dropped: the list only shows items it can name.
+/// issue) — the whole fleet read in one bulk pass (issue #179), folded
+/// per item by the pure `fold`. Items whose fold lost their identity (an
+/// empty or vanished file) are dropped: the list only shows items it can
+/// name.
 fn load_items(home: &Path) -> Vec<spiral_core::state::ItemView> {
     let Some(store) = open_if_present(home) else {
         return Vec::new();
     };
-    let Ok(items) = store.list_items() else {
+    let Ok(batch) = store.read_all_items() else {
         return Vec::new();
     };
-    items
-        .iter()
-        .map(|item| fold(&store.read_item(item).spans))
+    let (spans_by_item, _) = batch.into_spans();
+    spans_by_item
+        .into_values()
+        .map(|spans| fold(&spans))
         .filter(|view| view.item.is_some())
         .collect()
 }
@@ -370,15 +373,17 @@ fn read_all_spans(home: &Path) -> (Vec<Span>, Vec<Scorecard>) {
     let Some(store) = open_if_present(home) else {
         return (Vec::new(), Vec::new());
     };
-    let Ok(items) = store.list_items() else {
+    // The whole fleet in one bulk pass (issue #179); the spans keep the
+    // reader's per-item order, so the fold shape is unchanged.
+    let Ok(batch) = store.read_all_items() else {
         return (Vec::new(), Vec::new());
     };
+    let (spans_by_item, _) = batch.into_spans();
     let mut spans: Vec<Span> = Vec::new();
     let mut folded: Vec<Scorecard> = Vec::new();
-    for item in &items {
-        let item_spans = store.read_item(item).spans;
-        folded.extend(scorecards(&item_spans));
-        spans.extend(item_spans);
+    for item_spans in spans_by_item.values() {
+        folded.extend(scorecards(item_spans));
+        spans.extend(item_spans.iter().cloned());
     }
     (spans, folded)
 }
@@ -468,13 +473,19 @@ fn load_health(home: &Path) -> ReactorHealth {
     let Some(store) = open_if_present(home) else {
         return ReactorHealth::default();
     };
-    let Ok(items) = store.list_items() else {
-        return ReactorHealth::default();
-    };
 
     let mut last_ingest_ts: Option<String> = None;
-    for item in items {
-        let view = fold(&store.read_item(&item).spans);
+    // The whole fleet in one bulk pass (issue #179), folded per item.
+    let views: Vec<_> = match store.read_all_items() {
+        Ok(batch) => batch
+            .into_spans()
+            .0
+            .into_values()
+            .map(|spans| fold(&spans))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    for view in views {
         if let Some(ts) = view.last_ts {
             if takes_over(ts.as_str(), last_ingest_ts.as_deref()) {
                 last_ingest_ts = Some(ts);
