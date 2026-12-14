@@ -78,6 +78,17 @@ pub struct ItemView {
     /// manual run trigger fired on this item at least once — the
     /// force-start flag of the state model, on for every later fold.
     pub force_started: bool,
+    /// Count of `action_failed` spans whose `attrs.status == "failed"`
+    /// (issue #151): discrete agent actions (file edits, commands, tool
+    /// calls) that failed inside this item's runs. The in-run mask:
+    /// a `run_finished` success in a run containing one never folds the
+    /// item to `Answered` — the item stays `Failed`.
+    pub action_failures: usize,
+    /// Count of `action_failed` spans with `attrs.status == "ambiguous"`
+    /// (issue #151): actions whose outcome could not be classified —
+    /// surfaced for review, never silently a success, never a hard
+    /// failure.
+    pub action_ambiguous: usize,
     /// Intake source attribution (issue #106): the item's first-carried
     /// spellings (see `attribution::first_in`), flat under the same
     /// names the span schema and JSON API use. Unset fields stay unset:
@@ -143,6 +154,10 @@ pub fn fold(spans: &[Span]) -> ItemView {
     let mut released_after_merge = false;
     // Any `pr_opened` span has been folded ("no pr_opened span so far").
     let mut pr_seen = false;
+    // Per-action failures (issue #151): the in-run mask — a run whose
+    // discrete actions failed must not fold to `Answered` on that run's
+    // success. Reset at every `run_started`; a retried round re-arms it.
+    let mut in_run_action_failed = false;
     let mut last_ts_key: Option<TsKey> = None;
 
     for span in spans {
@@ -172,7 +187,6 @@ pub fn fold(spans: &[Span]) -> ItemView {
 
         let overall_fail = span.attrs.get("overall").and_then(Value::as_str) == Some("fail");
         let status_success = span.attrs.get("status").and_then(Value::as_str) == Some("success");
-
         match span.kind.as_str() {
             "event_seen" => {
                 if state.is_none() {
@@ -187,6 +201,24 @@ pub fn fold(spans: &[Span]) -> ItemView {
                     state = Some(ItemState::Queued);
                 }
             }
+            // Per-action failure (issue #151): a discrete agent action —
+            // file edit, command, tool call — that failed or ended
+            // ambiguously. The counters surface both always; the failed
+            // status flips a `Building` item to `Failed` at the span (the
+            // empty-run gate's precedent) and masks the in-run success.
+            "action_failed" => match span.attrs.get("status").and_then(Value::as_str) {
+                Some("failed") => {
+                    view.action_failures += 1;
+                    in_run_action_failed = true;
+                    if state == Some(ItemState::Building) {
+                        state = Some(ItemState::Failed);
+                    }
+                }
+                Some("ambiguous") => {
+                    view.action_ambiguous += 1;
+                }
+                Some(_) | None => {}
+            },
             "run_started" => {
                 state = Some(ItemState::Building);
                 // The run's origin (issue #121): the external issue URL
@@ -195,6 +227,7 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 if let Some(url) = attr_url(span) {
                     view.issue_url = Some(url);
                 }
+                in_run_action_failed = false;
             }
             "ci_completed" => {
                 if let Some(sha) = attr_sha(span) {
@@ -223,7 +256,12 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 }
             }
             "run_finished" => {
-                if status_success && !pr_seen {
+                // Per-action mask (issue #151): a successful finish may
+                // only fold to `Answered` when the run's discrete actions
+                // did not fail inside it — the green-run-with-failures
+                // mask the issue reports. A retried round re-arms the
+                // mask at its own `run_started`.
+                if status_success && !pr_seen && !in_run_action_failed {
                     state = Some(ItemState::Answered);
                 } else if !status_success && state == Some(ItemState::Building) {
                     state = Some(ItemState::Failed);

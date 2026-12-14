@@ -1,5 +1,6 @@
 # Handoff index (newest first)
 
+- [2026-12-13 — issue #151: per-action failure spans (action_failed) with counters and the in-run completion mask](handoffs/2026-12-13_issue151_action_failures.md) — SHIPPED (2026-12-13)
 - [2026-12-13 — issue #140: canonical run duration (total + phases) computed server-side per run; live and historical views share it](handoffs/2026-12-13_issue140_run_duration.md) — SHIPPED (2026-12-13)
 
 # Capability index
