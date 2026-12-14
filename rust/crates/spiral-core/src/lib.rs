@@ -3,6 +3,7 @@
 //! Takes data and returns data: no I/O, no clock, no process spawning; time
 //! is passed in as a parameter. Enforced by `tests/purity.rs`.
 
+pub mod action_class;
 pub mod app;
 pub mod assignment;
 pub mod attribution;

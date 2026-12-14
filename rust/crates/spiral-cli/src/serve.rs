@@ -51,6 +51,16 @@ pub const LOOPBACK_HOSTS: [&str; 4] = ["", "127.0.0.1", "localhost", "::ffff:127
 pub const READ_TAIL_BYTES: u64 = 2 * 1024 * 1024; // per-source read cap (logs rotate at 5 MiB)
 pub const SERVER_VERSION: &str = "agent-dashboard/1.0";
 
+/// The per-read socket deadline of one connection's request phase
+/// (issue #255's serving hardening): a client that opens a socket and
+/// then never speaks — or dribbles the request in byte at a time —
+/// releases the thread's window to this deadline instead of pinning it
+/// forever. Cleared once `parse_request` has the request on hand:
+/// the stream route's WebSocket takes the socket over for its own
+/// long-lived session and must stay unbounded, and the JSON handlers
+/// never read the socket again (their answer is one bounded write).
+pub const CONN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 // -------------------------------------------------------------- retry (#115)
 
 /// The double-submit guard window of the retry endpoint (issue #115): a
@@ -3164,6 +3174,267 @@ fn api_session_close(options: &Options, request: &Request) -> Vec<u8> {
     }
 }
 
+/// The pure gate's refusal mapped onto the API's (code, error, message)
+/// shape: the codes the conversation edges already answer, plus the
+/// gate's own `confirmation_required` (403 would read as an
+/// authorization failure — the caller is authorized, the *action* is
+/// not yet confirmed, a 409 of the conversation's state).
+fn action_error_parts(e: &spiral_core::action_class::ActionError) -> (u16, &'static str, String) {
+    use spiral_core::action_class::ActionError;
+    match e {
+        ActionError::UnknownSession(_) => (404, "not_found", e.to_string()),
+        ActionError::Closed(_) => (409, "session_closed", e.to_string()),
+        ActionError::UnknownTool(_) => (400, "unknown_tool", e.to_string()),
+        ActionError::NotConfirmable(_) => (400, "not_confirmable", e.to_string()),
+        ActionError::ConfirmationRequired { .. } => (409, "confirmation_required", e.to_string()),
+        ActionError::Conflicting { .. } => (409, "conflicting_request", e.to_string()),
+    }
+}
+
+/// `POST /api/sessions/confirm` (issue #255): place one confirmation
+/// gate inside a session — the human's yes to one tool's class. Body:
+/// `{"session_id", "tool", "ttl_seconds"?}`; the ttl defaults to the
+/// policy's [`spiral_core::action_class::GATE_TTL_SECONDS`] and clamps
+/// to 1..=86400. The gate is single-use (the dispatch records the token
+/// it consumed) and it expires (a held answer releases, never
+/// deadlocks the session against its class).
+fn api_session_confirm(options: &Options, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let body = match session_body(request, "session confirm") {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let Some(session_id) = body
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|id| !id.is_empty())
+    else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_session",
+                "message": "the confirm body must name a session id"}),
+        );
+    };
+    let Some(tool) = body
+        .get("tool")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|tool| !tool.is_empty())
+    else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_tool",
+                "message": "the confirm body must name a tool"}),
+        );
+    };
+    let ttl = body
+        .get("ttl_seconds")
+        .and_then(Value::as_i64)
+        .unwrap_or(spiral_core::action_class::GATE_TTL_SECONDS)
+        .clamp(1, 86_400);
+    let json_code = |code: u16, error: &str, message: String| {
+        json(
+            code,
+            serde_json::json!({"error": error, "message": message}),
+        )
+    };
+    let Some((store, item, spans)) = locate_session(options, &session_id) else {
+        return json_code(
+            404,
+            "not_found",
+            format!("no chat session {session_id} on any item's trace"),
+        );
+    };
+    // Now and now + ttl from one instant, and the per-edge nonce (the
+    // open edge's convention): distinct ids for confirmations that
+    // land inside the same clock tick.
+    let now_f = system_now_f64();
+    let now = lifecycle::iso(Some(now_f)).unwrap_or_default();
+    let expires = lifecycle::iso(Some(now_f + ttl as f64)).unwrap_or_default();
+    let nonce = format!(
+        "{:x}",
+        SESSION_NONCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    );
+    let span = match spiral_core::action_class::confirm_action(
+        &spans,
+        &session_id,
+        &tool,
+        &now,
+        &nonce,
+        &expires,
+        "spiral",
+    ) {
+        Ok(span) => span,
+        Err(e) => {
+            let (code, error, message) = action_error_parts(&e);
+            return json_code(code, error, message);
+        }
+    };
+    let class = span.attrs.get("class").cloned();
+    let token = span.attrs.get("token").cloned();
+    match store.append(&span) {
+        Ok(_) => json(
+            200,
+            serde_json::json!({
+                "ok": true,
+                "item": item.to_string(),
+                "span": span.id,
+                "gate": {
+                    "tool": tool,
+                    "class": class,
+                    "token": token,
+                    "expires_at": expires,
+                },
+            }),
+        ),
+        Err(_) => json_code(
+            409,
+            "duplicate_confirmation",
+            "the confirmation was already recorded — the first gate stands".to_string(),
+        ),
+    }
+}
+
+/// `POST /api/sessions/action` (issue #255): request one action inside
+/// a session. Body: `{"session_id", "tool", "request_id", "claimed"?,
+/// "payload"?}`. The pure gate classifies the tool (the claimed class
+/// is only ever a floor), demands a live confirmation for `propose`
+/// and `execute`, and — on acceptance — appends the receipt span; the
+/// same (`session_id`, `request_id`) with the same payload hash
+/// replays the original receipt, with a different hash it is a
+/// conflicting reuse, refused.
+fn api_session_action(options: &Options, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let body = match session_body(request, "session action") {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let Some(session_id) = body
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|id| !id.is_empty())
+    else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_session",
+                "message": "the action body must name a session id"}),
+        );
+    };
+    let Some(tool) = body
+        .get("tool")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|tool| !tool.is_empty())
+    else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_tool",
+                "message": "the action body must name a tool"}),
+        );
+    };
+    let Some(request_id) = body
+        .get("request_id")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|id| !id.is_empty())
+    else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_request_id",
+                "message": "the action body must carry the request's idempotency id"}),
+        );
+    };
+    // A spelled claimed class must parse: a typo'd class is a bad
+    // request, never a silent reclassification.
+    let claimed_text = body.get("claimed").and_then(Value::as_str);
+    let claimed = claimed_text.and_then(spiral_core::action_class::ActionClass::parse);
+    if claimed_text.is_some() && claimed.is_none() {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_class",
+                "message": "the claimed class must be one of read_only | propose | execute"}),
+        );
+    }
+    let payload = body.get("payload").cloned();
+    let json_code = |code: u16, error: &str, message: String| {
+        json(
+            code,
+            serde_json::json!({"error": error, "message": message}),
+        )
+    };
+    let Some((store, item, spans)) = locate_session(options, &session_id) else {
+        return json_code(
+            404,
+            "not_found",
+            format!("no chat session {session_id} on any item's trace"),
+        );
+    };
+    let (ts, _) = session_clock();
+    let action = spiral_core::action_class::ActionRequest {
+        session_id: &session_id,
+        tool: &tool,
+        request_id: &request_id,
+        claimed,
+        payload: payload.as_ref(),
+    };
+    match spiral_core::action_class::dispatch_action(&spans, &action, &ts, "spiral") {
+        Ok(spiral_core::action_class::Dispatched::Span(span)) => {
+            let class = span.attrs.get("class").cloned();
+            match store.append(&span) {
+                Ok(_) => json(
+                    200,
+                    serde_json::json!({
+                        "ok": true,
+                        "replayed": false,
+                        "item": item.to_string(),
+                        "span": span.id,
+                        "class": class,
+                        "request_id": request_id,
+                    }),
+                ),
+                Err(_) => json_code(
+                    409,
+                    "duplicate_receipt",
+                    "the receipt was already recorded — the first dispatch stands".to_string(),
+                ),
+            }
+        }
+        Ok(spiral_core::action_class::Dispatched::Replayed { span }) => {
+            let id = span.id.clone();
+            let class = span.attrs.get("class").cloned();
+            json(
+                200,
+                serde_json::json!({
+                    "ok": true,
+                    "replayed": true,
+                    "item": item.to_string(),
+                    "span": id,
+                    "class": class,
+                    "request_id": request_id,
+                }),
+            )
+        }
+        Err(e) => {
+            let (code, error, message) = action_error_parts(&e);
+            json_code(code, error, message)
+        }
+    }
+}
+
 /// The conversation writes' shared read: find the chat session's item by
 /// scanning the store, and hand back the (store, item, spans) triple the
 /// pure gate reads. `None` when no item's trace records the session.
@@ -3324,12 +3595,15 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
-                // The chat-session conversation writes (issue #149):
-                // one write resource, item-less (the body names the
-                // session id).
+                // The chat-session conversation writes (issues #149,
+                // #255): one write resource, item-less (the body names
+                // the session id) — the open/turn/close of the
+                // conversation and the confirm/action gate edges.
                 if path == "/api/sessions/open"
                     || path == "/api/sessions/turn"
                     || path == "/api/sessions/close"
+                    || path == "/api/sessions/confirm"
+                    || path == "/api/sessions/action"
                 {
                     return Some(RoutePermission {
                         action: "write",
@@ -4035,9 +4309,19 @@ pub fn gate_provenance(payload: &mut Value, credential: &RequestCredential) {
 }
 
 fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuard) {
+    // The request phase's deadline (issue #255): bounded per read — a
+    // silent or dribbling client errors out of `parse_request` instead
+    // of pinning the thread — and the write side too, so a client that
+    // accepts a request but never reads the answer releases the thread
+    // when the send buffer stays full. Both are cleared before any
+    // dispatch hands the socket over to a long-lived route (the stream
+    // upgrade), whose lifetime is its own.
+    let _ = stream.set_read_timeout(Some(CONN_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CONN_TIMEOUT));
     let Some(request) = parse_request(&mut stream) else {
         return;
     };
+    let _ = stream.set_read_timeout(None);
     // The path routes, the query string parameterises (`/api/metrics`,
     // issue #36); every other route ignores it as before.
     let (path, query) = match request.path.split_once('?') {
@@ -4069,6 +4353,10 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         // WebSocket upgrade completes inline (101 + frames), the other
         // branches collect their bytes for the common write below.
         if permission.stream {
+            // Keep the stream's own lifetime unbounded: it is a
+            // long-lived subscription, not a request (issue #255 keeps
+            // the request-phase deadlines scoped to exactly that).
+            let _ = stream.set_write_timeout(None);
             let _ = api_stream(&mut stream, options, &resolved, &request, &query);
             return;
         }
@@ -4098,13 +4386,18 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         } else if path == "/api/triggers/delete" {
             api_trigger_delete(options, &request)
         }
-        // The chat-session conversation writes (issue #149).
+        // The chat-session conversation writes (issues #149, #255):
+        // the open/turn/close edges and the action-class gate edges.
         else if path == "/api/sessions/open" {
             api_session_open(options, &request)
         } else if path == "/api/sessions/turn" {
             api_session_turn(options, &request)
         } else if path == "/api/sessions/close" {
             api_session_close(options, &request)
+        } else if path == "/api/sessions/confirm" {
+            api_session_confirm(options, &request)
+        } else if path == "/api/sessions/action" {
+            api_session_action(options, &request)
         }
         // The batch submission write (issue #264).
         else if path == "/api/batch" {

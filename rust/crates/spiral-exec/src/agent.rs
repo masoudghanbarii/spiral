@@ -639,23 +639,53 @@ fn session_from_log(log_path: &std::path::Path) -> Option<String> {
     None
 }
 
+/// The most one child pipe contributes to the capture (issue #255's
+/// run-infra hardening): the reader keeps this many *trailing* bytes —
+/// the answer and the error tail live at the end of a stream, the same
+/// tail-read shape as the serve log tails — instead of reading to the
+/// end unbounded. A transcript longer than this was already not a
+/// usable answer; the cap only stops it from costing memory too.
+const CHILD_OUTPUT_CAP: usize = 1024 * 1024;
+
+/// Read `pipe` to the end, keeping at most `cap` trailing bytes. The
+/// window slides half a cap at a time once the buffer is full, so the
+/// copying stays amortised-O(1) per byte even for a child writing
+/// gigabytes — no quadratic drain per chunk.
+fn read_capped<R: std::io::Read>(mut pipe: R, cap: usize) -> Vec<u8> {
+    let mut tail: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                tail.extend_from_slice(&chunk[..n]);
+                if tail.len() >= cap + cap / 2 {
+                    let keep_from = tail.len() - cap;
+                    tail.drain(..keep_from);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if tail.len() > cap {
+        let keep_from = tail.len() - cap;
+        tail.drain(..keep_from);
+    }
+    tail
+}
+
 /// Wait for the child, kill it at `timeout_s`, and read the answer.
 fn run_child(mut child: std::process::Child, timeout_s: u64) -> Result<String, AgentError> {
-    let mut stdout_pipe = child.stdout.take().expect("stdout is piped");
+    let stdout_pipe = child.stdout.take().expect("stdout is piped");
     let stderr_pipe = child.stderr.take().expect("stderr is piped");
-    // The stream is read to the end from its own thread: an answer longer
-    // than the pipe would otherwise block the wait loop.
-    let stdout_reader = std::thread::spawn(move || {
-        let mut buffer = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buffer);
-        buffer
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut pipe = stderr_pipe;
-        let mut buffer = Vec::new();
-        let _ = pipe.read_to_end(&mut buffer);
-        buffer
-    });
+    // The stream is drained from its own thread — an answer longer than
+    // the pipe would otherwise block the wait loop — but the capture
+    // itself is bounded (issue #255's run-infra hardening): the reader
+    // keeps at most [`CHILD_OUTPUT_CAP`] trailing bytes per pipe instead
+    // of the previous read-to-end, so a runaway child writing gigabytes
+    // cannot balloon the memory while the wait loop runs.
+    let stdout_reader = std::thread::spawn(move || read_capped(stdout_pipe, CHILD_OUTPUT_CAP));
+    let stderr_reader = std::thread::spawn(move || read_capped(stderr_pipe, CHILD_OUTPUT_CAP));
     let timeout = Duration::from_secs(timeout_s);
     let finished = wait_for(
         timeout,
@@ -1094,5 +1124,63 @@ mod tests {
         let count = OpenCodeRunner::with_binary("opencode")
             .worktree_commit_count(&repo, "issue-41-251213120003");
         assert_eq!(count, Some(0));
+    }
+
+    // ------------------------------------------------- the capped capture
+
+    /// Under the cap the capture is the stream, byte for byte (#255).
+    #[test]
+    fn read_capped_passes_a_small_stream_through() {
+        let out = read_capped(std::io::Cursor::new(b"hello world".to_vec()), 32);
+        assert_eq!(out, b"hello world");
+    }
+
+    /// Over the cap the capture keeps the trailing bytes — the answer
+    /// and the error tail live at the end — and never more than `cap`
+    /// (#255).
+    #[test]
+    fn read_capped_keeps_the_tail_and_stays_bounded() {
+        // A full period-256 ramp: the tail's last byte is 255.
+        let mut source = Vec::new();
+        for i in 0..(64 * 1024) {
+            source.push((i % 256) as u8);
+        }
+        let cap = 4096;
+        let out = read_capped(std::io::Cursor::new(source.clone()), cap);
+        assert_eq!(out.len(), cap, "exactly the cap survives");
+        assert_eq!(&out[..], &source[source.len() - cap..], "the tail matches");
+    }
+
+    /// A runaway child writing many caps' worth: the capture stays
+    /// bounded and still answers the *current* tail — the slide must
+    /// keep up with the stream, not freeze at one window (#255).
+    #[test]
+    fn read_capped_survives_a_runaway_stream() {
+        // 48 MiB of one repeating byte through the 1 MiB cap: bounded
+        // memory, amortised cost, the last bytes present.
+        struct Deluge;
+        impl std::io::Read for Deluge {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                buf.fill(7);
+                Ok(buf.len())
+            }
+        }
+        let out = read_capped(Deluge.take(48 * 1024 * 1024), CHILD_OUTPUT_CAP);
+        assert_eq!(out.len(), CHILD_OUTPUT_CAP);
+        assert!(out.iter().all(|byte| *byte == 7));
+    }
+
+    /// A mid-stream error ends the capture with what arrived — the
+    /// reader never spins (the old `read_to_end` had the same shape).
+    #[test]
+    fn read_capped_stops_on_the_stream_error() {
+        struct Broken;
+        impl std::io::Read for Broken {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("pipe gone"))
+            }
+        }
+        let out = read_capped(Broken, 128);
+        assert!(out.is_empty());
     }
 }
