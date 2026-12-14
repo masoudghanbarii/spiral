@@ -104,6 +104,7 @@ fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerCon
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
+        permissions: Default::default(),
         catalog: None,
         efforts: BTreeMap::new(),
         assignment: None,

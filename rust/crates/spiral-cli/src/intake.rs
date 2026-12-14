@@ -429,6 +429,11 @@ fn build_runner_wiring<'a>(
         template,
         factory_version: version.to_string(),
         proxy: None,
+        // The permission manifest (issue #157): the factory's
+        // `[permissions]` table as the operator wrote it — absent is
+        // the default, the gate resolves inert, the runs are exactly
+        // as before.
+        permissions: factory.permissions.clone(),
         // The capability catalog (issue #105): the file-backed cache
         // under the Spiral home; an unreadable store is a cold cache —
         // the runs validate against what the catalog can prove, and a

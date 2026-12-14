@@ -515,7 +515,7 @@ pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
 /// that became `item`/`run`, because those keys never enter `attrs`
 /// here — the daemon's records carry them in, and
 /// [`crate::ingest_daemon::daemon_line_to_span`] takes them out again.
-fn runner_span(
+pub(crate) fn runner_span(
     key: String,
     ts: &str,
     item: Option<ItemRef>,

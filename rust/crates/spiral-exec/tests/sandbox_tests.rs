@@ -93,6 +93,7 @@ fn config() -> RunnerConfig {
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
+        permissions: Default::default(),
         catalog: None,
         efforts: BTreeMap::new(),
         assignment: None,

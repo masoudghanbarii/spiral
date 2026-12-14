@@ -31,6 +31,7 @@ pub mod loop_guard;
 pub mod metrics;
 pub mod migrate;
 pub mod owners;
+pub mod permissions;
 pub mod provenance;
 pub mod quality;
 pub mod release;

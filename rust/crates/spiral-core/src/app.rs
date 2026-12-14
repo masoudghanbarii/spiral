@@ -49,7 +49,7 @@ use crate::experiment::{experiments_from_spans, Experiment};
 use crate::factory::{Budgets, Factory, Mode};
 use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
 use crate::run_summary::{self, SnapshotStatus};
-use crate::scorecard::{attr_str, scorecards, Outcome, Scorecard};
+use crate::scorecard::{attr_arr, attr_str, scorecards, Outcome, Scorecard};
 use crate::signatures::{top_signatures, SignatureCount};
 use crate::span::{ts_key, ItemRef, Span, Stage};
 use crate::stage_history::parse_stage;
@@ -634,6 +634,33 @@ pub fn summary(span: &Span) -> String {
         "action_done" => attr_str(&span.attrs, "capability")
             .map(|capability| format!("{capability} done"))
             .unwrap_or_else(|| "action done".to_string()),
+        // The permission gate's two verdicts (issue #157): the
+        // structured diagnostic reads as words — the capability, the
+        // scope it would have carried, the setting that enables it.
+        "permission_denied" => {
+            let capability = attr_str(&span.attrs, "capability");
+            let scope = attr_str(&span.attrs, "scope");
+            let config_path = attr_str(&span.attrs, "config_path");
+            match (capability, scope, config_path) {
+                (Some(capability), Some(scope), Some(config_path)) => format!(
+                    "permission denied: `{capability}` needs scope `{scope}` \
+                     — enable it at `{config_path}`"
+                ),
+                (Some(capability), None, _) => format!("permission denied: {capability}"),
+                _ => "permission denied".to_string(),
+            }
+        }
+        "permission_granted" => {
+            let capabilities = attr_arr(&span.attrs, "capabilities");
+            let scopes = attr_arr(&span.attrs, "scopes");
+            match (capabilities, scopes) {
+                (Some(capabilities), Some(scopes)) => {
+                    format!("permission granted: {capabilities} · scopes {scopes}")
+                }
+                (Some(capabilities), None) => format!("permission granted: {capabilities}"),
+                _ => "permission granted".to_string(),
+            }
+        }
         other => {
             let attrs = serde_json::to_string(&span.attrs).unwrap_or_default();
             if attrs == "{}" {
@@ -675,6 +702,9 @@ pub fn failure(span: &Span) -> bool {
         // failure signature, a failed or ambiguous one is (a record
         // without a status, the pre-#151 executor dialect, stays one).
         "action_failed" => attr_str(&span.attrs, "status").as_deref() != Some("succeeded"),
+        // The permission gate's verdict (issue #157): a denial is the
+        // failure class of this run; a grant is never one.
+        "permission_denied" => true,
         _ => false,
     }
 }
@@ -762,6 +792,7 @@ fn outcome_word(outcome: Outcome) -> &'static str {
         Outcome::Shipped => "shipped",
         Outcome::Parked => "parked",
         Outcome::Answered => "answered",
+        Outcome::PermissionDenied => "permission denied",
         Outcome::Failed => "failed",
     }
 }
@@ -4005,6 +4036,7 @@ mod tests {
             Outcome::Shipped => "shipped",
             Outcome::Parked => "parked",
             Outcome::Answered => "answered",
+            Outcome::PermissionDenied => "permission denied",
             Outcome::Failed => "failed",
         };
         assert_eq!(group_header(&groups[0], &cards), format!("Run 11 · {word}"));
@@ -4097,6 +4129,7 @@ mod tests {
                     Outcome::Shipped => "shipped",
                     Outcome::Parked => "parked",
                     Outcome::Answered => "answered",
+                    Outcome::PermissionDenied => "permission denied",
                     Outcome::Failed => "failed",
                 }
             )

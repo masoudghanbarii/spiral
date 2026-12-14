@@ -485,6 +485,16 @@ pub struct Factory {
     /// valid.
     #[serde(default)]
     pub quality_budget: Option<crate::quality::QualityBudget>,
+    /// The `[permissions]` table (issue #157): the capability-keyed
+    /// operator manifest of the elevated capabilities runs may ask for —
+    /// the scopes each demands and the operator's explicit `opt_in`.
+    /// Absent is the default: the permission layer is inert and every
+    /// run behaves exactly as before a manifest existed.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::permissions::Permissions::is_absent"
+    )]
+    pub permissions: crate::permissions::Permissions,
 }
 
 impl Factory {
@@ -742,6 +752,12 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             &factory.target,
         ));
     }
+
+    // The [permissions] table (issue #157): each declared capability
+    // needs a non-empty scopes list of `action:resource` tokens — an
+    // entry that authorizes nothing is a configuration error, not a
+    // silent gap. The absent table has nothing to check here.
+    errors.extend(crate::permissions::validation_errors(&factory.permissions));
 
     if errors.is_empty() {
         Ok(())

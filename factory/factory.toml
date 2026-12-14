@@ -145,6 +145,13 @@ reviewers = []
 # panicking calls (test verdicts only; the production paths stay
 # flat, the shipped call sites hand in a wall clock). Every other
 # limit is untouched.
+# issue #157: the ratchet moves for the scoped agent permissions —
+# the manifest's pure regression suite (the vocabulary, the parse, the
+# resolution, the spans, the fold/scorecard/dashboard contracts) and
+# the runner gate's suites (the deny, the grant, the inertness) add
+# 13 panicking calls (test verdicts only; the gate and the manifest
+# answer words, never a panic — the production layer adds none).
+# Every other limit is untouched.
 # issue #135: the ratchet moves for the connection lifecycle manager —
 # the scope's defensive re-establish rejection, the reconnect lock's
 # poison guard and the lifecycle regressions' `.unwrap()`/expect
@@ -218,8 +225,8 @@ limit = 36
 since = "2026-12-14T07:39:43Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2686
-since = "2026-12-14T12:05:07Z"
+limit = 2699
+since = "2026-12-14T12:45:52Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

@@ -808,6 +808,7 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
+        permissions: Default::default(),
         catalog: None,
         efforts: std::collections::BTreeMap::new(),
         assignment: None,

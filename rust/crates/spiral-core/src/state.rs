@@ -89,6 +89,13 @@ pub struct ItemView {
     /// surfaced for review, never silently a success, never a hard
     /// failure.
     pub action_ambiguous: usize,
+    /// Count of `permission_denied` spans (issue #157): runs the
+    /// permission gate stopped before anything ran — the work item
+    /// asked for an elevated capability the operator manifest does not
+    /// authorize. The distinct class the API and dashboard read; a
+    /// denial is never a generic build failure.
+    #[serde(default)] // pre-#157 views: no denial count in the JSON
+    pub permission_denials: usize,
     /// Intake source attribution (issue #106): the item's first-carried
     /// spellings (see `attribution::first_in`), flat under the same
     /// names the span schema and JSON API use. Unset fields stay unset:
@@ -315,6 +322,18 @@ pub fn fold(spans: &[Span]) -> ItemView {
             // commits from an earlier round, and that work is not
             // empty.
             "empty_run" => {
+                if state == Some(ItemState::Building) {
+                    state = Some(ItemState::Failed);
+                }
+            }
+            // The permission gate (issue #157): a run the operator
+            // manifest stopped before anything ran. The counter is the
+            // distinct class the API and dashboard read; the flip is
+            // the empty-run precedent — the run's own failure record
+            // (the `run_finished` it carries) would fail a `Building`
+            // item anyway, and the span names why.
+            "permission_denied" => {
+                view.permission_denials += 1;
                 if state == Some(ItemState::Building) {
                     state = Some(ItemState::Failed);
                 }

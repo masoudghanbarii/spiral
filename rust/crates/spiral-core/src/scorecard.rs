@@ -28,7 +28,9 @@ type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 /// `InFlight` is the "no `run_finished` yet" state; the others need the
 /// finish: `Shipped` on a merged pull request, `Parked` on a park span,
 /// `Answered` for a successful run that needed no implementation (no
-/// pull request), `Failed` everything else.
+/// pull request), `PermissionDenied` for a run the permission gate
+/// stopped before anything ran (issue #157 — the distinct class, never
+/// a generic build failure), `Failed` everything else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
@@ -36,6 +38,7 @@ pub enum Outcome {
     Shipped,
     Parked,
     Answered,
+    PermissionDenied,
     Failed,
 }
 
@@ -243,6 +246,10 @@ fn score_run(
     let mut pr_merged = false;
     let mut parked = false;
     let mut pr_opened = false;
+    // The permission gate's verdict (issue #157): one `permission_denied`
+    // span in the run scores the run as its own outcome class, whatever
+    // its finish said — the run never attempted anything.
+    let mut permission_denied = false;
     // The in-run action mask (issue #151), the scorecard's mirror of the
     // item fold's: a discrete agent action that failed or ended
     // ambiguously inside this run keeps a successful finish from being
@@ -312,6 +319,8 @@ fn score_run(
             "pr_opened" => pr_opened = true,
             "pr_merged" => pr_merged = true,
             "parked" => parked = true,
+            // The gate's verdict (issue #157): the run never ran.
+            "permission_denied" => permission_denied = true,
             "run_finished" => {
                 let status_success = attr_str(&span.attrs, "status").as_deref() == Some("success");
                 // The last `run_finished` of the run is its finish.
@@ -346,6 +355,11 @@ fn score_run(
         Outcome::Shipped
     } else if parked {
         Outcome::Parked
+    } else if permission_denied {
+        // The distinct class (issue #157): a denied run is never a
+        // generic build failure — the gate stopped it before anything
+        // ran, and the scorecard says so.
+        Outcome::PermissionDenied
     } else {
         match &finished {
             // The last successful gate (issue #151): a green finish whose
@@ -379,4 +393,21 @@ fn attr_url(attrs: &serde_json::Map<String, Value>) -> Option<String> {
         let trimmed = url.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     })
+}
+
+/// An attribute as a comma-joined list of its string entries (issue
+/// #157): empty or wrong-typed arrays read as none — the span's
+/// readers never see a placeholder. Shared with `crate::app`.
+pub(crate) fn attr_arr(attrs: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
+    attrs
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|array| {
+            array
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<&str>>()
+                .join(", ")
+        })
+        .filter(|joined| !joined.is_empty())
 }

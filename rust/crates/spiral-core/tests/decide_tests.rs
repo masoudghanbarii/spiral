@@ -116,6 +116,9 @@ fn empty_factory() -> Factory {
         },
         target: Vec::new(),
         quality_budget: None,
+        // Issue #157: no manifest in the fixture — the permission
+        // layer is inert, the runs behave exactly as before.
+        permissions: Default::default(),
     }
 }
 

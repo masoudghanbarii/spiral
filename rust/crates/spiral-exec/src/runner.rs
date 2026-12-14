@@ -89,6 +89,13 @@ pub struct RunnerConfig {
     /// run goes active, and releases the lease when it finishes or is
     /// cancelled.
     pub proxy: Option<crate::credproxy::ProxyConfig>,
+    /// The operator's permission manifest (issue #157): the factory's
+    /// `[permissions]` table, the authorization every run's required
+    /// elevated capabilities resolve against. Absent is the default —
+    /// the gate resolves inert and every run is provisioned with
+    /// nothing: the runs behave exactly as before the manifest
+    /// existed.
+    pub permissions: spiral_core::permissions::Permissions,
     /// The capability catalog the run validates against (issue #105):
     /// `None` is a cold cache — a configured level then reads unknown
     /// and, under the runner's downgrade posture, runs effortless.
@@ -170,6 +177,24 @@ pub enum RunOutcome {
         /// The repo full name the run was for.
         repo: String,
         /// Why the run's scoped token was refused.
+        reason: String,
+    },
+    /// The permission gate stopped the run (issue #157): the work item
+    /// asked for an elevated capability the operator manifest does not
+    /// authorize. The run's own record exists (the `run_started`, the
+    /// `permission_denied` verdict and the failed `run_finished`, all
+    /// attributable) and the capability named; nothing was attempted
+    /// — no agent, no worktree work, no push — and the run's lease,
+    /// sandbox lease and in-flight slot are all gone again.
+    PermissionDenied {
+        /// The repo full name the run was for.
+        repo: String,
+        /// The run's id.
+        run: u64,
+        /// The capability id the manifest did not authorize.
+        capability: String,
+        /// The first line of the human diagnostic (the full one is on
+        /// the item's trail).
         reason: String,
     },
 }
@@ -705,6 +730,131 @@ pub fn run_one(
     if let Some(ticket) = rotation.as_ref() {
         ticket.set_run_state(crate::rotation::ExecutionState::Active);
         ticket.start_renewal();
+    }
+
+    // The permission gate (issue #157): the work item's declared scope
+    // (its labels plus the queued payload's `changed_paths`) resolves
+    // against the operator's `[permissions]` manifest BEFORE the
+    // worktree goes to work. The gate runs here — after the
+    // `run_started` span, the labels and the start comment, so the
+    // stopped run is attributable — and before the chain walk, so a
+    // denied run attempts nothing: no agent, no commit, no push. The
+    // inert resolution (no manifest table, or a declaration nothing
+    // required) is no code path at all: the run proceeds exactly as
+    // before, and no permission span exists.
+    let decision = spiral_core::permissions::resolve(
+        &config.permissions,
+        &material.labels,
+        &spiral_core::permissions::declared_paths(Some(payload)),
+    );
+    match &decision {
+        spiral_core::permissions::Decision::Denied {
+            capability, scope, ..
+        } => {
+            let diagnostic = decision
+                .diagnostic()
+                .unwrap_or_else(|| "permission denied".to_string());
+            let t_end = now();
+            let ts = iso(Some(t_end)).unwrap_or_default();
+            // The gate's verdict span (issue #157): the structured
+            // diagnostic — the capability, the missing scope and the
+            // configuration path that enables it, the fold's, the
+            // scorecards' and the dashboard's distinct class.
+            append(
+                store,
+                &spiral_core::permissions::permission_denied_span(
+                    item,
+                    run,
+                    *capability,
+                    scope,
+                    &ts,
+                    version,
+                ),
+            );
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    "none",
+                    &format!("{diagnostic} See transcript `{transcript}` (local)."),
+                    &config.home.marker,
+                ),
+            );
+            // The run's failure record (the daemon's ledger order): the
+            // verdict span, then the finish.
+            append(
+                store,
+                &run_finished_span(
+                    run,
+                    "failed",
+                    None,
+                    None,
+                    None,
+                    t_end - job.queued_epoch,
+                    &ts,
+                    version,
+                ),
+            );
+            // The cleanup, in every outcome: the sandbox (the worktree
+            // went to work for nothing — the fleet takes it back), the
+            // in-flight visibility, the in-flight slot, the credential
+            // lease and the scoped token.
+            if let (Some(runtime), Some(lease)) = (sandbox, sandbox_lease.take()) {
+                runtime.teardown(lease, "failed", t_end);
+            }
+            let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
+            if !config.home.login.is_empty() {
+                let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
+            }
+            if let Some(queue) = queue {
+                queue.set_current(None);
+            }
+            if let Some(ticket) = lease.take() {
+                ticket.finish(t_end);
+            }
+            if let Some(ticket) = rotation.as_ref() {
+                ticket.finish();
+            }
+            eprintln!(
+                "spiral runner: permission denied for {repo_full}#{issue}: {}",
+                diagnostic,
+                issue = item.issue
+            );
+            return RunOutcome::PermissionDenied {
+                repo: repo_full,
+                run,
+                capability: capability.as_str().to_string(),
+                reason: diagnostic,
+            };
+        }
+        spiral_core::permissions::Decision::Granted {
+            capabilities,
+            scopes,
+        } if !capabilities.is_empty() => {
+            // The grant record (issue #157): the run asks for elevated
+            // capabilities and the manifest authorized exactly these —
+            // the token's scope set is provisioned as this exact union,
+            // no more, no less, recorded from run start as the span
+            // with the scopes on it.
+            let ts = iso(Some(now())).unwrap_or_default();
+            append(
+                store,
+                &spiral_core::permissions::permission_granted_span(
+                    item,
+                    run,
+                    capabilities,
+                    scopes,
+                    &ts,
+                    version,
+                ),
+            );
+        }
+        // The inert resolution: nothing required — no span, no change
+        // of behavior (issue #157's acceptance: a factory with no
+        // `[permissions]` table runs exactly as before).
+        _ => {}
     }
 
     // The pre-run validation (issue #105): the configured effort of the

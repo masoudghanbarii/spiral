@@ -139,5 +139,8 @@ fn test_factory() -> Factory {
             reviewers: vec![],
         }],
         quality_budget: None,
+        // Issue #157: no manifest in the fixture — the permission
+        // layer is inert, the runs behave exactly as before.
+        permissions: Default::default(),
     }
 }
