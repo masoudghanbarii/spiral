@@ -155,9 +155,13 @@ pub fn fold(spans: &[Span]) -> ItemView {
     // Any `pr_opened` span has been folded ("no pr_opened span so far").
     let mut pr_seen = false;
     // Per-action failures (issue #151): the in-run mask — a run whose
-    // discrete actions failed must not fold to `Answered` on that run's
-    // success. Reset at every `run_started`; a retried round re-arms it.
+    // discrete actions failed or ended ambiguously must not fold to
+    // `Answered` on that run's success. Reset at every `run_started`; a
+    // retried round re-arms it. The ambiguous half is the
+    // review-required mask (criterion 6): an empty-change-list action is
+    // surfaced for review, never silently a success.
     let mut in_run_action_failed = false;
+    let mut in_run_action_ambiguous = false;
     let mut last_ts_key: Option<TsKey> = None;
 
     for span in spans {
@@ -183,6 +187,19 @@ pub fn fold(spans: &[Span]) -> ItemView {
         // The item reference of the folds' spans.
         if let Some(item) = &span.item {
             view.item = Some(item.clone());
+        }
+
+        // ------------------------------------------------------------
+        // The chat write barrier (issue #149): a span marked
+        // `session_kind = "chat"` is a post-run chat session record —
+        // conversation, not pipeline. The fold keeps its last_ts (the
+        // session is real activity on the item), but the whole state
+        // match below is skipped, so a chat span (whatever kind its
+        // `kind` names — even a pipeline kind smuggled in) can never
+        // move the work item's state, PR, run bookkeeping or verdicts.
+        // Rust/crates/spiral-core/src/chat.rs:is_chat_span is the key.
+        if crate::chat::is_chat_span(span) {
+            continue;
         }
 
         let overall_fail = span.attrs.get("overall").and_then(Value::as_str) == Some("fail");
@@ -216,10 +233,13 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 }
             }
             // Per-action failure (issue #151): a discrete agent action —
-            // file edit, command, tool call — that failed or ended
-            // ambiguously. The counters surface both always; the failed
-            // status flips a `Building` item to `Failed` at the span (the
-            // empty-run gate's precedent) and masks the in-run success.
+            // file edit, command, tool call — that failed, ended
+            // ambiguously, or succeeded. The counters surface the bad
+            // outcomes always; the failed status flips a `Building` item
+            // to `Failed` at the span (the empty-run gate's precedent);
+            // both the failed and the ambiguous status mask the in-run
+            // success. `succeeded` is the explicit success record: the
+            // fold's default assumption, it flips nothing.
             "action_failed" => match span.attrs.get("status").and_then(Value::as_str) {
                 Some("failed") => {
                     view.action_failures += 1;
@@ -230,7 +250,9 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 }
                 Some("ambiguous") => {
                     view.action_ambiguous += 1;
+                    in_run_action_ambiguous = true;
                 }
+                Some("succeeded") => {}
                 Some(_) | None => {}
             },
             "run_started" => {
@@ -242,6 +264,7 @@ pub fn fold(spans: &[Span]) -> ItemView {
                     view.issue_url = Some(url);
                 }
                 in_run_action_failed = false;
+                in_run_action_ambiguous = false;
             }
             "ci_completed" => {
                 if let Some(sha) = attr_sha(span) {
@@ -272,10 +295,12 @@ pub fn fold(spans: &[Span]) -> ItemView {
             "run_finished" => {
                 // Per-action mask (issue #151): a successful finish may
                 // only fold to `Answered` when the run's discrete actions
-                // did not fail inside it — the green-run-with-failures
-                // mask the issue reports. A retried round re-arms the
-                // mask at its own `run_started`.
-                if status_success && !pr_seen && !in_run_action_failed {
+                // neither failed nor ended ambiguously inside it — the
+                // green-run-with-failures mask, and the review-required
+                // mask for the ambiguous half (an empty change list is
+                // surfaced for review, never marked completed). A retried
+                // round re-arms the mask at its own `run_started`.
+                if status_success && !pr_seen && !in_run_action_failed && !in_run_action_ambiguous {
                     state = Some(ItemState::Answered);
                 } else if !status_success && state == Some(ItemState::Building) {
                     state = Some(ItemState::Failed);

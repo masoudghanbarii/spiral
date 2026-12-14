@@ -82,6 +82,12 @@ pub const DEFAULT_MAX_ATTEMPTS: u32 = 4;
 /// The backoff base, in seconds: retries wait `base * 2^n` (2, 4, 8).
 pub const DEFAULT_BACKOFF_BASE_SECONDS: f64 = 2.0;
 
+/// The refresh window's own budget, in seconds (issue #114, the
+/// additional pitfalls, pitfall 3): thirty. Every issuance and renewal
+/// starts with this whole window — retries stop when *their own*
+/// refresh window is spent, never because the task has run long.
+pub const DEFAULT_REFRESH_BUDGET_SECONDS: f64 = 30.0;
+
 /// The background scheduler's tick, in seconds: how often the renewal
 /// thread re-checks its due point (and its stop flag) between renewals.
 pub const RENEWAL_TICK_SECONDS: f64 = 0.25;
@@ -141,22 +147,42 @@ impl TaskScope {
 
 /// An issued token (issue #114): the secret plus everything the scope
 /// and expiry checks read. Time is stamped by the caller's clock — the
-/// same injected epoch the run's spans carry.
-#[derive(Debug, Clone, PartialEq)]
+/// same injected epoch the run's spans carry. The debug shape is
+/// hand-written below — the secret never prints.
 pub struct ScopedToken {
     token: String,
     scope: TaskScope,
+    /// The authorization names the grant declared (issue #114, the
+    /// additional pitfalls, pitfall 6): the ceiling any renewal of this
+    /// token must stay within.
+    grant_scopes: Vec<String>,
     issued: f64,
     expires: f64,
 }
 
 impl ScopedToken {
     /// Stamp an issued secret into a scoped token: valid from `issued`
-    /// until `expires` (epoch seconds), bound to `runner`/`task`.
+    /// until `expires` (epoch seconds), bound to `runner`/`task`, no
+    /// declared authorization names.
     pub fn new(token: &str, runner: &str, task: &str, issued: f64, expires: f64) -> ScopedToken {
+        ScopedToken::granted(token, runner, task, issued, expires, Vec::new())
+    }
+
+    /// Stamp an issued secret carrying the grant's authorization names.
+    /// The names become the token's ceiling: a renewal granting a name
+    /// beyond them is refused before anything is delivered.
+    pub fn granted(
+        token: &str,
+        runner: &str,
+        task: &str,
+        issued: f64,
+        expires: f64,
+        grant_scopes: Vec<String>,
+    ) -> ScopedToken {
         ScopedToken {
             token: token.to_string(),
             scope: TaskScope::new(runner, task),
+            grant_scopes,
             issued,
             expires,
         }
@@ -168,6 +194,7 @@ impl ScopedToken {
         ScopedToken {
             token: String::new(),
             scope: TaskScope::new("", ""),
+            grant_scopes: Vec::new(),
             issued: 0.0,
             expires: 0.0,
         }
@@ -183,6 +210,12 @@ impl ScopedToken {
     /// The scope the token is bound to.
     pub fn scope(&self) -> &TaskScope {
         &self.scope
+    }
+
+    /// The authorization names the grant declared (issue #114, the
+    /// additional pitfalls): the ceiling every renewal stays within.
+    pub fn grant_scopes(&self) -> &[String] {
+        &self.grant_scopes
     }
 
     /// The issue epoch.
@@ -241,20 +274,48 @@ impl ScopedToken {
     /// The token's digest, hex — what the receipt carries instead of
     /// the secret itself.
     pub fn digest(&self) -> String {
-        hex(&sha256(self.token.as_bytes()))
+        digest_of(&self.token)
     }
 }
 
-/// The SHA-256 digest's lowercase hex.
+/// The digest of a secret's raw text, hex.
+pub fn digest_of(token: &str) -> String {
+    hex(&sha256(token.as_bytes()))
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The debug shape of a token: the secret never prints — a `{:?}` of a
+/// token in a panic or a verbose log line is the leak the additional
+/// pitfall 5 closes. The digest is shown instead, enough to correlate
+/// a token across logs without revealing it.
+impl std::fmt::Debug for ScopedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = if self.token.is_empty() {
+            "<empty>".to_string()
+        } else {
+            format!(
+                "sha256:{}…",
+                digest_of(&self.token).chars().take(16).collect::<String>()
+            )
+        };
+        f.debug_struct("ScopedToken")
+            .field("token", &shown)
+            .field("scope", &self.scope)
+            .field("grant_scopes", &self.grant_scopes)
+            .field("issued", &self.issued)
+            .field("expires", &self.expires)
+            .finish()
+    }
+}
+
 // ------------------------------------------------------------ authority
 
-/// An issuance result: the secret and, when the authority grants one,
+/// An issuance result: the secret plus, when the authority grants one,
 /// a lifetime different from the runner's configured TTL.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Issued {
     /// The secret text.
     pub token: String,
@@ -262,6 +323,24 @@ pub struct Issued {
     /// TTL. A shorter grant wins: the runner never holds a token past
     /// what the authority allowed.
     pub expires_in_seconds: Option<f64>,
+    /// The authorization names the grant declares (issue #114, the
+    /// additional pitfalls): what the token may do, e.g. `tools:read`.
+    /// A renewal may never declare more than the token it replaces —
+    /// the runner refuses an escalated grant before it lands.
+    pub scopes: Vec<String>,
+}
+
+/// The debug shape of an issuance: the secret never prints — a `{:?}`
+/// of a grant in a panic or a verbose log is the leak the additional
+/// pitfall 5 closes.
+impl std::fmt::Debug for Issued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Issued")
+            .field("token", &"<redacted>")
+            .field("expires_in_seconds", &self.expires_in_seconds)
+            .field("scopes", &self.scopes)
+            .finish()
+    }
 }
 
 /// Why the token authority refused an issuance (issue #114). A 401
@@ -426,9 +505,25 @@ pub fn parse_authority_response(raw: &[u8]) -> Result<Issued, AuthorityError> {
                 .get("expires_in")
                 .and_then(Value::as_f64)
                 .filter(|secs| *secs > 0.0);
+            // The grant's declared authorization names (issue #114, the
+            // additional pitfalls): `{"scopes": ["tools:read", ...]}` —
+            // absent or empty when the authority names none. A rename
+            // here is a contract break, so a non-array or non-string
+            // entry leaves the field empty rather than guessing.
+            let scopes = value
+                .get("scopes")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             Ok(Issued {
                 token,
                 expires_in_seconds: expires_in,
+                scopes,
             })
         }
         other => Err(AuthorityError::Down(other)),
@@ -642,6 +737,17 @@ pub enum RotationFail {
     Mount(String),
     /// The tool endpoint refused the token twice — the retry's end.
     Tool(ToolError),
+    /// The renewal's grant declared an authorization the token it
+    /// replaces never had (issue #114, the additional pitfalls,
+    /// pitfall 6): the credential cannot escalate its scope through
+    /// renewal. The escalated grant is refused before anything is
+    /// delivered.
+    ScopeEscalation {
+        /// The authorization names the original grant declared.
+        original: String,
+        /// The names the renewal's grant declared.
+        granted: String,
+    },
 }
 
 impl RotationFail {
@@ -664,6 +770,10 @@ impl RotationFail {
                 format!("the credential bind-mount `{flag}` is not read-only")
             }
             RotationFail::Tool(e) => e.reason(),
+            RotationFail::ScopeEscalation { original, granted } => format!(
+                "the renewal would grant `{granted}`, beyond the original grant `{original}` — \
+                 a credential cannot escalate its scope through renewal"
+            ),
         }
     }
 }
@@ -725,6 +835,11 @@ pub struct RotationConfig {
     pub max_attempts: u32,
     /// The backoff base for the retries, in seconds.
     pub backoff_base_seconds: f64,
+    /// The refresh window's own budget, in seconds (issue #114, the
+    /// additional pitfalls, pitfall 3): every issuance and every
+    /// renewal begins with the whole window — the budget is per
+    /// refresh, never derived from the task's elapsed time.
+    pub refresh_budget_seconds: f64,
     /// Where the current token file lives (read by the runner
     /// environment; bind-mounted read-only into containers).
     pub token_path: PathBuf,
@@ -750,6 +865,7 @@ impl RotationConfig {
             receipt_timeout_seconds: DEFAULT_RECEIPT_TIMEOUT_SECONDS,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             backoff_base_seconds: DEFAULT_BACKOFF_BASE_SECONDS,
+            refresh_budget_seconds: DEFAULT_REFRESH_BUDGET_SECONDS,
             token_path: dir.join("token"),
             receipt_path: dir.join("receipt"),
             receipt: ReceiptMode::Inline,
@@ -768,18 +884,30 @@ impl RotationConfig {
 /// through the caller's sleeper) up to `max_attempts`, and on a `403`
 /// halt immediately — a permanent rejection never retries. Redirected
 /// responses refuse the issuance too — never followed — and retry
-/// against the same endpoint. The stamp the token later carries is the
-/// caller's: this loop never reads a clock.
+/// against the same endpoint.
+///
+/// The retries also run inside the refresh's own budget
+/// (`refresh_budget_seconds`, issue #114 — the additional pitfalls,
+/// pitfall 3): each wait is paid out of the window the refresh starts
+/// with, and a retry is not even attempted once that window is spent.
+/// The budget is the refresh's own — it is re-supplied whole by every
+/// acquisition and every renewal — so a task that has run long never
+/// shortens the refresh's ability to try.
+///
+/// The stamp the token later carries is the caller's: this loop never
+/// reads a clock.
 pub fn issue_with_backoff(
     authority: &dyn TokenAuthority,
     max_attempts: u32,
     backoff_base_seconds: f64,
+    refresh_budget_seconds: f64,
     runner: &str,
     task: &str,
     sleep: &mut dyn FnMut(f64),
 ) -> Result<Issued, RotationFail> {
     let max = max_attempts.max(1);
     let mut attempt = 0u32;
+    let mut budget_left = refresh_budget_seconds.max(0.0);
     loop {
         attempt += 1;
         match authority.issue(runner, task) {
@@ -789,10 +917,16 @@ pub fn issue_with_backoff(
                 return Err(RotationFail::Authority(AuthorityError::Forbidden))
             }
             Err(other) => {
-                if attempt >= max {
+                if attempt >= max || budget_left <= 0.0 {
                     return Err(RotationFail::Authority(other));
                 }
-                sleep(backoff_base_seconds * (2.0_f64).powi((attempt - 1) as i32));
+                // The wait is paid out of the refresh's own window; a
+                // wait longer than what is left is cut to it, and the
+                // next refusal finds the window spent.
+                let wait = backoff_base_seconds * (2.0_f64).powi((attempt - 1) as i32);
+                let paid = wait.min(budget_left);
+                sleep(paid);
+                budget_left -= paid;
             }
         }
     }
@@ -824,6 +958,10 @@ struct TicketState {
     issued_real: f64,
     renewals: u32,
     fault: Option<RotationFail>,
+    /// The authorization names the first grant declared — the ceiling
+    /// every renewal must stay within (issue #114, the additional
+    /// pitfalls, pitfall 6).
+    original_scopes: Vec<String>,
 }
 
 /// The renewal's dual stamp: the caller's clock for the token's policy
@@ -831,6 +969,31 @@ struct TicketState {
 struct Stamp {
     injected: f64,
     real: f64,
+}
+
+/// The token's debug shape: opaque — nothing a panic print could
+/// leak, the ticket holds a secret. (Clones are PartialEq so the tests
+/// can compare states; the secret is still the field they compare.)
+impl Clone for ScopedToken {
+    fn clone(&self) -> Self {
+        ScopedToken {
+            token: self.token.clone(),
+            scope: self.scope.clone(),
+            grant_scopes: self.grant_scopes.clone(),
+            issued: self.issued,
+            expires: self.expires,
+        }
+    }
+}
+
+impl PartialEq for ScopedToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.token == other.token
+            && self.scope == other.scope
+            && self.grant_scopes == other.grant_scopes
+            && self.issued == other.issued
+            && self.expires == other.expires
+    }
 }
 
 /// The wall clock, epoch seconds — the scheduler thread's only clock;
@@ -919,6 +1082,7 @@ impl RotationTicket {
             &*config.authority.0,
             config.max_attempts,
             config.backoff_base_seconds,
+            config.refresh_budget_seconds,
             &config.runner,
             task,
             sleep,
@@ -929,7 +1093,14 @@ impl RotationTicket {
                 .expires_in_seconds
                 .unwrap_or(config.ttl_seconds)
                 .max(0.0);
-        let token = ScopedToken::new(&issued.token, &config.runner, task, issued_at, expires_at);
+        let token = ScopedToken::granted(
+            &issued.token,
+            &config.runner,
+            task,
+            issued_at,
+            expires_at,
+            issued.scopes.clone(),
+        );
         deliver_token(config, &token).map_err(|e| RotationFail::Delivery(e.to_string()))?;
         // The delivery is retracable from here: a receipt failure or a
         // refused acceptance removes the token file — an unconfirmed or
@@ -956,6 +1127,10 @@ impl RotationTicket {
                     issued_real: system_epoch(),
                     renewals: 0,
                     fault: None,
+                    // The first grant sets the ceiling: no renewal may
+                    // grant a name the original never had (issue #114,
+                    // the additional pitfalls, pitfall 6).
+                    original_scopes: issued.scopes,
                 }),
                 run_state: Mutex::new(state),
                 renewing: AtomicBool::new(false),
@@ -1078,10 +1253,14 @@ impl RotationTicket {
             // stale task — refuse, and let the scheduler exit.
             return Err(RotationFail::Execution(run_state));
         }
+        // The refresh window is the renewal's own (issue #114 — the
+        // additional pitfalls, pitfall 3): whole at every renewal,
+        // never whatever is left of the task's time.
         let issued = match issue_with_backoff(
             &*config.authority.0,
             config.max_attempts,
             config.backoff_base_seconds,
+            config.refresh_budget_seconds,
             &config.runner,
             &shared.task,
             sleep,
@@ -1092,17 +1271,36 @@ impl RotationTicket {
                 return Err(fail);
             }
         };
+        // The scope ceiling (issue #114 — the additional pitfalls,
+        // pitfall 6): the renewal's grant may never declare an
+        // authorization the original token did not carry. A read-only
+        // credential cannot come back from a renewal with write. The
+        // refusal happens before anything is delivered — the escalated
+        // grant never lands in the runner's environment.
+        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let original = state.original_scopes.clone();
+        let escalated = issued.scopes.iter().any(|name| !original.contains(name));
+        if escalated {
+            let fail = RotationFail::ScopeEscalation {
+                original: original.join(", "),
+                granted: issued.scopes.join(", "),
+            };
+            state.fault = Some(fail.clone());
+            return Err(fail);
+        }
+        drop(state);
         let expires_at = stamp.injected
             + issued
                 .expires_in_seconds
                 .unwrap_or(config.ttl_seconds)
                 .max(0.0);
-        let token = ScopedToken::new(
+        let token = ScopedToken::granted(
             &issued.token,
             &config.runner,
             &shared.task,
             stamp.injected,
             expires_at,
+            issued.scopes,
         );
         // Scope and state, before the commit: the acceptance contract
         // runs on renewals exactly as on the first token.
@@ -1118,7 +1316,23 @@ impl RotationTicket {
         if config.receipt == ReceiptMode::Inline {
             // The in-process runner acknowledges the renewed file too.
             if let Err(e) = write_receipt(&config.receipt_path, &token) {
-                let fail = RotationFail::Delivery(e.to_string());
+                // A publication failure after the renewed token landed
+                // (issue #114 — the additional pitfalls, pitfall 8): the
+                // error names the failed step, and the previously
+                // confirmed credential is restored to the file — the
+                // completed change is not silently discarded; the runner
+                // environment never holds a token whose receipt nobody
+                // confirmed.
+                let previous = {
+                    let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.current.clone()
+                };
+                // The restore is best-effort: the fault is recorded
+                // either way, and the run's checkpoint halts on it.
+                let _ = deliver_token(config, &previous);
+                let fail = RotationFail::Delivery(format!(
+                    "the receipt step failed after the renewed token was delivered: {e}"
+                ));
                 shared.state.lock().unwrap_or_else(|e| e.into_inner()).fault = Some(fail.clone());
                 return Err(fail);
             }

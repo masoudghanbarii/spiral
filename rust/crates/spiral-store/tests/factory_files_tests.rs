@@ -186,3 +186,144 @@ fn a_non_regular_entry_is_skipped() {
     assert_eq!(version.len(), 12);
     fs::remove_dir_all(&root).ok();
 }
+
+// ------------------------------------------------------- skills (issue #153)
+
+use spiral_store::factory_files::{load_principles, load_skills, load_skillset};
+
+#[test]
+fn the_committed_skill_and_principle_registries_load() {
+    let skills = load_skills(&repo_root()).expect("the committed skills load");
+    let names: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
+    assert!(names.contains(&"plan-feature"));
+    assert!(names.contains(&"code-review"));
+    assert!(names.contains(&"self-improvement"));
+
+    let principles = load_principles(&repo_root()).expect("the committed principles load");
+    assert!(principles.len() >= 3, "at least three principles");
+
+    let skillset = load_skillset(&repo_root()).expect("the two registries load together");
+    assert_eq!(skillset.skills.len(), skills.len());
+    assert_eq!(skillset.principles.len(), principles.len());
+}
+
+#[test]
+fn a_root_without_the_registry_directories_loads_an_empty_registry() {
+    let root = temp_dir("no-registries");
+    fs::create_dir_all(root.join("factory")).expect("factory dir");
+    let skills = load_skills(&root).expect("a missing skills/ is no files");
+    let principles = load_principles(&root).expect("a missing principles/ is no files");
+    assert!(skills.is_empty());
+    assert!(principles.is_empty());
+    let skillset = load_skillset(&root).expect("both absent load empty");
+    assert!(skillset.skills.is_empty() && skillset.principles.is_empty());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_bad_skill_file_fails_the_load_naming_the_file() {
+    let root = temp_dir("bad-skill");
+    let skills_dir = root.join("factory/skills");
+    fs::create_dir_all(&skills_dir).expect("skills dir");
+    fs::write(
+        skills_dir.join("unbounded.toml"),
+        r#"
+schema = 1
+name = "unbounded"
+version = 1
+priority = 5
+description = "No stop rules anywhere."
+[[selection]]
+label = "anything"
+"#,
+    )
+    .expect("skill file");
+    let err = load_skills(&root).expect_err("a skill without stop rules");
+    assert_eq!(err.errors.len(), 1);
+    assert!(
+        err.errors[0].starts_with("skills/unbounded.toml"),
+        "{err:?}"
+    );
+    assert!(err.errors[0].contains("stop rules are empty"), "{err:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn two_skills_sharing_a_name_fail_the_load_together() {
+    let root = temp_dir("dup-skills");
+    let skills_dir = root.join("factory/skills");
+    fs::create_dir_all(&skills_dir).expect("skills dir");
+    fs::write(
+        skills_dir.join("one.toml"),
+        r#"
+schema = 1
+name = "same-name"
+version = 1
+priority = 5
+description = "The first twin."
+[[selection]]
+label = "anything"
+[[stop_rules]]
+runs_reached = 1
+"#,
+    )
+    .expect("one");
+    fs::write(
+        skills_dir.join("two.toml"),
+        r#"
+schema = 1
+name = "same-name"
+version = 2
+priority = 6
+description = "The second twin."
+[[selection]]
+label = "anything-else"
+[[stop_rules]]
+runs_reached = 2
+"#,
+    )
+    .expect("two");
+    let err = load_skills(&root).expect_err("duplicate names");
+    assert_eq!(err.errors.len(), 1);
+    assert!(err.errors[0].contains("duplicate skill name"), "{err:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_bad_principle_file_fails_the_load_naming_the_file() {
+    let root = temp_dir("bad-principle");
+    let dir = root.join("factory/principles");
+    fs::create_dir_all(&dir).expect("principles dir");
+    fs::write(
+        dir.join("conflated.toml"),
+        r#"
+schema = 1
+id = "p-900"
+version = 1
+statement = "A principle carrying skill machinery."
+[[selection]]
+label = "anything"
+"#,
+    )
+    .expect("conflated file");
+    let err = load_principles(&root).expect_err("unknown selection key in a principle");
+    assert_eq!(err.errors.len(), 1);
+    assert!(
+        err.errors[0].starts_with("principles/conflated.toml"),
+        "{err:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_non_toml_file_in_a_registry_directory_is_ignored() {
+    let root = temp_dir("readme-ignored");
+    let skills_dir = root.join("factory/skills");
+    let principles_dir = root.join("factory/principles");
+    fs::create_dir_all(&skills_dir).expect("dirs");
+    fs::create_dir_all(&principles_dir).expect("dirs");
+    fs::write(skills_dir.join("README.md"), "no skills yet").expect("readme");
+    let skills = load_skills(&root).expect("only .toml files participate");
+    assert!(skills.is_empty());
+    fs::remove_dir_all(&root).ok();
+}

@@ -52,6 +52,8 @@ fn card(
         ci_red: 0,
         first_pass_ci,
         verdicts_failed,
+        action_failures: 0,
+        action_ambiguous: 0,
         duration_s,
         time_to_green_s: None,
         outcome,

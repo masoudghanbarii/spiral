@@ -124,6 +124,161 @@ fn scorecard_of_unattributed_spans_has_no_source_identity() {
     assert_eq!(cards[0].source_identity, None);
 }
 
+// ------------------------------------------------- action failures (#151)
+
+/// The criterion-7 regression (issue #151): a run whose discrete actions
+/// include a `failed` action is never reported as fully successful. The
+/// card counts the failures and a successful finish without a pull
+/// request scores `Failed` — the green-run-with-failures mask, the
+/// scorecard's mirror of the item fold's mask.
+#[test]
+fn a_failed_action_counts_on_the_card_and_masks_the_answered_outcome() {
+    let mut spans = answered_run(5);
+    // Two actions, one good and one failed: the run is not clean.
+    spans.push(sp(
+        "2026-12-10T09:20:00Z",
+        "action_failed",
+        Some(5),
+        json!({
+            "action": "file_edit",
+            "target": "rust/crates/spiral-core/src/state.rs",
+            "status": "succeeded",
+        }),
+    ));
+    spans.push(sp(
+        "2026-12-10T09:30:00Z",
+        "action_failed",
+        Some(5),
+        json!({
+            "action": "command",
+            "target": "cargo test -p spiral-core",
+            "status": "failed",
+            "reason": "exit 101",
+        }),
+    ));
+    let card = &scorecards(&spans)[0];
+    assert_eq!(card.action_failures, 1);
+    assert_eq!(card.action_ambiguous, 0);
+    assert_eq!(card.outcome, Outcome::Failed, "not fully successful");
+}
+
+/// An ambiguous action (an empty change list, say) also keeps the run
+/// from scoring `Answered`: surfaced on the card, never a silent
+/// success (issue #151).
+#[test]
+fn an_ambiguous_action_counts_on_the_card_and_masks_the_answered_outcome() {
+    let mut spans = answered_run(6);
+    spans.push(sp(
+        "2026-12-10T09:30:00Z",
+        "action_failed",
+        Some(6),
+        json!({
+            "action": "file_edit",
+            "target": "README.md",
+            "status": "ambiguous",
+        }),
+    ));
+    let card = &scorecards(&spans)[0];
+    assert_eq!(card.action_failures, 0);
+    assert_eq!(card.action_ambiguous, 1);
+    assert_eq!(card.outcome, Outcome::Failed, "not fully successful");
+}
+
+/// A run whose actions all carry the explicit `succeeded` status stays
+/// `Answered`: the mask is the failure mask, not an action-count mask.
+#[test]
+fn succeeded_actions_do_not_mask_the_answered_outcome() {
+    let mut spans = answered_run(7);
+    spans.push(sp(
+        "2026-12-10T09:20:00Z",
+        "action_failed",
+        Some(7),
+        json!({
+            "action": "tool_call",
+            "target": "verifier:pr-90",
+            "status": "succeeded",
+        }),
+    ));
+    let card = &scorecards(&spans)[0];
+    assert_eq!(card.action_failures, 0);
+    assert_eq!(card.action_ambiguous, 0);
+    assert_eq!(card.outcome, Outcome::Answered);
+}
+
+/// A `Shipped` run keeps its repo fact (the merge is real) — the mask
+/// corrects only the agent-reported success (issue #151), and the card
+/// still carries the in-run failure count.
+#[test]
+fn the_action_mask_corrects_only_the_agent_reported_success() {
+    let mut spans = answered_run(5);
+    spans.push(sp(
+        "2026-12-10T09:30:00Z",
+        "pr_opened",
+        Some(5),
+        json!({"pr": 90}),
+    ));
+    spans.push(fact("2026-12-10T10:30:00Z", "pr_merged", json!({})));
+    spans.push(sp(
+        "2026-12-10T10:20:00Z",
+        "action_failed",
+        Some(5),
+        json!({
+            "action": "file_edit",
+            "target": "docs/capabilities.md",
+            "status": "failed",
+            "reason": "patch does not apply",
+        }),
+    ));
+    let card = &scorecards(&spans)[0];
+    assert_eq!(card.action_failures, 1);
+    assert_eq!(card.outcome, Outcome::Shipped);
+}
+
+/// A runless `action_failed` span inside the run's time window lands on
+/// the run's card (the ADR-0001 F6 window attribution).
+#[test]
+fn a_runless_failed_action_inside_the_window_counts_on_the_run() {
+    let mut spans = answered_run(5);
+    spans.push(fact(
+        "2026-12-10T09:40:00Z",
+        "action_failed",
+        json!({
+            "action": "tool_call",
+            "target": "linter",
+            "status": "failed",
+        }),
+    ));
+    let card = &scorecards(&spans)[0];
+    assert_eq!(card.action_failures, 1);
+    assert_eq!(card.outcome, Outcome::Failed);
+}
+
+/// A runless `action_failed` span before the run's window belongs to no
+/// card (the same rule every runless span obeys — the window opens at
+/// `run_started` and, with no later run, never closes).
+#[test]
+fn a_runless_failed_action_outside_the_window_counts_on_no_run() {
+    let mut spans = answered_run(5);
+    spans.push(fact(
+        "2026-12-10T08:30:00Z",
+        "action_failed",
+        json!({
+            "action": "tool_call",
+            "target": "linter",
+            "status": "failed",
+        }),
+    ));
+    assert_eq!(scorecards(&spans)[0].action_failures, 0);
+}
+
+/// A pre-#151 card (no action spans) carries zero counters: additive
+/// fields, the shape of the old lines plus two zeros.
+#[test]
+fn cards_without_action_spans_carry_zero_counters() {
+    assert_eq!(scorecards(&answered_run(5))[0].action_failures, 0);
+    assert_eq!(scorecards(&answered_run(5))[0].action_ambiguous, 0);
+}
+
 /// `model` is `attrs.model` of the last `run_started` or `model_retry`
 /// span of the run.
 #[test]
@@ -668,6 +823,8 @@ fn scorecard_serialises_snake_case_with_every_field() {
         "ci_red",
         "first_pass_ci",
         "verdicts_failed",
+        "action_failures",
+        "action_ambiguous",
         "duration_s",
         "time_to_green_s",
         "outcome",

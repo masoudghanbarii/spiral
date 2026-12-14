@@ -752,15 +752,17 @@ pub fn run_finished_span(
 /// `minutes` whole minutes (the daemon's watchdog kind). Routed:
 /// `run_id` → run, `repo`/`issue` → item. `attrs` keep `minutes`.
 /// `action_failed` (issue #151): one discrete agent action — file edit,
-/// command, tool call — ended in a failed or unclassifiable outcome.
-/// Routed like `run_started`: `repo`/`issue` → the item, `run` → the run
-/// when the failing action carried one. `attrs` keep `action` (the
-/// action family), `target` (what was acted on), `status` (`failed` or
-/// `ambiguous` — present and authoritative always, never inferred from
-/// an exit code) and `reason` (the error detail, absent when none was
-/// reported). The state fold turns the failed status into a `Failed`
-/// item and masks the run's success; the ambiguous status surfaces for
-/// review.
+/// command, tool call — with its explicit outcome. Routed like
+/// `run_started`: `repo`/`issue` → the item, `run` → the run when the
+/// action carried one. `attrs` keep `action` (the action family),
+/// `target` (what was acted on), `status` (`succeeded`, `failed` or
+/// `ambiguous` — the authoritative outcome, present for every discrete
+/// action regardless of whether an exit code exists, never inferred
+/// from one) and `reason` (the error detail, absent when none was
+/// reported). The state fold and the run scorecards turn the failed
+/// status into a `Failed` item and mask the run's success; the
+/// ambiguous status surfaces for review; the succeeded status is the
+/// recorded, absorbed default.
 #[allow(clippy::too_many_arguments)]
 pub fn action_failed_span(
     item: &ItemRef,

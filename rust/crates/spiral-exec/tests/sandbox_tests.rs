@@ -98,6 +98,7 @@ fn config() -> RunnerConfig {
         assignment: None,
         rotation: None,
         context: Default::default(),
+        skills: Default::default(),
     }
 }
 

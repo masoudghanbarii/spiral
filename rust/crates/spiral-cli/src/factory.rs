@@ -18,7 +18,7 @@
 
 use serde_json::json;
 use spiral_core::owners::OwnerError;
-use spiral_store::factory_files::load_factory;
+use spiral_store::factory_files::{load_factory, load_skillset};
 use std::path::{Path, PathBuf};
 
 use crate::quality::enforce_quality_budget;
@@ -58,6 +58,13 @@ fn check(flags: &[String]) -> i32 {
                 Ok(None) => Vec::new(),
                 Err(e) => vec![e],
             };
+            // The skill and principle registries (issue #153): validated
+            // with the definition they ship beside. Both directories are
+            // optional; any parse, schema or registry problem fails the
+            // check — one bad file loads nothing.
+            if let Err(e) = load_skillset(Path::new(&root)) {
+                errors.extend(e.errors);
+            }
             // The directory-dependent half of the owner validation
             // (issue #126): the load's `validate` has already checked
             // email shape; here each declared owner must also resolve

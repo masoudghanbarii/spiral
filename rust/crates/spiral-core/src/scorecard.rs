@@ -65,6 +65,18 @@ pub struct Scorecard {
     pub first_pass_ci: Option<bool>,
     /// Number of `verdict` spans with `overall == "fail"`.
     pub verdicts_failed: usize,
+    /// Number of `action_failed` spans with `attrs.status == "failed"`
+    /// the run carries (issue #151): discrete agent actions — file
+    /// edits, commands, tool calls — that failed inside this run, each
+    /// recorded with its explicit authoritative status.
+    #[serde(default)]
+    pub action_failures: usize,
+    /// Number of `action_failed` spans with `attrs.status ==
+    /// "ambiguous"` the run carries (issue #151): actions whose outcome
+    /// could not be classified — surfaced for review, never silently a
+    /// success.
+    #[serde(default)]
+    pub action_ambiguous: usize,
     /// Seconds from the `run_started` to the `run_finished`; `null` while
     /// the run is in flight.
     pub duration_s: Option<f64>,
@@ -214,6 +226,8 @@ fn score_run(
         ci_red: 0,
         first_pass_ci: None,
         verdicts_failed: 0,
+        action_failures: 0,
+        action_ambiguous: 0,
         duration_s: None,
         time_to_green_s: None,
         outcome: Outcome::InFlight,
@@ -229,6 +243,12 @@ fn score_run(
     let mut pr_merged = false;
     let mut parked = false;
     let mut pr_opened = false;
+    // The in-run action mask (issue #151), the scorecard's mirror of the
+    // item fold's: a discrete agent action that failed or ended
+    // ambiguously inside this run keeps a successful finish from being
+    // reported as `Answered` — the run is not fully successful.
+    let mut in_run_action_failed = false;
+    let mut in_run_action_ambiguous = false;
 
     for span in run_spans {
         if card.item.is_none() {
@@ -272,6 +292,23 @@ fn score_run(
                     card.verdicts_failed += 1;
                 }
             }
+            // The in-run action record (issue #151): `attrs.status` is
+            // authoritative always — never inferred from an exit code. A
+            // failed action counts on the card and masks the success; an
+            // ambiguous one (an empty change list, say) counts and masks
+            // the success too; a succeeded one is the fold's default
+            // assumption, it touches nothing.
+            "action_failed" => match attr_str(&span.attrs, "status").as_deref() {
+                Some("failed") => {
+                    card.action_failures += 1;
+                    in_run_action_failed = true;
+                }
+                Some("ambiguous") => {
+                    card.action_ambiguous += 1;
+                    in_run_action_ambiguous = true;
+                }
+                Some("succeeded") | Some(_) | None => {}
+            },
             "pr_opened" => pr_opened = true,
             "pr_merged" => pr_merged = true,
             "parked" => parked = true,
@@ -311,7 +348,14 @@ fn score_run(
         Outcome::Parked
     } else {
         match &finished {
-            Some((_, _, true)) if !pr_opened => Outcome::Answered,
+            // The last successful gate (issue #151): a green finish whose
+            // in-run actions failed or ended ambiguously is not a fully
+            // successful run — it scores `Failed`.
+            Some((_, _, true))
+                if !pr_opened && !in_run_action_failed && !in_run_action_ambiguous =>
+            {
+                Outcome::Answered
+            }
             _ => Outcome::Failed,
         }
     };

@@ -390,6 +390,8 @@ fn answered(run: u64) -> Scorecard {
         ci_red: 0,
         first_pass_ci: None,
         verdicts_failed: 0,
+        action_failures: 0,
+        action_ambiguous: 0,
         duration_s: None,
         time_to_green_s: None,
         outcome: Outcome::Answered,

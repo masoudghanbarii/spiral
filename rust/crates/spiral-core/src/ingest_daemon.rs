@@ -13,10 +13,10 @@
 //! (ADR-0001 D12: spiral never stores tokens; daemon records carry them
 //! only to hand them to smee, not to remember them).
 //!
-//! Stages (ADR-0001 D4): the daemon's own run-lifecycle kinds —
-//! `run_started`, `model_retry`, `agent_exit`, `run_finished`,
-//! `run_elapsed_warning` — are `build`; every other kind, including kinds
-//! this code does not know, is `intake`.
+//! Stages (ADR-0001 D4): the daemon's own run-lifecycle kinds, plus the
+//! in-run discrete-action record `action_failed` (issue #151), are
+//! `build`; every other kind, including kinds this code does not know,
+//! is `intake`.
 //!
 //! Failure shapes: `daemon_line_to_span` rejects a non-object line, a
 //! record without a usable `kind`, and a record without a usable
@@ -39,13 +39,17 @@ pub const DAEMON_SOURCE: &str = "daemon";
 pub const LEDGER_KIND: &str = "ledger_run";
 
 /// The daemon kinds that are pipeline `build` records; everything else is
-/// `intake` (ADR-0001 F3).
-const BUILD_KINDS: [&str; 5] = [
+/// `intake` (ADR-0001 F3). `action_failed` (issue #151) is the in-run,
+/// discrete-agent-action record (file edit, command, tool call): by
+/// construction it is a build-stage event — it is emitted inside a run and
+/// carries that run's number — so it is classified `build`, not `intake`.
+const BUILD_KINDS: [&str; 6] = [
     "run_started",
     "model_retry",
     "agent_exit",
     "run_finished",
     "run_elapsed_warning",
+    "action_failed",
 ];
 
 /// Keys never copied into `attrs`, at any nesting depth (ADR-0001 D12).
