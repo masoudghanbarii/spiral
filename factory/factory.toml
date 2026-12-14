@@ -231,6 +231,12 @@ reviewers = []
 # serialisation verdict add 1 panicking call (a test verdict only; the
 # production paths answer words and Option, never a panic). Every other
 # limit is untouched.
+# issue #253: the ratchet moves for the check-run publisher — the
+# checkrun regressions' external-id, recovery, terminal-guard, supersede
+# and bounded-retry verdicts add 18 panicking calls (test verdicts only;
+# the publisher answers words and Result, never a panic). The lint
+# suppressions limit is untouched (the publisher needs none). Every
+# other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -239,8 +245,8 @@ limit = 36
 since = "2026-12-14T13:25:02Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2784
-since = "2026-12-14T13:25:02Z"
+limit = 2802
+since = "2026-12-14T21:09:04Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

@@ -313,6 +313,37 @@ pub trait GitHub {
     /// repository call. Deleting an id the repository no longer has
     /// fails with gh's own error (the sync flow reads the list first).
     fn delete_repo_hook(&self, repo: &str, hook_id: u64) -> Result<(), GhError>;
+    /// The check runs of `repo` on `sha` (issue #253): `gh api
+    /// repos/<repo>/commits/<sha>/check-runs`, every run's id, name,
+    /// external id and state — the publisher's recovery read. The list
+    /// answers the exact commit, never a branch's current head.
+    fn check_runs(&self, repo: &str, sha: &str) -> Result<Vec<CheckRun>, GhError>;
+    /// Create one check run of `repo` on `sha` (issue #253): `name`,
+    /// the stable `external_id`, the output as a `(title, summary)`
+    /// pair, and — when `conclusion` is set — a completed run with that
+    /// terminal conclusion, otherwise an `in_progress` one. The answer
+    /// is the created run (with gh's id).
+    fn create_check_run(
+        &self,
+        repo: &str,
+        sha: &str,
+        name: &str,
+        external_id: &str,
+        output: (&str, &str),
+        conclusion: Option<&str>,
+    ) -> Result<CheckRun, GhError>;
+    /// Update check run `id` of `repo` (issue #253): the output
+    /// (`title`/`summary`) and — when `conclusion` is set — the
+    /// transition to `completed` with it, otherwise the run stays
+    /// `in_progress`. The answer is the updated run.
+    fn update_check_run(
+        &self,
+        repo: &str,
+        id: u64,
+        title: &str,
+        summary: &str,
+        conclusion: Option<&str>,
+    ) -> Result<CheckRun, GhError>;
 }
 
 /// Pull request builders, shared by [`FakeGitHub`] and tests.
@@ -377,6 +408,74 @@ impl Check {
             conclusion: None,
             completed_at: None,
         }
+    }
+}
+
+/// One check run of a commit, as the checks API answers it (issue
+/// #253). `external_id` is the writer's stable id: the publisher's
+/// recovery matches on it, so an interrupted creation is found instead
+/// of duplicated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRun {
+    /// The check run's id on the repository.
+    pub id: u64,
+    /// The check's display name (`spiral/verify`).
+    pub name: String,
+    /// The caller's stable external id, exactly as the create carried
+    /// it, when the run has one.
+    pub external_id: Option<String>,
+    /// Lowercase (`queued`, `in_progress`, `completed`).
+    pub status: String,
+    /// The terminal conclusion, lowercased (`success`, `failure`,
+    /// `cancelled`, …); none while still running.
+    pub conclusion: Option<String>,
+    /// The commit the run attaches to.
+    pub head_sha: String,
+}
+
+/// Check-run builders, shared by [`FakeGitHub`] and tests.
+impl CheckRun {
+    /// A check run still going (`in_progress`).
+    pub fn pending(
+        id: u64,
+        name: impl Into<String>,
+        external_id: impl Into<String>,
+        head_sha: impl Into<String>,
+    ) -> Self {
+        CheckRun {
+            id,
+            name: name.into(),
+            external_id: Some(external_id.into()),
+            status: "in_progress".into(),
+            conclusion: None,
+            head_sha: head_sha.into(),
+        }
+    }
+
+    /// A completed check run with a terminal conclusion.
+    pub fn completed(
+        id: u64,
+        name: impl Into<String>,
+        external_id: impl Into<String>,
+        head_sha: impl Into<String>,
+        conclusion: impl Into<String>,
+    ) -> Self {
+        CheckRun {
+            id,
+            name: name.into(),
+            external_id: Some(external_id.into()),
+            status: "completed".into(),
+            conclusion: Some(conclusion.into()),
+            head_sha: head_sha.into(),
+        }
+    }
+
+    /// Whether the run reached a terminal state (`completed` with a
+    /// conclusion) — the states a later write must respect (issue
+    /// #253: a delayed pending never reopens a final run, a recovery
+    /// never downgrades a success).
+    pub fn is_completed(&self) -> bool {
+        self.status == "completed" && self.conclusion.is_some()
     }
 }
 
@@ -637,6 +736,30 @@ pub struct HookCall {
     pub url: String,
 }
 
+/// One check-run call, recorded by [`FakeGitHub`] (issue #253): the
+/// check-run effect the publisher asked for, in call order across
+/// lists, creates and updates — so a test asserts the recovery read
+/// happened before the write, and that a guard skipped the write
+/// entirely.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRunCall {
+    /// `list`, `create` or `update`.
+    pub call: String,
+    /// The repository the call went to, `owner/name`.
+    pub repo: String,
+    /// The commit the call targeted (list/create); empty on an update.
+    pub sha: String,
+    /// The check's display name (create); empty otherwise.
+    pub name: String,
+    /// The stable external id (create); empty otherwise.
+    pub external_id: String,
+    /// The written state: `in_progress` or the terminal conclusion;
+    /// empty on a list.
+    pub result: String,
+    /// The run's id (the created/updated run); 0 on a list.
+    pub id: u64,
+}
+
 /// The queued conflict responses per `(repo, head)` (issue #128): each
 /// creation attempt on that pair consumes one; an exhausted queue
 /// creates the PR. `None` on the attempt means success.
@@ -706,6 +829,25 @@ pub struct FakeGitHub {
     /// The id the next created hook answers (`create_repo_hook`,
     /// issue #108): created hooks number from 9000.
     next_hook: std::cell::Cell<u64>,
+    /// The check runs per `(repo, sha)` (issue #253), as
+    /// `gh api repos/<repo>/commits/<sha>/check-runs` answers them —
+    /// the configured ones plus every run the fake's check-run calls
+    /// made. Unconfigured commits answer none.
+    check_runs: std::cell::RefCell<std::collections::BTreeMap<(String, String), Vec<CheckRun>>>,
+    /// Every check-run call, in call order (issue #253): lists,
+    /// creates and updates, so a test asserts exactly what the
+    /// publisher asked GitHub for.
+    check_run_calls: std::cell::RefCell<Vec<CheckRunCall>>,
+    /// The queued check-run failures (issue #253): each check-run call
+    /// — list, create or update, in call order — consumes one queued
+    /// error and fails with it before doing anything else; an
+    /// exhausted queue lets the call through. The publisher's bounded
+    /// permission retries are tested against this.
+    check_run_flaws: std::cell::RefCell<std::collections::VecDeque<GhError>>,
+    /// The id the next created check run answers (`create_check_run`,
+    /// issue #253): created runs number from 8000, clear of any
+    /// configured run.
+    next_check_run: std::cell::Cell<u64>,
     /// Every `create_pull_request` call, in call order (issue #128).
     pr_creates: std::cell::RefCell<Vec<PrCreateCall>>,
     /// The queued conflict responses per `(repo, head)` (issue #128):
@@ -798,6 +940,52 @@ impl FakeGitHub {
     pub fn with_repo_hooks(mut self, repo: &str, hooks: Vec<RepoHook>) -> Self {
         self.repo_hooks.insert(repo.into(), hooks);
         self
+    }
+
+    /// Configure the check runs of one commit (issue #253), as `gh api
+    /// repos/<repo>/commits/<sha>/check-runs` answers them — the
+    /// pre-existing state a publisher's recovery read finds.
+    pub fn with_check_runs(self, repo: &str, sha: &str, runs: Vec<CheckRun>) -> Self {
+        self.check_runs
+            .borrow_mut()
+            .insert((repo.into(), sha.into()), runs);
+        self
+    }
+
+    /// Queue check-run failures (issue #253): each check-run call —
+    /// list, create or update, in call order — consumes one and fails
+    /// with it, before doing anything else. An exhausted queue lets
+    /// every later call through, so the bounded-retry tests script
+    /// exactly as many failures as the bound allows.
+    pub fn with_check_run_failures(self, flaws: Vec<GhError>) -> Self {
+        self.check_run_flaws.borrow_mut().extend(flaws);
+        self
+    }
+
+    /// Every check-run call recorded so far, lists and writes together
+    /// in call order (issue #253).
+    pub fn check_run_calls(&self) -> Vec<CheckRunCall> {
+        self.check_run_calls.borrow().clone()
+    }
+
+    /// The check runs the fake holds for `(repo, sha)` right now —
+    /// configured ones plus everything its check-run calls made
+    /// (issue #253), newest last.
+    pub fn check_runs_of(&self, repo: &str, sha: &str) -> Vec<CheckRun> {
+        self.check_runs
+            .borrow()
+            .get(&(repo.to_string(), sha.to_string()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Take one queued check-run failure, if any (issue #253): the
+    /// scripted flaw a call fails with before it does anything else.
+    fn check_run_flaw(&self) -> Result<(), GhError> {
+        match self.check_run_flaws.borrow_mut().pop_front() {
+            Some(flaw) => Err(flaw),
+            None => Ok(()),
+        }
     }
 
     /// Make every call on `repo` fail — the per-item error isolation of one
@@ -1212,6 +1400,114 @@ impl GitHub for FakeGitHub {
             url: String::new(),
         });
         Ok(())
+    }
+
+    /// The live check runs of the commit (issue #253): the configured
+    /// ones plus every run a fake create made, in id order, as the
+    /// checks API lists them.
+    fn check_runs(&self, repo: &str, sha: &str) -> Result<Vec<CheckRun>, GhError> {
+        self.fail(repo)?;
+        self.check_run_flaw()?;
+        self.check_run_calls.borrow_mut().push(CheckRunCall {
+            call: "list".into(),
+            repo: repo.into(),
+            sha: sha.into(),
+            name: String::new(),
+            external_id: String::new(),
+            result: String::new(),
+            id: 0,
+        });
+        let mut runs: Vec<CheckRun> = self
+            .check_runs
+            .borrow()
+            .get(&(repo.to_string(), sha.to_string()))
+            .cloned()
+            .unwrap_or_default();
+        runs.sort_by_key(|run| run.id);
+        Ok(runs)
+    }
+
+    /// Create the check run (issue #253): the run goes into the
+    /// commit's list with a fresh id (`8000 + n`) and every call is
+    /// recorded exactly as the request carried it.
+    fn create_check_run(
+        &self,
+        repo: &str,
+        sha: &str,
+        name: &str,
+        external_id: &str,
+        _output: (&str, &str),
+        conclusion: Option<&str>,
+    ) -> Result<CheckRun, GhError> {
+        self.fail(repo)?;
+        self.check_run_flaw()?;
+        let id = 8000 + self.next_check_run.get();
+        self.next_check_run.set(self.next_check_run.get() + 1);
+        let run = CheckRun {
+            id,
+            name: name.into(),
+            external_id: Some(external_id.into()),
+            status: if conclusion.is_some() {
+                "completed".into()
+            } else {
+                "in_progress".into()
+            },
+            conclusion: conclusion.map(str::to_string),
+            head_sha: sha.into(),
+        };
+        self.check_run_calls.borrow_mut().push(CheckRunCall {
+            call: "create".into(),
+            repo: repo.into(),
+            sha: sha.into(),
+            name: name.into(),
+            external_id: external_id.into(),
+            result: run.conclusion.clone().unwrap_or_else(|| run.status.clone()),
+            id,
+        });
+        self.check_runs
+            .borrow_mut()
+            .entry((repo.to_string(), sha.to_string()))
+            .or_default()
+            .push(run.clone());
+        Ok(run)
+    }
+
+    /// Update the check run (issue #253): the run's state and conclusion
+    /// take the request's shape and the call is recorded. An id the fake
+    /// does not hold is gh's own error shape, not a silent no-op.
+    fn update_check_run(
+        &self,
+        repo: &str,
+        id: u64,
+        _title: &str,
+        _summary: &str,
+        conclusion: Option<&str>,
+    ) -> Result<CheckRun, GhError> {
+        self.fail(repo)?;
+        self.check_run_flaw()?;
+        self.check_run_calls.borrow_mut().push(CheckRunCall {
+            call: "update".into(),
+            repo: repo.into(),
+            sha: String::new(),
+            name: String::new(),
+            external_id: String::new(),
+            result: conclusion.unwrap_or("in_progress").to_string(),
+            id,
+        });
+        for runs in self.check_runs.borrow_mut().values_mut() {
+            if let Some(run) = runs.iter_mut().find(|run| run.id == id) {
+                run.status = if conclusion.is_some() {
+                    "completed".into()
+                } else {
+                    "in_progress".into()
+                };
+                run.conclusion = conclusion.map(str::to_string);
+                return Ok(run.clone());
+            }
+        }
+        Err(GhError::Json(format!(
+            "the fake holds no check run {id} to update"
+        )))
     }
 
     fn workflow_runs(
@@ -1735,6 +2031,110 @@ impl GitHub for GhCli {
         self.gh_run(&args)
     }
 
+    /// The check runs of the commit (issue #253): `gh api
+    /// repos/<repo>/commits/<sha>/check-runs?per_page=100` — the runs
+    /// array's rows parse into [`CheckRun`]s (id, name, external id,
+    /// status, conclusion, head sha). The head-sha read answers the
+    /// exact commit, never the branch's current head.
+    fn check_runs(&self, repo: &str, sha: &str) -> Result<Vec<CheckRun>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/commits/{sha}/check-runs?per_page=100"),
+        ];
+        let value = self.gh_json(&args)?;
+        let entries = value
+            .get("check_runs")
+            .and_then(Value::as_array)
+            .ok_or_else(|| GhError::Json("check-run list carries no check_runs".into()))?;
+        entries.iter().map(parse_check_run).collect()
+    }
+
+    /// Create one check run (issue #253): `gh api
+    /// repos/<repo>/check-runs` with the head sha, the name, the
+    /// stable external id and the output title/summary as form fields
+    /// — a set `conclusion` completes the run, none leaves it
+    /// `in_progress`. The answer (the created run) gives the id the
+    /// recovery matches on.
+    fn create_check_run(
+        &self,
+        repo: &str,
+        sha: &str,
+        name: &str,
+        external_id: &str,
+        output: (&str, &str),
+        conclusion: Option<&str>,
+    ) -> Result<CheckRun, GhError> {
+        let (title, summary) = output;
+        let mut args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/check-runs"),
+            "-F".into(),
+            format!("head_sha={sha}"),
+            "-f".into(),
+            format!("name={name}"),
+            "-f".into(),
+            format!("external_id={external_id}"),
+            "-f".into(),
+            format!(
+                "status={}",
+                if conclusion.is_some() {
+                    "completed"
+                } else {
+                    "in_progress"
+                }
+            ),
+            "-f".into(),
+            format!("output[title]={title}"),
+            "-f".into(),
+            format!("output[summary]={summary}"),
+        ];
+        if let Some(conclusion) = conclusion {
+            args.push("-f".into());
+            args.push(format!("conclusion={conclusion}"));
+        }
+        let value = self.gh_json(&args)?;
+        parse_check_run(&value)
+    }
+
+    /// Update one check run (issue #253): `gh api -X PATCH
+    /// repos/<repo>/check-runs/<id>` with the output title/summary —
+    /// a set `conclusion` completes the run, none refreshes the
+    /// in-progress state. The answer (the updated run) goes back.
+    fn update_check_run(
+        &self,
+        repo: &str,
+        id: u64,
+        title: &str,
+        summary: &str,
+        conclusion: Option<&str>,
+    ) -> Result<CheckRun, GhError> {
+        let mut args = vec![
+            "api".to_string(),
+            "-X".into(),
+            "PATCH".into(),
+            format!("repos/{repo}/check-runs/{id}"),
+            "-f".into(),
+            format!("output[title]={title}"),
+            "-f".into(),
+            format!("output[summary]={summary}"),
+        ];
+        args.push("-f".into());
+        args.push(format!(
+            "status={}",
+            if conclusion.is_some() {
+                "completed"
+            } else {
+                "in_progress"
+            }
+        ));
+        if let Some(conclusion) = conclusion {
+            args.push("-f".into());
+            args.push(format!("conclusion={conclusion}"));
+        }
+        let value = self.gh_json(&args)?;
+        parse_check_run(&value)
+    }
+
     /// The pull request diff (issue #29): `gh pr diff <pr>` — plain text
     /// on stdout, read straight through.
     fn pr_diff(&self, repo: &str, pr: u64) -> Result<String, GhError> {
@@ -2125,6 +2525,33 @@ fn parse_pr_list(value: &Value) -> Result<Vec<PullRequest>, GhError> {
         });
     }
     Ok(prs)
+}
+
+/// One check-run row → a [`CheckRun`] (issue #253). `external_id` and
+/// `conclusion` may be null on GitHub's side; nulls survive as no
+/// read, everything else is required.
+fn parse_check_run(entry: &Value) -> Result<CheckRun, GhError> {
+    Ok(CheckRun {
+        id: entry
+            .get("id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| GhError::Json("check run has no id".into()))?,
+        name: entry
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        external_id: entry
+            .get("external_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        status: as_string(entry.get("status"), "check run status")?.to_lowercase(),
+        conclusion: entry
+            .get("conclusion")
+            .and_then(Value::as_str)
+            .map(str::to_lowercase),
+        head_sha: as_string(entry.get("head_sha"), "check run head_sha")?,
+    })
 }
 
 /// One status-rollup entry → a [`Check`], normalising both gh check runs
