@@ -96,6 +96,13 @@ pub struct RunnerConfig {
     /// nothing: the runs behave exactly as before the manifest
     /// existed.
     pub permissions: spiral_core::permissions::Permissions,
+    /// The merge step's required-scope manifest (issue #246): the
+    /// factory's `[merge]` table, the token permissions the merge
+    /// mutation needs, as the operator's GitHub App installation
+    /// provides them. `None` (the table absent) is the default — the
+    /// gate runs nowhere and every run behaves exactly as before a
+    /// manifest existed; `Some` arms the pre-merge gate.
+    pub merge_manifest: Option<spiral_core::merge_permissions::MergeManifest>,
     /// The capability catalog the run validates against (issue #105):
     /// `None` is a cold cache — a configured level then reads unknown
     /// and, under the runner's downgrade posture, runs effortless.
@@ -193,6 +200,26 @@ pub enum RunOutcome {
         run: u64,
         /// The capability id the manifest did not authorize.
         capability: String,
+        /// The first line of the human diagnostic (the full one is on
+        /// the item's trail).
+        reason: String,
+    },
+    /// The merge step's token-scope gate stopped the run (issue #246):
+    /// the merge mutation issues under the daemon token's scopes and
+    /// the gate proved them missing (`deny`) or unprovable
+    /// (`unverified`) before the chain walk. The run's own record
+    /// exists (the `run_started`, the `permission_check` verdict and
+    /// the failed `run_finished`, all attributable); nothing was
+    /// attempted — no agent, no worktree work, no push, no merge
+    /// mutation — and the run's lease, sandbox lease and in-flight
+    /// slot are all gone again.
+    MergePermissionDenied {
+        /// The repo full name the run was for.
+        repo: String,
+        /// The run's id.
+        run: u64,
+        /// The gate's verdict: `deny` or `unverified`.
+        verdict: String,
         /// The first line of the human diagnostic (the full one is on
         /// the item's trail).
         reason: String,
@@ -855,6 +882,115 @@ pub fn run_one(
         // of behavior (issue #157's acceptance: a factory with no
         // `[permissions]` table runs exactly as before).
         _ => {}
+    }
+
+    // The merge step's token-scope gate (issue #246): armed by the
+    // factory's `[merge]` table, the daemon token's effective
+    // permissions are introspected and compared against the
+    // required-scope manifest BEFORE the chain walk — the merge
+    // mutation is never issued by a token whose scopes are missing,
+    // or whose scopes cannot be proved (fail closed: "the merge
+    // worked before" is never a substitute for proof). Like the
+    // permission gate above, the check runs after the `run_started`
+    // span (the stopped run is attributable) and before any agent
+    // work: a stop is no attempt, no push, no mutation. The inert
+    // posture (the `[merge]` table absent) is no code path at all:
+    // the runs proceed exactly as before.
+    if let Some(manifest) = &config.merge_manifest {
+        // The manifest resolves once; the load-time factory check
+        // refuses an unparseable one, and this runner-side read is
+        // the belt-and-braces fail closed: the verdict is
+        // `unverified` and names the manifest, never a guess.
+        let (scopes, verdict) = match manifest.effective() {
+            Ok(scopes) => {
+                let verdict = match github.token_permissions() {
+                    Ok(permissions) => spiral_core::merge_permissions::check(&scopes, &permissions),
+                    Err(e) => spiral_core::merge_permissions::Check::Unverified {
+                        reason: e.to_string(),
+                    },
+                };
+                (scopes, verdict)
+            }
+            Err(e) => (
+                spiral_core::merge_permissions::MergeScopes::default(),
+                spiral_core::merge_permissions::Check::Unverified {
+                    reason: format!("factory.toml: merge.required_scopes: {e}"),
+                },
+            ),
+        };
+        let t_end = now();
+        let ts = iso(Some(t_end)).unwrap_or_default();
+        // The verdict span (issue #246): the merge-stage fact on the
+        // item's trail — the fold's, the scorecards' and the
+        // dashboard's distinct class, allow and stop alike.
+        append(
+            store,
+            &spiral_core::merge_permissions::permission_check_span(
+                item, run, &verdict, &scopes, &ts, version,
+            ),
+        );
+        if !verdict.is_allow() {
+            let diagnostic = verdict
+                .diagnostic()
+                .unwrap_or_else(|| "merge permission check failed".to_string());
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    "none",
+                    &format!("{diagnostic} See transcript `{transcript}` (local)."),
+                    &config.home.marker,
+                ),
+            );
+            // The run's failure record (the daemon's ledger order): the
+            // verdict span, then the finish.
+            append(
+                store,
+                &run_finished_span(
+                    run,
+                    "failed",
+                    None,
+                    None,
+                    None,
+                    t_end - job.queued_epoch,
+                    &ts,
+                    version,
+                ),
+            );
+            // The cleanup, in every outcome: the sandbox (the worktree
+            // went to work for nothing — the fleet takes it back), the
+            // in-flight visibility, the in-flight slot, the credential
+            // lease and the scoped token.
+            if let (Some(runtime), Some(lease)) = (sandbox, sandbox_lease.take()) {
+                runtime.teardown(lease, "failed", t_end);
+            }
+            let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
+            if !config.home.login.is_empty() {
+                let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
+            }
+            if let Some(queue) = queue {
+                queue.set_current(None);
+            }
+            if let Some(ticket) = lease.take() {
+                ticket.finish(t_end);
+            }
+            if let Some(ticket) = rotation.as_ref() {
+                ticket.finish();
+            }
+            eprintln!(
+                "spiral runner: merge permission denied for {repo_full}#{issue}: {}",
+                diagnostic,
+                issue = item.issue
+            );
+            return RunOutcome::MergePermissionDenied {
+                repo: repo_full,
+                run,
+                verdict: verdict.verdict().to_string(),
+                reason: diagnostic.lines().next().unwrap_or_default().to_string(),
+            };
+        }
     }
 
     // The pre-run validation (issue #105): the configured effort of the

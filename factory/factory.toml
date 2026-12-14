@@ -237,6 +237,12 @@ reviewers = []
 # the publisher answers words and Result, never a panic). The lint
 # suppressions limit is untouched (the publisher needs none). Every
 # other limit is untouched.
+# issue #246: the ratchet moves for the merge step's token-scope gate —
+# the pure `spiral_core::merge_permissions` regressions (the parse, the
+# check, the span and the factory `[merge]` round-trips) and the
+# runner's deny/allow/unverified/inert verdicts add 34 panicking calls
+# (test verdicts only; the production paths answer words, enums and
+# Result, never a panic). Every other limit is untouched.
 
 
 
@@ -248,7 +254,7 @@ limit = 36
 since = "2026-12-14T22:31:14Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2910
+limit = 2944
 since = "2026-12-14T22:31:14Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

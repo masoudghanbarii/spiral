@@ -79,6 +79,7 @@ fn config_with_manifest(manifest_toml: &str) -> RunnerConfig {
         proxy: None,
         permissions: toml::from_str(manifest_toml)
             .expect("the test manifest parses as the schema's table"),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
         assignment: None,
