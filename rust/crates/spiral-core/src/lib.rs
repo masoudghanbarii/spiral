@@ -10,6 +10,7 @@ pub mod authz;
 pub mod automation;
 pub mod automation_yaml;
 pub mod capabilities;
+pub mod chat;
 pub mod ci;
 pub mod context;
 pub mod cost;

@@ -176,6 +176,13 @@ reviewers = []
 # test_support module's guard/fresh-store/leak-assertion regressions add
 # 9 panicking calls (fixtures and verdicts only); every other limit is
 # untouched.
+# issue #149: the ratchet moves for the post-run chat sessions — the
+# pure `spiral-core::chat` lifecycle's gate/regression suite (the
+# open/turn/close gates, the fold's write barrier, the order-independent
+# rebuild, the id stability), the serve.rs endpoint and
+# route-permission contract regressions and the store round-trip add 62
+# panicking calls (test and contract verdicts only; the endpoints'
+# answers stay words, never a panic). Every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -184,7 +191,7 @@ limit = 36
 since = "2026-12-14T07:39:43Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2472
+limit = 2534
 since = "2026-12-13T21:45:03Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

@@ -185,6 +185,19 @@ pub fn fold(spans: &[Span]) -> ItemView {
             view.item = Some(item.clone());
         }
 
+        // ------------------------------------------------------------
+        // The chat write barrier (issue #149): a span marked
+        // `session_kind = "chat"` is a post-run chat session record —
+        // conversation, not pipeline. The fold keeps its last_ts (the
+        // session is real activity on the item), but the whole state
+        // match below is skipped, so a chat span (whatever kind its
+        // `kind` names — even a pipeline kind smuggled in) can never
+        // move the work item's state, PR, run bookkeeping or verdicts.
+        // Rust/crates/spiral-core/src/chat.rs:is_chat_span is the key.
+        if crate::chat::is_chat_span(span) {
+            continue;
+        }
+
         let overall_fail = span.attrs.get("overall").and_then(Value::as_str) == Some("fail");
         let status_success = span.attrs.get("status").and_then(Value::as_str) == Some("success");
         match span.kind.as_str() {

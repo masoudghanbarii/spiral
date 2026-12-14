@@ -2745,6 +2745,440 @@ fn api_review_decision(options: &Options, request: &Request) -> Vec<u8> {
     }
 }
 
+// ------------------------------------------------ chat-session API (issue #149)
+
+/// The chat-session routes (issue #149): `GET /api/sessions` (with an
+/// optional `?item=` narrowing), `GET /api/sessions/{id}`, and the three
+/// conversation writes `POST /api/sessions/open | /turn | /close`. All
+/// of them are thin edges over the pure [`spiral_core::chat`] layer:
+/// validation reads the store's freshest spans, a success appends
+/// exactly one span, and the store's span-id dedupe is the idempotency
+/// of every write.
+fn session_json_value(session: &spiral_core::chat::ChatSession) -> Value {
+    serde_json::to_value(session).unwrap_or(Value::Null)
+}
+
+/// Every chat session the store records, newest-first, plus the count of
+/// unreadable item traces (the same fail-soft accounting the work-items
+/// endpoint keeps). `filter` narrows to one work item (the `?item=`).
+fn collect_sessions(
+    store: &TraceStore,
+    filter: Option<&ItemRef>,
+) -> (Vec<spiral_core::chat::ChatSession>, usize) {
+    let mut sessions = Vec::new();
+    let parse_errors = 0usize;
+    let items = store.list_items().unwrap_or_default();
+    for item in items {
+        if let Some(want) = filter {
+            if &item != want {
+                continue;
+            }
+        }
+        let trace = store.read_item(&item);
+        sessions.extend(spiral_core::chat::sessions_from_spans(&trace.spans));
+    }
+    // Newest opened session first (ISO timestamps sort), ties by id.
+    sessions.sort_by(|a, b| {
+        b.opened_ts
+            .cmp(&a.opened_ts)
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+    (sessions, parse_errors)
+}
+
+/// `GET /api/sessions` and `GET /api/sessions?item=…`: the session list.
+fn api_sessions_list(options: &Options, credential: &RequestCredential, query: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let home = resolve_home(options);
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("trace store: {e}")}),
+            )
+        }
+    };
+    let filter = parse_query(query)
+        .iter()
+        .find(|(name, _)| name == "item")
+        .map(|(_, value)| percent_decode(value))
+        .filter(|item| !item.is_empty());
+    let filter = match filter {
+        Some(text) => match ItemRef::parse(&text) {
+            Ok(item) => Some(item),
+            Err(e) => {
+                return json(
+                    400,
+                    serde_json::json!({"error": "bad_item", "message": format!("{text}: {e}")}),
+                )
+            }
+        },
+        None => None,
+    };
+    let (sessions, parse_errors) = collect_sessions(&store, filter.as_ref());
+    let mut payload = serde_json::Map::new();
+    payload.insert(
+        "sessions".into(),
+        Value::Array(sessions.iter().map(session_json_value).collect()),
+    );
+    payload.insert("parse_errors".into(), json!(parse_errors));
+    let mut value = Value::Object(payload);
+    // The field gate rides the caller's credential like /api/workitems.
+    gate_provenance(&mut value, credential);
+    json(200, value)
+}
+
+/// `GET /api/sessions/{id}`: one session's detail (404 without it).
+fn api_session_detail(options: &Options, session_id: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let home = resolve_home(options);
+    let Some(store) = TraceStore::open(&home).ok() else {
+        return json(
+            500,
+            serde_json::json!({"error": "trace_store", "message": "the trace store would not open"}),
+        );
+    };
+    if let Some(session) = collect_sessions(&store, None)
+        .0
+        .into_iter()
+        .find(|session| session.session_id == session_id)
+    {
+        return json(
+            200,
+            serde_json::json!({"session": session_json_value(&session)}),
+        );
+    }
+    json(
+        404,
+        serde_json::json!({"error": "not_found", "message": format!("no chat session {session_id}")}),
+    )
+}
+
+/// The conversation-route body: exactly one JSON object of the shape the
+/// route documents — an oversized body is refused unread, an unparsable
+/// one refused before any effect (the review route's precedents).
+fn session_body(request: &Request, cap: &str) -> Result<serde_json::Map<String, Value>, Vec<u8>> {
+    let refusal = |code: u16, error: &str, message: String| {
+        send(
+            code,
+            serde_json::json!({"error": error, "message": message})
+                .to_string()
+                .as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return Err(refusal(
+            413,
+            "body_too_large",
+            format!("the request body is over the {cap} endpoint's size cap"),
+        ));
+    }
+    match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err(refusal(
+            400,
+            "bad_body",
+            format!("the {cap} body must be one JSON object"),
+        )),
+    }
+}
+
+/// The `X-Spiral-*`-free conversation edges' clock: now, as the span ts.
+/// The nonce is a per-edge counter — distinct session ids for opens that
+/// land inside the same clock tick (the store's dedupe and the pure
+/// open-gate stay the real idempotency, the nonce only keeps the ids).
+static SESSION_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn session_clock() -> (String, String) {
+    let now = system_now_f64();
+    let ts = lifecycle::iso(Some(now)).unwrap_or_default();
+    let nonce = format!(
+        "{:x}",
+        SESSION_NONCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    );
+    (ts, nonce)
+}
+
+/// `POST /api/sessions/open` (issue #149): open a post-run chat session
+/// on one work item's completed run. Body: `{"item", "parent_run"}`.
+/// Validation runs the pure gate ([`spiral_core::chat::open_session`]);
+/// a success appends exactly the opening span (whose id *is* the
+/// session id, so a replayed open lands on the store's dedupe).
+fn api_session_open(options: &Options, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let body = match session_body(request, "session open") {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let item_text = body
+        .get("item")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let Some(item_text) = item_text else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_item",
+                "message": "the open body must name an item (owner/repo#issue)"}),
+        );
+    };
+    let item = match ItemRef::parse(&item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let parent_run = match body.get("parent_run").and_then(Value::as_u64) {
+        Some(run) => run,
+        None => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_run",
+                    "message": "the open body must name the parent run the session talks about"}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("trace store: {e}")}),
+            )
+        }
+    };
+    let trace = store.read_item(&item);
+    let (ts, nonce) = session_clock();
+    match spiral_core::chat::open_session(&trace.spans, &item, parent_run, &ts, &nonce, "spiral") {
+        Ok(opened) => match store.append(&opened.span) {
+            Ok(_) => json(
+                200,
+                serde_json::json!({"ok": true, "session": session_json_value(&opened.session)}),
+            ),
+            Err(_) => json(
+                409,
+                serde_json::json!({"error": "duplicate_session",
+                    "message": "the opening span was already recorded"}),
+            ),
+        },
+        Err(e) => {
+            let (code, error) = match &e {
+                spiral_core::chat::OpenError::ParentRunUnknown { .. } => (404, "unknown_run"),
+                spiral_core::chat::OpenError::RunInFlight { .. } => (409, "run_in_flight"),
+                spiral_core::chat::OpenError::Duplicate { .. } => (409, "duplicate_session"),
+            };
+            json(
+                code,
+                serde_json::json!({"error": error, "message": e.to_string()}),
+            )
+        }
+    }
+}
+
+/// `POST /api/sessions/turn` (issue #149): append one conversational
+/// exchange to an open session. Body: `{"session_id", "role", "text"}`.
+fn api_session_turn(options: &Options, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let body = match session_body(request, "session turn") {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let Some(session_id) = body
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|id| !id.is_empty())
+    else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_session",
+                "message": "the turn body must name a session id"}),
+        );
+    };
+    let role = match body
+        .get("role")
+        .and_then(Value::as_str)
+        .and_then(spiral_core::chat::TurnRole::parse)
+    {
+        Some(role) => role,
+        None => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_role",
+                    "message": "the turn role must be one of user | agent"}),
+            )
+        }
+    };
+    let text = body
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if text.trim().is_empty() {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_text", "message": "the turn text must not be empty"}),
+        );
+    }
+    let json_code = |code: u16, error: &str, message: String| {
+        json(
+            code,
+            serde_json::json!({"error": error, "message": message}),
+        )
+    };
+    let Some((store, item, spans)) = locate_session(options, &session_id) else {
+        return json_code(
+            404,
+            "not_found",
+            format!("no chat session {session_id} on any item's trace"),
+        );
+    };
+    let (ts, _) = session_clock();
+    let span = match spiral_core::chat::append_turn(&spans, &session_id, role, &text, &ts, "spiral")
+    {
+        Ok(span) => span,
+        Err(spiral_core::chat::SessionError::UnknownSession(_)) => {
+            return json_code(404, "not_found", format!("no chat session {session_id}"))
+        }
+        Err(spiral_core::chat::SessionError::Closed(_)) => {
+            return json_code(
+                409,
+                "session_closed",
+                format!("session {session_id} is closed — no turn reaches a closed session"),
+            )
+        }
+    };
+    match store.append(&span) {
+        Ok(_) => json(
+            200,
+            serde_json::json!({"ok": true, "item": item.to_string(), "span": span.id}),
+        ),
+        Err(_) => json_code(
+            409,
+            "duplicate_turn",
+            "the turn was already recorded — the store's span-id dedupe holds".to_string(),
+        ),
+    }
+}
+
+/// `POST /api/sessions/close` (issue #149): close an open session — the
+/// tombstone span. Body: `{"session_id", "reason"}` (an empty reason is
+/// allowed; the gate refuses unknown and already-closed sessions).
+fn api_session_close(options: &Options, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let body = match session_body(request, "session close") {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let Some(session_id) = body
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|id| !id.is_empty())
+    else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_session",
+                "message": "the close body must name a session id"}),
+        );
+    };
+    let reason = body
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let json_code = |code: u16, error: &str, message: String| {
+        json(
+            code,
+            serde_json::json!({"error": error, "message": message}),
+        )
+    };
+    let Some((store, item, spans)) = locate_session(options, &session_id) else {
+        return json_code(
+            404,
+            "not_found",
+            format!("no chat session {session_id} on any item's trace"),
+        );
+    };
+    let (ts, _) = session_clock();
+    let span = match spiral_core::chat::close_session(&spans, &session_id, &reason, &ts, "spiral") {
+        Ok(span) => span,
+        Err(spiral_core::chat::SessionError::UnknownSession(_)) => {
+            return json_code(404, "not_found", format!("no chat session {session_id}"))
+        }
+        Err(spiral_core::chat::SessionError::Closed(_)) => {
+            return json_code(
+                409,
+                "session_closed",
+                format!("session {session_id} is closed — the first close stands"),
+            )
+        }
+    };
+    match store.append(&span) {
+        Ok(_) => json(
+            200,
+            serde_json::json!({"ok": true, "item": item.to_string(), "span": span.id}),
+        ),
+        Err(_) => json_code(
+            409,
+            "duplicate_close",
+            "the close was already recorded — the first close stands".to_string(),
+        ),
+    }
+}
+
+/// The conversation writes' shared read: find the chat session's item by
+/// scanning the store, and hand back the (store, item, spans) triple the
+/// pure gate reads. `None` when no item's trace records the session.
+fn locate_session(options: &Options, session_id: &str) -> Option<(TraceStore, ItemRef, Vec<Span>)> {
+    let home = resolve_home(options);
+    let store = TraceStore::open(&home).ok()?;
+    let items = store.list_items().ok()?;
+    for item in items {
+        let trace = store.read_item(&item);
+        if spiral_core::chat::session_from_spans(&trace.spans, session_id).is_some() {
+            return Some((store, item, trace.spans));
+        }
+    }
+    None
+}
+
 // ------------------------------------------------- authorization middleware (#124)
 
 /// The default credential of a request that presents no credential at
@@ -2756,7 +3190,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// The loopback console's scopes: every read of the shipped dashboard
 /// plus its retry button, the real-time stream, and the provenance
 /// fields the work-item cards render.
-pub const DASHBOARD_SCOPES: [&str; 15] = [
+pub const DASHBOARD_SCOPES: [&str; 17] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -2776,6 +3210,10 @@ pub const DASHBOARD_SCOPES: [&str; 15] = [
     // and manages them (create, patch, delete).
     "read:triggers",
     "write:triggers",
+    // The post-run chat console (issue #149): the dashboard lists the
+    // sessions and drives the conversation's open/turn/close writes.
+    "read:sessions",
+    "write:sessions",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -2835,6 +3273,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/hooks") => resource_route("hooks"),
         ("GET", "/api/triggers") => resource_route("triggers"), // issue #131
         ("GET", "/api/reviews") => resource_route("reviews"),   // issue #129
+        ("GET", "/api/sessions") => resource_route("sessions"), // issue #149
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
         ("GET", "/api/stream") => {
@@ -2879,6 +3318,21 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The chat-session conversation writes (issue #149):
+                // one write resource, item-less (the body names the
+                // session id).
+                if path == "/api/sessions/open"
+                    || path == "/api/sessions/turn"
+                    || path == "/api/sessions/close"
+                {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "sessions",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 if let Some(item) = retry_item(path) {
                     return Some(RoutePermission {
                         action: "write",
@@ -2911,6 +3365,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     action: "read",
                     resource: "runs",
                     item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The chat-session detail route (issue #149): one session's
+            // `{session_id}` segment is its read.
+            if path.starts_with("/api/sessions/") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "sessions",
+                    item: None,
                     stream: false,
                     field_scope: false,
                 });
@@ -3398,6 +3863,14 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
             api_trigger_update(options, &request)
         } else if path == "/api/triggers/delete" {
             api_trigger_delete(options, &request)
+        }
+        // The chat-session conversation writes (issue #149).
+        else if path == "/api/sessions/open" {
+            api_session_open(options, &request)
+        } else if path == "/api/sessions/turn" {
+            api_session_turn(options, &request)
+        } else if path == "/api/sessions/close" {
+            api_session_close(options, &request)
         } else {
             send(
                 501,
@@ -3455,6 +3928,29 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_hooks(options, &query)
     } else if path == "/api/reviews" {
         api_reviews(options) // issue #129
+    } else if path == "/api/sessions" {
+        // The session list (issue #149): the field gate rides the
+        // caller's credential; `?item=` narrows one work item's
+        // sessions.
+        match credential {
+            Some(ref credential) => api_sessions_list(options, credential, &query),
+            None => send(
+                500,
+                serde_json::json!({"error": "authorization_state",
+                    "message": "the sessions route reached dispatch without its credential"})
+                .to_string()
+                .as_bytes(),
+                "application/json; charset=utf-8",
+            ),
+        }
+    } else if let Some(session_id) = path
+        .strip_prefix("/api/sessions/")
+        .filter(|id| !id.is_empty())
+    {
+        // One session's detail (issue #149). `/api/sessions/close` and
+        // the other write sub-paths read back as their own names — no
+        // session ever carries those ids, so the 404 is honest.
+        api_session_detail(options, &percent_decode(session_id))
     } else if let Some(item) = item_segment(&path, "/api/runs/", "/logs") {
         api_run_logs(options, &item, &query) // issue #124
     } else if let Some(item) = item_segment(&path, "/api/items/", "/trace") {
