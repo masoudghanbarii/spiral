@@ -77,17 +77,29 @@ pub fn from_jsonl(raw: &str) -> KindIndex {
         if line.is_empty() {
             continue;
         }
-        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
-        let Some(kind) = value.get("kind").and_then(Value::as_str) else { continue };
-        let Some(offsets) = value.get("offsets").and_then(Value::as_array) else { continue };
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(kind) = value.get("kind").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(offsets) = value.get("offsets").and_then(Value::as_array) else {
+            continue;
+        };
         let mut ranges = Vec::new();
         for pair in offsets {
-            let Some(pair) = pair.as_array() else { continue };
+            let Some(pair) = pair.as_array() else {
+                continue;
+            };
             if pair.len() != 2 {
                 continue;
             }
-            let Some(off) = pair[0].as_u64() else { continue };
-            let Some(len) = pair[1].as_u64() else { continue };
+            let Some(off) = pair[0].as_u64() else {
+                continue;
+            };
+            let Some(len) = pair[1].as_u64() else {
+                continue;
+            };
             ranges.push((off, len));
         }
         if !ranges.is_empty() {
