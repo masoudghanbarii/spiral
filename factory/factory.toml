@@ -163,6 +163,10 @@ reviewers = []
 # verdicts and pure-status assertions; every production write stays
 # fail-soft — the endpoint answer, the reconcile append and the worker
 # curl edge all degrade to words, never a panic). Every other limit is
+# issue #152: the ratchet moves for the trace-store kind index — the
+# per-kind byte-range index module and its store regressions add 23
+# more panicking calls (fixtures and verdicts only); every other limit
+# is untouched.
 # issue #128: the ratchet moves for the workspace template machinery —
 # the manifest/registry/setup-store models, the init orchestration and
 # the `spiral template` / `spiral workspace` contracts add 85 panicking
@@ -184,8 +188,8 @@ limit = 35
 since = "2026-12-14T07:39:43Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2449
-since = "2026-12-13T21:45:03Z"
+limit = 2472
+since = "2026-12-14T08:05:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
