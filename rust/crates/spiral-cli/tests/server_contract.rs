@@ -986,6 +986,47 @@ fn test_workitems_legacy_card_omits_the_attribution_keys() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Page contract (issue #260): the active-run poll backs off — a fixed
+/// interval poll on `/api/lifecycle` is replaced by the exponential
+/// backoff controller, fast while runs are in flight or queued, doubling
+/// up to the idle ceiling while the fleet sleeps.
+#[test]
+fn test_page_contract_active_run_poll_backoff() {
+    let text = spiral_cli::page::PAGE;
+    for needle in [
+        "POLL_FAST_MS=5000",
+        "POLL_MAX_MS=48000",
+        "let pollDelayMs=POLL_FAST_MS",
+        "function schedulePoll(){",
+        "pollDelayMs=((d.in_flight&&d.in_flight.length)||(d.queue&&d.queue.length))?",
+        "POLL_FAST_MS:Math.min(pollDelayMs*2,POLL_MAX_MS);",
+        "finally{schedulePoll();}}",
+        "5s while runs are active, backoff while idle",
+    ] {
+        assert!(text.contains(needle), "page misses {needle}");
+    }
+    // The backoff's growth is real: the doubling is wired into the idle
+    // branch, and the fixed-interval poll for the active-run view is gone.
+    assert!(
+        text.contains("pollDelayMs*2,POLL_MAX_MS"),
+        "the idle cadence doubles"
+    );
+    assert!(
+        !text.contains("setInterval(poll,"),
+        "the active-run poll must not be a fixed setInterval"
+    );
+    // A failed read snaps back to the fast cadence, never the idle one.
+    assert!(
+        text.contains("pollDelayMs=POLL_FAST_MS;}"),
+        "failure path returns to the fast cadence"
+    );
+    // The activity reset is the ternary's true branch: active beats idle.
+    assert!(
+        text.find("?POLL_FAST_MS:Math.min(").is_some(),
+        "activity snaps the cadence back before any doubling"
+    );
+}
+
 /// Page contract (issue #103): the pipeline board, the debounced stage
 /// filter and the stage-history wiring are present in the served page.
 #[test]
