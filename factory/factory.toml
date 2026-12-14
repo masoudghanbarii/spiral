@@ -254,7 +254,14 @@ reviewers = []
 # never a panic).
 # issue #182: the sync plane's regression tests add 137 more (test
 # verdicts and fixtures only; the sync paths answer words and data,
-# never a panic). Every other limit is untouched.
+# never a panic).
+# issue #174: the ratchet moves for the rerun follow-up steering — the
+# retry serving half's regressions (pickup, follow_up_of, the job and
+# the serve marker), the prompt-render shapes, the exec loop's
+# reconcile/idempotence/failed-read tests and the server contract's
+# follow-up tests add 31 panicking calls (test verdicts and fixtures
+# only; the serving paths answer words and Option, never a panic).
+# Every other limit is untouched.
 
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -262,8 +269,8 @@ limit = 36
 since = "2026-12-14T23:09:49Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3089
-since = "2026-12-14T23:14:59Z"
+limit = 3120
+since = "2026-12-15T00:05:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
