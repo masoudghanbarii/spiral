@@ -96,7 +96,10 @@ impl TokenAuthority for FakeAuthority {
             // One entry: it repeats — the fake never invents an answer
             // the test did not script, nor runs out silently.
             1 => script.front().expect("len checked").clone(),
-            0 => Err(AuthorityError::Down(0)),
+            0 => Err(AuthorityError::Down {
+                status: 0,
+                detail: None,
+            }),
         }
     }
 }
@@ -392,7 +395,7 @@ fn g_writable_credential_mount_refuses_the_run() {
 /// never retries, and nothing sleeps waiting for it to change.
 #[test]
 fn i_403_halts_without_retry() {
-    let authority = FakeAuthority::new(vec![Err(AuthorityError::Forbidden)]);
+    let authority = FakeAuthority::new(vec![Err(AuthorityError::Forbidden { detail: None })]);
     let dir = temp_dir("forbidden");
     std::fs::create_dir_all(&dir).expect("the dir creates");
     let cfg = config(&dir, authority.clone());
@@ -400,7 +403,7 @@ fn i_403_halts_without_retry() {
     let fail = result.expect_err("the 403 refuses the run");
     assert!(matches!(
         fail,
-        RotationFail::Authority(AuthorityError::Forbidden)
+        RotationFail::Authority(AuthorityError::Forbidden { detail: None })
     ));
     assert!(fail.reason().contains("403"));
     assert!(
@@ -420,8 +423,8 @@ fn i_403_halts_without_retry() {
 fn i2_retryable_refusals_back_off_exponentially_then_give_up() {
     // Two 401s then a success: two recorded waits of 2s and 4s.
     let authority = FakeAuthority::new(vec![
-        Err(AuthorityError::Unauthorized),
-        Err(AuthorityError::Unauthorized),
+        Err(AuthorityError::Unauthorized { detail: None }),
+        Err(AuthorityError::Unauthorized { detail: None }),
         FakeAuthority::granted("s1", None),
     ]);
     let dir = temp_dir("backoff");
@@ -438,7 +441,7 @@ fn i2_retryable_refusals_back_off_exponentially_then_give_up() {
 
     // Beyond the bound: four 401s, four attempts, the last refusal
     // returned as-is.
-    let authority = FakeAuthority::new(vec![Err(AuthorityError::Unauthorized)]);
+    let authority = FakeAuthority::new(vec![Err(AuthorityError::Unauthorized { detail: None })]);
     let dir = temp_dir("backoff-exhausted");
     std::fs::create_dir_all(&dir).expect("the dir creates");
     let (result, sleeps) = acquire(
@@ -452,7 +455,7 @@ fn i2_retryable_refusals_back_off_exponentially_then_give_up() {
     assert_eq!(*sleeps.borrow(), vec![2.0, 4.0, 8.0]);
     assert!(matches!(
         fail,
-        RotationFail::Authority(AuthorityError::Unauthorized)
+        RotationFail::Authority(AuthorityError::Unauthorized { detail: None })
     ));
 }
 
@@ -479,15 +482,18 @@ fn d_token_endpoint_redirects_are_refused_not_followed() {
     // The other statuses map to their typed refusals; a grant parses.
     assert_eq!(
         parse_authority_response(b"HTTP/1.1 401 Unauthorized\r\n\r\n"),
-        Err(AuthorityError::Unauthorized),
+        Err(AuthorityError::Unauthorized { detail: None }),
     );
     assert_eq!(
         parse_authority_response(b"HTTP/1.1 403 Forbidden\r\n\r\n"),
-        Err(AuthorityError::Forbidden),
+        Err(AuthorityError::Forbidden { detail: None }),
     );
     assert_eq!(
         parse_authority_response(b"HTTP/1.1 500 boom\r\n\r\n"),
-        Err(AuthorityError::Down(500)),
+        Err(AuthorityError::Down {
+            status: 500,
+            detail: None,
+        }),
     );
     let granted = parse_authority_response(
         concat!(
@@ -673,7 +679,10 @@ fn c_401_retries_once_with_renewed_token() {
 fn h2_failed_renewal_faults_the_ticket() {
     let authority = FakeAuthority::new(vec![
         FakeAuthority::granted("s1", None),
-        Err(AuthorityError::Down(503)),
+        Err(AuthorityError::Down {
+            status: 503,
+            detail: None,
+        }),
     ]);
     let dir = temp_dir("renewal-fault");
     std::fs::create_dir_all(&dir).expect("the dir creates");
@@ -689,13 +698,19 @@ fn h2_failed_renewal_faults_the_ticket() {
     let (log, mut sleep) = recorder();
     assert_eq!(
         ticket.checkpoint(&mut now, &mut sleep),
-        Err(RotationFail::Authority(AuthorityError::Down(503))),
+        Err(RotationFail::Authority(AuthorityError::Down {
+            status: 503,
+            detail: None,
+        })),
     );
     drop(log);
     assert!(sleeps.borrow().is_empty());
     assert_eq!(
         ticket.fault(),
-        Some(RotationFail::Authority(AuthorityError::Down(503)))
+        Some(RotationFail::Authority(AuthorityError::Down {
+            status: 503,
+            detail: None,
+        }))
     );
     // The current token still stands — the run keeps exactly what it
     // had, and the very next checkpoint refuses again.
@@ -704,7 +719,10 @@ fn h2_failed_renewal_faults_the_ticket() {
     let (log, mut sleep) = recorder();
     assert_eq!(
         ticket.checkpoint(&mut now, &mut sleep),
-        Err(RotationFail::Authority(AuthorityError::Down(503))),
+        Err(RotationFail::Authority(AuthorityError::Down {
+            status: 503,
+            detail: None,
+        })),
     );
     drop(log);
 
@@ -945,7 +963,7 @@ fn unconfirmed_receipt_releases_the_reservation_to_the_front() {
 /// a permanent refusal would fail again.
 #[test]
 fn refused_authority_never_starts_the_run_or_requeues() {
-    let authority = FakeAuthority::new(vec![Err(AuthorityError::Forbidden)]);
+    let authority = FakeAuthority::new(vec![Err(AuthorityError::Forbidden { detail: None })]);
     let dir = temp_dir("run-403");
     std::fs::create_dir_all(&dir).expect("the dir creates");
     let cfg = runner_config(config(&dir, authority));
@@ -993,7 +1011,10 @@ fn refused_authority_never_starts_the_run_or_requeues() {
 fn failed_renewal_halts_the_run_before_any_agent_call() {
     let authority = FakeAuthority::new(vec![
         FakeAuthority::granted("s1", None),
-        Err(AuthorityError::Down(503)),
+        Err(AuthorityError::Down {
+            status: 503,
+            detail: None,
+        }),
     ]);
     let dir = temp_dir("run-halt");
     std::fs::create_dir_all(&dir).expect("the dir creates");

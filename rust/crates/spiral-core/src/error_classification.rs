@@ -17,7 +17,16 @@
 //!     `curl_exit_28` (timeout) — into the same shape;
 //!   - [`ClassifiedError::to_attrs`] is the structured field set the
 //!     span emission paths merge into their spans (`class`, `status`,
-//!     `message`, `target`), replacing any raw body content.
+//!     `message`, `target`), replacing any raw body content;
+//!   - `to_attrs`' `error_source` field (issue #256) attributes the
+//!     failure's plane: provider quota (429, quota- or credit-named
+//!     bodies), platform billing (402 billing-named bodies), provider
+//!     application error — a provider-side quota refusal is never
+//!     misread as the platform's own billing refusing to pay;
+//!   - `to_attrs`' `provider_detail` field (issue #256) preserves the
+//!     original non-HTML error body's bounded opening, so root-cause
+//!     work reads the provider's own words — HTML page bodies stay
+//!     discarded at the boundary.
 //!
 //! The six pitfalls of the issue are contracts here:
 //!
@@ -49,6 +58,128 @@ use crate::span::{span_id, Span, Stage};
 pub const HTML_SNIFF_PREFIX: usize = 256;
 
 // ------------------------------------------------------------- classes
+
+/// The attribution of one failed run step (issue #256): which plane owns
+/// the failure. The provider's quota and credit errors — the AI API's
+/// own throttling, exhausted credits, expired subscriptions — must never
+/// be misread as the platform's own billing refusing to pay, and both are
+/// distinct from the provider's application refusing the call and from
+/// the agent's own failure. The spelling is the `error_source` field
+/// failure spans carry — snake_case so dashboards aggregate by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorSource {
+    /// The provider throttled the call or ran out of credit/quota:
+    /// HTTP 429, a 402 carrying quota/credit markers, or a quota-named
+    /// body on any refused status.
+    ProviderQuota,
+    /// The platform's own billing plane refused: a payment-required
+    /// answer naming billing/subscription/payment without quota markers.
+    PlatformBilling,
+    /// The provider's application refused or failed for any other
+    /// reason (permission, capacity, its own faults).
+    ProviderError,
+    /// The agent itself failed (its exit code, its own action record) —
+    /// the classification of non-HTTP agent exits.
+    AgentError,
+}
+
+impl ErrorSource {
+    /// The structured `error_source` field the attrs carry.
+    pub fn name(self) -> &'static str {
+        match self {
+            ErrorSource::ProviderQuota => "provider_quota",
+            ErrorSource::PlatformBilling => "platform_billing",
+            ErrorSource::ProviderError => "provider_error",
+            ErrorSource::AgentError => "agent_error",
+        }
+    }
+}
+
+/// The quota/credit markers the bodies of quota and credit errors name
+/// (issue #256). Matched case-insensitively against the bounded body
+/// prefix — providers spell them in JSON messages and prose alike. A
+/// substring of a provider's error text decides attribution, never a
+/// substring of an HTML page (page bodies are discarded first).
+const QUOTA_MARKERS: [&str; 8] = [
+    "insufficient_quota",
+    "quota_exceeded",
+    "exceeded your current quota",
+    "credit balance is too low",
+    "rate limit exceeded",
+    "usage_limit_reached",
+    "billing_hard_limit",
+    "payment_required",
+];
+
+/// The billing/subscription markers of a platform-facing billing
+/// refusal (issue #256): the platform's billing plane speaks these,
+/// without the quota spelling — a quota match wins over these any day.
+const BILLING_MARKERS: [&str; 5] = [
+    "subscription",
+    "upgrade your plan",
+    "billing",
+    "payment method",
+    "suspended",
+];
+
+/// How much of the body the provider detail preserves (issue #256): a
+/// bounded prefix keeps the original provider error readable for
+/// root-cause work without ever storing the whole response.
+pub const PROVIDER_DETAIL_PREFIX: usize = 256;
+
+/// The original provider error, as far as the detail field keeps it
+/// (issue #256): the body's bounded opening, lossy-UTF-8, control
+/// characters dropped (a diagnostic record, not a byte copy), an HTML
+/// page body always `None` — a firewall page explains nothing about the
+/// provider's error. Empty bodies yield `None`.
+pub fn provider_detail(content_type: Option<&str>, body: &[u8]) -> Option<String> {
+    if is_html_response(content_type, body) || body.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(body);
+    let mut out = String::new();
+    for ch in text.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if out.len() + ch.len_utf8() > PROVIDER_DETAIL_PREFIX {
+            break;
+        }
+        out.push(ch);
+    }
+    let trimmed = out.trim_end();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// The error-source attribution of one failed HTTP exchange (issue
+/// #256): the status code and the bounded body decide.
+///
+///   - `429` is always a provider quota (the provider throttled);
+///   - any other refused status whose body names a quota/credit marker
+///     (and is not an HTML page) is a provider quota too;
+///   - `402` whose body names billing, not quota, is the platform's
+///     billing plane;
+///   - everything else is a provider application error.
+fn infer_error_source(status: u16, content_type: Option<&str>, body: &[u8]) -> ErrorSource {
+    let clean = !is_html_response(content_type, body);
+    let lower = if clean {
+        let prefix_len = body.len().min(HTML_SNIFF_PREFIX);
+        String::from_utf8_lossy(&body[..prefix_len]).to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+    let quota_named = clean && QUOTA_MARKERS.iter().any(|marker| lower.contains(marker));
+    if status == 429 || quota_named {
+        return ErrorSource::ProviderQuota;
+    }
+    if status == 402 {
+        if clean && BILLING_MARKERS.iter().any(|marker| lower.contains(marker)) {
+            return ErrorSource::PlatformBilling;
+        }
+        return ErrorSource::ProviderQuota;
+    }
+    ErrorSource::ProviderError
+}
 
 /// The class of one failed HTTP exchange (issue #123's variants).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,9 +226,11 @@ impl ErrorClass {
 
 /// One classified failure: the class, the original HTTP status code
 /// (`0` when no answer ever arrived), a concise message that never
-/// embeds body content, and the optional target identifier (an
+/// embeds body content, the optional target identifier (an
 /// endpoint category or host label — never the full URL when the
-/// caller's contract keeps URLs out of spans).
+/// caller's contract keeps URLs out of spans), the attribution of
+/// which plane failed (issue #256) and the body's bounded provider
+/// detail (issue #256).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassifiedError {
     /// The classification.
@@ -109,6 +242,14 @@ pub struct ClassifiedError {
     pub message: String,
     /// The target identifier, when the caller has one.
     pub target: Option<String>,
+    /// Which plane owns the failure (issue #256): provider quota,
+    /// platform billing, provider application error.
+    pub source: ErrorSource,
+    /// The original provider error's opening bytes (issue #256): the
+    /// bounded, control-stripped body prefix root-cause work reads —
+    /// `None` for HTML page bodies (a firewall page explains nothing),
+    /// empty answers and transport failures.
+    pub provider_detail: Option<String>,
 }
 
 // ---------------------------------------------------------- HTML sniff
@@ -264,6 +405,8 @@ pub fn classify(
         status,
         message,
         target: target.map(str::to_string),
+        source: infer_error_source(status, content_type, body),
+        provider_detail: provider_detail(content_type, body),
     }
 }
 
@@ -317,6 +460,11 @@ pub fn classify_transport(transport_class: &str, target: Option<&str>) -> Classi
         status: 0,
         message,
         target: target.map(str::to_string),
+        // No answer ever arrived: nothing the provider said can be
+        // quoted back — the attribution is the provider's, though; the
+        // call it failed was the provider's to serve.
+        source: ErrorSource::ProviderError,
+        provider_detail: None,
     }
 }
 
@@ -333,6 +481,19 @@ impl ClassifiedError {
         attrs.insert("message".into(), Value::String(self.message.clone()));
         if let Some(target) = &self.target {
             attrs.insert("target".into(), Value::String(target.clone()));
+        }
+        // The failure's plane (issue #256): provider quota vs platform
+        // billing vs provider application error — dashboards aggregate
+        // by it instead of reading a message.
+        attrs.insert(
+            "error_source".into(),
+            Value::String(self.source.name().into()),
+        );
+        // The original provider error's bounded detail (issue #256):
+        // preserved only when the body was a non-HTML application
+        // answer — the record a root-cause read expands.
+        if let Some(detail) = &self.provider_detail {
+            attrs.insert("provider_detail".into(), Value::String(detail.clone()));
         }
         attrs
     }

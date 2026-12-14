@@ -344,21 +344,31 @@ impl std::fmt::Debug for Issued {
 }
 
 /// Why the token authority refused an issuance (issue #114). A 401
-/// retries with a renewed token; the 403 never retries.
+/// retries with a renewed token; the 403 never retries. The endpoint's
+/// own refusal words — a suspended installation, an IP allow-list
+/// block, an uninstalled app, a permission or quota refusal — ride the
+/// bounded `detail` field (issue #256): diagnostics, never swallowed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthorityError {
     /// `401` — the presented credential was refused. Retriable.
-    Unauthorized,
+    Unauthorized {
+        /// The refusal body's bounded opening, control-free.
+        detail: Option<String>,
+    },
     /// `403` — permanently refused. The issuance halts immediately,
     /// without retries (issue #114, pitfall 9).
-    Forbidden,
+    Forbidden {
+        /// The refusal body's bounded opening, control-free.
+        detail: Option<String>,
+    },
     /// A redirect status answered a token request. Refused, never
     /// followed — the credential must not travel to an unasked
     /// destination (issue #114, pitfall 4).
     Redirected(u16),
     /// Anything else the endpoint said: the status the response gave
-    /// (`0` = no response came back at all).
-    Down(u16),
+    /// (`0` = no response came back at all) and, when it carried one,
+    /// the answer's bounded opening (issue #256).
+    Down { status: u16, detail: Option<String> },
     /// The response could not be read as one token grant.
     Malformed(String),
 }
@@ -366,21 +376,36 @@ pub enum AuthorityError {
 impl AuthorityError {
     /// The refusal's one-line reason.
     pub fn reason(&self) -> String {
-        match self {
-            AuthorityError::Unauthorized => "the token authority answered 401".to_string(),
-            AuthorityError::Forbidden => {
+        let base = match self {
+            AuthorityError::Unauthorized { .. } => "the token authority answered 401".to_string(),
+            AuthorityError::Forbidden { .. } => {
                 "the token authority answered 403 — permanently refused".to_string()
             }
             AuthorityError::Redirected(code) => format!(
                 "the token authority answered a redirect ({code}) — rejected, never followed"
             ),
-            AuthorityError::Down(0) => "the token endpoint did not answer".to_string(),
-            AuthorityError::Down(status) => {
+            AuthorityError::Down { status: 0, .. } => {
+                "the token endpoint did not answer".to_string()
+            }
+            AuthorityError::Down { status, .. } => {
                 format!("the token authority is down (HTTP {status})")
             }
             AuthorityError::Malformed(what) => {
                 format!("the token authority's response is malformed: {what}")
             }
+        };
+        // The endpoint's own words (issue #256): the bounded refusal
+        // detail rides the reason — the operator reads what the mint
+        // actually said, not only the transport's summary.
+        let detail = match self {
+            AuthorityError::Unauthorized { detail }
+            | AuthorityError::Forbidden { detail }
+            | AuthorityError::Down { detail, .. } => detail,
+            _ => &None,
+        };
+        match detail {
+            Some(detail) => format!("{base} — it said: {detail}"),
+            None => base,
         }
     }
 }
@@ -467,7 +492,10 @@ impl HttpAuthority {
 impl TokenAuthority for HttpAuthority {
     fn issue(&self, runner: &str, task: &str) -> Result<Issued, AuthorityError> {
         let body = serde_json::json!({ "runner": runner, "task": task }).to_string();
-        let raw = self.post(&body).map_err(|_| AuthorityError::Down(0))?;
+        let raw = self.post(&body).map_err(|_| AuthorityError::Down {
+            status: 0,
+            detail: None,
+        })?;
         parse_authority_response(&raw)
     }
 }
@@ -476,7 +504,11 @@ impl TokenAuthority for HttpAuthority {
 /// `200` reads the body's `{"token": ..., "expires_in": ...}`; the
 /// redirect statuses are rejected as [`AuthorityError::Redirected`] —
 /// refused, never followed; `401`/`403` map to their typed refusals;
-/// anything else is [`AuthorityError::Down`].
+/// anything else is [`AuthorityError::Down`]. Every refusal keeps the
+/// answer body's bounded opening in the typed detail (issue #256) —
+/// suspended installations, allow-list blocks, permission and quota
+/// refusals stay diagnosable — but a `200` never carries one: a grant
+/// body may name the secret, and secrets never print.
 pub fn parse_authority_response(raw: &[u8]) -> Result<Issued, AuthorityError> {
     let text = String::from_utf8_lossy(raw);
     let (head, body) = match text.split_once("\r\n\r\n") {
@@ -489,10 +521,14 @@ pub fn parse_authority_response(raw: &[u8]) -> Result<Issued, AuthorityError> {
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or_else(|| AuthorityError::Malformed("no status line".into()))?;
+    // The refusal detail (issue #256): the answer body's bounded
+    // opening, control characters dropped, HTML pages recognised and
+    // discarded. Only refusals keep it.
+    let detail = || spiral_core::error_classification::provider_detail(None, body.as_bytes());
     match status {
         301 | 302 | 303 | 307 | 308 => Err(AuthorityError::Redirected(status)),
-        401 => Err(AuthorityError::Unauthorized),
-        403 => Err(AuthorityError::Forbidden),
+        401 => Err(AuthorityError::Unauthorized { detail: detail() }),
+        403 => Err(AuthorityError::Forbidden { detail: detail() }),
         200 => {
             let value: Value = serde_json::from_str(body.trim())
                 .map_err(|_| AuthorityError::Malformed("the body is not a token grant".into()))?;
@@ -526,7 +562,10 @@ pub fn parse_authority_response(raw: &[u8]) -> Result<Issued, AuthorityError> {
                 scopes,
             })
         }
-        other => Err(AuthorityError::Down(other)),
+        other => Err(AuthorityError::Down {
+            status: other,
+            detail: detail(),
+        }),
     }
 }
 
@@ -912,9 +951,10 @@ pub fn issue_with_backoff(
         attempt += 1;
         match authority.issue(runner, task) {
             Ok(issued) => return Ok(issued),
-            // The permanent rejection: halt now, never retry.
-            Err(AuthorityError::Forbidden) => {
-                return Err(RotationFail::Authority(AuthorityError::Forbidden))
+            // The permanent rejection: halt now, never retry. The
+            // endpoint's own refusal detail rides along (issue #256).
+            Err(error @ AuthorityError::Forbidden { .. }) => {
+                return Err(RotationFail::Authority(error))
             }
             Err(other) => {
                 if attempt >= max || budget_left <= 0.0 {
