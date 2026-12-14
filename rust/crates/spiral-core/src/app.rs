@@ -1440,8 +1440,10 @@ pub enum Msg {
     SelectPrevious,
     /// `Effect::LoadDetail` finished ([A3], issue #28): the selected
     /// item's `ItemDetail` — its fold, timeline, scorecards and latest
-    /// verdict's criteria.
-    DetailLoaded(ItemDetail),
+    /// verdict's criteria. Boxed to keep the message enum's size at the
+    /// small variants' (the detail is a few hundred bytes; clippy's
+    /// `large_enum_variant`).
+    DetailLoaded(Box<ItemDetail>),
     /// The operator clicked a timeline row ([A3], issue #28): fold or
     /// unfold the row's `attrs` JSON. `String` is the row's span id.
     ToggleRowExpanded(String),
@@ -2090,7 +2092,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     ..RunView::default()
                 };
             }
-            state.detail = Some(detail);
+            state.detail = Some(*detail);
             // A different item's rows must not surface another item's
             // unfolded `attrs`; the new detail starts collapsed.
             state.expanded.clear();
@@ -3949,7 +3951,11 @@ mod tests {
         assert!(state.expanded.contains("row-a"));
 
         // … and the new detail collapses every row again.
-        assert!(update(&mut state, Msg::DetailLoaded(detail(&item("r/x#1"), &[]))).is_empty());
+        assert!(update(
+            &mut state,
+            Msg::DetailLoaded(Box::new(detail(&item("r/x#1"), &[])))
+        )
+        .is_empty());
         assert!(state.expanded.is_empty());
         assert!(state.detail.is_some());
 
@@ -4199,7 +4205,7 @@ mod tests {
             &other,
             &[sp_run("2026-12-02T09:00:00Z", Some(12), json!({}))],
         );
-        let effects = update(&mut state, Msg::DetailLoaded(detail));
+        let effects = update(&mut state, Msg::DetailLoaded(Box::new(detail)));
         assert_eq!(state.run.run, Some(12));
         assert!(state.run.blocks.is_empty());
         assert!(!state.run.follow, "the operator's follow stays");
@@ -4464,7 +4470,7 @@ mod tests {
                 sp_run("2026-12-01T10:00:00Z", Some(12), json!({})),
             ],
         );
-        update(&mut state, Msg::DetailLoaded(detail));
+        update(&mut state, Msg::DetailLoaded(Box::new(detail)));
         assert_eq!(state.run.run, Some(12));
         assert!(state.run.blocks.is_empty());
         assert_eq!(state.run.tail_offset, 0);

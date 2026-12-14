@@ -53,7 +53,7 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                 let _ = out.send(Msg::HealthLoaded(load_health(&home)));
             }
             Effect::LoadDetail(item) => {
-                let _ = out.send(Msg::DetailLoaded(load_detail(&home, &item)));
+                let _ = out.send(Msg::DetailLoaded(Box::new(load_detail(&home, &item))));
             }
             // The factory view ([A6], issue #39): the factory files
             // under the repo root (the checkout the app runs in), the
