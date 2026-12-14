@@ -66,7 +66,7 @@ pub fn decode_field(raw: &str) -> Decoded {
                 warning =
                     had_nul.then(|| "decoded value contained NUL bytes — stripped".to_string());
                 text = String::from_utf8_lossy(&bytes).replace('\0', "");
-                        }
+            }
             None => {
                 // An invalid base64 payload is a integrity failure: refuse
                 // the content loudly rather than fabricate.
