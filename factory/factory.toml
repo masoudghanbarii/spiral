@@ -24,6 +24,7 @@ runs_per_hour = 10
 
 [models]
 chain = ["ollama-cloud/glm-5.3-flash:cloud", "llamacpp/qwen4"]
+routes = { ollama-cloud = "subscription", llamacpp = "byok" }
 
 [release]
 quiet_minutes = 60
@@ -230,22 +231,28 @@ reviewers = []
 # serialisation verdict add 1 panicking call (a test verdict only; the
 # production paths answer words and Option, never a panic). Every other
 # limit is untouched.
+# issue #253: the ratchet moves for the check-run publisher — the
+# checkrun regressions' external-id, recovery, terminal-guard, supersede
+# and bounded-retry verdicts add 18 panicking calls (test verdicts only;
+# the publisher answers words and Result, never a panic). The lint
+# suppressions limit is untouched (the publisher needs none). Every
+# other limit is untouched.
 
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 36
-since = "2026-12-14T21:30:30Z"
+since = "2026-12-14T21:52:55Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
 limit = 2811
-since = "2026-12-14T21:30:30Z"
+since = "2026-12-14T21:52:55Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-14T21:30:30Z"
+since = "2026-12-14T21:52:55Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-14T21:30:30Z"
+since = "2026-12-14T21:52:55Z"
