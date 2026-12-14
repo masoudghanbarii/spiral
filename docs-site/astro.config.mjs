@@ -9,6 +9,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "Spiral",
+      favicon: "/favicon.png",
       description: "The loop engine's mission control — the software factory's documentation",
       social: {
         github: "https://github.com/masoudghanbarii/spiral",

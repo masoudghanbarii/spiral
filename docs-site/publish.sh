@@ -7,8 +7,19 @@ cd "$(dirname "$0")"
 ROOT=$(cd .. && pwd)
 ORIGIN=$(git -C "$ROOT" remote get-url origin)
 
-npm ci
-npm run build
+run_npm() {
+  if command -v npm >/dev/null 2>&1; then
+    npm "$@"
+  elif command -v fnm >/dev/null 2>&1; then
+    fnm exec --using="${SPIRAL_NODE_VERSION:-22.23.5}" -- npm "$@"
+  else
+    echo "publish.sh: npm not found (install Node or fnm)" >&2
+    exit 1
+  fi
+}
+
+run_npm ci
+run_npm run build
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
