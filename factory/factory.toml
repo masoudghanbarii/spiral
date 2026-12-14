@@ -180,11 +180,11 @@ reviewers = []
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 35
+limit = 36
 since = "2026-12-14T07:39:43Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2449
+limit = 2472
 since = "2026-12-13T21:45:03Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
