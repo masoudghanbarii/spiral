@@ -49,7 +49,7 @@ Flags: `--port 8321`, `--bind 127.0.0.1` (loopback only — any other value
 refuses with exit 2), `--ledger <path>`, `--logs-dir <dir>`,
 `--daemon-log <path>`, `--daemon-dir <dir>`. Every flag has an env
 override: `AGENT_DASHBOARD_PORT|BIND|LEDGER|LOGS_DIR|DAEMON_LOG|DAEMON_DIR`
-(the daemon home is also discovered at `~/repositories/issue-agent`, or
+(the daemon home is also discovered at <local checkout path>, or
 `ISSUE_AGENT_DIR`). With no flags it reads, read-only:
 
 - `<daemon>/logs/daemon.jsonl` (+ its `.1` rotation, plus the byte-identical
@@ -116,7 +116,7 @@ The app reads only its own app-support folder
 (`~/Library/Application Support/spiral/` on macOS): the trace store
 `spiral ingest` writes and the app's settings live there, so a fresh
 install plus `spiral ingest` plus opening the app needs no permission
-prompt at all — and the app never reads anything under `~/repositories/`
+prompt at all — and the app never reads anything under <local checkout root>
 (the `spiral ingest` CLI is the only thing that touches the daemon).
 
 The one prompt macOS may still show is a single descriptive dialog, on
@@ -277,7 +277,7 @@ create/delete form.
 - `tests/test_design_tokens.py` — pytest wires the design-token validator
   into CI (CI-only; hardware rule keeps pytest off this Mac)
 - `.github/workflows/ci.yml` — CI on GitHub-hosted runners
-- `docs/handoffs/` — driving handoffs in the NyxProtocol house style
+- `docs/handoffs/` — driving handoffs in the house handoff style
 
 ## Direction
 
