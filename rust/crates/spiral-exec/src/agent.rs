@@ -15,6 +15,7 @@
 
 use crate::github::wait_for;
 use serde_json::Value;
+use spiral_test_timing::WallClock;
 use std::io::{Read, Seek};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -383,7 +384,7 @@ impl AgentRunner for OpenCodeRunner {
                 let finished = wait_for(
                     Duration::from_secs(timeout_s),
                     &mut || child.try_wait().map(|status| status.is_some()),
-                    &mut |step| std::thread::sleep(step),
+                    &mut WallClock::new(),
                 )
                 .map_err(|e| AgentError::Spawn(e.to_string()))?;
                 if !finished {
@@ -659,9 +660,9 @@ fn run_child(mut child: std::process::Child, timeout_s: u64) -> Result<String, A
     let finished = wait_for(
         timeout,
         &mut || child.try_wait().map(|status| status.is_some()),
-        // The shipped path sleeps for real; the fake never gets here in
-        // tests (no test spawns a process).
-        &mut |step| std::thread::sleep(step),
+        // The shipped path drives the wall clock; the fake never gets
+        // here in tests (no test spawns a process).
+        &mut WallClock::new(),
     )
     .map_err(|e| AgentError::Spawn(e.to_string()))?;
     if !finished {

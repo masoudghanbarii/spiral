@@ -382,6 +382,100 @@ fn the_seen_ring_stays_bounded_and_evicts_the_oldest() {
     assert_eq!(pinned.map(|a| a.agent_id), Some("c".into()));
 }
 
+/// The eviction order is FIFO by first-seen insertion, never LRU: a
+/// duplicate delivery is skipped and NOT re-recorded, so re-seeing an
+/// old delivery does not refresh its place — the oldest is evicted even
+/// if it was just re-seen. (Documented posture, issue #107: the ring is
+/// a duplicate guard sized far beyond any realistic redelivery window,
+/// not a recency cache.)
+#[test]
+fn eviction_is_fifo_by_first_seen_not_lru() {
+    let mut state = three_members();
+    // Fill to exactly the capacity: nothing is evicted yet.
+    for i in 0..SEEN_CAPACITY {
+        state
+            .next_task_agent(&format!("d{i}"))
+            .expect("members exist");
+    }
+    assert_eq!(
+        state.seen.len(),
+        SEEN_CAPACITY,
+        "at capacity, nothing evicted"
+    );
+    assert!(state.seen.contains(&"d0".to_string()));
+    assert!(state.seen.contains(&"d4095".to_string()));
+
+    // Re-see the oldest member of the ring: duplicate → skipped, no
+    // re-record, no refresh of its position.
+    assert_eq!(
+        state.next_task_agent("d0").expect("the guard answers"),
+        None,
+        "a still-ringed delivery is a duplicate"
+    );
+    assert_eq!(state.seen.len(), SEEN_CAPACITY, "duplicates take no slot");
+
+    // One more delivery evicts d0 — the FIFO victim — even though d0
+    // was just re-seen. (An LRU would have kept d0 and evicted d1.)
+    state.next_task_agent("fresh").expect("members exist");
+    assert!(
+        !state.seen.contains(&"d0".to_string()),
+        "first-seen order evicted d0"
+    );
+    assert!(state.seen.contains(&"d1".to_string()));
+    assert!(state.seen.contains(&"fresh".to_string()));
+    assert_eq!(state.seen.len(), SEEN_CAPACITY, "the ring stays bounded");
+
+    // Evictions keep running in first-seen order: re-delivering the
+    // evicted d0 records it fresh and evicts the next-oldest (d1);
+    // d0's eviction never gave it a protected place, and d2 stays
+    // ringed as the next in line.
+    assert_eq!(
+        state
+            .next_task_agent("d0")
+            .expect("members exist")
+            .map(|a| a.agent_id),
+        Some("c".into())
+    );
+    assert!(
+        !state.seen.contains(&"d1".to_string()),
+        "the eviction moved on to d1"
+    );
+    assert!(
+        state.seen.contains(&"d2".to_string()),
+        "d2 is next in line, still ringed"
+    );
+}
+
+/// A duplicate delivery inside a filling sequence consumes no ring
+/// slot: the ring's contents follow the distinct deliveries only, so
+/// capacity counts distinct events — mixed duplicates never shrink the
+/// effective window.
+#[test]
+fn duplicates_in_a_filling_sequence_take_no_slot() {
+    let mut state = three_members();
+    for i in 0..SEEN_CAPACITY / 2 {
+        state
+            .next_task_agent(&format!("d{i}"))
+            .expect("members exist");
+        // The same delivery again: skipped every time.
+        assert_eq!(
+            state
+                .next_task_agent(&format!("d{i}"))
+                .expect("the guard answers"),
+            None
+        );
+    }
+    assert_eq!(
+        state.seen.len(),
+        SEEN_CAPACITY / 2,
+        "only the distinct deliveries are held"
+    );
+    assert!(
+        state.seen.contains(&"d0".to_string()),
+        "nothing was evicted early"
+    );
+}
+
 // ------------------------------------------------------- persistence shape
 
 #[test]

@@ -14,11 +14,23 @@ use spiral_exec::runner::{
     JobQueue, RunOutcome, RunnerConfig,
 };
 use spiral_store::trace::TraceStore;
+use spiral_test_timing::{check_headroom, Readiness, ReadinessGate};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+// The drain-wake test's schedule (issue #156, headroom-validated at
+// the top of the test): a begin_drain assertion every `DRAIN_RETRY_TICK`
+// until the worker's done-signal, bounded by `DRAIN_RETRY_CEILING`
+// well under the 30s park window the assertion is there to cut —
+// and `DRAIN_READY_WAIT` is the gate wait for the worker's entry.
+const DRAIN_RETRY_TICK: Duration = Duration::from_millis(50);
+const DRAIN_RETRY_CEILING: Duration = Duration::from_secs(8);
+const DRAIN_READY_WAIT: Duration = Duration::from_secs(5);
+const DRAIN_WAKE_CEILING: Duration = Duration::from_secs(20);
 
 static N: AtomicU64 = AtomicU64::new(0);
 
@@ -1225,17 +1237,32 @@ fn a_drain_completes_the_in_flight_run_and_never_marks_it_failed() {
 fn begin_drain_wakes_a_parked_serve() {
     // The empty-queue park: the flag's notify_all cuts the 30s wait —
     // the runner never waits a full window to notice a drain (issue
-    // #155).
+    // #155). The race the test closes (issue #156): the queue's
+    // parking wait is not a latch — a notify fired before the runner
+    // is parked is lost, so a single `begin_drain` cannot tell "the
+    // runner is up" apart from "the runner will be up". The signal
+    // says the worker entered its serve pass; the drain is asserted
+    // idempotently on a signal-driven schedule until the worker's
+    // done-signal, under a headroom-validated ceiling — no arbitrary
+    // guessed delay anywhere.
+    check_headroom(DRAIN_RETRY_TICK, DRAIN_RETRY_CEILING).expect("the retry schedule holds");
     let queue = JobQueue::new();
     let loop_queue = queue.clone();
     let park_store = store("drain-wake");
+    let ready = ReadinessGate::new();
+    let done = ReadinessGate::new();
+    let worker_ready = ready.clone();
+    let worker_done = done.clone();
     let worker = std::thread::spawn(move || {
         let gh = FakeGitHub::new();
         let agent = FakeAgentRunner::new();
         let cfg = config(&["alpha"]);
         let mut stop = || false;
         let mut now = clock(&[]);
-        serve(
+        // The signal fires as the thread enters its serve pass, and
+        // the pass's end is signalled for the drain loop below.
+        worker_ready.ready();
+        let served = serve(
             &loop_queue,
             &gh,
             &agent,
@@ -1245,17 +1272,35 @@ fn begin_drain_wakes_a_parked_serve() {
             &mut stop,
             &mut now,
             true,
-        )
+        );
+        worker_done.ready();
+        served
     });
-    // The runner parks on the empty queue.
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    // Blocked on the worker's signal — the wait ends when the runner
+    // thread is up, never on a fixed sleep.
+    assert_eq!(
+        ready.wait(DRAIN_READY_WAIT),
+        Readiness::Ready,
+        "the worker signalled readiness"
+    );
     let started = std::time::Instant::now();
-    queue.begin_drain();
-    let served = worker.join().expect("the runner thread joins");
+    let served = loop {
+        // `begin_drain` is idempotent (the flag is a latch; only the
+        // notify is momentary): each pass re-asserts the drain, waking
+        // the wait whenever the park has actually begun.
+        queue.begin_drain();
+        if done.wait(DRAIN_RETRY_TICK) == Readiness::Ready {
+            break worker.join().expect("the runner thread joins");
+        }
+        assert!(
+            started.elapsed() < DRAIN_RETRY_CEILING,
+            "the scheduled drain assertions stopped before the ceiling"
+        );
+    };
 
     assert_eq!(served, 0);
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(20),
+        started.elapsed() < DRAIN_WAKE_CEILING,
         "the parked wait woke on the drain, not on its window"
     );
 }

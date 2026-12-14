@@ -3148,6 +3148,7 @@ dependencies = [
  "serde_json",
  "spiral-core",
  "spiral-store",
+ "spiral-test-timing",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
 ]
@@ -3160,6 +3161,10 @@ dependencies = [
  "serde_json",
  "spiral-core",
 ]
+
+[[package]]
+name = "spiral-test-timing"
+version = "1.0.0"
 
 [[package]]
 name = "spirv"

@@ -138,6 +138,13 @@ reviewers = []
 # the ingest passes' no-considered regressions add 9 panicking calls
 # (test verdicts and the git fixtures only; no production panics
 # added). Every other limit is untouched.
+# issue #156: the ratchet moves for the deterministic test-timing
+# infrastructure — the timing harness's own regressions, the clock
+# injected wait_for verdicts, the credproxy failure-mode and update
+# edge suites and the drain-wake schedule's headroom check add 25
+# panicking calls (test verdicts only; the production paths stay
+# flat, the shipped call sites hand in a wall clock). Every other
+# limit is untouched.
 # issue #135: the ratchet moves for the connection lifecycle manager —
 # the scope's defensive re-establish rejection, the reconnect lock's
 # poison guard and the lifecycle regressions' `.unwrap()`/expect
@@ -211,8 +218,8 @@ limit = 36
 since = "2026-12-14T07:39:43Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2661
-since = "2026-12-14T11:52:00Z"
+limit = 2686
+since = "2026-12-14T12:05:07Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

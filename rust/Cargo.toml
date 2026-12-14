@@ -10,6 +10,7 @@ members = [
     "crates/spiral-exec",
     "crates/spiral-cli",
     "crates/spiral-app",
+    "crates/spiral-test-timing",
 ]
 
 [workspace.package]

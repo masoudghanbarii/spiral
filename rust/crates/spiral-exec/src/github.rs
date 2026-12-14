@@ -27,6 +27,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use spiral_test_timing::{TestClock, WallClock};
+
 /// The per-call limit: a `gh` call still running after this long is killed
 /// (issue #16, ADR-0001 F6).
 pub const GH_TIMEOUT_SECS: u64 = 30;
@@ -1424,9 +1426,9 @@ impl GhCli {
         let finished = wait_for(
             self.timeout,
             &mut || child.try_wait().map(|status| status.is_some()),
-            // The shipped path sleeps for real; tests inject their own step
-            // function into the same loop.
-            &mut |step| thread::sleep(step),
+            // The shipped path drives the wall clock; tests inject a
+            // virtual clock into the same loop (issue #156).
+            &mut WallClock::new(),
         )
         .map_err(|e| GhError::Spawn(e.to_string()))?;
         if !finished {
@@ -2044,25 +2046,28 @@ impl GitHub for GhCli {
     }
 }
 
-/// Poll `poll` until it returns `Ok(true)` or `timeout` of injected sleep
-/// has passed; `Ok(false)` means "timed out". `sleep` is injected so the
-/// enforcement loop is tested without spawning anything (issue #16: no
-/// test spawns a process).
+/// Poll `poll` until it returns `Ok(true)` or `timeout` of the clock
+/// has passed; `Ok(false)` means "timed out". The clock is injected
+/// (`spiral-test-timing::TestClock`, issue #156 — the generalization of
+/// issue #16's injected sleep): the shipped path drives a real
+/// [`WallClock`], the tests inject a [`VirtualClock`]-shaped step
+/// function into the same loop, so the enforcement is tested without
+/// spawning anything and without waiting on the wall clock (issue #16:
+/// no test spawns a process).
 pub(crate) fn wait_for(
     timeout: Duration,
     poll: &mut dyn FnMut() -> io::Result<bool>,
-    sleep: &mut dyn FnMut(Duration),
+    clock: &mut dyn TestClock,
 ) -> io::Result<bool> {
-    let mut waited = Duration::ZERO;
+    let start = clock.now();
     loop {
         if poll()? {
             return Ok(true);
         }
-        if waited >= timeout {
+        if clock.now() - start >= timeout {
             return Ok(false);
         }
-        sleep(POLL_INTERVAL);
-        waited += POLL_INTERVAL;
+        clock.sleep(POLL_INTERVAL);
     }
 }
 
@@ -2309,12 +2314,15 @@ mod tests {
     }
 
     /// The bounded-run loop keeps polling while the child runs and stops as
-    /// soon as it is done — with injected sleeps, no process spawned.
+    /// soon as it is done — with an injected clock (issue #156: the
+    /// virtual clock's auto-advance stands in for the sleep), no process
+    /// spawned and no wall time spent.
     #[test]
     fn wait_for_returns_true_when_the_child_finishes() {
         let mut remaining = 2;
         let mut polls = 0;
-        let mut slept = Duration::ZERO;
+        let mut clock = spiral_test_timing::VirtualClock::new();
+        let start = clock.now();
         let done = wait_for(
             Duration::from_secs(30),
             &mut || {
@@ -2326,51 +2334,60 @@ mod tests {
                     Ok(false)
                 }
             },
-            &mut |step| slept += step,
+            &mut clock,
         )
         .expect("poll never errors");
         assert!(done, "the finishing poll wins");
         assert_eq!(polls, 3);
-        assert_eq!(slept, 2 * POLL_INTERVAL);
+        // Two auto-advanced sleeps stand in for the child's exits.
+        assert_eq!(clock.now() - start, 2 * POLL_INTERVAL);
     }
 
     /// A child still running at the timeout yields `Ok(false)` — the caller
-    /// then kills. The poll count shows the deadline gates the loop.
+    /// then kills. The poll count shows the deadline gates the loop, and
+    /// the virtual clock's own arithmetic names the waited schedule.
     #[test]
     fn wait_for_returns_false_at_the_deadline() {
         let mut polls = 0;
-        let mut sleeps = 0;
+        let mut clock = spiral_test_timing::VirtualClock::new();
+        let start = clock.now();
         let done = wait_for(
             Duration::from_millis(100),
             &mut || {
                 polls += 1;
                 Ok(false)
             },
-            &mut |_step| {
-                sleeps += 1;
-            },
+            &mut clock,
         )
         .expect("poll never errors");
         assert!(!done, "the deadline closes the loop");
         // POLL_INTERVAL is 25ms: 4 sleeps cover 100ms.
-        assert_eq!(sleeps, 4);
+        assert_eq!(clock.now() - start, 4 * POLL_INTERVAL);
         assert_eq!(polls, 5); // before each sleep, plus once at the deadline
     }
 
-    /// A failing poll is the error path of the loop.
+    /// A failing poll is the error path of the loop — and a step of the
+    /// clock that never happens: the error short-circuits the schedule.
     #[test]
     fn wait_for_propagates_a_failing_poll() {
         let mut polls = 0;
+        let mut clock = spiral_test_timing::VirtualClock::new();
+        let start = clock.now();
         let result = wait_for(
             Duration::from_secs(30),
             &mut || {
                 polls += 1;
                 Err(io::Error::other("kaboom"))
             },
-            &mut |_step| {},
+            &mut clock,
         );
         assert!(result.is_err());
         assert_eq!(polls, 1);
+        assert_eq!(
+            clock.now() - start,
+            Duration::ZERO,
+            "no sleep before the error"
+        );
     }
 
     #[test]

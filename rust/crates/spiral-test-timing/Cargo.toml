@@ -1,0 +1,11 @@
+[package]
+name = "spiral-test-timing"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish = false
+description = "Deterministic test-timing infrastructure (issue #156): the injectable TestClock trait, a virtual clock, channel readiness barriers, a build-once cache and timeout-headroom validation — std only, no external dependencies"
+
+[dependencies]
+# std only. The timing harness must stay third-party-free (ADR-0001 D13),
+# or the tests it exists to keep deterministic could not run anywhere.
