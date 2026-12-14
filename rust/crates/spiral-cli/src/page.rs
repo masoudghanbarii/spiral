@@ -201,8 +201,8 @@ function renderItems(d){const el=document.getElementById('workitems');
 const items=d.items||[];
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{rows+='<tr><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+
-'</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'—')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td></tr>';});
-el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>runs</th><th>retries</th><th>last activity</th><th>retry</th></tr>'+rows+'</table>'+
+'</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'—')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td></tr>';});
+el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';
 renderBoard(d);}
 const BOARD=['intake','plan','build','verify','merge','release','deploy','failed','improve'];

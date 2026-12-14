@@ -798,3 +798,110 @@ fn fold_keeps_the_owner_unset_when_no_span_carries_one() {
     )]);
     assert_eq!(view.owner, None);
 }
+
+// ------------------------------------------------- action failures (#151)
+
+/// One `action_failed` span: the action family, target, status and the
+/// optional reason in attrs, routed to this item (the runner/daemon's
+/// contract for the discrete-action failure record).
+fn failed_action(ts: &str, status: &str, run: Option<u64>) -> Span {
+    let mut span = sp(
+        ts,
+        "action_failed",
+        run,
+        json!({
+            "action": "file_edit",
+            "target": "crates/spiral-core/src/lib.rs",
+            "status": status,
+            "reason": if status == "ambiguous" { None } else { Some("patch does not apply".to_string()) },
+        }),
+    );
+    span
+}
+
+/// A failed action flips a `Building` item to `Failed` at the span — and
+/// the in-run success mask keeps a `run_finished` success from folding
+/// the item back to `Answered` (the green-run-with-failures mask).
+#[test]
+fn a_failed_action_fails_the_building_item_and_masks_the_in_run_success() {
+    let view = fold(&[
+        sp("2026-12-13T10:00:00Z", "run_started", Some(11), json!({})),
+        failed_action("2026-12-13T10:30:00Z", "failed", Some(11)),
+        sp(
+            "2026-12-13T11:00:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "success"}),
+        ),
+    ]);
+    assert_eq!(view.state, Some(ItemState::Failed));
+    assert_eq!(view.action_failures, 1);
+}
+
+/// An ambiguous action (an empty change list, say) is surfaced for
+/// review in its own counter and never flips the state silently.
+#[test]
+fn an_ambiguous_action_surfaced_not_silently_success() {
+    let view = fold(&[
+        sp("2026-12-13T10:00:00Z", "run_started", Some(11), json!({})),
+        failed_action("2026-12-13T10:30:00Z", "ambiguous", Some(11)),
+        sp(
+            "2026-12-13T11:00:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "success"}),
+        ),
+    ]);
+    assert_eq!(view.state, Some(ItemState::Answered));
+    assert_eq!(view.action_ambiguous, 1);
+    assert_eq!(view.action_failures, 0);
+}
+
+/// A retried round re-arms the mask: the new run's success folds the
+/// item honestly when its own actions did not fail.
+#[test]
+fn a_retried_round_re_arms_the_in_run_mask() {
+    let view = fold(&[
+        sp("2026-12-13T10:00:00Z", "run_started", Some(11), json!({})),
+        failed_action("2026-12-13T10:30:00Z", "failed", Some(11)),
+        sp(
+            "2026-12-13T11:00:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "success"}),
+        ),
+        sp("2026-12-13T12:00:00Z", "run_started", Some(12), json!({})),
+        sp(
+            "2026-12-13T12:30:00Z",
+            "run_finished",
+            Some(12),
+            json!({"status": "success"}),
+        ),
+    ]);
+    assert_eq!(view.state, Some(ItemState::Answered));
+    assert_eq!(view.action_failures, 1);
+}
+
+/// A non-`Building` item (verifying, with a PR) only counts: the
+/// append-only model never rewrites reached states, the counter surfaces.
+#[test]
+fn a_failed_action_counts_without_rewriting_reached_states() {
+    let view = fold(&[
+        sp("2026-12-13T10:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-13T10:40:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 90}),
+        ),
+        failed_action("2026-12-13T10:50:00Z", "failed", Some(11)),
+        sp(
+            "2026-12-13T11:00:00Z",
+            "pr_merged",
+            Some(11),
+            json!({"pr": 90}),
+        ),
+    ]);
+    assert_eq!(view.state, Some(ItemState::Merged));
+    assert_eq!(view.action_failures, 1);
+}

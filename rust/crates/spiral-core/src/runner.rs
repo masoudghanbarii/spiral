@@ -644,8 +644,7 @@ pub fn model_retry_span(
     )
 }
 
-/// `agent_exit` (issue #41): the `opencode` process of one attempt came
-/// back (exit code, wall seconds, the session id when the stream named
+/// `agent_exit` (issue #41): the `opencode` process of one attempt came/// back (exit code, wall seconds, the session id when the stream named
 /// one). Routed like the daemon's record — `repo`/`issue` → the item,
 /// and no `run_id`: the span carries no run number (the scorecard tie
 /// is the ts window). `attrs` keep `model`, `exit_code`, `duration_s`
@@ -752,6 +751,45 @@ pub fn run_finished_span(
 /// `run_elapsed_warning` (issue #41): a run still in flight after
 /// `minutes` whole minutes (the daemon's watchdog kind). Routed:
 /// `run_id` → run, `repo`/`issue` → item. `attrs` keep `minutes`.
+/// `action_failed` (issue #151): one discrete agent action — file edit,
+/// command, tool call — ended in a failed or unclassifiable outcome.
+/// Routed like `run_started`: `repo`/`issue` → the item, `run` → the run
+/// when the failing action carried one. `attrs` keep `action` (the
+/// action family), `target` (what was acted on), `status` (`failed` or
+/// `ambiguous` — present and authoritative always, never inferred from
+/// an exit code) and `reason` (the error detail, absent when none was
+/// reported). The state fold turns the failed status into a `Failed`
+/// item and masks the run's success; the ambiguous status surfaces for
+/// review.
+#[allow(clippy::too_many_arguments)]
+pub fn action_failed_span(
+    item: &ItemRef,
+    action: &str,
+    target: &str,
+    status: &str,
+    reason: Option<&str>,
+    run: Option<u64>,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("action".into(), json!(action));
+    attrs.insert("target".into(), json!(target));
+    attrs.insert("status".into(), json!(status));
+    if let Some(reason) = reason {
+        attrs.insert("reason".into(), json!(reason));
+    }
+    runner_span(
+        format!("action_failed:{}:{}", item_key(item), ts),
+        ts,
+        Some(item.clone()),
+        run,
+        "action_failed",
+        attrs,
+        factory_version,
+    )
+}
+
 pub fn run_elapsed_warning_span(
     item: &ItemRef,
     run: u64,
