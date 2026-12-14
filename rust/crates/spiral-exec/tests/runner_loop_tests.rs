@@ -1201,13 +1201,18 @@ fn a_drain_completes_the_in_flight_run_and_never_marks_it_failed() {
     let served = worker.join().expect("the runner thread joins");
 
     assert_eq!(served, 1, "the in-flight run completed before the drain");
-    // The run's own trail is whole: started, assembled, exited — never
-    // a failed run stamped by a drain. The waiting job keeps its old
-    // id (the requeue records it as `from_run`, then pushes a fresh
-    // one).
+    // The run's own trail is whole: started, assembled, its skill
+    // decision (issue #153), exited — never a failed run stamped by a
+    // drain. The waiting job keeps its old id (the requeue records it
+    // as `from_run`, then pushes a fresh one).
     assert_eq!(
         item_kinds(&store),
-        ["run_started", "context_assembled", "agent_exit"]
+        [
+            "run_started",
+            "context_assembled",
+            "skill_decision",
+            "agent_exit"
+        ]
     );
     assert!(queue.current().is_none());
     let waiting = queue.drain_pending();
