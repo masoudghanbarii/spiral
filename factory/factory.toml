@@ -183,6 +183,13 @@ reviewers = []
 # issue #152: the ratchet moves for the per-kind trace index — its
 # lookup/rebuild regressions add 4 panicking calls (test verdicts only);
 # every other limit is untouched.
+# issue #151: the ratchet moves for the per-action failure surface — the
+# ingest regressions (the file-edit and tool-call records, the stage
+# table), the fold regressions (the succeeded outcome, the ambiguous
+# review mask), the scorecard action-failure regressions (the masked
+# answer, the window rows) and the store round-trip add 12 panicking
+# calls (test and fixture verdicts only; every answered value stays a
+# word the reader folds, never a panic). Every other limit is untouched.
 # issue #149: the ratchet moves for the post-run chat sessions — the
 # pure `spiral-core::chat` lifecycle's gate/regression suite (the
 # open/turn/close gates, the fold's write barrier, the order-independent
@@ -204,8 +211,8 @@ limit = 36
 since = "2026-12-14T07:39:43Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2559
-since = "2026-12-14T09:44:15Z"
+limit = 2571
+since = "2026-12-14T10:06:13Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

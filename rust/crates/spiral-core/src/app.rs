@@ -670,7 +670,11 @@ pub fn failure(span: &Span) -> bool {
     match span.kind.as_str() {
         "ci_completed" => attr_str(&span.attrs, "conclusion").as_deref() == Some("failure"),
         "verdict" => attr_str(&span.attrs, "overall").as_deref() == Some("fail"),
-        "action_failed" => true,
+        // The in-run action record (issue #151): `attrs.status` is
+        // authoritative — an explicitly `succeeded` action is not a
+        // failure signature, a failed or ambiguous one is (a record
+        // without a status, the pre-#151 executor dialect, stays one).
+        "action_failed" => attr_str(&span.attrs, "status").as_deref() != Some("succeeded"),
         _ => false,
     }
 }
@@ -3826,6 +3830,14 @@ mod tests {
             None,
             json!({})
         )));
+        // The issue-#151 record's explicit `succeeded` status: recorded,
+        // but not a failure signature.
+        assert!(!failure(&sp(
+            "2026-12-01T09:20:00Z",
+            "action_failed",
+            None,
+            json!({ "status": "succeeded" })
+        )));
         // None of the usual happy-path spans.
         assert!(!failure(&sp(
             "2026-12-01T09:00:00Z",
@@ -5007,6 +5019,8 @@ mod tests {
             ci_red: 0,
             first_pass_ci: None,
             verdicts_failed: 0,
+            action_failures: 0,
+            action_ambiguous: 0,
             duration_s: None,
             time_to_green_s: None,
             outcome: if shipped {

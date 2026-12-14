@@ -70,6 +70,32 @@ fn ts(h: u32, s: u32) -> String {
     format!("2026-12-10T21:{h:02}:{s:02}Z")
 }
 
+/// The in-run discrete-action failure record of issue #151 (the schema
+/// for individual agent actions), built the way the runner and the
+/// daemon-log ingest build it: `kind` `action_failed`, `attrs` of
+/// `action`, `target`, `status` (the explicit, authoritative outcome)
+/// and `reason`.
+fn action_failed(ts: &str, status: &str, run: Option<u64>) -> Span {
+    let attrs = serde_json::json!({
+        "action": "tool_call",
+        "target": "verifier:pr-90",
+        "status": status,
+        "reason": if status == "ambiguous" { serde_json::Value::Null } else { serde_json::json!("tool returned an error") },
+    });
+    let item = ItemRef::parse("masoudghanbarii/spiral#151").unwrap();
+    Span::new(
+        span_id("daemon", &format!("action_failed:{ts}:{status}")),
+        ts.into(),
+        Some(item),
+        run,
+        Stage::Build,
+        "action_failed",
+        "daemon",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
 #[test]
 fn spiral_home_prefers_the_env_and_defaults_to_dot_spiral() {
     std::env::set_var("SPIRAL_HOME", "/tmp/spiral-from-env");
@@ -357,4 +383,49 @@ fn nested_attrs_survive_a_store_lap() {
         trace.spans[0], the_span,
         "full span equality, nested attrs included"
     );
+}
+
+// ------------------------------------------------------- action records (#151)
+
+/// The per-action failure record (issue #151) round-trips the JSONL
+/// trace format exactly: `kind` `action_failed`, the item and run
+/// routing, and every attrs field — `action`, `target`, the explicit
+/// authoritative `status`, `reason` — byte-identical through an append
+/// and a re-read. A failed action and an ambiguous one, the two bad
+/// outcomes the schema names, plus a succeeded one: all three statuses
+/// survive the store without loss or inference.
+#[test]
+fn the_action_record_round_trips_the_jsonl_trace_format() {
+    let home = TempHome::new("action-roundtrip");
+    let store = home.store();
+    let item = ItemRef::parse("masoudghanbarii/spiral#151").unwrap();
+
+    let mut expected = Vec::new();
+    for (n, (status, run)) in [
+        ("failed", Some(11)),
+        ("ambiguous", Some(12)),
+        ("succeeded", None),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let ts = ts(7, u32::try_from(n).expect("small"));
+        let record = action_failed(&ts, status, *run);
+        store.append(&record).expect("a well-formed span appends");
+        expected.push(record);
+    }
+    assert_eq!(
+        store.read_item(&item).spans,
+        expected,
+        "all three statuses round-trip"
+    );
+
+    // The line on disk is the span's codec line, field for field: the
+    // explicit status is in it, spelled exactly as recorded.
+    let path = store.item_file_path(&item);
+    let content = fs::read_to_string(path).unwrap();
+    assert!(content.contains(r#""kind":"action_failed""#));
+    assert!(content.contains(r#""status":"ambiguous""#));
+    assert!(content.contains(r#""status":"failed""#));
+    assert!(content.contains(r#""status":"succeeded""#));
 }

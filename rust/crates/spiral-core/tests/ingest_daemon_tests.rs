@@ -6,6 +6,7 @@
 use serde_json::{json, Value};
 use spiral_core::ingest_daemon::{daemon_line_to_span, ledger_run_to_span, DAEMON_SOURCE};
 use spiral_core::span::{span_id, ItemRef, SpanError, Stage};
+use spiral_core::state::{fold, ItemState};
 
 const FACTORY: &str = "unversioned";
 
@@ -139,6 +140,9 @@ fn all_build_kinds_map_to_build_and_everything_else_to_intake() {
         "agent_exit",
         "run_finished",
         "run_elapsed_warning",
+        // The in-run discrete-action record (issue #151): a build-stage
+        // event like the run lifecycle kinds — it is emitted inside a run.
+        "action_failed",
     ] {
         let span = convert(json!({"ts": "2026-12-08T22:10:01+00:00", "kind": kind}))
             .expect("converts")
@@ -158,6 +162,104 @@ fn all_build_kinds_map_to_build_and_everything_else_to_intake() {
             .expect("not blank");
         assert_eq!(span.stage, Stage::Intake, "{kind} is an intake record");
     }
+}
+
+// ---------------------------------------------------------------------------
+// in-run action records (issue #151)
+// ---------------------------------------------------------------------------
+
+/// One `action_failed` daemon record: the run log line for a discrete
+/// agent action that failed — a file edit whose patch did not apply. No
+/// exit code exists for a file edit: the status in the record is the
+/// authoritative outcome, and ingest must keep it verbatim, never
+/// overwrite or infer it.
+#[test]
+fn a_failed_file_edit_line_keeps_its_explicit_status_and_becomes_a_build_span() {
+    let span = convert(json!({
+        "ts": "2026-12-13T10:30:00+00:00",
+        "kind": "action_failed",
+        "repo": "masoudghanbarii/spiral",
+        "issue": 151,
+        "run_id": 11,
+        "action": "file_edit",
+        "target": "rust/crates/spiral-core/src/state.rs",
+        "status": "failed",
+        "reason": "patch does not apply",
+    }))
+    .expect("converts")
+    .expect("not blank");
+
+    assert_eq!(span.kind, "action_failed");
+    assert_eq!(
+        span.stage,
+        Stage::Build,
+        "an in-run action is a build record"
+    );
+    assert_eq!(
+        span.item,
+        Some(ItemRef::parse("masoudghanbarii/spiral#151").unwrap())
+    );
+    assert_eq!(span.run, Some(11));
+    // The recorded status is the only outcome: present, authoritative,
+    // never inferred from an exit code (there is none).
+    assert_eq!(
+        span.attrs.get("status").and_then(Value::as_str),
+        Some("failed")
+    );
+    assert_eq!(
+        span.attrs.get("action").and_then(Value::as_str),
+        Some("file_edit")
+    );
+    assert_eq!(
+        span.attrs.get("target").and_then(Value::as_str),
+        Some("rust/crates/spiral-core/src/state.rs")
+    );
+    assert_eq!(
+        span.attrs.get("reason").and_then(Value::as_str),
+        Some("patch does not apply")
+    );
+}
+
+/// The criterion-5 regression (issue #151): a tool call that returns an
+/// error in its `status` field with no exit code. The span records the
+/// failed status, and the item fold's state reflects the failure — the
+/// daemon log path carries the failure through to the work item, not
+/// just to the stream.
+#[test]
+fn a_failed_tool_call_without_an_exit_code_records_failure_and_fails_the_item() {
+    let record = json!({
+        "ts": "2026-12-13T10:31:00+00:00",
+        "kind": "action_failed",
+        "repo": "masoudghanbarii/spiral",
+        "issue": 151,
+        "run_id": 11,
+        "action": "tool_call",
+        "target": "verifier:pr-90",
+        "status": "failed",
+        "reason": "tool returned an error",
+    });
+    let span = convert(record).expect("converts").expect("not blank");
+    assert_eq!(span.kind, "action_failed");
+    assert_eq!(
+        span.attrs.get("status").and_then(Value::as_str),
+        Some("failed"),
+        "the span records the failed status it was given"
+    );
+    // The same story folded into the work item — the run started, the
+    // tool call inside it failed with no exit code anywhere: the failure
+    // lands on the item's state, not just in the stream.
+    let started = convert(json!({
+        "ts": "2026-12-13T10:00:00+00:00",
+        "kind": "run_started",
+        "repo": "masoudghanbarii/spiral",
+        "issue": 151,
+        "run_id": 11,
+    }))
+    .expect("converts")
+    .expect("not blank");
+    let view = fold(&[started, span]);
+    assert_eq!(view.state, Some(ItemState::Failed));
+    assert_eq!(view.action_failures, 1);
 }
 
 // ---------------------------------------------------------------------------

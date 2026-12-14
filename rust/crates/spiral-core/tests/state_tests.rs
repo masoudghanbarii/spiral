@@ -838,7 +838,9 @@ fn a_failed_action_fails_the_building_item_and_masks_the_in_run_success() {
 }
 
 /// An ambiguous action (an empty change list, say) is surfaced for
-/// review in its own counter and never flips the state silently.
+/// review: it counts in its own counter and its review mask keeps a
+/// `run_finished` success from folding the item to `Answered` — flagged,
+/// never silently a success (issue #151, the empty-change-list pitfall).
 #[test]
 fn an_ambiguous_action_surfaced_not_silently_success() {
     let view = fold(&[
@@ -851,9 +853,30 @@ fn an_ambiguous_action_surfaced_not_silently_success() {
             json!({"status": "success"}),
         ),
     ]);
-    assert_eq!(view.state, Some(ItemState::Answered));
+    assert_eq!(view.state, Some(ItemState::Building));
+    assert_ne!(view.state, Some(ItemState::Answered));
     assert_eq!(view.action_ambiguous, 1);
     assert_eq!(view.action_failures, 0);
+}
+
+/// The explicit `succeeded` status is the recorded success outcome: it
+/// counts nothing, masks nothing — the fold's default assumption, and
+/// every discrete action still carries an explicit outcome (issue #151).
+#[test]
+fn a_succeeded_action_records_its_explicit_outcome_and_flips_nothing() {
+    let view = fold(&[
+        sp("2026-12-13T10:00:00Z", "run_started", Some(11), json!({})),
+        failed_action("2026-12-13T10:30:00Z", "succeeded", Some(11)),
+        sp(
+            "2026-12-13T11:00:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "success"}),
+        ),
+    ]);
+    assert_eq!(view.state, Some(ItemState::Answered));
+    assert_eq!(view.action_failures, 0);
+    assert_eq!(view.action_ambiguous, 0);
 }
 
 /// A retried round re-arms the mask: the new run's success folds the

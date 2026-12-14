@@ -187,6 +187,8 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
             "ci_red",
             "first_pass_ci",
             "verdicts_failed",
+            "action_failures",
+            "action_ambiguous",
             "duration_s",
             "time_to_green_s",
             "outcome",
