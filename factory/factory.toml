@@ -252,7 +252,7 @@ reviewers = []
 # the gate's span-attr reads add 8 panicking calls (test verdicts and
 # fixtures only; the gate and the measurement answer words and Option,
 # never a panic).
-# issue #182: the sync plane's regression tests add 95 more (test
+# issue #182: the sync plane's regression tests add 137 more (test
 # verdicts and fixtures only; the sync paths answer words and data,
 # never a panic). Every other limit is untouched.
 
@@ -262,8 +262,8 @@ limit = 36
 since = "2026-12-14T23:09:49Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3047
-since = "2026-12-14T23:09:49Z"
+limit = 3089
+since = "2026-12-14T23:14:59Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
