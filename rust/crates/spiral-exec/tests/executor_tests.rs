@@ -218,6 +218,7 @@ fn factory() -> Factory {
         target: Vec::new(),
         quality_budget: None,
         permissions: spiral_core::permissions::Permissions::default(),
+        merge: None,
     }
 }
 

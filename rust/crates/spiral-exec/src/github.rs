@@ -27,6 +27,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use spiral_core::merge_permissions::TokenPermissions;
 use spiral_test_timing::{TestClock, WallClock};
 
 /// The per-call limit: a `gh` call still running after this long is killed
@@ -278,6 +279,13 @@ pub trait GitHub {
     /// before it writes the done note — the daemon's `gh api …
     /// /comments?per_page=50` read. A missing body survives as no read.
     fn issue_comments(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError>;
+    /// The daemon token's effective permissions (issue #246): the
+    /// GitHub App installation endpoint (`gh api /installation`) and
+    /// its `permissions` map, parsed — the introspection the merge
+    /// step's scope gate compares against the factory's `[merge]`
+    /// manifest. Any failure (a non-App token's 404, no network) is
+    /// the gate's fail-closed `unverified` verdict, never an allow.
+    fn token_permissions(&self) -> Result<TokenPermissions, GhError>;
     /// Set one commit status of `repo` on `sha` (ADR-0001 D6.4, issue #26):
     /// `pending` when a pull request opens, the verdict (V3) later. The
     /// executor performs this only in mode `On`.
@@ -855,6 +863,11 @@ pub struct FakeGitHub {
     /// queue creates the PR. `None` on the attempt means success.
     pr_create_flaws: PrCreateFlaws,
     failing_repo: Option<String>,
+    /// The token's introspection answer (issue #246): the canned `gh
+    /// api /installation` JSON (`Some(Ok(..))`), or the canned
+    /// failure (`Some(Err(stderr))`). Unconfigured, the call fails
+    /// closed — the gate's `unverified` verdict — never an allow.
+    token_answer: Option<Result<Value, String>>,
     /// Total calls, `Cell` because the trait reads through `&self`.
     calls: std::cell::Cell<u64>,
 }
@@ -993,6 +1006,25 @@ impl FakeGitHub {
     /// `set_status` is the executor's failure path (issue #26).
     pub fn with_failing_repo(mut self, repo: &str) -> Self {
         self.failing_repo = Some(repo.into());
+        self
+    }
+
+    /// Configure the token's introspection answer (issue #246): the
+    /// canned JSON the fake's `gh api /installation` read answers —
+    /// the installation object's `permissions` map (or the bare map).
+    /// The gate parses it at the call, so a malformed shape is the
+    /// gate's `unverified` verdict at run time, not a build error.
+    pub fn with_token_permissions(mut self, answer: Value) -> Self {
+        self.token_answer = Some(Ok(answer));
+        self
+    }
+
+    /// Configure the token's introspection failure (issue #246): the
+    /// canned stderr the fake's read fails with — a non-App token, no
+    /// network, the endpoint unreachable. The gate's `unverified`
+    /// verdict names it.
+    pub fn with_token_permissions_error(mut self, stderr: &str) -> Self {
+        self.token_answer = Some(Err(stderr.into()));
         self
     }
 
@@ -1303,6 +1335,23 @@ impl GitHub for FakeGitHub {
         self.fail(repo)?;
         let key = (repo.to_string(), number);
         Ok(self.texts.borrow().get(&key).cloned().unwrap_or_default())
+    }
+
+    fn token_permissions(&self) -> Result<TokenPermissions, GhError> {
+        match &self.token_answer {
+            Some(Ok(answer)) => TokenPermissions::parse(answer).map_err(GhError::Json),
+            // The configured failure, and the unconfigured fake (the
+            // gate's fail-closed default): the verdict is `unverified`,
+            // the reason names the canned stderr.
+            Some(Err(stderr)) => Err(GhError::Failed {
+                stderr: stderr.clone(),
+            }),
+            None => Err(GhError::Failed {
+                stderr: "no token introspection answer configured (issue #246: the \
+                         merge-scope gate fails closed)"
+                    .into(),
+            }),
+        }
     }
 
     fn set_status(
@@ -2306,6 +2355,18 @@ impl GitHub for GhCli {
             .filter_map(|entry| entry.get("body").and_then(Value::as_str))
             .map(str::to_string)
             .collect())
+    }
+
+    /// The token's effective permissions (issue #246): `gh api
+    /// /installation` — the installation endpoint's answer for the
+    /// GitHub App the daemon authenticates as (`{"permissions":
+    /// {…}}`), parsed by the core. A non-App token's 404/403 lands
+    /// here as `GhError::Failed` — the gate's `unverified` verdict,
+    /// never an allow.
+    fn token_permissions(&self) -> Result<TokenPermissions, GhError> {
+        let args = vec!["api".to_string(), "/installation".to_string()];
+        let value = self.gh_json(&args)?;
+        TokenPermissions::parse(&value).map_err(GhError::Json)
     }
 
     /// The deploy runs (issue #34): `gh run list --workflow <workflow>

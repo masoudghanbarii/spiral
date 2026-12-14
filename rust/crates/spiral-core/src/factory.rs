@@ -511,6 +511,14 @@ pub struct Factory {
         skip_serializing_if = "crate::permissions::Permissions::is_absent"
     )]
     pub permissions: crate::permissions::Permissions,
+    /// The `[merge]` table (issue #246): the merge step's
+    /// required-scope manifest — the token permissions the merge
+    /// GraphQL mutation needs, as the operator's GitHub App
+    /// installation provides them. Its presence is the gate's arming
+    /// switch; absent is the default, the gate runs nowhere and every
+    /// run behaves exactly as before a manifest existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<crate::merge_permissions::MergeManifest>,
 }
 
 impl Factory {
@@ -846,6 +854,13 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // entry that authorizes nothing is a configuration error, not a
     // silent gap. The absent table has nothing to check here.
     errors.extend(crate::permissions::validation_errors(&factory.permissions));
+
+    // The [merge] table (issue #246): the manifest, when present, must
+    // resolve — every scope a `permission:level` token, no duplicated
+    // permission. The absent table has nothing to check here.
+    errors.extend(crate::merge_permissions::validation_errors(
+        factory.merge.as_ref(),
+    ));
 
     if errors.is_empty() {
         Ok(())

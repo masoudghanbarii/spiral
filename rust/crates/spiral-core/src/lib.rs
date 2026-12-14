@@ -31,6 +31,7 @@ pub mod intake;
 pub mod intake_registry;
 pub mod lifecycle;
 pub mod loop_guard;
+pub mod merge_permissions;
 pub mod metrics;
 pub mod migrate;
 pub mod model_fallback;

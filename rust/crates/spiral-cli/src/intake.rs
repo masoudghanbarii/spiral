@@ -448,6 +448,11 @@ fn build_runner_wiring<'a>(
         // the default, the gate resolves inert, the runs are exactly
         // as before.
         permissions: factory.permissions.clone(),
+        // The merge manifest (issue #246): the factory's `[merge]`
+        // table as the operator wrote it — absent is the default, the
+        // merge-scope gate runs nowhere, the runs are exactly as
+        // before.
+        merge_manifest: factory.merge.clone(),
         // The capability catalog (issue #105): the file-backed cache
         // under the Spiral home; an unreadable store is a cold cache —
         // the runs validate against what the catalog can prove, and a

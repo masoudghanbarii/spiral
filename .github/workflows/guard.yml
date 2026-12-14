@@ -17,7 +17,12 @@ permissions:
 jobs:
   frozen-paths:
     name: frozen paths
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
+    # Startup fix (2026-12-14): fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]')
+    # startup-failed on every pull_request_target run (0s, 0/0 green since
+    # birth) — when CI_RUNNER is unset the fallback yields the STRING
+    # "ubuntu-latest" and fromJSON refuses it. Static labels suffice: the
+    # job needs gh + python3.12 only, both present on ubuntu runners.
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7

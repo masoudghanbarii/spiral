@@ -504,6 +504,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         }],
         quality_budget: None,
         permissions,
+        merge: None,
     }
 }
 
