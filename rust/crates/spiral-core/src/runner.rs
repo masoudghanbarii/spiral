@@ -100,6 +100,12 @@ pub struct BuilderJob {
     /// The triggering comment as `(login, body)` — `None` when the
     /// event carries no comment block; the render omits it then.
     pub comment: Option<(String, String)>,
+    /// The operator's follow-up steering on a rerun (issue #174):
+    /// `None` on every run whose payload names no `follow_up` — the
+    /// webhook path never carries one. The render gives it its own
+    /// block beside the comment block, and the original issue material
+    /// above is never touched by it.
+    pub follow_up: Option<String>,
 }
 
 impl BuilderJob {
@@ -110,7 +116,9 @@ impl BuilderJob {
     /// payload does not name fall back the way the daemon's did
     /// (`unknown` author, `?` state; the label list falls to the
     /// render's `none`). The title, body and comment keep the daemon's
-    /// clipping: title 200, body and comment 8000.
+    /// clipping: title 200, body and comment 8000. The optional
+    /// `follow_up` (issue #174) clips the same way and never reads a
+    /// non-string or blank value.
     pub fn from_payload(item: &ItemRef, event: &str, payload: &Value) -> BuilderJob {
         let repo = format!("{}/{}", item.owner, item.repo);
         let issue = payload.get("issue");
@@ -172,6 +180,12 @@ impl BuilderJob {
             let body = comment.get("body").and_then(Value::as_str).unwrap_or("");
             (login.to_string(), clip(body, 8000))
         });
+        let follow_up = payload
+            .get("follow_up")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| clip(text, 8000));
         BuilderJob {
             repo,
             number: item.issue,
@@ -185,6 +199,7 @@ impl BuilderJob {
             event: event.to_string(),
             action: action.to_string(),
             comment,
+            follow_up,
         }
     }
 }
@@ -214,6 +229,14 @@ fn clip(text: &str, limit: usize) -> String {
 ///   - `{{comment_block}}` — `--- TRIGGERING COMMENT BY <login> ---`
 ///     with the comment, or nothing at all when the event has no
 ///     comment;
+///   - `{{follow_up_block}}` — `--- FOLLOW-UP STEERING ON THIS RERUN ---`
+///     with the operator's message (issue #174), or nothing at all when
+///     the job carries none — the same block shape the comment block
+///     renders, so the shipped template can hold the two placeholders
+///     adjacent on one line and a run without steering is
+///     byte-for-byte the prompt the factory shipped before; the
+///     steering text sits in its own block beside the original issue
+///     material, never in place of it;
 ///   - `{{reporter_command}}` — `spiral report <number>`, this issue's
 ///     reporter invocation, where the daemon had `agent-report.sh`
 ///     (step 3 names it twice).
@@ -236,6 +259,14 @@ pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize)
         }
         None => String::new(),
     };
+    let follow_up_block = match job.follow_up.as_deref().map(str::trim) {
+        Some(text) if !text.is_empty() => {
+            // The comment block's exact shape: a leading blank line opens
+            // the block, a trailing one closes it.
+            format!("\n--- FOLLOW-UP STEERING ON THIS RERUN ---\n{text}\n")
+        }
+        _ => String::new(),
+    };
     let reporter_command = format!("spiral report {}", job.number);
     let filled = template
         .replace("{{repo}}", &job.repo)
@@ -249,6 +280,7 @@ pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize)
         .replace("{{assignees}}", &list(&job.assignees))
         .replace("{{body}}", &job.body)
         .replace("{{comment_block}}", &comment_block)
+        .replace("{{follow_up_block}}", &follow_up_block)
         .replace("{{reporter_command}}", &reporter_command);
     fit(filled, max_chars)
 }
@@ -1027,6 +1059,7 @@ mod tests {
             event: "issues".into(),
             action: "opened".into(),
             comment: None,
+            follow_up: None,
         }
     }
 
@@ -1056,6 +1089,91 @@ mod tests {
                 "ship it\n\n--- TRIGGERING COMMENT BY alice ---\nplease do it\n\nYOUR JOB"
             ),
             "{text}"
+        );
+    }
+
+    /// The follow-up's template slot: the factory template places the
+    /// two block placeholders ADJACENT on one line, so a run whose job
+    /// carries no follow-up (and no comment) renders byte-for-byte the
+    /// prompt the pre-#174 template shaped — nothing, not even a blank
+    /// line, left behind.
+    fn steered_template() -> String {
+        TEMPLATE.replace("{{comment_block}}", "{{comment_block}}{{follow_up_block}}")
+    }
+
+    /// The follow-up block (issue #174): the steering renders in its own
+    /// block BESIDE the original issue material — both always present,
+    /// the issue's "augment, never overwrite" pitfall.
+    #[test]
+    fn render_gives_a_follow_up_its_own_block_beside_the_original() {
+        let mut steered = job();
+        steered.follow_up = Some("skip the flaky suite — parser only".into());
+        let text = render_builder_prompt(&steered_template(), &steered, RUNNER_PROMPT_MAX_CHARS);
+        assert!(text.contains("ISSUE #41 \"Rust runner\""), "{text}");
+        assert!(text.contains("ISSUE BODY ---\nship it"), "{text}");
+        assert!(
+            text.contains(
+                "--- FOLLOW-UP STEERING ON THIS RERUN ---\nskip the flaky suite — parser only"
+            ),
+            "{text}"
+        );
+        // One prompt can carry both the comment block and the follow-up.
+        steered.comment = Some(("alice".into(), "context".into()));
+        let both = render_builder_prompt(&steered_template(), &steered, RUNNER_PROMPT_MAX_CHARS);
+        assert!(both.contains("TRIGGERING COMMENT BY alice"));
+        assert!(both.contains("FOLLOW-UP STEERING ON THIS RERUN"));
+    }
+
+    /// A run whose job carries no follow-up — every webhook run — renders
+    /// byte-identical to the shape the factory shipped before the
+    /// placeholder existed: no hole, no stray block, no extra blank line.
+    #[test]
+    fn render_leaves_no_follow_up_hole_when_the_job_carries_none() {
+        let text = render_builder_prompt(&steered_template(), &job(), RUNNER_PROMPT_MAX_CHARS);
+        assert!(!text.contains("{{"), "{text}");
+        assert!(!text.contains("FOLLOW-UP STEERING"), "{text}");
+        assert!(text.contains("ship it\n\nYOUR JOB\n"), "{text}");
+    }
+
+    /// The rerun payload's own material (issue #174): `from_payload`
+    /// reads the `follow_up` key the way it reads the triggering
+    /// comment — clipped, blank and non-string reading as none — and the
+    /// render puts the original body and the steering on the same prompt.
+    #[test]
+    fn payload_names_the_follow_up_the_rerun_prompt_renders() {
+        let item = ItemRef::parse("octo/spiral#7").unwrap();
+        let payload: Value = serde_json::from_str(
+            r#"{
+                "action": "retry",
+                "sender": {"login": "operator"},
+                "issue": {"title": "the title", "state": "open",
+                          "body": "the body",
+                          "html_url": "https://github.com/octo/spiral/issues/7"},
+                "follow_up": "focus the parser"
+            }"#,
+        )
+        .unwrap();
+        let job = BuilderJob::from_payload(&item, "retry", &payload);
+        assert_eq!(job.follow_up.as_deref(), Some("focus the parser"));
+        let text = render_builder_prompt(&steered_template(), &job, RUNNER_PROMPT_MAX_CHARS);
+        assert!(text.contains("the body"), "{text}");
+        assert!(
+            text.contains("FOLLOW-UP STEERING ON THIS RERUN ---\nfocus the parser"),
+            "{text}"
+        );
+        // The lenient shape: blank reads none.
+        let mut blank = payload.clone();
+        blank["follow_up"] = Value::String("   ".into());
+        assert_eq!(
+            BuilderJob::from_payload(&item, "retry", &blank).follow_up,
+            None
+        );
+        // And non-string reads none too.
+        let mut number = payload;
+        number["follow_up"] = Value::Bool(true);
+        assert_eq!(
+            BuilderJob::from_payload(&item, "retry", &number).follow_up,
+            None
         );
     }
 

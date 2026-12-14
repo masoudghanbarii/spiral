@@ -673,22 +673,35 @@ pub fn run_one(
         None => &serde_json::Value::Object(empty),
     };
     let material = BuilderJob::from_payload(item, &job.event, payload);
-    append(
-        store,
-        &run_started_span(
-            item,
-            run,
-            &job.event,
-            &job.action,
-            &config.chain,
-            &transcript,
-            &ts0,
-            version,
-            pinned.map(|p| p.agent_id.as_str()),
-            material.issue_url.as_deref(),
-            job.owner.as_deref(),
-        ),
+    // The steering's own trace record (issue #174): a rerun that
+    // carries a follow-up names it on the `run_started` span, so the
+    // timeline shows what context the attempt received — read the same
+    // material the prompt renders, never the raw payload again.
+    let mut started = run_started_span(
+        item,
+        run,
+        &job.event,
+        &job.action,
+        &config.chain,
+        &transcript,
+        &ts0,
+        version,
+        pinned.map(|p| p.agent_id.as_str()),
+        material.issue_url.as_deref(),
+        job.owner.as_deref(),
     );
+    if let Some(text) = material
+        .follow_up
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        started.attrs.insert(
+            spiral_core::retry::FOLLOW_UP_ATTR.into(),
+            Value::String(text.into()),
+        );
+    }
+    append(store, &started);
 
     // In-flight visibility, warn-only like the daemon's apply.
     let _ = github.add_label(&repo_full, item.issue, &config.home.label);
@@ -1730,9 +1743,9 @@ fn append(store: &TraceStore, span: &spiral_core::span::Span) {
 // ------------------------------------------------------ the drive loop
 
 /// How often the drive loop re-reads the store for un-served manual-run
-/// tickets (issue #141) while the queue idles: the same bound the
-/// empty-queue wait uses, so a re-read costs one pass at most once per
-/// idle window.
+/// and retry tickets (issues #141, #174) while the queue idles: the
+/// same bound the empty-queue wait uses, so a re-read costs one pass at
+/// most once per idle window.
 pub const FORCE_START_RECONCILE_INTERVAL_S: f64 = 30.0;
 
 /// The force-start reconcile (issue #141): the runner queue lives in
@@ -1810,6 +1823,123 @@ pub fn reconcile_manual_runs(
     enqueued
 }
 
+/// The prompt material of one rerun (issue #174): the issue's webhook
+/// shape, read live from the issue the work item names — a retry queues
+/// long after the original webhook is gone, so this serve-time read is
+/// the only moment the material can be rebuilt (the run itself still
+/// reads its prompt off the queued payload, issue #121's queued-data
+/// rule, because the material was queued). The `follow_up` rides the
+/// payload's own key when the retry span carries one. Labels and
+/// assignees the `Issue` shape does not carry fall to the render's
+/// `none`, the way a payload without them always has.
+fn retry_payload(
+    issue: &crate::github::Issue,
+    repo_full: &str,
+    follow_up: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "action": "retry",
+        "sender": {"login": issue.author},
+        "issue": {
+            "number": issue.number,
+            "title": issue.title,
+            "state": issue.state,
+            "body": issue.body.as_deref().unwrap_or(""),
+            "html_url": format!("https://github.com/{repo_full}/issues/{}", issue.number),
+        },
+        "follow_up": follow_up,
+    })
+}
+
+/// The retry reconcile (issue #174): the runner queue lives in this
+/// process, while the rerun invocations — the JSON API's retry endpoint,
+/// the dashboard button — only ever append the `retry_initiated` span
+/// with the failing run's facts and, since this issue, the operator's
+/// follow-up steering. The span is the cross-process queue ticket, and
+/// this read turns it into one normal-priority queue entry: an un-served
+/// span (`retry::pickup` — no later `run_started` or `queued` span names
+/// it served), whose item neither waits in this queue nor runs right
+/// now (an in-flight or queued attempt is the enqueue's own guard; the
+/// API's plan rejected the run-colliding submissions already). The
+/// enqueue mirrors the manual-run reconcile: the queue's `push` (a
+/// retry re-queues, it does not jump the line), the `queued` span that
+/// makes the ticket served forever, and the queue-ack comment —
+/// warn-only, exact [`queue_ack_message`]'s shape, so the operator sees
+/// the rerun's position. The serve reads the issue's material live
+/// (`retry_payload`); a failed read serves nothing this pass — the
+/// ticket stays un-served and the next pass retries the read, so a
+/// rerun never starts without the original context beside its
+/// follow-up. Each pass returns the entries it enqueued.
+pub fn reconcile_retries(
+    queue: &JobQueue,
+    github: &dyn GitHub,
+    store: &TraceStore,
+    config: &RunnerConfig,
+    now: f64,
+) -> usize {
+    let items = match store.list_items() {
+        Ok(items) => items,
+        Err(e) => {
+            eprintln!("spiral runner: could not list work items for retries: {e}");
+            return 0;
+        }
+    };
+    let mut enqueued = 0usize;
+    for item in items {
+        let spans = store.read_item(&item).spans;
+        let Some(retry_span) = spiral_core::retry::pickup(&spans) else {
+            continue;
+        };
+        // Already waiting in the queue: the ticket is being served; the
+        // run's spans answer the pickup from here.
+        if queue.contains_item(&item) {
+            continue;
+        }
+        // In flight right now: a second rerun would collide; the ticket
+        // waits for a later pass, when the queue is free.
+        if queue.current().is_some_and(|current| {
+            current.repo == format!("{}/{}", item.owner, item.repo) && current.issue == item.issue
+        }) {
+            continue;
+        }
+        // The material, before the enqueue: a rerun whose issue read
+        // fails serves nothing this pass (the steer-with-context
+        // contract) — stderr once per pass, the next pass re-reads.
+        let repo_full = format!("{}/{}", item.owner, item.repo);
+        let fetched = match github.issue(&repo_full, item.issue) {
+            Ok(issue) => issue,
+            Err(e) => {
+                eprintln!(
+                    "spiral runner: retry {item}: the issue read failed ({e}); \
+                     the rerun waits for the next pass"
+                );
+                continue;
+            }
+        };
+        let follow_up = spiral_core::retry::follow_up_of(retry_span);
+        let payload = retry_payload(&fetched, &repo_full, follow_up.as_deref());
+        let job = spiral_core::retry::job(&item, retry_span, Some(payload), now);
+        let (run, position) = queue.push(job.clone());
+        append(
+            store,
+            &spiral_core::retry::queued_span(&item, run, retry_span, now, &config.factory_version),
+        );
+        // The ack comment (issue #41's shape), warn-only: the operator
+        // sees the rerun's position and the current run, the run takes
+        // the queue's turn when the current one exits.
+        let current = queue.current();
+        let message = queue_ack_message(&job, position, current.as_ref(), now);
+        let _ = github.comment(
+            &repo_full,
+            job.item.issue,
+            &queued_ack_comment(run, &config.chain, &message, &config.home.marker),
+        );
+        enqueued += 1;
+        eprintln!("spiral runner: retry {item} enqueued (run {run}, position {position})");
+    }
+    enqueued
+}
+
 /// The runner thread's loop (issue #41): pop a job, run it, until
 /// `stop`. `now` is the injected clock; `park` is what an empty queue
 /// does — the shipped thread waits on the queue's condvar (bounded,
@@ -1828,8 +1958,8 @@ pub fn serve(
     park_idle: bool,
 ) -> u64 {
     let mut served = 0u64;
-    // The manual-run reconcile's last look (issue #141): bounded like
-    // the empty-queue wait, so an idle loop never spins on the store.
+    // The reconcile's last look (issues #141, #174): bounded like the
+    // empty-queue wait, so an idle loop never spins on the store.
     let mut last_reconcile = f64::NEG_INFINITY;
     loop {
         if stop() {
@@ -1845,14 +1975,15 @@ pub fn serve(
             return served;
         }
         let Some((job, run)) = queue.try_pop() else {
-            // The queue is empty: the force-start reconcile looks once
-            // per idle window (issue #141) — the manual-run spans land
-            // in the store while nothing runs, and this pass turns
-            // them into elevated entries the next pop takes.
+            // The queue is empty: the reconcile looks once per idle
+            // window (issues #141 and #174) — the manual-run and retry
+            // spans land in the store while nothing runs, and this pass
+            // turns them into queue entries the next pop takes.
             let tick = now();
             if tick >= last_reconcile + FORCE_START_RECONCILE_INTERVAL_S {
                 last_reconcile = tick;
                 reconcile_manual_runs(queue, github, store, config, tick);
+                reconcile_retries(queue, github, store, config, tick);
             }
             if park_idle {
                 let _ = queue.pop_wait(std::time::Duration::from_secs(30));

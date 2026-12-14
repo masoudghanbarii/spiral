@@ -81,6 +81,7 @@ fn envelope_for() -> ContextEnvelope {
         event: "issues".into(),
         action: "opened".into(),
         comment: None,
+        follow_up: None,
     };
     assemble(
         &job,

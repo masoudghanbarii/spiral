@@ -59,18 +59,16 @@ force-start pattern of issue #141.
 1. **Pure core (`spiral_core::retry`) grows the pickup half it never had** —
    mirror of the force-start pattern, append-only, no new store kinds:
    - `FOLLOW_UP_ATTR = "follow_up"` — the attrs key carrying the operator's
-     steering text.
+     steering text, read back with `follow_up_of`.
    - `pickup(spans)`: the item's latest `retry_initiated` span while no later
      `run_started` (the attempt picked it up) or `queued` (the reconcile's own
      serve marker) follows it — idempotent by construction, exactly
      `force_start::pickup`'s semantics so cross-process serving is race-free.
-   - `job(item, retry_span, epoch)`: the queue entry — event/action `retry/retry`,
-     delivery = the retry span's own id (unique per invocation, the dispatch
-     turn-taking sees one event per request), payload `None` or one object
-     `{"follow_up": text, "issue": {"html_url": url}}` where the follow-up is read
-     off the span attrs and the URL is the failed run's own `issue_url` attr (the
-     same reading `state::attr_url` makes) so the prompt keeps the original work
-     item's anchor; `force_start` stays `false` — the retry is the normal queue.
+   - `job(item, retry_span, payload, epoch)`: the queue entry — event/action
+     `retry/retry`, delivery = the retry span's own id (unique per invocation,
+     the dispatch turn-taking sees one event per request), payload = the
+     prompt material the serving half built (passed in — the core stays pure),
+     `force_start` stays `false` — the retry is the normal queue.
    - `queued_span(item, run, retry_span, epoch, factory)`: the intake-side serve
      marker (kind `queued`, `Stage::Intake`, attrs `run`, `event`/`action` `retry`,
      `queued_epoch`, plus `of_run`/`note`/`follow_up` copied off the retry span),
@@ -80,26 +78,31 @@ force-start pattern of issue #141.
    `BuilderJob` gains `follow_up: Option<String>`; `from_payload` reads the payload
    `follow_up` key (trimmed, non-empty, clipped like the comment at 8000) and sets
    `None` everywhere the payload does not name one; `render_builder_prompt` renders
-   `{{follow_up_block}}` — `--- FOLLOW-UP STEERING ON THIS RERUN ---` with the text,
-   nothing when absent — and `factory/prompts/builder.md` gains the placeholder right
-   after `{{comment_block}}`. The original issue material is never touched: the
-   follow-up augments, it does not overwrite (the issue's pitfall list).
+   `{{follow_up_block}}` — the comment block's exact shape — and nothing when absent.
+   `factory/prompts/builder.md` holds the placeholder ADJACENT to
+   `{{comment_block}}` on one line, so a run with neither block renders
+   byte-for-byte the prompt the pre-#174 factory shaped. The original issue
+   material is never touched: the follow-up augments, it does not overwrite
+   (the issue's pitfall list).
 3. **The runner reconciles retries** (`spiral-exec/src/runner.rs`):
    `reconcile_retries` runs beside `reconcile_manual_runs` on the same idle tick —
    for every item an unserved `retry_initiated` names: skip when the item already
-   waits in the queue or is the current run (the in-flight guard), otherwise push
-   the job (plain `push`, not elevated — a retry re-queues, it does not jump the
-   line), append `retry::queued_span` (the served marker) and post the warn-only
-   ack (the existing `queue_ack_message`/`queued_ack_comment` shape). `run_one`
-   binds the `run_started` span it already builds and copies the follow-up onto its
-   attrs when the material carries one — the steering is visible in the timeline
-   (the issue's "recorded as a span" requirement).
+   waits in the queue or is the current run (the in-flight guard), otherwise
+   materialize the job's payload from a live `issue()` read (the retry queues long
+   after the original webhook died — a failed read serves nothing this pass, the
+   next pass retries it, so the steering never reaches the prompt without the
+   original context beside it), push the job (plain `push`, not elevated — a retry
+   re-queues, it does not jump the line), append `retry::queued_span` (the serve
+   marker) and post the warn-only ack (`queue_ack_message` shape). `run_one`
+   copies the follow-up onto the `run_started` span's attrs when the material
+   carries one — the steering is visible in the timeline (the issue's "recorded
+   as a span" requirement).
 4. **The JSON API param** (`spiral-cli/src/serve.rs`, `api_retry` only): the body
    object may carry `follow_up` — string, trimmed, non-empty, 1000-char cap (a
    short steering instruction with headroom; the note's 200-char cap and the body
    cap are unchanged) — that rides the `retry_initiated` span's attrs. Same lenient
-   shape as `note` (absent or non-string is no follow-up). No new route, no new
-   endpoint, no changes to force-start or any other POST path.
+   shape as `note` (absent, blank or non-string is no follow-up). No new route, no
+   new endpoint, no changes to force-start or any other POST path.
 5. **Regression tests** (mapped to the issue's acceptance list):
    - core: `pickup` served/unserved semantics; `job` derives the payload (follow-up,
      issue URL, no new item — the same item ref), `queued_span` is the served marker

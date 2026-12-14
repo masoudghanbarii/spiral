@@ -38,6 +38,7 @@ fn job() -> spiral_core::runner::BuilderJob {
         event: "issues".into(),
         action: "opened".into(),
         comment: None,
+        follow_up: None,
     }
 }
 
@@ -643,6 +644,7 @@ fn the_envelope_serializes_without_the_new_keys_when_no_skill_rode() {
         event: "issues".into(),
         action: "opened".into(),
         comment: None,
+        follow_up: None,
     };
     let envelope = assemble(
         &job,

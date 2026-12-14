@@ -6,7 +6,7 @@ state={{state}} | author={{author}} | labels={{labels}} | assignees={{assignees}
 
 --- ISSUE BODY ---
 {{body}}
-{{comment_block}}
+{{comment_block}}{{follow_up_block}}
 YOUR JOB (fully autonomous, unattended; cwd is the repo checkout):
 1. Verify the repo state first (git status); if mid-rebase/dirty beyond repair, go to step 4 with a summary.
 2. SHIP IT — zero-human-review factory; work must land on the default branch.

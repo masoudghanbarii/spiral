@@ -1344,6 +1344,92 @@ fn test_retry_endpoint_requeues_a_failed_run() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A retry carrying the follow-up steering (issue #174) rides the SAME
+/// retry POST — no new route, the reply path the button already speaks —
+/// and lands on the `retry_initiated` span's attrs beside `note`; a
+/// blank or non-string follow-up is simply none, the note's lenient
+/// shape.
+#[test]
+fn test_retry_endpoint_carries_the_follow_up_steering() {
+    let home = tmp_path("retry-followup");
+    let (port, _) = retry_dashboard(home.clone());
+    // The steering rides the existing retry endpoint — the reply path.
+    let (status, body, _) = post(
+        port,
+        RETRY_PATH,
+        b"{\"note\": \"again\", \"follow_up\": \"skip the flaky suite, parser only\"}",
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&"masoudghanbarii/spiral#115".parse().unwrap());
+    let retry_span = trace
+        .spans
+        .iter()
+        .find(|s| s.kind == "retry_initiated")
+        .expect("the retry span");
+    assert_eq!(
+        retry_span.attrs["follow_up"],
+        serde_json::json!("skip the flaky suite, parser only"),
+        "the steering is on the trace record"
+    );
+    assert_eq!(retry_span.attrs["note"], serde_json::json!("again"));
+    // The lenient shape: blank reads none.
+    let home2 = tmp_path("retry-followup-blank");
+    let (port2, _) = retry_dashboard(home2.clone());
+    let (status, _, _) = post(port2, RETRY_PATH, br#"{"follow_up": "   "}"#);
+    assert_eq!(status, 200);
+    let trace2 = TraceStore::open(&home2).unwrap();
+    let trace2 = trace2.read_item(&"masoudghanbarii/spiral#115".parse().unwrap());
+    let retry2 = trace2
+        .spans
+        .iter()
+        .find(|s| s.kind == "retry_initiated")
+        .expect("the retry span");
+    assert!(retry2.attrs.get("follow_up").is_none());
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&home2);
+}
+
+/// The in-flight guard answers steering too (issue #174's pitfall): a
+/// follow-up against a work item whose run is in the building state is
+/// rejected 409 `attempt_in_flight` — and nothing is appended.
+#[test]
+fn test_retry_refuses_a_follow_up_on_a_run_in_flight() {
+    let home = tmp_path("retry-followup-flight");
+    let item = "masoudghanbarii/spiral#115";
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for (ts, kind, attrs) in [
+            ("2026-12-10T21:00:00Z", "queued", serde_json::json!({})),
+            ("2026-12-10T21:30:00Z", "run_started", serde_json::json!({})),
+            ("2026-12-11T21:30:00Z", "run_started", serde_json::json!({})),
+        ] {
+            store
+                .append(&work_span(item, Some(51), ts, kind, attrs))
+                .unwrap();
+        }
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    let (status, body, _) = post(port, RETRY_PATH, br#"{"follow_up": "focus the parser"}"#);
+    assert_eq!(status, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("attempt_in_flight"));
+    // Nothing was appended: steering never attaches to a live run.
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&"masoudghanbarii/spiral#115".parse().unwrap());
+    assert!(
+        !trace.spans.iter().any(|s| s.kind == "retry_initiated"),
+        "no retry span exists"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A second POST inside the guard window is refused with the pending
 /// conflict — the double-submit pitfall — while the guard's window
 /// itself expires (the TTL is what a stuck re-queue waits out).

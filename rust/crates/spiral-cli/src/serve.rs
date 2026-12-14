@@ -2117,7 +2117,15 @@ fn percent_decode(text: &str) -> String {
 /// slot, so a failure never leaves the button permanently stuck.
 ///
 /// Body: empty, or one JSON object — an object's string `note` rides the
-/// span's attrs, anything else is refused. Responses are one JSON object
+/// span's attrs, and so does an object's string `follow_up`
+/// ([`spiral_core::retry::FOLLOW_UP_ATTR`], issue #174): the operator's
+/// steering instruction the next attempt renders beside the original
+/// work item — trimmed, capped at 1000 chars, anything else (a
+/// non-string, a blank) is simply no follow-up, the `note`'s lenient
+/// shape. The follow-up is accepted only where the retry is: the
+/// endpoint's own plan refuses an in-flight or non-failed item with
+/// 409, so steering can never attach to a run in the building state.
+/// Responses are one JSON object
 /// with `ok` (accepted) or `error` + `message` (refused):
 /// 200 accepted, 400 bad item/body, 409 not failed / in flight / pending,
 /// 413 oversized body, 422 root event missing, 500 the store failed.
@@ -2138,15 +2146,11 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
                 "message": "the request body is over the retry endpoint's size cap"}),
         );
     }
-    let note = if request.body.is_empty() {
+    let body = if request.body.is_empty() {
         None
     } else {
         match serde_json::from_slice::<Value>(&request.body) {
-            Ok(Value::Object(map)) => map
-                .get("note")
-                .and_then(Value::as_str)
-                .filter(|note| !note.trim().is_empty())
-                .map(|note| note.trim().chars().take(200).collect::<String>()),
+            Ok(Value::Object(map)) => Some(map),
             Ok(_) => None,
             Err(_) => {
                 return json(
@@ -2157,6 +2161,18 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
             }
         }
     };
+    let note = body.as_ref().and_then(|map| {
+        map.get("note")
+            .and_then(Value::as_str)
+            .filter(|note| !note.trim().is_empty())
+            .map(|note| note.trim().chars().take(200).collect::<String>())
+    });
+    let follow_up = body.as_ref().and_then(|map| {
+        map.get(spiral_core::retry::FOLLOW_UP_ATTR)
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| text.trim().chars().take(1000).collect::<String>())
+    });
     // The item ref in canonical spelling governs (the same text decodes
     // to one store item, whatever the request spelled).
     let item = match ItemRef::parse(item_text) {
@@ -2213,6 +2229,12 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
             }
             if let Some(note) = &note {
                 attrs.insert("note".into(), serde_json::json!(note));
+            }
+            if let Some(follow_up) = &follow_up {
+                attrs.insert(
+                    spiral_core::retry::FOLLOW_UP_ATTR.into(),
+                    serde_json::json!(follow_up),
+                );
             }
             let span = Span::new(
                 span_id("spiral", &format!("retry:{key}:{}:{now}", plan.of_run)),

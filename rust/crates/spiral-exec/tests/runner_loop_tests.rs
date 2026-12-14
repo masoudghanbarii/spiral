@@ -11,8 +11,8 @@ use spiral_core::span::ItemRef;
 use spiral_exec::agent::{AgentError, FakeAgentRunner};
 use spiral_exec::github::{FakeGitHub, Issue};
 use spiral_exec::runner::{
-    queue_ack_message, queued_ack_comment, reconcile_manual_runs, run_one, serve, Current,
-    JobQueue, RunOutcome, RunnerConfig,
+    queue_ack_message, queued_ack_comment, reconcile_manual_runs, reconcile_retries, run_one,
+    serve, Current, JobQueue, RunOutcome, RunnerConfig,
 };
 use spiral_store::trace::TraceStore;
 use spiral_test_timing::{check_headroom, Readiness, ReadinessGate};
@@ -2093,4 +2093,256 @@ fn a_run_already_going_supersedes_the_force_span() {
     assert_eq!(reconcile_manual_runs(&queue, &gh, &store, &cfg, 130.0), 0);
     assert!(queue.is_empty());
     assert_eq!(gh.comments().len(), 0);
+}
+
+// ------------------------------------------------------- retry reconcile
+
+/// The `retry_initiated` span the API appends (issue #174), stage Run,
+/// on the item, run-less — attrs merged in; the stamp unique per test.
+fn retry_ticket(item: &ItemRef, ts: f64, attrs: serde_json::Value) -> spiral_core::span::Span {
+    spiral_core::span::Span::new(
+        spiral_core::span::span_id("spiral", &format!("retry:{item}:{ts}:{attrs}")),
+        iso(Some(ts)).unwrap_or_else(|| ts.to_string()),
+        Some(item.clone()),
+        None,
+        spiral_core::span::Stage::Run,
+        spiral_core::retry::RETRY_KIND,
+        "spiral",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+/// The issue #174 reconcile test's config: a template that renders the
+/// original issue material and the steering block, so the prompt can be
+/// asserted to carry both.
+fn retry_config() -> RunnerConfig {
+    let mut cfg = config(&["alpha"]);
+    cfg.template =
+        "ISSUE {{number}}: {{title}}\n--- BODY ---\n{{body}}\n{{follow_up_block}}\nDONE".into();
+    cfg
+}
+
+/// The issue the #174 reconcile reads to build the rerun's material:
+/// FakeGitHub answers the same `issue()` read the live loop makes.
+fn issue() -> Issue {
+    Issue {
+        number: 41,
+        state: "open".into(),
+        title: "Add follow-up context to rerun".into(),
+        body: Some("The parser fix.".into()),
+        created_at: String::new(),
+        updated_at: String::new(),
+        closed_at: None,
+        author: "octo".into(),
+    }
+}
+
+/// The idled serve turns an un-served `retry_initiated` span into a
+/// rerun of the SAME work item (issue #174): no new work item — the
+/// trace still names this one — the item's run count grows (a second
+/// `run_started`, a new run number), and the prompt the builder saw
+/// carries the original issue material AND the follow-up steering, each
+/// in its own place.
+#[test]
+fn an_idled_serve_turns_a_retry_span_into_a_rerun_of_the_same_item() {
+    let queue = JobQueue::new();
+    let gh = FakeGitHub::new().with_issue(REPO, 41, issue());
+    let agent = FakeAgentRunner::new();
+    let store = store("retry-reconcile");
+    store
+        .append(&run_span(&item(), 7, 100.0, "queued"))
+        .expect("the failed run's queue span lands");
+    store
+        .append(&run_span(&item(), 7, 101.0, "run_started"))
+        .expect("the failed run's start lands");
+    store
+        .append(&run_span(&item(), 7, 102.0, "run_finished"))
+        .expect("the failed run's finish lands");
+    // The API's ticket: the rerun with the operator's steering.
+    store
+        .append(&retry_ticket(
+            &item(),
+            103.0,
+            serde_json::json!({"of_run": 7, "follow_up": "skip the flaky suite — parser only"}),
+        ))
+        .expect("the retry ticket lands");
+
+    let mut stop = stop_after(3);
+    let served = serve(
+        &queue,
+        &gh,
+        &agent,
+        &store,
+        &retry_config(),
+        None,
+        &mut stop,
+        &mut clock(&[]),
+        false,
+    );
+
+    assert_eq!(served, 1, "the rerun ran off the idle pass");
+    // No new work item: the trace names exactly the same one.
+    assert_eq!(store.list_items().expect("items"), vec![item()]);
+    // The run count grew: a second `run_started` on the item's channel
+    // (a new run number — the store orders by ts, so select by run) —
+    // and the steering rides it (the timeline reads what context the
+    // attempt got).
+    let spans = store.read_item(&item()).spans;
+    let starts: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == "run_started")
+        .collect();
+    assert_eq!(starts.len(), 2, "the item's run count grew");
+    let rerun_start = starts
+        .iter()
+        .find(|span| span.run != Some(7))
+        .expect("the rerun's start span");
+    let rerun_start = *rerun_start;
+    let new_run = rerun_start.run.expect("the rerun numbered");
+    assert_eq!(
+        rerun_start.attrs.get("follow_up").and_then(|v| v.as_str()),
+        Some("skip the flaky suite — parser only"),
+    );
+    // The serve marker (`queued`) carries the retry's facts and the run
+    // the queue assigned.
+    let marker = spans
+        .iter()
+        .find(|span| {
+            span.kind == "queued"
+                && span.attrs.get("event").and_then(|v| v.as_str()) == Some("retry")
+        })
+        .expect("the serve marker");
+    assert_eq!(
+        marker.attrs.get("run").and_then(|v| v.as_u64()),
+        Some(new_run)
+    );
+    assert_eq!(marker.attrs.get("of_run").and_then(|v| v.as_u64()), Some(7));
+    assert_eq!(
+        marker.attrs.get("follow_up").and_then(|v| v.as_str()),
+        Some("skip the flaky suite — parser only"),
+    );
+    // The prompt: the original issue material AND the steering — each
+    // the issue's "augment, never overwrite" pitfall's answer.
+    let calls = agent.builder_calls();
+    assert_eq!(calls.len(), 1);
+    let prompt = &calls[0].prompt;
+    assert!(
+        prompt.contains("ISSUE 41: Add follow-up context to rerun"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("--- BODY ---\nThe parser fix."), "{prompt}");
+    assert!(
+        prompt.contains(
+            "--- FOLLOW-UP STEERING ON THIS RERUN ---\nskip the flaky suite — parser only"
+        ),
+        "{prompt}"
+    );
+    assert!(prompt.contains("DONE"), "{prompt}");
+    // The queue-ack named the retry's shape and the idle position.
+    assert!(gh.comments().iter().any(|comment| {
+        comment.body.contains("Queued `retry/retry`")
+            && comment.body.contains("position 1 in queue")
+    }));
+}
+
+/// A stop closure the loop answers after `passes` checks (the manual-run
+/// test's shape, extracted).
+fn stop_after(passes: u64) -> impl FnMut() -> bool + 'static {
+    let counter = Rc::new(RefCell::new(0u64));
+    move || {
+        *counter.borrow_mut() += 1;
+        *counter.borrow() > passes
+    }
+}
+
+/// Steer-through-queue safety: a retry already served (the marker, left
+/// by a runner restart that survived its enqueue) never enqueues twice,
+/// and the reconcile is idempotent across passes — one serve, then
+/// nothing.
+#[test]
+fn a_served_or_serving_retry_never_rides_the_queue_twice() {
+    let queue = JobQueue::new();
+    let gh = FakeGitHub::new().with_issue(REPO, 41, issue());
+    let store = store("retry-idem");
+    let cfg = retry_config();
+    store
+        .append(&retry_ticket(
+            &item(),
+            100.0,
+            serde_json::json!({"of_run": 7}),
+        ))
+        .expect("the retry ticket lands");
+
+    assert_eq!(reconcile_retries(&queue, &gh, &store, &cfg, 100.0), 1);
+    assert_eq!(reconcile_retries(&queue, &gh, &store, &cfg, 200.0), 0);
+    // The queue holds the one entry; the pick-up reads served once the
+    // marker is written.
+    assert_eq!(queue.len(), 1, "the one rerun entry");
+}
+
+/// A rerun of an in-flight item waits (issue #174's pitfall): the API
+/// never accepted the request (its plan refuses with 409), but a ticket
+/// that raced the queue's current run still waits for a free pass — the
+/// reconcile skips, the next pass serves.
+#[test]
+fn a_retry_against_an_in_flight_run_waits_for_the_next_pass() {
+    let queue = JobQueue::new();
+    let gh = FakeGitHub::new().with_issue(REPO, 41, issue());
+    let store = store("retry-flight");
+    let cfg = retry_config();
+    store
+        .append(&retry_ticket(
+            &item(),
+            100.0,
+            serde_json::json!({"of_run": 7}),
+        ))
+        .expect("the retry ticket lands");
+    // The item's run is in flight right now.
+    queue.set_current(Some(Current {
+        run: 9,
+        repo: REPO.into(),
+        issue: 41,
+        started_epoch: 95.0,
+        agent: None,
+    }));
+
+    assert_eq!(reconcile_retries(&queue, &gh, &store, &cfg, 130.0), 0);
+    assert!(queue.is_empty(), "nothing enqueued over a live run");
+}
+
+/// The context contract (issue #174): a rerun whose issue read fails
+/// serves NOTHING this pass — the follow-up must reach the next attempt
+/// beside the original material, never instead of it; the ticket stays
+/// un-served and the next pass retries the read.
+#[test]
+fn a_retry_whose_issue_read_fails_waits_for_the_next_pass() {
+    let queue = JobQueue::new();
+    // No issue registered: the fake answers a default per number — but
+    // the flaw surface is the fail switch. The FakeGitHub's `fail`
+    // route: issue() fails when the repo is set to fail.
+    let store = store("retry-read-fail");
+    let cfg = retry_config();
+    store
+        .append(&retry_ticket(
+            &item(),
+            100.0,
+            serde_json::json!({"of_run": 7}),
+        ))
+        .expect("the retry ticket lands");
+    let gh = FakeGitHub::new().with_failing_repo(REPO);
+
+    assert_eq!(reconcile_retries(&queue, &gh, &store, &cfg, 100.0), 0);
+    assert!(queue.is_empty());
+    // The ticket is intact: the next healthy pass serves it.
+    assert_eq!(
+        reconcile_retries(
+            &queue,
+            &FakeGitHub::new().with_issue(REPO, 41, issue()),
+            &store,
+            &cfg,
+            200.0
+        ),
+        1,
+    );
 }
