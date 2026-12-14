@@ -224,6 +224,12 @@ reviewers = []
 # and the store round-trip add 84 panicking calls (test and contract
 # verdicts only; the production paths answer words and Result, never a
 # panic). Every other limit is untouched.
+# issue #258: the ratchet moves for the task-lifecycle reconciliation —
+# the pure `spiral_core::reconcile` regressions' plan-count verdicts,
+# the source-switch validation verdicts and the fold's check-surfacing
+# serialisation verdict add 1 panicking call (a test verdict only; the
+# production paths answer words and Option, never a panic). Every other
+# limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -232,7 +238,7 @@ limit = 36
 since = "2026-12-14T13:25:02Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2783
+limit = 2784
 since = "2026-12-14T13:25:02Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
