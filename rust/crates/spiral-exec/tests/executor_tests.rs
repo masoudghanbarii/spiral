@@ -12,9 +12,10 @@ use spiral_core::factory::{Factory, Mode};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::ItemState;
 use spiral_core::verify::DAEMON_MARKER;
+use spiral_core::verify::{feedback_comment, parse_criteria, Overall};
 use spiral_exec::agent::{AgentError, FakeAgentRunner};
 use spiral_exec::executor::{execute, Outcome, RETRY_LIMIT};
-use spiral_exec::github::{CommentCall, FakeGitHub, Issue};
+use spiral_exec::github::{CommentCall, FakeGitHub, Issue, PullRequest};
 use spiral_exec::ingest_github::views_from_store;
 use spiral_exec::prober::{FakeProber, ProbeOutcome};
 use spiral_store::trace::TraceStore;
@@ -792,6 +793,216 @@ fn run_verifier_action() -> Action {
         pr: 5,
         sha: SHA.into(),
     }
+}
+
+// Issue #248: the evidence gates — visual proof and failure-mode test
+// coverage — beside the criteria and CI checks.
+
+/// Configure the fake's verifier material: issue, diff, changed paths
+/// and the PR the `pr` read answers with.
+fn gate_gh(body: &str, files: Vec<String>, diff: &str) -> FakeGitHub {
+    FakeGitHub::new()
+        .with_issue(REPO, 29, issue_with_criteria())
+        .with_diff(REPO, 5, diff)
+        .with_files(REPO, 5, files)
+        .with_pr(
+            REPO,
+            "agent/issue-29",
+            PullRequest::open(5, SHA, "2026-12-14T09:00:00Z").titled("the change", body),
+        )
+}
+
+#[test]
+fn a_visual_pr_without_rendered_proof_is_held_by_the_gate() {
+    let mut h = Harness::new("verifier-visual-missing");
+    h.gh = gate_gh(
+        "A careful change, described, with no proof of the rendering.",
+        vec!["rust/crates/spiral-app/src/ui.rs".into()],
+        "diff --git a/ui b/ui\n+ui.label(\"hello\");\n",
+    );
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    let outcome = h.exec(&run_verifier_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1);
+    // The criteria passed but the gate holds the verdict.
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("fail")
+    );
+    assert!(spans[0]
+        .attrs
+        .get("note")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .contains("without rendered proof"));
+    // The evidence checks ride the structured verdict.
+    assert_eq!(
+        spans[0].attrs.get("visual").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        spans[0]
+            .attrs
+            .get("visual_evidence")
+            .and_then(Value::as_str),
+        Some("missing")
+    );
+    assert!(
+        spans[0].attrs.get("requires_human_review").is_none(),
+        "the plain missing case is non-compliant, not a review request"
+    );
+}
+
+#[test]
+fn a_visual_pr_with_a_screenshot_passes_the_gate() {
+    let mut h = Harness::new("verifier-visual-proof");
+    h.gh = gate_gh(
+        "The change, rendered:\n\n![after](https://github.com/user-attachments/assets/after.png)",
+        vec!["rust/crates/spiral-app/src/ui.rs".into()],
+        "diff --git a/ui b/ui\n+ui.label(\"hello\");\n",
+    );
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    let outcome = h.exec(&run_verifier_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("pass")
+    );
+    assert_eq!(
+        spans[0]
+            .attrs
+            .get("visual_evidence")
+            .and_then(Value::as_str),
+        Some("present")
+    );
+}
+
+#[test]
+fn a_headless_visual_pr_is_flagged_for_human_review() {
+    let mut h = Harness::new("verifier-visual-headless");
+    h.gh = gate_gh(
+        "visual-evidence: headless — this run has no display, the rendering \
+         could not be captured",
+        vec!["rust/crates/spiral-app/src/ui.rs".into()],
+        "diff --git a/ui b/ui\n+ui.label(\"hello\");\n",
+    );
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    let outcome = h.exec(&run_verifier_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1);
+    // Held — never a merge verdict — but flagged as review-required.
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("fail")
+    );
+    assert_eq!(
+        spans[0]
+            .attrs
+            .get("requires_human_review")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    assert!(spans[0]
+        .attrs
+        .get("visual_evidence")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .contains("headless"));
+}
+
+#[test]
+fn a_sandbox_pr_without_failure_mode_tests_is_held() {
+    let mut h = Harness::new("verifier-sandbox-missing");
+    h.gh = gate_gh(
+        "",
+        vec!["rust/crates/spiral-exec/src/sandbox.rs".into()],
+        "diff --git a/s b/s\n+fn run(command: &str) {\n+    spawn(command)\n+}",
+    );
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    let outcome = h.exec(&run_verifier_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("fail")
+    );
+    assert_eq!(
+        spans[0].attrs.get("visual").and_then(Value::as_bool),
+        Some(false)
+    );
+    let modes = spans[0]
+        .attrs
+        .get("missing_failure_modes")
+        .and_then(Value::as_array)
+        .expect("the missing modes ride along");
+    assert_eq!(modes.len(), 3);
+    assert!(spans[0]
+        .attrs
+        .get("note")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .contains("missing failure-mode tests"));
+}
+
+#[test]
+fn a_sandbox_pr_with_the_failure_mode_tests_is_accepted() {
+    let mut h = Harness::new("verifier-sandbox-covered");
+    let diff = "diff --git a/s b/s\n\
+                +fn run(command: &str) {\n\
+                +    spawn(command)\n\
+                +}\n\
+                +#[test]\n\
+                +fn envs_do_not_leak_into_the_child() {}\n\
+                +#[test]\n\
+                +fn partial_result_write_is_not_published() {}\n\
+                +#[test]\n\
+                +fn malformed_input_is_rejected() {}\n";
+    h.gh = gate_gh(
+        "",
+        vec!["rust/crates/spiral-exec/src/sandbox.rs".into()],
+        diff,
+    );
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    let outcome = h.exec(&run_verifier_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("pass")
+    );
+    assert!(
+        spans[0].attrs.get("missing_failure_modes").is_none(),
+        "nothing missing, nothing to record"
+    );
+}
+
+/// The evidence gate failures reach the author through the feedback
+/// comment's note line.
+#[test]
+fn the_gate_failure_reaches_the_feedback_comment() {
+    let verdict = spiral_core::verify::Verdict {
+        item: "masoudghanbarii/spiral#29".parse().unwrap(),
+        pr: Some(5),
+        sha: SHA.into(),
+        model: "model/one".into(),
+        overall: Overall::Fail,
+        results: Vec::new(),
+        note: "visual change without rendered proof: add a screenshot or video".into(),
+    };
+    let comment = feedback_comment(&verdict, &parse_criteria(CRITERIA_BODY));
+    assert!(comment.contains("Note: visual change without rendered proof"));
+    assert!(comment.contains("push to the same branch"));
 }
 
 fn comment_action(body: &str, purpose: spiral_core::decide::CommentPurpose) -> Action {

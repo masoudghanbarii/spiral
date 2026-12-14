@@ -35,6 +35,7 @@ use spiral_core::decide::{
     is_settled_kind, Action, Capability, ACTION_ABANDONED, ACTION_DONE, ACTION_FAILED,
     ACTION_SHADOW, CONTRADICTION,
 };
+use spiral_core::evidence;
 use spiral_core::factory::Mode;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::verify::{
@@ -767,6 +768,15 @@ fn run_verifier(
     let checks = gh.checks(repo, pr).map_err(EffectError::Gh)?;
     let ci = ci_summary(&checks);
 
+    // The evidence material (issue #248): the changed paths and the PR
+    // description — the visual-evidence gate and the failure-mode
+    // coverage gate run beside the criteria and CI checks.
+    let changed = gh.pr_files(repo, pr).map_err(EffectError::Gh)?;
+    let paths: Vec<&str> = changed.iter().map(String::as_str).collect();
+    let pr_view = gh.pr(repo, pr).map_err(EffectError::Gh)?;
+    let pr_body = pr_view.body.unwrap_or_default();
+    let assessment = evidence::assess(&paths, &diff, &pr_body);
+
     let prompt = render_verifier_prompt(
         template,
         &issue.title,
@@ -795,6 +805,10 @@ fn run_verifier(
             }
         };
         let verdict = parse_verdict(&answer, &criteria, item, Some(pr), sha, model);
+        // The evidence gates beside the criteria (issue #248): a gate
+        // failure holds the verdict with the missing evidence in the
+        // note, whatever the criteria themselves said.
+        let verdict = assessment.gate.enforce(verdict);
         // An `error` verdict of a model with a next model left counts
         // for nothing — the fallback's own answer says whether this
         // attempt produced a verdict at all.
@@ -812,10 +826,17 @@ fn run_verifier(
                     && span.attrs.get("sha").and_then(Value::as_str) == Some(sha)
             })
             .count() as u64;
-        append(
-            store,
-            verdict_span(&verdict, &criteria, attempt, now, factory_version),
-        );
+        append(store, {
+            let mut span = verdict_span(&verdict, &criteria, attempt, now, factory_version);
+            // The evidence checks ride the structured verdict
+            // (issue #248): visual classification, visual-evidence
+            // reading, missing failure-mode tests, the human-review
+            // flag.
+            for (key, value) in assessment.attrs() {
+                span.attrs.insert(key, value);
+            }
+            span
+        });
         return match verdict.overall {
             Overall::Error => Err(EffectError::Agent(AgentError::Output(verdict.note))),
             _ => Ok(()),

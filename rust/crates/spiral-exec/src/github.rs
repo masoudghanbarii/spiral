@@ -206,6 +206,10 @@ pub trait GitHub {
     /// ADR-0001 D7): the soak-policy `changed_files` material, in gh's
     /// order.
     fn pr_files(&self, repo: &str, pr: u64) -> Result<Vec<String>, GhError>;
+    /// One pull request by number (issue #248): the verifier's
+    /// visual-evidence material — the description is where screenshots,
+    /// videos and the headless declaration are recorded.
+    fn pr(&self, repo: &str, pr: u64) -> Result<PullRequest, GhError>;
     /// Publish one release on `repo` (issue #33, ADR-0001 D7): create the
     /// Git tag `tag` at `target_sha` with `notes` as the release body.
     /// The executor performs this only in mode `On`.
@@ -1222,6 +1226,30 @@ impl GitHub for FakeGitHub {
             .unwrap_or_default())
     }
 
+    /// One PR by number (issue #248): the configured one, else a
+    /// bodyless stand-in — the same default shape the other reads
+    /// answer with, so a test that never configured the PR gets the
+    /// "no description" reading rather than an error.
+    fn pr(&self, repo: &str, pr: u64) -> Result<PullRequest, GhError> {
+        self.fail(repo)?;
+        let found = self
+            .prs
+            .iter()
+            .filter(|((key_repo, _), _)| key_repo == repo)
+            .flat_map(|(_, prs)| prs.iter())
+            .find(|candidate| candidate.number == pr)
+            .cloned();
+        Ok(found.unwrap_or_else(|| PullRequest {
+            number: pr,
+            title: format!("pr {pr}"),
+            body: None,
+            head_sha: String::new(),
+            state: "open".into(),
+            created_at: String::new(),
+            merged_at: None,
+        }))
+    }
+
     fn create_release(
         &self,
         repo: &str,
@@ -2189,6 +2217,23 @@ impl GitHub for GhCli {
         parse_pr_files(&value)
     }
 
+    /// One pull request by number (issue #248): `gh pr view <pr> --json
+    /// number,title,body,headRefOid,state,createdAt,mergedAt` — the
+    /// verifier's visual-evidence material (the description).
+    fn pr(&self, repo: &str, pr: u64) -> Result<PullRequest, GhError> {
+        let args = vec![
+            "pr".to_string(),
+            "view".to_string(),
+            pr.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--json".into(),
+            "number,title,body,headRefOid,state,createdAt,mergedAt".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        parse_pr(&value)
+    }
+
     /// Publish one release (issue #33): `gh release create <tag>
     /// --target <sha> --notes <notes>`. The response (the release URL)
     /// goes unread; the exit status answers the call.
@@ -2501,30 +2546,42 @@ fn parse_pr_list(value: &Value) -> Result<Vec<PullRequest>, GhError> {
         .ok_or_else(|| GhError::Json("pr list is not an array".into()))?;
     let mut prs = Vec::with_capacity(entries.len());
     for entry in entries {
-        prs.push(PullRequest {
-            number: entry
-                .get("number")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| GhError::Json("pr has no number".into()))?,
-            title: entry
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            body: entry
-                .get("body")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            head_sha: as_string(entry.get("headRefOid"), "pr headRefOid")?,
-            state: as_string(entry.get("state"), "pr state")?.to_lowercase(),
-            created_at: as_string(entry.get("createdAt"), "pr createdAt")?,
-            merged_at: entry
-                .get("mergedAt")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        });
+        prs.push(parse_pr_object(entry)?);
     }
     Ok(prs)
+}
+
+/// One pull request from one gh JSON entry (`number,title,body,
+/// headRefOid,state,createdAt,mergedAt`).
+fn parse_pr_object(entry: &Value) -> Result<PullRequest, GhError> {
+    Ok(PullRequest {
+        number: entry
+            .get("number")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| GhError::Json("pr has no number".into()))?,
+        title: entry
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        body: entry
+            .get("body")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        head_sha: as_string(entry.get("headRefOid"), "pr headRefOid")?,
+        state: as_string(entry.get("state"), "pr state")?.to_lowercase(),
+        created_at: as_string(entry.get("createdAt"), "pr createdAt")?,
+        merged_at: entry
+            .get("mergedAt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+/// One pull request as `gh pr view` answers it: the same shape as the
+/// list entries, as a single object (issue #248).
+fn parse_pr(value: &Value) -> Result<PullRequest, GhError> {
+    parse_pr_object(value)
 }
 
 /// One check-run row → a [`CheckRun`] (issue #253). `external_id` and

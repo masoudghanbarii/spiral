@@ -20,6 +20,7 @@ pub mod defects;
 pub mod delivery;
 pub mod delivery_gaps;
 pub mod error_classification;
+pub mod evidence;
 pub mod experiment;
 pub mod factory;
 pub mod force_start;
