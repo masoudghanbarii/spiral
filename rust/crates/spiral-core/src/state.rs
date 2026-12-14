@@ -201,6 +201,20 @@ pub fn fold(spans: &[Span]) -> ItemView {
                     state = Some(ItemState::Queued);
                 }
             }
+            // The drain re-queue (issue #155): a waiting job handed to
+            // the fresh queue after a definition reload. The same guard
+            // as `queued` — a run in flight is never dragged back — and
+            // the fresh run id rides the span itself (`run`), so the
+            // view's run list grows with the new number (from_run stays
+            // in the attrs, readable in the trail).
+            "run_requeued" => {
+                if !matches!(
+                    state,
+                    Some(ItemState::Building) | Some(ItemState::Verifying)
+                ) {
+                    state = Some(ItemState::Queued);
+                }
+            }
             // Per-action failure (issue #151): a discrete agent action —
             // file edit, command, tool call — that failed or ended
             // ambiguously. The counters surface both always; the failed

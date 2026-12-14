@@ -351,6 +351,7 @@ fn the_loop_judges_events_and_lives_through_a_break() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
@@ -546,6 +547,7 @@ fn the_agents_own_unmarked_comment_cannot_loop_the_intake() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
@@ -671,6 +673,7 @@ fn a_runaway_item_stops_at_the_run_count_ceiling() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
@@ -812,6 +815,7 @@ fn a_sha_no_known_commit_explains_is_named_not_dropped() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
@@ -929,6 +933,7 @@ fn the_loop_recovered_gap_counts_the_whole_outage() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
@@ -996,6 +1001,7 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
         marker: "<!-- probe-runner -->".to_string(),
         provenance: spiral_store::provenance::ProvenanceIndex::new(),
         github: Some(&fake),
+        runner: None,
     };
 
     // The clock: the open, the event's judgement, the break.
@@ -1015,6 +1021,7 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
@@ -1093,6 +1100,7 @@ fn an_unwired_loop_queues_without_comments() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
@@ -1193,6 +1201,7 @@ fn a_self_identified_followup_is_stamped_with_the_inflight_run() {
         marker: "<!-- probe-runner -->".to_string(),
         provenance: spiral_store::provenance::ProvenanceIndex::new(),
         github: Some(&fake),
+        runner: None,
     };
     // The in-flight slot the runner thread keeps: run 452, unpinned.
     wiring.queue.set_current(Some(spiral_exec::runner::Current {
@@ -1220,6 +1229,7 @@ fn a_self_identified_followup_is_stamped_with_the_inflight_run() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
@@ -1347,6 +1357,7 @@ fn the_owner_gate_queues_the_resolved_and_skips_the_unresolved() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let store = TraceStore::open(&home).unwrap();
     let claims = claims_of(&home);
@@ -1419,6 +1430,7 @@ fn the_owner_gate_skips_the_unresolved_and_leaves_no_queue_entry() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let store = TraceStore::open(&home).unwrap();
     let claims = claims_of(&home);
@@ -1616,6 +1628,7 @@ fn loop_for_source(
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let store = store_of(home);
     let claims = claims_of(home);

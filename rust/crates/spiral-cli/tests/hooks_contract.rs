@@ -459,6 +459,7 @@ fn the_intake_records_a_signed_delivery_on_its_hook_and_none_on_a_rejected_one()
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let claims = match spiral_store::intake_claims::IntakeClaimStore::open(&home) {
         Ok(claims) => claims,

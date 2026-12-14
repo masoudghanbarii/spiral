@@ -4,7 +4,7 @@
 //! in tests is fine — the D2 purity gate covers `src/` only).
 
 use spiral_core::factory::{
-    factory_version, validate, Factory, Invariants, LoopGuardConfig, Mode, SCHEMA_VERSION,
+    factory_version, validate, warnings, Factory, Invariants, LoopGuardConfig, Mode, SCHEMA_VERSION,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -569,4 +569,83 @@ fn the_factory_version_matches_the_fnv1a_reference() {
         ("prompts/p.md".to_string(), "\u{e9}non-ascii\n".to_string()),
     ];
     assert_eq!(factory_version(&files), reference(&files));
+}
+
+// ------------------------------------------- the cross-field warnings (#155)
+
+/// A dead pair (issue #155): a sub-table set while the mode that would
+/// ever read it sits off. Diagnostics — named once each on the path
+/// style of `validate`'s messages, with a concrete alternative — never
+/// errors: an operator whose factory works today keeps it working.
+#[test]
+fn a_dead_ci_table_says_its_name_but_parses() {
+    let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace("[models]", "[ci]\ncode_paths = [\"src/**\"]\n[models]");
+    let factory = Factory::parse(&text).expect("the dead pair is valid TOML and a valid factory");
+    let warnings = warnings(&factory);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("factory.toml: the [ci] table is set while modes.optimize is off"),
+        "the message names the table and the mode: {warnings:?}"
+    );
+    assert!(
+        warnings[0].contains("e.g."),
+        "the message carries a concrete alternative: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_dead_intake_routing_table_warns_under_shadow_too() {
+    // The routing set while the intake mode sits in shadow — shadow
+    // never reads it either; only `on` would.
+    let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+        "[improve]",
+        "[intake_routing]\nrepos = [\"masoudghanbarii/spiral\"]\n[improve]",
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    let warnings = warnings(&factory);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .starts_with("factory.toml: the [intake_routing] table is set while modes.intake"),
+        "the message names the table and the current mode: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_dead_quality_budget_warns_when_delivery_sits_off() {
+    let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace("[models]", "[quality_budget]\nmetrics = []\n[models]");
+    let factory = Factory::parse(&text).expect("parses");
+    let warnings = warnings(&factory);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("factory.toml: the [quality_budget] table"),
+        "the message names the table and the mode: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_factory_that_uses_its_tables_warns_not() {
+    // The same tables, with the modes that read them turned up: no
+    // dead pair, no warning.
+    let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace(
+            "[models]",
+            "[ci]\ncode_paths = [\"src/**\"]\n[quality_budget]\nmetrics = []\n[models]",
+        )
+        .replace(
+            "[improve]",
+            "[intake_routing]\nrepos = [\"masoudghanbarii/spiral\"]\n[improve]",
+        )
+        .replace(
+            "intake = \"off\"",
+            "intake = \"on\"\noptimize = \"shadow\"\ndelivery = \"shadow\"",
+        );
+    let factory = Factory::parse(&text).expect("parses");
+    assert!(
+        warnings(&factory).is_empty(),
+        "every table has its mode on: {:?}",
+        warnings(&factory)
+    );
 }

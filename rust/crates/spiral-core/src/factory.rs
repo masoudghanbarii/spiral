@@ -750,6 +750,40 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 }
 
+/// The cross-field diagnostics (issue #155): a sub-table set while the
+/// capability that would ever read it sits off — a partial section, dead
+/// configuration a hot-reload cycle would happily keep. Diagnostics,
+/// never errors: an operator whose factory works today keeps it working;
+/// the daemon, `spiral factory check` and the reload log say the dead
+/// part's name so the substitution never passes silently. One message
+/// per dead pair, each naming the table, the mode and one concrete
+/// alternative.
+pub fn warnings(factory: &Factory) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if factory.ci != Ci::default() && factory.modes.optimize == Mode::Off {
+        warnings.push(
+            "factory.toml: the [ci] table is set while modes.optimize is off — the CI rules are \
+             never consulted (e.g. set modes.optimize = \"shadow\" to classify, or drop the table)"
+                .into(),
+        );
+    }
+    if !factory.intake_routing.is_absent() && factory.modes.intake != Mode::On {
+        warnings.push(format!(
+            "factory.toml: the [intake_routing] table is set while modes.intake is {} — the \
+             routing is never consulted (e.g. set modes.intake = \"on\", or drop the table)",
+            factory.modes.intake
+        ));
+    }
+    if factory.quality_budget.is_some() && factory.modes.delivery == Mode::Off {
+        warnings.push(
+            "factory.toml: the [quality_budget] table is set while modes.delivery is off — the \
+             budget is never enforced (e.g. set modes.delivery = \"shadow\", or drop the table)"
+                .into(),
+        );
+    }
+    warnings
+}
+
 /// `owner/name`: exactly one `/`, both halves non-empty.
 fn is_owner_slash_name(repo: &str) -> bool {
     match repo.split_once('/') {

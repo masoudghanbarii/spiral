@@ -186,6 +186,11 @@ struct QueueInner {
     available: Condvar,
     /// The job being run, for the queue-ack's "current" line.
     current: Mutex<Option<Current>>,
+    /// The drain flag (issue #155): set once per hot-reload cycle, it
+    /// stops every dequeue — the runner thread's loop sees it between
+    /// runs (an in-flight run always completes first), and the parked
+    /// empty-queue wait is woken by [`JobQueue::begin_drain`].
+    draining: Mutex<bool>,
 }
 
 /// The run in flight (issue #41): the queue-ack comment's `current`
@@ -344,6 +349,52 @@ impl JobQueue {
         // A spurious wakeup leaves the queue empty: a push notifies
         // after the lock is released again, so the caller re-checks.
         jobs.pop_front()
+    }
+
+    // The drain side (issue #155): a hot-reload cycle stops the
+    // dequeues without touching a healthy in-flight run — the flag
+    // says stop, the jobs stay in the queue for the requeue.
+
+    /// Stop the dequeues (issue #155): every later `serve` pass sees
+    /// the flag at its loop top — after the in-flight run, never
+    /// during one — and an empty-queue park wakes up instead of
+    /// waiting out its timeout. Returns how many jobs waited.
+    pub fn begin_drain(&self) -> usize {
+        {
+            let mut draining = self
+                .inner
+                .draining
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *draining = true;
+        }
+        // The parked wait wakes on the flag; an empty queue's runner
+        // pass sees it at the loop top.
+        self.inner.available.notify_all();
+        self.len()
+    }
+
+    /// Whether [`JobQueue::begin_drain`] has been called: the runner
+    /// loop's exit condition after the in-flight run lands.
+    pub fn is_draining(&self) -> bool {
+        *self
+            .inner
+            .draining
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Hand back every waiting job (issue #155): the drained queue's
+    /// rest, in order, each with the run id it was assigned at enqueue
+    /// time. The requeue never reuses those ids — the fresh queue
+    /// assigns its own, the per-process counter keeps rising.
+    pub fn drain_pending(&self) -> Vec<(IntakeJob, u64)> {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.drain(..).collect()
     }
 }
 
@@ -1278,6 +1329,15 @@ pub fn serve(
     let mut last_reconcile = f64::NEG_INFINITY;
     loop {
         if stop() {
+            return served;
+        }
+        // The drain (issue #155): the flag is seen only between runs —
+        // the in-flight run above finished recording before the loop
+        // came back here, so a drain never interrupts a healthy run
+        // and never marks it failed. The waiting jobs stay where they
+        // are; the draining host re-homes them (fresh run ids) with
+        // the reloaded wiring.
+        if queue.is_draining() {
             return served;
         }
         let Some((job, run)) = queue.try_pop() else {

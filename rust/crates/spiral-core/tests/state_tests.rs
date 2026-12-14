@@ -904,3 +904,47 @@ fn a_failed_action_counts_without_rewriting_reached_states() {
     assert_eq!(view.state, Some(ItemState::Merged));
     assert_eq!(view.action_failures, 1);
 }
+
+// ----------------------------------------------- the drain re-queue (#155)
+
+/// `run_requeued` (issue #155) — the drain's hand-off row — lands in the
+/// table exactly as `queued` does: the item is waiting again.
+#[test]
+fn table_row_run_requeued_is_queued() {
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "run_requeued",
+        Some(12),
+        json!({"from_run": 11}),
+    )]);
+    assert_eq!(state_of(&view), Some(ItemState::Queued));
+    // Both run ids are readable: the fresh one first (`runs` grows with
+    // the new number), the handed-off one in the trail.
+    assert_eq!(view.runs, vec![12]);
+    // A run in flight is never dragged back to waiting.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_requeued",
+            Some(12),
+            json!({"from_run": 11}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_requeued",
+            Some(12),
+            json!({"from_run": 11}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}

@@ -1108,6 +1108,165 @@ fn pop_wait_returns_the_first_job_and_none_when_empty() {
     assert_eq!(popped.1, run);
 }
 
+// ----------------------------------------------------------------- drain
+
+#[test]
+fn begin_drain_before_serve_ends_it_immediately_and_jobs_wait() {
+    // The flag set before the loop starts: no dequeue, no run, the
+    // waiting jobs intact for the requeue (issue #155).
+    let queue = JobQueue::new();
+    let (run1, _) = queue.push(job(0.0));
+    let (run2, _) = queue.push(job(0.0));
+    queue.begin_drain();
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let store = store("drain-pre");
+    let cfg = config(&["alpha"]);
+    let mut stop = || false;
+    let mut now = clock(&[]);
+
+    let served = serve(
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+    );
+
+    assert_eq!(served, 0);
+    assert_eq!(agent.build_calls(), 0);
+    // The waiting jobs come back, in order, with the ids they had —
+    // the requeue reads them (`from_run`), then pushes fresh ones.
+    let waiting = queue.drain_pending();
+    assert_eq!(waiting.len(), 2);
+    assert_eq!(waiting[0].1, run1);
+    assert_eq!(waiting[1].1, run2);
+    assert!(queue.is_empty());
+    assert!(queue.current().is_none());
+}
+
+#[test]
+fn a_drain_completes_the_in_flight_run_and_never_marks_it_failed() {
+    // The flag lands mid-run — set inside the run's own clock ticks —
+    // and the synchronous `run_one` returns before the loop sees it, so
+    // the run's trail is whole: a drain never interrupts a healthy run
+    // (issue #155). The waiting job stays in the queue for the requeue.
+    let queue = JobQueue::new();
+    queue.push(job(0.0));
+    let (run2, _) = queue.push(job(0.0));
+    let store = store("drain-inflight");
+    let loop_queue = queue.clone();
+    let drain_queue = queue.clone();
+    let loop_store = store.clone();
+    let worker = std::thread::spawn(move || {
+        let gh = FakeGitHub::new();
+        let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+        let cfg = config(&["alpha"]);
+        let mut stop = || false;
+        // The clock that also begins the drain: the flag lands during
+        // the first run — exactly the race a hot reload would lose to —
+        // and the stamps rise so the trail's order stays readable.
+        let tick = std::cell::Cell::new(0u64);
+        let mut now = move || {
+            drain_queue.begin_drain();
+            let value = 1000.0 + tick.get() as f64 * 5.0;
+            tick.set(tick.get() + 1);
+            value
+        };
+        serve(
+            &loop_queue,
+            &gh,
+            &agent,
+            &loop_store,
+            &cfg,
+            None,
+            &mut stop,
+            &mut now,
+            false,
+        )
+    });
+    let served = worker.join().expect("the runner thread joins");
+
+    assert_eq!(served, 1, "the in-flight run completed before the drain");
+    // The run's own trail is whole: started, assembled, exited — never
+    // a failed run stamped by a drain. The waiting job keeps its old
+    // id (the requeue records it as `from_run`, then pushes a fresh
+    // one).
+    assert_eq!(
+        item_kinds(&store),
+        ["run_started", "context_assembled", "agent_exit"]
+    );
+    assert!(queue.current().is_none());
+    let waiting = queue.drain_pending();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].1, run2);
+    assert!(queue.is_empty());
+}
+
+#[test]
+fn begin_drain_wakes_a_parked_serve() {
+    // The empty-queue park: the flag's notify_all cuts the 30s wait —
+    // the runner never waits a full window to notice a drain (issue
+    // #155).
+    let queue = JobQueue::new();
+    let loop_queue = queue.clone();
+    let park_store = store("drain-wake");
+    let worker = std::thread::spawn(move || {
+        let gh = FakeGitHub::new();
+        let agent = FakeAgentRunner::new();
+        let cfg = config(&["alpha"]);
+        let mut stop = || false;
+        let mut now = clock(&[]);
+        serve(
+            &loop_queue,
+            &gh,
+            &agent,
+            &park_store,
+            &cfg,
+            None,
+            &mut stop,
+            &mut now,
+            true,
+        )
+    });
+    // The runner parks on the empty queue.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let started = std::time::Instant::now();
+    queue.begin_drain();
+    let served = worker.join().expect("the runner thread joins");
+
+    assert_eq!(served, 0);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "the parked wait woke on the drain, not on its window"
+    );
+}
+
+#[test]
+fn fresh_ids_keep_rising_across_a_drain_cycle() {
+    // The requeue is a push onto the fresh queue: the drained jobs'
+    // old ids are recorded in the hand-off spans, never reused — the
+    // process-global counter only rises (issue #155).
+    let old = JobQueue::new();
+    let (run1, _) = old.push(job(0.0));
+    let (run2, _) = old.push(job(0.0));
+    old.begin_drain();
+    let waiting = old.drain_pending();
+    assert_eq!(
+        waiting.iter().map(|(_, id)| *id).collect::<Vec<_>>(),
+        vec![run1, run2]
+    );
+    // The fresh queue of the new cycle: the re-pushes sit strictly
+    // above every id the last cycle handed out, in queue order.
+    let fresh = JobQueue::new();
+    let (re1, _) = fresh.push(waiting[0].0.clone());
+    let (re2, _) = fresh.push(waiting[1].0.clone());
+    assert_ne!(re1, run1);
+    assert_ne!(re1, run2);
+    assert_ne!(re2, run1);
+    assert_ne!(re2, run2);
+    assert!(
+        re1 > run1 && re1 < re2,
+        "monotonic across the cycle: {run1} {run2} then {re1} {re2}"
+    );
+}
+
 // ------------------------------------------------- the intake's ack side
 
 #[test]

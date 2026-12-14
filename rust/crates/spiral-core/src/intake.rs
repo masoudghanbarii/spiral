@@ -1300,6 +1300,101 @@ pub fn stream_recovered_span(gap_s: f64, ts: &str, factory: &str) -> Span {
     )
 }
 
+/// `drain_started` (issue #155): the daemon saw a changed definition and
+/// stopped dequeuing — in-flight runs finish, waiting jobs are re-queued
+/// with fresh run ids. Fleet-level: `pending` is the waiting jobs' count,
+/// `in_flight` the run id still running (or null).
+pub fn drain_started_span(pending: usize, in_flight: Option<u64>, ts: &str, factory: &str) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("pending".into(), json!(pending));
+    attrs.insert(
+        "in_flight".into(),
+        in_flight.map(|run| json!(run)).unwrap_or(Value::Null),
+    );
+    intake_span(
+        format!("drain_started|{ts}"),
+        ts,
+        None,
+        "drain_started",
+        attrs,
+        factory,
+    )
+}
+
+/// `run_requeued` (issue #155): one waiting job handed from the drained
+/// queue to the fresh one, with a fresh run id — `from_run` the old
+/// number and `run` the new one, so the fold's run list only ever grows.
+pub fn run_requeued_span(
+    job: &IntakeJob,
+    from_run: u64,
+    run: u64,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = event_attrs_event(&job.event, &job.action, &job.delivery);
+    attrs.insert("from_run".into(), json!(from_run));
+    let raw = format!("run_requeued|{}|{from_run}|{run}", job.delivery);
+    Span::new(
+        span_id("spiral", &raw),
+        ts.to_string(),
+        Some(job.item.clone()),
+        Some(run),
+        Stage::Intake,
+        "run_requeued",
+        "spiral",
+        factory,
+        attrs,
+    )
+}
+
+/// `factory_reload_rejected` (issue #155): the changed definition does
+/// not load — every problem named, path-qualified (`factory.toml: …`);
+/// the daemon keeps its current wiring until the files load. Fleet-level.
+pub fn factory_reload_rejected_span(errors: &[String], ts: &str, factory: &str) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("errors".into(), json!(errors));
+    intake_span(
+        format!("factory_reload_rejected|{ts}"),
+        ts,
+        None,
+        "factory_reload_rejected",
+        attrs,
+        factory,
+    )
+}
+
+/// `factory_reloaded` (issue #155): the changed definition loaded and
+/// the daemon switched to it; `version` is the new factory version.
+/// Fleet-level.
+pub fn factory_reloaded_span(version: &str, ts: &str, factory: &str) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("version".into(), json!(version));
+    intake_span(
+        format!("factory_reloaded|{ts}|{version}"),
+        ts,
+        None,
+        "factory_reloaded",
+        attrs,
+        factory,
+    )
+}
+
+/// `drain_cleanup` (issue #155): the reload cycle's cleanup sweep —
+/// dead git-worktree stubs pruned, the drained queue's in-flight slot
+/// released. Fleet-level.
+pub fn drain_cleanup_span(worktrees_pruned: usize, ts: &str, factory: &str) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("worktrees_pruned".into(), json!(worktrees_pruned));
+    intake_span(
+        format!("drain_cleanup|{ts}"),
+        ts,
+        None,
+        "drain_cleanup",
+        attrs,
+        factory,
+    )
+}
+
 /// The event facts for a span keyed by an [`IntakeJob`] (whose `event`
 /// and `action` are already plain strings).
 fn event_attrs_event(event: &str, action: &str, delivery: &str) -> Map<String, Value> {

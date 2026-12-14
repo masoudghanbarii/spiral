@@ -28,14 +28,27 @@
 //! with or without a wiring: with one, every admitted job takes its run
 //! id at enqueue and the ack comment lands (warn-only) through the
 //! wiring's GitHub edge.
+//!
+//! The definition is hot-reloadable (issue #155): the daemon never
+//! restarts to pick up a `factory/` change. A [`FactoryWatch`] polls
+//! the definition per judged frame (and per reconnect), a cleanly
+//! loading change becomes a candidate, and the cycle of
+//! [`reload_cycle`] drains the runner — the in-flight run finishes,
+//! the waiting jobs are re-queued onto the fresh queue with fresh run
+//! ids — before the new definition, its owner resolutions and its
+//! runner wiring go live. A change that does not load is a
+//! `factory_reload_rejected` diagnostic named in full, and the daemon
+//! keeps working on its current wiring.
 
 use spiral_core::error_classification::classify_transport;
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::intake::{
-    admit, claimed_elsewhere_span, event_seen_span, loop_guard_rejection_span, notify_only_span,
-    parse_sse, queue_full_drop_span, queued_span, skipped_span, stream_error_classified_span,
-    stream_open_span, stream_recovered_span, unmatched_webhook_span, verify_signature_relayed,
-    Admit, IntakeState, SkipReason, SseEvent, WebhookEvent,
+    admit, claimed_elsewhere_span, drain_cleanup_span, drain_started_span, event_seen_span,
+    factory_reload_rejected_span, factory_reloaded_span, loop_guard_rejection_span,
+    notify_only_span, parse_sse, queue_full_drop_span, queued_span, run_requeued_span,
+    skipped_span, stream_error_classified_span, stream_open_span, stream_recovered_span,
+    unmatched_webhook_span, verify_signature_relayed, Admit, IntakeJob, IntakeState, SkipReason,
+    SseEvent, WebhookEvent,
 };
 use spiral_core::intake_registry::{
     intake_event_key, overlap_warnings, ClaimOutcome, IntakeDefinition,
@@ -158,34 +171,152 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
 
     // The shipped connection: one `curl` per (re)connect, until the
     // interrupt. Neither the URL nor the secret is named past this
-    // point — the loop's spans and messages carry classes only.
+    // point — the loop's spans and messages carry classes only. The
+    // relay stays the one the daemon started with: the reload cycle
+    // adopts definition files, not the local.toml plumbing.
     let opener = CurlEventSourceFactory::new(&relay_url);
     let mut now_fn = serve::system_now_f64;
     let mut sleep_fn = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
     let mut stop_fn = || false;
-    let mut hooks = LoopHooks {
-        now: &mut now_fn,
-        sleep: &mut sleep_fn,
-        stop: &mut stop_fn,
-    };
-    // The runner side (issue #41): built only when the runner home and
-    // the builder prompt both read — otherwise the intake still judges
-    // and queues (the spans), it just runs nothing, and the reason
-    // names itself on stderr once.
+    // The definition watcher (issue #155): every judged frame and every
+    // (re)connect asks the watcher whether the checkout's definition has
+    // changed — a clean change ends the stream for a reload cycle, a
+    // dirty one never leaves the current wiring.
+    let mut watch = FactoryWatch::new(
+        home,
+        repo_root,
+        &version,
+        &store,
+        Box::new(serve::system_now_f64),
+    );
     let gh = GhCli::new();
-    let wiring = build_runner_wiring(home, repo_root, &factory, &version, &gh, &store);
-    // The claiming definition's identifier (issue #127): the canonical
-    // checkout root, stable across restarts of the same daemon.
-    let frame = LoopFrame {
-        store: &store,
-        claims: &claims,
-        factory: &factory,
-        version: &version,
-        owners: &owners,
-        definition: &definition_id(repo_root),
-    };
-    stream_loop(&opener, &hook_secret, &frame, &mut hooks, wiring.as_ref());
-    0
+    let mut factory = factory;
+    let mut version = version;
+    let mut owners = owners;
+    // The drain hand-off (issue #155): the jobs held back from the last
+    // cycle, pushed onto the next cycle's fresh queue with fresh run
+    // ids (the run id counter is process-global, so ids never repeat).
+    let mut waiting: Vec<(IntakeJob, u64)> = Vec::new();
+    loop {
+        // The runner side per cycle (issue #41, re-homed by #155): the
+        // wiring of the definition the daemon currently runs — built
+        // when the runner home and the builder prompt both read;
+        // otherwise the intake still judges and queues (the spans), it
+        // just runs nothing, and the reason names itself on stderr once.
+        let wiring = build_runner_wiring(home, repo_root, &factory, &version, &gh, &store);
+        // The last cycle's drained jobs (issue #155): re-queued here,
+        // onto this cycle's fresh queue — a fresh run id per job,
+        // recorded as `run_requeued` spans. First cycle: nothing waits.
+        if let Some(wire) = &wiring {
+            requeue_pending(wire, &waiting, &version, &store);
+            waiting.clear();
+        } else if !waiting.is_empty() {
+            eprintln!(
+                "spiral intake: the runner is unwired after the reload — \
+                 {} waiting job(s) held until a wiring reads",
+                waiting.len()
+            );
+        }
+        let frame = LoopFrame {
+            store: &store,
+            claims: &claims,
+            factory: &factory,
+            version: &version,
+            owners: &owners,
+            definition: &definition_id(repo_root),
+        };
+        // The hooks are rebuilt per cycle: the watcher is borrowed by
+        // the hook only while the stream runs, so the cycle's adoption
+        // below can update its baseline between cycles. The block ends
+        // the borrow — the same release `drop` would give, without the
+        // lint the borrow-ending drop draws (issue #155).
+        let _state = {
+            let mut hooks = LoopHooks {
+                now: &mut now_fn,
+                sleep: &mut sleep_fn,
+                stop: &mut stop_fn,
+                factory_changed: Some(&mut || watch.poll()),
+            };
+            stream_loop(&opener, &hook_secret, &frame, &mut hooks, wiring.as_ref())
+        };
+        // The shipped stop edge never fires, so the stream only ends
+        // on a definition change the watcher offered; any other ending
+        // (a real stop edge) leaves the daemon as it came.
+        let Some((new_factory, new_version)) = watch.take_candidate() else {
+            return 0;
+        };
+        // The drain (issue #155): the old wiring's runner stops between
+        // runs, its waiting jobs come back for the fresh wiring.
+        let drained = match wiring {
+            Some(wire) => drain_wiring(wire, &version, &store),
+            None => Vec::new(),
+        };
+        // The cycle's cleanup sweep: dead worktree stubs pruned, said
+        // in a span.
+        let pruned = prune_worktrees(repo_root);
+        let epoch = serve::system_now_f64();
+        append(&store, &drain_cleanup_span(pruned, &stamp(epoch), &version));
+        if new_factory.modes.intake != Mode::On {
+            // The reload turns the intake off (issue #155): the stream
+            // is over, and the daemon stops — after the drained jobs
+            // run on the final wiring (they were admitted while the
+            // capability was on), so nothing acknowledged is dropped.
+            if !drained.is_empty() {
+                let final_wiring =
+                    build_runner_wiring(home, repo_root, &new_factory, &new_version, &gh, &store);
+                if let Some(wire) = final_wiring {
+                    requeue_pending(&wire, &drained, &version, &store);
+                    // Run to empty: wait for the queue, then for the
+                    // last in-flight job to record, then stop the
+                    // runner and join it.
+                    while !wire.queue.is_empty() {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                    while wire.queue.current().is_some() {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                    wire.queue.begin_drain();
+                    if let Some(runner) = wire.runner {
+                        if let Err(e) = runner.join() {
+                            eprintln!(
+                                "spiral intake: the final runner thread ended with a panic: {e:?}"
+                            );
+                        }
+                    }
+                }
+            }
+            eprintln!("spiral intake: modes.intake is off after the reload — the daemon stops");
+            return 0;
+        }
+        // The load-time drift warnings (issue #127) run per reload
+        // boundary too: a new definition against the other definitions
+        // the home knows.
+        for warning in cross_definition_warnings(home, repo_root, &new_factory) {
+            eprintln!("spiral intake: {warning}");
+        }
+        // The new definition's owner resolutions: the watcher checked
+        // them before offering the candidate; here they are loaded for
+        // the frame. A directory that fails closed in the seconds
+        // between polls still fails closed.
+        owners = match load_owner_resolutions(home, &new_factory) {
+            Ok(owners) => owners,
+            Err(exit) => return exit,
+        };
+        // The adoption: everything the next cycle reads is the new
+        // definition's, and the watcher's baseline moves with it — one
+        // `factory_reloaded` span names the change.
+        watch.adopt(&new_version);
+        factory = new_factory;
+        version = new_version;
+        // The drained jobs join the hand-off — pushed onto the next
+        // cycle's fresh queue at its top.
+        waiting.extend(drained);
+        let epoch = serve::system_now_f64();
+        append(
+            &store,
+            &factory_reloaded_span(&version, &stamp(epoch), &version),
+        );
+    }
 }
 
 /// The owner resolutions of the factory's targets (issue #126), loaded
@@ -369,6 +500,9 @@ fn build_runner_wiring<'a>(
             }
         }
     });
+    // The runner thread's handle (issue #155): kept on the wiring so
+    // the reload cycle can join it after the drain — the join is the
+    // proof the in-flight run recorded before the wiring is dropped.
     let spinned = std::thread::Builder::new()
         .name("spiral-runner".into())
         .spawn(move || {
@@ -386,19 +520,254 @@ fn build_runner_wiring<'a>(
                 &mut now,
                 true,
             );
-        })
-        .is_ok();
-    if !spinned {
+        });
+    let Ok(runner) = spinned else {
         eprintln!("spiral intake: the runner thread would not start");
         return None;
-    }
+    };
     Some(RunnerWiring {
         queue,
         chain: config.chain.clone(),
         marker: config.home.marker.clone(),
         provenance: ProvenanceIndex::new(),
         github: Some(github),
+        runner: Some(runner),
     })
+}
+
+/// The definition watcher (issue #155): polls `factory/` under the
+/// checkout, compares [`spiral_core::factory::factory_version`] hashes
+/// and reports whether the daemon should leave the stream for a reload
+/// cycle. The shipped detection is a hash poll per judged frame and per
+/// (re)connect — a cheap FNV-1a walk of a handful of files (ADR-0001
+/// D13: no `notify`, no dependency; the same mechanism `spiral run`'s
+/// per-pass reload already uses), not a push.
+///
+/// A poll answers `true` (the stream should end; [`FactoryWatch::take_candidate`]
+/// hands back the loaded definition) only when a changed definition
+/// **loads cleanly** — and its targets' owners resolve. Anything else
+/// keeps the daemon on its current wiring, said once per distinct
+/// failing state: a rejection (a `factory_reload_rejected` span in the
+/// trail, the full message list on stderr, paths first, a concrete
+/// example next) or — silently, because nothing changed in the hash —
+/// the unchanged definition at rest. A mid-edit broken state is
+/// therefore never a false positive, and a stuck one never spams.
+pub struct FactoryWatch {
+    /// The checkout root; the definition files live under `factory/`.
+    root: PathBuf,
+    /// The spiral home: the owner resolutions re-resolve against its
+    /// account directory before a candidate is offered.
+    home: PathBuf,
+    /// The version the daemon currently runs (the adoption target).
+    current: String,
+    /// The loaded clean candidate, if the last poll saw a change.
+    candidate: Option<(Factory, String)>,
+    /// The text of the last rejected load — the once-per-distinct-state
+    /// guard: an unchanged failing state is never re-announced, and a
+    /// recovered (`current` again) or a changed-again state re-arms it.
+    last_rejected: Option<String>,
+    /// The version whose cross-field warnings were last announced —
+    /// the same once-per-version guard for the dead-section diagnostics.
+    told_warnings: Option<String>,
+    /// The store the `factory_reload_rejected` spans land in.
+    store: TraceStore,
+    /// The span clock, the daemon's own (the tests' scripted clock).
+    now: Box<dyn FnMut() -> f64>,
+}
+
+impl FactoryWatch {
+    /// A watcher over `root`, seeded with the version the daemon just
+    /// loaded — nothing is announced for the definition already running.
+    pub fn new(
+        home: &Path,
+        root: &Path,
+        current: &str,
+        store: &TraceStore,
+        now: Box<dyn FnMut() -> f64>,
+    ) -> FactoryWatch {
+        FactoryWatch {
+            root: root.to_path_buf(),
+            home: home.to_path_buf(),
+            current: current.to_string(),
+            candidate: None,
+            last_rejected: None,
+            told_warnings: None,
+            store: store.clone(),
+            now,
+        }
+    }
+
+    /// Poll once. `false` means "carry on": the definition is unchanged,
+    /// or it changed but does not load — the daemon keeps its current
+    /// wiring either way. `true` means a clean changed definition is
+    /// waiting in [`FactoryWatch::take_candidate`].
+    pub fn poll(&mut self) -> bool {
+        match load_factory(&self.root) {
+            Err(e) => {
+                let key = format!("{e:?}");
+                if self.last_rejected.as_deref() != Some(key.as_str()) {
+                    self.last_rejected = Some(key);
+                    // Rejected, said once per distinct failing state
+                    // (issue #155): every problem named, the span in
+                    // the trail, the daemon never off its wiring.
+                    eprintln!(
+                        "spiral intake: the changed factory/ files load not, \
+                         keeping the current wiring: {e}"
+                    );
+                    let epoch = (self.now)();
+                    append(
+                        &self.store,
+                        &factory_reload_rejected_span(&e.errors, &stamp(epoch), &self.current),
+                    );
+                }
+                false
+            }
+            Ok((factory, _, version)) => {
+                if version == self.current {
+                    // The definition is unchanged (or a broken mid-edit
+                    // state recovered): the rejection guard re-arms.
+                    self.last_rejected = None;
+                    return false;
+                }
+                self.announce(&factory, &version);
+                // The owner resolutions (issue #126) are load-time rules
+                // on the new definition: a directory that fails closed
+                // (unreadable, foreign schema, duplicates) is a rejected
+                // reload — the daemon never adopts a definition it
+                // cannot hold accountable. A resolution the directory
+                // merely lacks is not this: the events of that target
+                // are rejected with the named reason, exactly as the
+                // daemon's first load behaves.
+                if load_owner_resolutions(&self.home, &factory).is_err() {
+                    self.last_rejected = Some(version);
+                    let epoch = (self.now)();
+                    append(
+                        &self.store,
+                        &factory_reload_rejected_span(
+                            &[
+                                "the account directory reads not or carries a foreign schema — \
+                              the reload fails closed (see the daemon's stderr)"
+                                    .to_owned(),
+                            ],
+                            &stamp(epoch),
+                            &self.current,
+                        ),
+                    );
+                    return false;
+                }
+                self.candidate = Some((factory, version));
+                true
+            }
+        }
+    }
+
+    /// The cross-field warnings (issue #155) of a candidate definition,
+    /// announced once per version on stderr: a sub-table set while the
+    /// mode that reads it sits off is a diagnostic, never a rejection —
+    /// an operator whose factory works today keeps it working.
+    fn announce(&mut self, factory: &Factory, version: &str) {
+        if self.told_warnings.as_deref() == Some(version) {
+            return;
+        }
+        self.told_warnings = Some(version.to_string());
+        for warning in spiral_core::factory::warnings(factory) {
+            eprintln!("spiral intake: {warning}");
+        }
+    }
+
+    /// The clean candidate the last `true` poll loaded. One take: the
+    /// cycle that adopts it is the only consumer.
+    pub fn take_candidate(&mut self) -> Option<(Factory, String)> {
+        self.candidate.take()
+    }
+
+    /// Adopt the adopted: the watcher's baseline becomes the new
+    /// version, so the next poll compares against it.
+    pub fn adopt(&mut self, version: &str) {
+        self.current = version.to_string();
+        self.last_rejected = None;
+        self.told_warnings = None;
+        self.candidate = None;
+    }
+}
+
+/// One reload cycle's drain (issue #155): stop the old wiring's runner
+/// between runs and hand back its waiting jobs. The span says what was
+/// there when the drain began (the waiting count, the in-flight run);
+/// the join is the proof the in-flight run finished recording before
+/// anything moves — a healthy run is never marked failed by a drain.
+fn drain_wiring(
+    wire: RunnerWiring<'_>,
+    version: &str,
+    store: &TraceStore,
+) -> Vec<(IntakeJob, u64)> {
+    let pending = wire.queue.len();
+    let in_flight = wire.queue.current().map(|current| current.run);
+    let epoch = serve::system_now_f64();
+    append(
+        store,
+        &drain_started_span(pending, in_flight, &stamp(epoch), version),
+    );
+    wire.queue.begin_drain();
+    // The join blocks until `serve` returns — after the in-flight run
+    // (bounded by the run's own budget), never in the middle of one.
+    if let Some(runner) = wire.runner {
+        if let Err(e) = runner.join() {
+            eprintln!("spiral intake: the runner thread ended with a panic: {e:?}");
+        }
+    }
+    let waiting = wire.queue.drain_pending();
+    if !waiting.is_empty() {
+        eprintln!(
+            "spiral intake: drain done; {} waiting job(s) re-queued with fresh run ids",
+            waiting.len()
+        );
+    }
+    waiting
+}
+
+/// The re-queue half of the cycle (issue #155): every drained job is
+/// pushed onto the fresh wiring's queue — a fresh run id per job, from
+/// the queue's own counter — and one `run_requeued` span records the
+/// hand-over (`from_run` old, `run` new). The requeue is a hand-off, not
+/// a new admission: it never re-enters the gates, and the queued-ack
+/// comment of the first admission stands.
+fn requeue_pending(
+    wire: &RunnerWiring<'_>,
+    waiting: &[(IntakeJob, u64)],
+    version: &str,
+    store: &TraceStore,
+) {
+    for (job, from_run) in waiting {
+        let (run, _) = wire.queue.push(job.clone());
+        let epoch = serve::system_now_f64();
+        append(
+            store,
+            &run_requeued_span(job, *from_run, run, &stamp(epoch), version),
+        );
+    }
+}
+
+/// The cycle's cleanup sweep (issue #155): best-effort `git worktree
+/// prune` under the checkout — the drained cycle's chance to drop the
+/// worktree stubs of any run that ended without its own cleanup. The
+/// count is what `prune -v` reports; a missing git or a read-only
+/// checkout prunes nothing and says nothing — fail-open, never a
+/// reload blocker.
+fn prune_worktrees(repo_root: &Path) -> usize {
+    let Ok(output) = std::process::Command::new("git")
+        .arg("worktree")
+        .arg("prune")
+        .arg("-v")
+        .current_dir(repo_root)
+        .output()
+    else {
+        return 0;
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.starts_with("Removing"))
+        .count()
 }
 
 /// The `local.toml` name of the relay configuration (issue #40), under
@@ -562,11 +931,29 @@ pub struct LoopHooks<'a> {
     /// Whether the loop should return (the tests' end; the shipped
     /// command never stops on its own).
     pub stop: &'a mut dyn FnMut() -> bool,
+    /// The definition watcher (issue #155): polled after every judged
+    /// frame and again before each (re)connect. A `true` ends the loop
+    /// cleanly (no `stream_error` — the connection was healthy) so the
+    /// daemon's cycle can drain the runner and adopt the change. The
+    /// shipped poll is a [`FactoryWatch`]: only a poll that loads,
+    /// validates and resolves cleanly can say true, so a mid-edit
+    /// broken state never turns a healthy stream off. `None` never
+    /// changes: the loop only stops through `stop`.
+    pub factory_changed: Option<&'a mut dyn FnMut() -> bool>,
+}
+
+/// The `factory_changed` read ([`LoopHooks`]): `None` is never changed.
+fn factory_changed(hooks: &mut LoopHooks<'_>) -> bool {
+    match hooks.factory_changed.as_mut() {
+        Some(watch) => watch(),
+        None => false,
+    }
 }
 
 /// The runner wiring (issue #41): what a queued job hands over. Built
-/// once by [`run_with`] when the runner's pieces all read; a process
-/// without one judges and queues as before — spans only, nothing runs.
+/// per cycle by [`run_with`] when the runner's pieces all read; a
+/// process without one judges and queues as before — spans only,
+/// nothing runs.
 pub struct RunnerWiring<'a> {
     /// The shared queue: a push assigns the run id (the daemon's id
     /// fix) and the runner thread eats the job.
@@ -584,6 +971,13 @@ pub struct RunnerWiring<'a> {
     /// every GitHub touch in the runner: a failed ack never unqueues a
     /// job. The tests' fakes and `gh` both speak [`GitHub`].
     pub github: Option<&'a dyn GitHub>,
+    /// The runner thread's handle (issue #155): the reload cycle joins
+    /// it after `begin_drain` — join can only return once `serve` has
+    /// returned, which is only between synchronous runs, so a joined
+    /// runner's in-flight run is verifiably complete. `None` when the
+    /// wiring is hand-built (the tests' fakes), the thread was never
+    /// spawned.
+    pub runner: Option<std::thread::JoinHandle<()>>,
 }
 
 /// The judged frame's context (issues #40 and #127): everything a
@@ -633,6 +1027,14 @@ pub fn stream_loop<O: SseOpener>(
     let mut pending: Vec<String> = Vec::new();
 
     loop {
+        // The hot-reload check (issue #155): the outer loop top, before
+        // each (re)connect — detection latency here is the reconnect
+        // cadence (the shipped stream only reconnects after a break);
+        // a change seen now ends the cycle without a `stream_error`
+        // span, this is a deliberate drain, not a transport break.
+        if factory_changed(hooks) {
+            return state;
+        }
         match opener.open() {
             Some(mut source) => {
                 let epoch = (hooks.now)();
@@ -668,6 +1070,15 @@ pub fn stream_loop<O: SseOpener>(
                                         hooks,
                                         runner,
                                     );
+                                    // A change seen at a judged frame
+                                    // boundary (issue #155): the frame
+                                    // is judged, nothing of the stream
+                                    // is half-read; the cycle returns
+                                    // and drains — no `stream_error`
+                                    // span, the connection was healthy.
+                                    if factory_changed(hooks) {
+                                        return state;
+                                    }
                                 }
                             } else {
                                 pending.push(line);
@@ -686,6 +1097,15 @@ pub fn stream_loop<O: SseOpener>(
                                     hooks,
                                     runner,
                                 );
+                                // The same frame-boundary check (issue
+                                // #155): judged first, then the cycle's
+                                // clean end — the break of the socket
+                                // itself is never recorded as an error
+                                // when a definition change ends the
+                                // stream.
+                                if factory_changed(hooks) {
+                                    return state;
+                                }
                             }
                             let epoch = (hooks.now)();
                             broken_at = Some(epoch);
