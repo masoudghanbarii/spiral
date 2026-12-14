@@ -33,6 +33,7 @@ use spiral_core::runner::{
     run_log_name, run_started_span, worktree_name, BuilderJob, Phase, RunnerHome,
     RUNNER_PROMPT_MAX_CHARS,
 };
+use spiral_core::skills::SkillSet;
 use spiral_core::span::ItemRef;
 use spiral_store::trace::TraceStore;
 use std::collections::{BTreeMap, VecDeque};
@@ -116,6 +117,12 @@ pub struct RunnerConfig {
     /// optional caller override. The default is the full default
     /// envelope, zero configuration.
     pub context: ContextPropagationConfig,
+    /// The skill and principle definitions (issue #153), loaded from
+    /// the factory directories at startup: the router selects per
+    /// attempt and the selected skill and the principles ride the
+    /// envelope. The default (both registries empty) routes nothing
+    /// and records the `none` decision the empty registry makes.
+    pub skills: SkillSet,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -752,6 +759,41 @@ pub fn run_one(
             context_config.clone(),
         );
         let context_ts = iso(Some(now())).unwrap_or_default();
+        // The skill routing (issue #153): the router selects per
+        // attempt against the item's folded state and the queued
+        // material — the decision rides as a `skill_decision` span
+        // (the version stamp of the selection rides with it), a
+        // selected skill and the principle registry ride the envelope,
+        // and a halt injects nothing: the agent stops before working.
+        let skill_state = context_view
+            .state
+            .as_ref()
+            .map(|state| spiral_core::context::item_state_name(*state));
+        let skill_input = spiral_core::skills::SkillInput {
+            state: skill_state.as_deref(),
+            labels: &material.labels,
+            title: &material.title,
+            action: &material.action,
+            criteria: spiral_core::verify::parse_criteria(&material.body).len(),
+            runs: context_view.runs.len(),
+        };
+        let skill_decision = spiral_core::skills::select_skill(&config.skills.skills, &skill_input);
+        spiral_core::skills::inject(
+            &mut context_envelope,
+            &skill_decision,
+            &config.skills.principles,
+        );
+        append(
+            store,
+            &spiral_core::skills::skill_decision_span(
+                item,
+                run,
+                attempts,
+                &skill_decision,
+                &context_ts,
+                version,
+            ),
+        );
         if let Some(spec) = &config.context.override_spec {
             match spiral_core::context::apply_override(
                 &context_envelope,

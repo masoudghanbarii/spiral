@@ -813,6 +813,7 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         assignment: None,
         rotation: Some(rotation),
         context: Default::default(),
+        skills: Default::default(),
     }
 }
 

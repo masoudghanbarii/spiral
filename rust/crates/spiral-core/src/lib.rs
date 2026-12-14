@@ -40,6 +40,7 @@ pub mod run_summary;
 pub mod runner;
 pub mod scorecard;
 pub mod signatures;
+pub mod skills;
 pub mod span;
 pub mod stage_history;
 pub mod state;

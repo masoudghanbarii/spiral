@@ -92,6 +92,37 @@ pub struct CriterionNote {
     pub checked: bool,
 }
 
+/// The selected skill's note (issue #153): what the router routed the
+/// item to, carried into the agent's context. Injected only when the
+/// decision was a real selection — a halt or a no-match injects
+/// nothing (see [`crate::skills::inject`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillNote {
+    /// The skill's name.
+    pub name: String,
+    /// The skill's version active at the selection.
+    pub version: u64,
+    /// What the skill is for.
+    pub description: String,
+    /// The matched selection condition's index, file order.
+    pub condition: usize,
+    /// The stop rules, named as their reasons — the agent watches
+    /// these during the run and halts when one fires.
+    pub stop_rules: Vec<String>,
+}
+
+/// One principle of the registry (issue #153): the declarative
+/// statement the agent receives as context, never a procedure.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrincipleNote {
+    /// The principle's unique id.
+    pub id: String,
+    /// The principle's version.
+    pub version: u64,
+    /// The statement.
+    pub statement: String,
+}
+
 /// One prior-span entry of the history (issue #136): the trail's
 /// recent record for the item, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +214,15 @@ pub struct ContextEnvelope {
     /// rode; none when the default envelope passed untouched or the
     /// override fell back.
     pub override_mode: Option<String>,
+    /// The selected skill (issue #153), when the router routed the item
+    /// to one and no stop rule fired; absent otherwise. `assemble`
+    /// never sets it — the runner injects the routing's outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<SkillNote>,
+    /// The principle registry (issue #153), injected as context
+    /// whenever the startup loaded principles; empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub principles: Vec<PrincipleNote>,
 }
 
 impl ContextEnvelope {
@@ -438,6 +478,8 @@ pub fn assemble(
         config,
         caller_context: None,
         override_mode: None,
+        skill: None,
+        principles: Vec::new(),
     }
 }
 
@@ -451,7 +493,7 @@ fn stage_name(stage: &Stage) -> String {
 
 /// The snake_case name of a lifecycle state (the spans' serialized
 /// shape) — `building`, `merged`, ….
-fn item_state_name(state: ItemState) -> String {
+pub fn item_state_name(state: ItemState) -> String {
     match serde_json::to_value(state) {
         Ok(Value::String(name)) => name,
         _ => String::new(),

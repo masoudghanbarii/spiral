@@ -87,6 +87,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         assignment: None,
         rotation: None,
         context: Default::default(),
+        skills: Default::default(),
     }
 }
 
@@ -209,7 +210,12 @@ fn a_success_runs_one_attempt_and_reports_done() {
     // run_finished is fleet-level.
     assert_eq!(
         item_kinds(&store),
-        ["run_started", "context_assembled", "agent_exit"]
+        [
+            "run_started",
+            "context_assembled",
+            "skill_decision",
+            "agent_exit"
+        ]
     );
     let trace = store.read_item(&item());
     let started = &trace.spans[0];
@@ -217,7 +223,7 @@ fn a_success_runs_one_attempt_and_reports_done() {
         attr(started, "log"),
         &serde_json::json!(format!("spiral/runs/{log_name}"))
     );
-    let exit = &trace.spans[2];
+    let exit = &trace.spans[3];
     assert_eq!(attr(exit, "exit_code"), &serde_json::json!(0));
     assert_eq!(attr(exit, "session"), &serde_json::json!("ses_fake-alpha"));
     let fleet = store.fleet_spans();
@@ -336,16 +342,18 @@ fn a_failed_attempt_falls_back_to_the_next_chain_entry() {
         [
             "run_started",
             "context_assembled",
+            "skill_decision",
             "agent_exit",
             "model_retry",
             "context_assembled",
+            "skill_decision",
             "agent_exit"
         ]
     );
     let spans = store.read_item(&item()).spans;
-    assert_eq!(attr(&spans[2], "exit_code"), &serde_json::json!(1));
-    assert_eq!(attr(&spans[2], "model"), &serde_json::json!("alpha"));
     assert_eq!(attr(&spans[3], "exit_code"), &serde_json::json!(1));
+    assert_eq!(attr(&spans[3], "model"), &serde_json::json!("alpha"));
+    assert_eq!(attr(&spans[4], "exit_code"), &serde_json::json!(1));
     // The finished record names the model that produced.
     let fleet = store.fleet_spans();
     let finished: Vec<_> = fleet
@@ -588,12 +596,15 @@ fn the_last_attempt_failing_is_a_timeout_on_a_limit_kill() {
             status: "timeout".into()
         }
     );
-    // The trail: run_started → context_assembled → agent_exit →
-    // model_retry; the warn comment does not ride the retry's span.
+    // The trail: run_started → skill_decision → context_assembled →
+    // agent_exit → model_retry (the store's tiebreak orders this
+    // fixture's two same-ts spans by their hashed ids); the warn
+    // comment does not ride the retry's span.
     assert_eq!(
         item_kinds(&store),
         [
             "run_started",
+            "skill_decision",
             "context_assembled",
             "agent_exit",
             "model_retry"
@@ -698,12 +709,13 @@ fn a_zero_exit_with_no_commits_fails_as_an_empty_run() {
         [
             "run_started",
             "context_assembled",
+            "skill_decision",
             "agent_exit",
             "empty_run"
         ]
     );
     let trace = store.read_item(&item());
-    let gate = &trace.spans[3];
+    let gate = &trace.spans[4];
     assert_eq!(gate.kind, "empty_run");
     assert_eq!(gate.run, Some(7));
     assert_eq!(attr(gate, "reason"), &serde_json::json!("empty-run"));
@@ -849,7 +861,12 @@ fn an_unreadable_worktree_fails_open() {
     );
     assert_eq!(
         item_kinds(&store),
-        ["run_started", "context_assembled", "agent_exit"],
+        [
+            "run_started",
+            "context_assembled",
+            "skill_decision",
+            "agent_exit"
+        ],
         "no gate span on an unreadable worktree"
     );
     let comments = gh.comments();

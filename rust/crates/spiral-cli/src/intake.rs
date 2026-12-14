@@ -50,7 +50,7 @@ use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::github::{GhCli, GitHub};
 use spiral_exec::runner as builder_runner;
 use spiral_exec::stream::{reconnect_backoff_s, CurlEventSourceFactory, EventSource, SseOpener};
-use spiral_store::factory_files::{load_builder_prompt, load_factory};
+use spiral_store::factory_files::{load_builder_prompt, load_factory, load_skillset};
 use spiral_store::intake_claims::IntakeClaimStore;
 use spiral_store::owner_directory::OwnerDirectory;
 use spiral_store::provenance::ProvenanceIndex;
@@ -276,6 +276,21 @@ fn build_runner_wiring<'a>(
             return None;
         }
     };
+    // The skill and principle registries (issue #153), loaded at startup:
+    // both optional (the directories absent is an empty registry, runs
+    // proceed unskilled), but a registry file that does not validate
+    // unwires the runner — the same fail-closed shape as the builder
+    // prompt, and `spiral factory check` catches the file in CI.
+    let skillset = match load_skillset(repo_root) {
+        Ok(skillset) => skillset,
+        Err(e) => {
+            eprintln!(
+                "spiral intake: the runner is unwired: the skill registry \
+                 validates not: {e}"
+            );
+            return None;
+        }
+    };
     let config = builder_runner::RunnerConfig {
         home: runner_home,
         chain: factory.models.chain.clone(),
@@ -340,6 +355,9 @@ fn build_runner_wiring<'a>(
             frozen_paths: factory.frozen.paths.clone(),
             capability_modes: spiral_core::context::modes_map(&factory.modes),
         },
+        // The skill and principle registries (issue #153): loaded above,
+        // the router's input; every attempt selects and injects.
+        skills: skillset,
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();
