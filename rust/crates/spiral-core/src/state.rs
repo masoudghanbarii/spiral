@@ -156,6 +156,24 @@ pub struct ItemView {
 /// returns); an alias for the fold's bookkeeping.
 type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 
+/// Fold many items' spans in one pass (issue #179): the caller hands its
+/// items' spans — the trace store's bulk read is the shape — and gets one
+/// `(item, ItemView)` pair per pair, in the caller's own order. Parity
+/// with [`fold`] is exact: the same spans fold to the same view
+/// individually or in the batch, and an empty span slice folds to the
+/// default view like `fold(&[])` does.
+///
+/// Pure: data in, data out — one walk of the input, no I/O, no clock.
+pub fn fold_batch<'a, I>(items: I) -> Vec<(ItemRef, ItemView)>
+where
+    I: IntoIterator<Item = (ItemRef, &'a [Span])>,
+{
+    items
+        .into_iter()
+        .map(|(item, spans)| (item, fold(spans)))
+        .collect()
+}
+
 /// Fold one item's spans (in `ts` order) into its [`ItemView`]. Spans are
 /// applied in order: each kind sets the state per the ADR-0001 F4 table,
 /// kinds not listed leave it unchanged. An empty slice folds to the

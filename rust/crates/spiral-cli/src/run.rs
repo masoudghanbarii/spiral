@@ -361,8 +361,10 @@ pub(crate) fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>)
     let mut spans = Vec::new();
     match store.list_items() {
         Ok(items) => {
-            for item in items {
-                spans.extend(store.read_item(&item).spans);
+            // The bulk read (issue #179): history sweeps the store in one
+            // batched pass.
+            for trace in store.read_items(&items).into_values() {
+                spans.extend(trace.spans);
             }
         }
         Err(e) => eprintln!("spiral run: could not list work items: {e}"),
@@ -401,18 +403,19 @@ fn link_defect_pass(
     now: &str,
 ) -> (usize, usize) {
     // The store's item spans, as the linker reads them: per item, in the
-    // reader's order (`ts`, then `id`).
-    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
-    let items = match store.list_items() {
-        Ok(items) => items,
+    // reader's order (`ts`, then `id`) — read in one bulk pass (issue
+    // #179).
+    let spans_by_item: BTreeMap<ItemRef, Vec<Span>> = match store.list_items() {
+        Ok(items) => store
+            .read_items(&items)
+            .into_iter()
+            .map(|(item, trace)| (item, trace.spans))
+            .collect(),
         Err(e) => {
             eprintln!("spiral run: escaped-defect linking: could not list work items: {e}");
             return (0, 0);
         }
     };
-    for item in items {
-        spans_by_item.insert(item.clone(), store.read_item(&item).spans);
-    }
     let links = link_defects(views, &spans_by_item, &store.fleet_spans());
     let (mut linked, mut recorded) = (0usize, 0usize);
     for link in links {
@@ -489,18 +492,19 @@ fn experiment_pass(
     factory_version: &str,
     now: &str,
 ) {
-    // The item traces, the scorecards they fold into, and the ledger.
-    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
-    let items = match store.list_items() {
-        Ok(items) => items,
+    // The item traces, the scorecards they fold into, and the ledger —
+    // read in one bulk pass (issue #179).
+    let spans_by_item: BTreeMap<ItemRef, Vec<Span>> = match store.list_items() {
+        Ok(items) => store
+            .read_items(&items)
+            .into_iter()
+            .map(|(item, trace)| (item, trace.spans))
+            .collect(),
         Err(e) => {
             eprintln!("spiral run: experiment ledger: could not list work items: {e}");
             return;
         }
     };
-    for item in items {
-        spans_by_item.insert(item.clone(), store.read_item(&item).spans);
-    }
     let all_scorecards: Vec<Scorecard> = spans_by_item
         .values()
         .flat_map(|spans| scorecards(spans))

@@ -677,12 +677,12 @@ pub fn collect_payload(options: &Options) -> Value {
     enrich_run_snapshots(&mut payload, &stats);
     // Issue #93: the delivery-quality rows (the verify-deliveries sweep's
     // spans) surface here — one row per shipped issue, plus the fleet
-    // summary.
+    // summary. The spans read in one bulk store pass (issue #179).
     if let Ok(store) = TraceStore::open(spiral_home()) {
         let mut spans = Vec::new();
         if let Ok(items) = store.list_items() {
-            for item in items {
-                spans.extend(store.read_item(&item).spans);
+            for trace in store.read_items(&items).into_values() {
+                spans.extend(trace.spans);
             }
         }
         let rows = spiral_core::delivery::delivery_quality_rows(&spans);
@@ -1126,22 +1126,35 @@ pub fn workitems_payload(home: &str) -> Value {
     /// Chronological sort key of a span timestamp — the tuple
     /// [`spiral_core::span::ts_key`] returns (an alias for bookkeeping).
     type TsKey = (u64, u64, u64, u64, u64, u64, u64);
+    // The bulk read (issue #179): the store's item files read in one
+    // batched pass — never one read per item — and the batch fold the
+    // rows come from.
+    let spans_by_item = store.read_items(&list);
     let mut parse_errors: usize = 0;
     let mut rows: Vec<(Option<TsKey>, String, Value)> = Vec::new();
-    for item in list {
-        let trace = store.read_item(&item);
-        parse_errors += trace.parse_errors;
-        let mut view: ItemView = state::fold(&trace.spans);
+    for (item, mut view) in state::fold_batch(
+        spans_by_item
+            .iter()
+            .map(|(item, trace)| (item.clone(), trace.spans.as_slice())),
+    ) {
+        let trace_spans = spans_by_item
+            .get(&item)
+            .map(|trace| trace.spans.as_slice())
+            .unwrap_or(&[]);
+        parse_errors += spans_by_item
+            .get(&item)
+            .map(|trace| trace.parse_errors)
+            .unwrap_or(0);
         if view.item.is_none() {
-            view.item = Some(item); // the store file's item ref is authoritative
+            view.item = Some(item.clone()); // the store file's item ref is authoritative
         }
         // The pipeline-board card context (issue #103): run count,
         // latest run status and the last finished run's outcome —
         // additive keys on the folded view.
-        let latest = latest_run_status(&trace.spans);
+        let latest = latest_run_status(trace_spans);
         let mut last_outcome: Option<Outcome> = None;
         let mut last_finished: Option<TsKey> = None;
-        for card in scorecards(&trace.spans) {
+        for card in scorecards(trace_spans) {
             if card.outcome == Outcome::InFlight {
                 continue;
             }
@@ -1181,7 +1194,7 @@ pub fn workitems_payload(home: &str) -> Value {
             // The retry button's state (issue #115): the pure fold of the
             // same spans — whether a retry is allowed right now, why not,
             // and the pending/attempt linkage of a submitted retry.
-            let retry = spiral_core::retry::status(&trace.spans);
+            let retry = spiral_core::retry::status(trace_spans);
             obj.insert(
                 "retry".into(),
                 serde_json::to_value(retry).unwrap_or(Value::Null),
@@ -1192,7 +1205,7 @@ pub fn workitems_payload(home: &str) -> Value {
             let configured = view.item.as_ref().is_some_and(|item_ref| {
                 spiral_core::force_start::trigger_configured(&trigger_rules, item_ref)
             });
-            let manual_run = spiral_core::force_start::status(&trace.spans, configured);
+            let manual_run = spiral_core::force_start::status(trace_spans, configured);
             obj.insert(
                 "manual_run".into(),
                 serde_json::to_value(manual_run).unwrap_or(Value::Null),
@@ -1271,9 +1284,11 @@ pub fn scorecards_payload(home: &str) -> Value {
     /// Chronological sort key of a span timestamp (an alias for
     /// bookkeeping here).
     type TsKey = (u64, u64, u64, u64, u64, u64, u64);
+    // The bulk read (issue #179): one batched store pass for the whole
+    // listing, never one read per item.
+    let spans_by_item = store.read_items(&list);
     let mut rows: Vec<(Option<TsKey>, String, u64, Scorecard)> = Vec::new();
-    for item in list {
-        let trace = store.read_item(&item);
+    for (item, trace) in &spans_by_item {
         for mut card in scorecards(&trace.spans) {
             if card.outcome == Outcome::InFlight {
                 continue; // finished runs only (ADR-0001 F7)

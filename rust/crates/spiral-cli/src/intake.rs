@@ -1516,8 +1516,9 @@ fn loop_guard_span(
 fn known_commits(store: &TraceStore) -> std::collections::BTreeSet<String> {
     let mut spans = store.fleet_spans();
     if let Ok(items) = store.list_items() {
-        for item in items {
-            spans.extend(store.read_item(&item).spans);
+        // One bulk pass over the item files (issue #179).
+        for trace in store.read_items(&items).into_values() {
+            spans.extend(trace.spans);
         }
     }
     spiral_core::loop_guard::known_commit_shas(&spans)

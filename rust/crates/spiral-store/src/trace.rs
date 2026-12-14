@@ -19,11 +19,14 @@
 //! cheap at this volume (ADR-0001 D4), which is what dedup and reads do.
 
 use spiral_core::span::{parse_line, to_line, ItemRef, Span};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 /// Directory names under the store home (ADR-0001 D4).
 const TRACES: &str = "traces";
@@ -77,12 +80,36 @@ pub struct ItemTrace {
 }
 
 /// The append-only JSONL trace store rooted at a home directory.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct TraceStore {
     home: PathBuf,
+    /// The read-pass counter (issue #179): every listing's read operations
+    /// are measurable, so the N+1 pitfall has a number to fail on — a
+    /// single-item read costs one pass, a bulk read one pass per chunk.
+    read_passes: AtomicUsize,
+}
+
+impl Clone for TraceStore {
+    fn clone(&self) -> TraceStore {
+        TraceStore {
+            home: self.home.clone(),
+            read_passes: AtomicUsize::new(self.read_passes.load(Ordering::Relaxed)),
+        }
+    }
 }
 
 impl TraceStore {
+    /// The bulk read's default chunk (issue #179): 200 identifiers per
+    /// read pass, safely under the ~250-parameter limit the pitfall
+    /// names, merged transparently across chunks.
+    pub const DEFAULT_CHUNK: usize = 200;
+    /// The most reader threads one read pass fans out to (issue #179),
+    /// also capped by the machine's own parallelism (capped at 16 so a
+    /// 100-core box never spawns 100 listeners a second). The results
+    /// assemble after the joins, so the map stays deterministic no matter
+    /// how the work split.
+    const MAX_READ_WORKERS: usize = 16;
+
     /// Open (or create) a store under `home`: creates `home`, `traces/`
     /// and `cursors/` with mode `0700` as needed (ADR-0001 D4). The home
     /// itself is included, so a fresh `$SPIRAL_HOME` is private from the
@@ -101,7 +128,10 @@ impl TraceStore {
             }
             enforce_dir_mode(dir, 0o700)?;
         }
-        Ok(TraceStore { home })
+        Ok(TraceStore {
+            home,
+            read_passes: AtomicUsize::new(0),
+        })
     }
 
     /// The store home, under which `traces/` and `cursors/` live.
@@ -207,18 +237,124 @@ impl TraceStore {
 
     /// Everything about one work item. An item never seen returns an empty
     /// trace, so readers never fail on absence (ADR-0001 D4); malformed
-    /// lines are skipped and counted.
+    /// lines are skipped and counted. One read pass (issue #179).
     pub fn read_item(&self, item: &ItemRef) -> ItemTrace {
+        self.read_passes.fetch_add(1, Ordering::Relaxed);
         read_file(&self.item_path(item))
     }
 
     /// Everything for one fleet day, in `read_item`'s shape. A day never
     /// seen (or a `date` that is not `yyyy-mm-dd`) returns an empty trace.
+    /// One read pass (issue #179).
     pub fn read_fleet(&self, date: &str) -> ItemTrace {
+        self.read_passes.fetch_add(1, Ordering::Relaxed);
         match date_of(date) {
             Ok(date) => read_file(&self.fleet_path(date)),
             Err(_) => ItemTrace::default(),
         }
+    }
+
+    /// How many read passes the store has issued (issue #179): one per
+    /// [`Self::read_item`] / [`Self::read_fleet`] call, one per chunk of a
+    /// bulk read. The N+1 regression test's evidence — a listing's store
+    /// reads must stay a small constant regardless of the item count.
+    pub fn read_passes(&self) -> usize {
+        self.read_passes.load(Ordering::Relaxed)
+    }
+
+    /// One bulk read of any number of work items (issue #179): a
+    /// `Vec<ItemRef>` in, a map of every requested item's trace out, read
+    /// in `Self::DEFAULT_CHUNK`-sized passes. Identifiers repeat nothing:
+    /// the map's keys deduplicate the input. Items never seen carry the
+    /// ordinary empty trace, and the map holds every requested item.
+    pub fn read_items(&self, items: &[ItemRef]) -> BTreeMap<ItemRef, ItemTrace> {
+        self.read_items_chunked(items, Self::DEFAULT_CHUNK)
+    }
+
+    /// The chunked bulk read (issue #179): identifiers are read in passes
+    /// of `chunk_size` (one read pass per chunk, `0` treated as 1 so a
+    /// misconfigured size cannot loop forever), and the passes' results
+    /// merge transparently into one map in the store's own order. Chunks
+    /// fan out over at most [`MAX_READ_WORKERS`] bounded reader threads —
+    /// the open + parse of one chunk's files overlaps, which is where the
+    /// listing latency drops — while the returned map is assembled from
+    /// the merged results on the calling thread, so it is deterministic
+    /// order- and content-wise; parity with single-item reads is exact.
+    pub fn read_items_chunked(
+        &self,
+        items: &[ItemRef],
+        chunk_size: usize,
+    ) -> BTreeMap<ItemRef, ItemTrace> {
+        // Deduplicated in the map's own order: a repeated identifier is
+        // read once, exactly once carried in the result.
+        let mut wanted: Vec<&ItemRef> = items.iter().collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let chunk = chunk_size.max(1);
+        let mut out = BTreeMap::new();
+        for group in wanted.chunks(chunk) {
+            self.read_passes.fetch_add(1, Ordering::Relaxed);
+            out.extend(self.read_group(group));
+        }
+        out
+    }
+
+    /// One read pass over one chunk's files (issue #179): every file in
+    /// the chunk read once through the ordinary reader, split into
+    /// disjoint slices across bounded reader threads when the chunk has
+    /// the volume for the fan-out to be worth spawning. Each worker owns
+    /// its slice's map, the joins merge them on the calling thread, and
+    /// whatever a failed spawn left unread the calling thread reads
+    /// sequentially — the pass's result is identical either way.
+    fn read_group(&self, group: &[&ItemRef]) -> BTreeMap<ItemRef, ItemTrace> {
+        let parallelism = thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2);
+        let workers = group.len().min(Self::MAX_READ_WORKERS).min(parallelism);
+        if workers <= 1 {
+            return group
+                .iter()
+                .map(|item| ((*item).clone(), read_file(&self.item_path(item))))
+                .collect();
+        }
+        let slice_len = group.len().div_ceil(workers);
+        let mut out = BTreeMap::new();
+        let mut unread: Vec<(usize, usize)> = Vec::new();
+        thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for w in 0..workers {
+                let lo = w * slice_len;
+                let hi = (lo + slice_len).min(group.len());
+                if lo >= hi {
+                    break;
+                }
+                let (group, slice) = (group, (lo, hi));
+                let spawned = thread::Builder::new()
+                    .name("spiral-read".into())
+                    .spawn_scoped(scope, move || {
+                        let mut local = BTreeMap::new();
+                        for item in &group[slice.0..slice.1] {
+                            local.insert((*item).clone(), read_file(&self.item_path(item)));
+                        }
+                        local
+                    });
+                match spawned {
+                    Ok(handle) => handles.push(handle),
+                    Err(_) => unread.push((lo, hi)), // read below, never skipped
+                }
+            }
+            for handle in handles {
+                if let Ok(local) = handle.join() {
+                    out.extend(local);
+                }
+            }
+        });
+        for (lo, hi) in unread {
+            for item in &group[lo..hi] {
+                out.insert((*item).clone(), read_file(&self.item_path(item)));
+            }
+        }
+        out
     }
 
     /// Every fleet span the store holds — the item-less spans (issue
@@ -344,10 +480,13 @@ fn read_file(path: &Path) -> ItemTrace {
         }
     }
     // By `ts`, then `id` (F2). `ts_key` is chronological rather than
-    // lexicographic, so fractional seconds order correctly.
+    // lexicographic, so fractional seconds order correctly. The key is
+    // computed once per span (`sort_by_cached_key`), not once per
+    // comparison — a 100-span file's sort cost is in the keys, and every
+    // reader pays it.
     trace
         .spans
-        .sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
+        .sort_by_cached_key(|span| (span.ts_key(), Some(span.id.clone())));
     trace
 }
 

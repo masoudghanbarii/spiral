@@ -18,7 +18,7 @@
 use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_store::factory_files::load_factory;
-use spiral_store::trace::{spiral_home, TraceStore};
+use spiral_store::trace::{spiral_home, ItemTrace, TraceStore};
 use std::path::Path;
 
 use crate::ingest::UNVERSIONED;
@@ -95,8 +95,18 @@ pub fn run(flags: &[String]) -> i32 {
         },
     };
 
-    for item in items {
-        let trace = store.read_item(&item);
+    // The whole-store sweep reads in one bulk pass (issue #179); the
+    // single-item read stays single.
+    let traces: std::collections::BTreeMap<ItemRef, ItemTrace> = if items.len() > 1 {
+        store.read_items(&items)
+    } else {
+        items
+            .iter()
+            .map(|it| (it.clone(), store.read_item(it)))
+            .collect()
+    };
+
+    for (item, trace) in &traces {
         for mut card in scorecards(&trace.spans) {
             // The store file's item ref is authoritative (the spans of a
             // run may include runless ones that carry no ref).
@@ -104,7 +114,7 @@ pub fn run(flags: &[String]) -> i32 {
                 card.item = Some(item.clone());
             }
             println!("{}", serde_json::to_string(&card).unwrap_or_default());
-            record_scorecard(&store, &item, &card, &factory_version);
+            record_scorecard(&store, item, &card, &factory_version);
         }
     }
     0

@@ -128,11 +128,11 @@ pub fn metrics_payload(
     })
     .map_err(|e| format!("trace store: {e}"))?;
     let mut spans = Vec::new();
-    for item in store
+    let items = store
         .list_items()
-        .map_err(|e| format!("trace store listing: {e}"))?
-    {
-        spans.extend(store.read_item(&item).spans);
+        .map_err(|e| format!("trace store listing: {e}"))?;
+    for trace in store.read_items(&items).into_values() {
+        spans.extend(trace.spans);
     }
     let rows = spiral_core::delivery::delivery_quality_rows(&spans);
     let summary = spiral_core::delivery::delivery_quality_summary(&rows);
@@ -154,9 +154,11 @@ fn collect_scorecards(home: &str) -> Result<Vec<Scorecard>, String> {
     let list = store
         .list_items()
         .map_err(|e| format!("trace store listing: {e}"))?;
+    // The bulk read (issue #179): one batched store pass for the whole
+    // scoring sweep.
+    let spans_by_item = store.read_items(&list);
     let mut cards: Vec<Scorecard> = Vec::new();
-    for item in list {
-        let trace = store.read_item(&item);
+    for (item, trace) in &spans_by_item {
         for mut card in scorecards(&trace.spans) {
             if card.item.is_none() {
                 card.item = Some(item.clone());

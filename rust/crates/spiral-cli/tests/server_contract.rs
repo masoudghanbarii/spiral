@@ -409,6 +409,77 @@ fn test_workitems_serves_the_provenance_fields() {
     assert!(plain.get("created_by_automation").is_none());
 }
 
+/// A fleet of items through the server's bulk read (issue #179): the
+/// `/api/workitems` listing reads the store in one batched pass and
+/// answers every item — newest `last_ts` first, `parse_errors`
+/// aggregated across the batch, per-row counts present. The endpoint's
+/// shape is unchanged; the reads behind it are batched.
+#[test]
+fn test_workitems_batch_read_serves_the_whole_fleet_in_one_pass() {
+    let home = tmp_path("workitems-batch");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for n in 1..=12u64 {
+            let item = format!("masoudghanbarii/spiral#{n}");
+            // Strictly newer per item, so the rows sort #12 first.
+            let ts = format!("2026-12-14T21:{:02}:00Z", 10 + n);
+            store
+                .append(&work_span(
+                    &item,
+                    Some(n),
+                    &ts,
+                    "queued",
+                    serde_json::json!({}),
+                ))
+                .unwrap();
+            store
+                .append(&work_span(
+                    &item,
+                    Some(n),
+                    "2026-12-14T21:00:00Z",
+                    "run_started",
+                    serde_json::json!({}),
+                ))
+                .unwrap();
+        }
+        // One malformed line: the batch read alone aggregates it for the
+        // payload's `parse_errors` total.
+        let path = std::path::Path::new(&home)
+            .join("traces")
+            .join("masoudghanbarii__spiral")
+            .join("7.jsonl");
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{{\"v\":1,\"id\":\"not json").unwrap();
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 12, "no item is dropped by the batch read");
+    assert_eq!(payload["parse_errors"], serde_json::json!(1));
+    // Newest `last_ts` first: item #12's stamped ts is the newest.
+    assert_eq!(
+        items[0]["item"],
+        serde_json::json!("masoudghanbarii/spiral#12")
+    );
+    let first = &items[0];
+    assert_eq!(first["run_count"], serde_json::json!(1));
+    assert_eq!(first["latest_run_status"], serde_json::json!("in_flight"));
+    assert!(first["retry"].is_object());
+    assert!(first["manual_run"].is_object());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// An empty store answers `{"items": [], "parse_errors": 0}` with 200.
 #[test]
 fn test_workitems_empty_store_is_empty_list_with_200() {

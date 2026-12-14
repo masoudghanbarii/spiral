@@ -56,8 +56,10 @@ pub struct StageHistoryPage {
 pub fn scan_rows(store: &TraceStore) -> io::Result<(Vec<spiral_core::span::Span>, usize)> {
     let mut rows = Vec::new();
     let mut parse_errors = 0usize;
-    for item in store.list_items()? {
-        let trace = store.read_item(&item);
+    let items = store.list_items()?;
+    // One bulk pass over the item files (issue #179); the fleet days stay
+    // day-pass reads.
+    for trace in store.read_items(&items).into_values() {
         parse_errors += trace.parse_errors;
         rows.extend(trace.spans);
     }

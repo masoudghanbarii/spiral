@@ -258,9 +258,12 @@ fn load_items(home: &Path) -> Vec<spiral_core::state::ItemView> {
     let Ok(items) = store.list_items() else {
         return Vec::new();
     };
-    items
-        .iter()
-        .map(|item| fold(&store.read_item(item).spans))
+    // One bulk pass + the batch fold (issue #179); a missing item's
+    // default view has no item ref and drops, as before.
+    store
+        .read_items(&items)
+        .values()
+        .map(|trace| fold(&trace.spans))
         .filter(|view| view.item.is_some())
         .collect()
 }
@@ -375,10 +378,10 @@ fn read_all_spans(home: &Path) -> (Vec<Span>, Vec<Scorecard>) {
     };
     let mut spans: Vec<Span> = Vec::new();
     let mut folded: Vec<Scorecard> = Vec::new();
-    for item in &items {
-        let item_spans = store.read_item(item).spans;
-        folded.extend(scorecards(&item_spans));
-        spans.extend(item_spans);
+    // One bulk pass over the store's item files (issue #179).
+    for trace in store.read_items(&items).into_values() {
+        folded.extend(scorecards(&trace.spans));
+        spans.extend(trace.spans);
     }
     (spans, folded)
 }
@@ -473,8 +476,12 @@ fn load_health(home: &Path) -> ReactorHealth {
     };
 
     let mut last_ingest_ts: Option<String> = None;
-    for item in items {
-        let view = fold(&store.read_item(&item).spans);
+    // One bulk pass + the batch fold (issue #179).
+    for view in store
+        .read_items(&items)
+        .values()
+        .map(|trace| fold(&trace.spans))
+    {
         if let Some(ts) = view.last_ts {
             if takes_over(ts.as_str(), last_ingest_ts.as_deref()) {
                 last_ingest_ts = Some(ts);

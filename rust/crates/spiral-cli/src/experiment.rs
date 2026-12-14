@@ -58,10 +58,13 @@ pub fn experiments_payload(home: &str) -> serde_json::Value {
             return on_error(format!("trace store listing: {e}"));
         }
     };
-    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
-    for item in items {
-        spans_by_item.insert(item.clone(), store.read_item(&item).spans);
-    }
+    // The bulk read (issue #179): one batched store pass builds the
+    // ledger's spans-by-item map.
+    let spans_by_item: BTreeMap<ItemRef, Vec<Span>> = store
+        .read_items(&items)
+        .into_iter()
+        .map(|(item, trace)| (item, trace.spans))
+        .collect();
     serde_json::json!({
         "experiments": experiments_from_spans(&spans_by_item),
     })

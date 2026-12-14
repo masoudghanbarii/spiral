@@ -107,8 +107,10 @@ impl ProvenanceIndex {
     /// answer from. The store listing's failures surface; per-item read
     /// failures are the trace reader's tolerated empties.
     pub fn warm(&self, store: &TraceStore) -> io::Result<usize> {
-        for item in store.list_items()? {
-            let found = first_run(&store.read_item(&item).spans);
+        // One bulk pass over the store's item files (issue #179).
+        let items = store.list_items()?;
+        for (item, trace) in store.read_items(&items) {
+            let found = first_run(&trace.spans);
             if !found.is_empty() {
                 self.record(&item, found.created_by_run, found.created_by_automation);
             }
