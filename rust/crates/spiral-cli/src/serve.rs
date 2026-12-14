@@ -2799,7 +2799,7 @@ fn collect_sessions(
             .map(|batch| batch.into_spans().0)
             .unwrap_or_default(),
     };
-    for (_, spans) in &spans_by_item {
+    for spans in spans_by_item.values() {
         sessions.extend(spiral_core::chat::sessions_from_spans(spans));
     }
     // Newest opened session first (ISO timestamps sort), ties by id.

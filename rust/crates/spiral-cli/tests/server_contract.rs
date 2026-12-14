@@ -481,7 +481,7 @@ fn test_workitems_hundred_item_store_batches_the_reads() {
     // reference (`fold` of that item's file): state, runs, last activity.
     let items = payload["items"].as_array().unwrap();
     assert_eq!(items.len(), 100);
-    let store = TraceStore::open(&std::path::PathBuf::from(&home)).unwrap();
+    let store = TraceStore::open(std::path::PathBuf::from(&home)).unwrap();
     for row in items {
         let label = row["item"].as_str().unwrap();
         let trace = store.read_item(&label.parse().unwrap());
@@ -539,7 +539,7 @@ fn test_workitems_payload_parity_with_the_per_item_reference() {
     let items = payload["items"].as_array().unwrap();
     assert_eq!(items.len(), 2);
     // Per-item reference, the old loop's exact computation.
-    let store = TraceStore::open(&std::path::PathBuf::from(&home)).unwrap();
+    let store = TraceStore::open(std::path::PathBuf::from(&home)).unwrap();
     for row in items {
         let label = row["item"].as_str().unwrap();
         let trace = store.read_item(&label.parse().unwrap());
@@ -547,7 +547,7 @@ fn test_workitems_payload_parity_with_the_per_item_reference() {
         if view.item.is_none() {
             view.item = Some(label.parse().unwrap());
         }
-        assert_eq!(row["state"], serde_json::to_value(&view.state).unwrap());
+        assert_eq!(row["state"], serde_json::to_value(view.state).unwrap());
         assert_eq!(row["last_ts"], serde_json::to_value(&view.last_ts).unwrap());
         assert_eq!(row["runs"], serde_json::to_value(&view.runs).unwrap());
         // The row build's additive keys are all present.

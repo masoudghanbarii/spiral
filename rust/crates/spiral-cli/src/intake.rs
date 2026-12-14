@@ -1515,13 +1515,11 @@ fn loop_guard_span(
 /// meets, which is the honest reading of an unreadable record.
 fn known_commits(store: &TraceStore) -> std::collections::BTreeSet<String> {
     let mut spans = store.fleet_spans();
-    match store.read_all_items() {
-        Ok(batch) => {
-            spans.extend(batch.into_spans().0.into_values().flatten());
-        }
-        // A store that cannot be listed knows nothing about the items —
-        // the per-item scan degraded the same way.
-        Err(_) => {}
+    // The batch fetch's one pass (issue #179); a store that cannot be
+    // listed knows nothing about the items — the per-item scan degraded
+    // the same way.
+    if let Ok(batch) = store.read_all_items() {
+        spans.extend(batch.into_spans().0.into_values().flatten());
     }
     spiral_core::loop_guard::known_commit_shas(&spans)
 }
