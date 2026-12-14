@@ -435,7 +435,23 @@ fn ingest_item(
             // The spans of the pass so far (the gate reads the freshest
             // review state, this pass's appends included).
             let spans = store.read_item(item).spans;
-            match review::merge_verdict(&spans, rules.as_ref()) {
+            // Issue #146 (merge confidence): the merge gate verifies the
+            // exact commit — the PR's head must match the SHA that passed
+            // verification; a diverged commit parks the run.
+            let verified_sha = spans
+                .iter()
+                .rev()
+                .find(|span| span.kind == "ci_completed")
+                .and_then(|span| span.attrs.get("sha"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let merge_sha = Some(pr.head_sha.as_str());
+            match review::merge_verdict_checked(
+                &spans,
+                rules.as_ref(),
+                verified_sha.as_deref(),
+                merge_sha,
+            ) {
                 review::Verdict::Allow => {
                     emit(
                         store,

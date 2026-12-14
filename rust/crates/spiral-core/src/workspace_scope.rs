@@ -1,0 +1,135 @@
+//! spiral_core::workspace_scope — workspace-scoped run isolation and
+//! per-run provenance (issue #146). Every agent run acquires a unique
+//! scope before execution; the scope bounds the run's side effects, a
+//! retry after a focused fix allocates a FRESH scope (the failed attempt's
+//! scope is torn down first — prior state cannot re-trigger side
+//! effects), and sibling scopes are never touched.
+//!
+//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! (ADR-0001 D2). The runner/dispatch edges (spiral-exec/cli) own the
+//! actual artifact removal.
+
+use crate::span::ItemRef;
+use serde::{Deserialize, Serialize};
+
+/// The per-run workspace lifecycle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScopeState {
+    Active,
+    TornDown,
+}
+
+/// One run's workspace scope (issue #146, handoff step 1): the unique id,
+/// the run it belongs to, the creation instant, the lifecycle state and —
+/// for retry containment — the parent run the retry follows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceScope {
+    /// `scope/run-<run>-<slot>` — unique per acquisition.
+    pub id: String,
+    /// The run the scope was acquired for.
+    pub run: u64,
+    /// The item the run drives.
+    pub item: ItemRef,
+    /// The creation ts (RFC 3339 UTC).
+    pub created_ts: String,
+    pub state: ScopeState,
+    /// The parent run this scope follows when the run is a retry —
+    /// traceability for the fresh-scope rule (handoff step 3).
+    pub parent_run: Option<u64>,
+    /// Per-run provenance (issue #146, handoff step 4): which model was
+    /// intended (the chain's head), which actually executed (a fallback
+    /// entry when the chain moved), and why the fallback happened.
+    pub model_intended: Option<String>,
+    pub model_executed: Option<String>,
+    pub fallback_reason: Option<String>,
+}
+
+/// The in-memory registry the sweep/executor edges hold. Keyed by scope id
+/// so sibling scopes are addressed only through their own id — a failed
+/// teardown of one scope cannot reach another's (the sibling-isolation
+/// contract, handoff step 2).
+#[derive(Debug, Default)]
+pub struct ScopeRegistry {
+    scopes: std::collections::BTreeMap<String, WorkspaceScope>,
+    /// The next slot per run counter — id uniqueness under parallel runs.
+    next_slot: u64,
+}
+
+impl ScopeRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Acquires a fresh scope for `run`: unique id, Active state. A retry
+    /// (`parent_run` set) demands the cited parent's scope ALREADY torn
+    /// down — prior state fully contained before the new scope is created
+    /// (handoff step 3); an unterminated parent scope refuses the retry.
+    pub fn acquire(
+        &mut self,
+        item: &ItemRef,
+        run: u64,
+        created_ts: &str,
+        model_intended: Option<&str>,
+        parent_run: Option<u64>,
+    ) -> Result<&WorkspaceScope, String> {
+        if let Some(parent) = parent_run {
+            for scope in self.scopes.values() {
+                if scope.run == parent && scope.state == ScopeState::Active {
+                    return Err(format!(
+                        "retry refused: parent run {parent} still holds an active scope ({})",
+                        scope.id
+                    ));
+                }
+            }
+        }
+        self.next_slot += 1;
+        let id = format!("scope/run-{run}-{}", self.next_slot);
+        let scope = WorkspaceScope {
+            id: id.clone(),
+            run,
+            item: item.clone(),
+            created_ts: created_ts.to_string(),
+            state: ScopeState::Active,
+            parent_run,
+            model_intended: model_intended.map(str::to_string),
+            model_executed: None,
+            fallback_reason: None,
+        };
+        self.scopes.insert(id.clone(), scope);
+        Ok(&self.scopes[&id])
+    }
+
+    /// Records which model actually executed the scope (the fallback
+    /// chain's applied entry) and why it differs from the intended one
+    /// (handoff step 4). `None` reason = the intended model ran as-is.
+    pub fn record_execution(
+        &mut self,
+        scope_id: &str,
+        model_executed: &str,
+        fallback_reason: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(scope) = self.scopes.get_mut(scope_id) else {
+            return Err(format!("unknown scope {scope_id}"));
+        };
+        scope.model_executed = Some(model_executed.to_string());
+        scope.fallback_reason = fallback_reason.map(str::to_string);
+        Ok(())
+    }
+
+    /// Tears ONE scope down (handoff step 2): bounded to its own id —
+    /// sibling scopes are never touched. The scope's state flips to
+    /// `TornDown` (a torn-down scope cannot acquire work again). A missing
+    /// id is an error (the caller learns the teardown was a no-op).
+    pub fn teardown(&mut self, scope_id: &str) -> Result<(), String> {
+        let Some(scope) = self.scopes.get_mut(scope_id) else {
+            return Err(format!("unknown scope {scope_id}"));
+        };
+        scope.state = ScopeState::TornDown;
+        Ok(())
+    }
+
+    /// The scope snapshot.
+    pub fn get(&self, scope_id: &str) -> Option<&WorkspaceScope> {
+        self.scopes.get(scope_id)
+    }
+}
