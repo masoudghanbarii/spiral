@@ -112,6 +112,7 @@ fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerCon
         rotation: None,
         context: Default::default(),
         skills: SkillSet { skills, principles },
+        diff_guard: Default::default(),
     }
 }
 

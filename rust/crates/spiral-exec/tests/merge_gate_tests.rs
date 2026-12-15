@@ -94,6 +94,7 @@ fn config_with_merge(table: Option<&str>) -> RunnerConfig {
         rotation: None,
         context: Default::default(),
         skills: Default::default(),
+        diff_guard: Default::default(),
     }
 }
 

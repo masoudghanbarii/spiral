@@ -101,6 +101,7 @@ fn config() -> RunnerConfig {
         rotation: None,
         context: Default::default(),
         skills: Default::default(),
+        diff_guard: Default::default(),
     }
 }
 

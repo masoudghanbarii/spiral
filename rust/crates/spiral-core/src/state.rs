@@ -382,6 +382,17 @@ pub fn fold(spans: &[Span]) -> ItemView {
                     state = Some(ItemState::Failed);
                 }
             }
+            // The diff-size guard (issue #243): a run whose changeset
+            // exceeds the configured `max_diff_lines` fails — the
+            // empty-run and anti-churn precedent. Only a `Building`
+            // item flips, for the same reason every gate only flips
+            // one: an item already verifying carries an earlier
+            // round's real work.
+            "diff_size_exceeded" => {
+                if state == Some(ItemState::Building) {
+                    state = Some(ItemState::Failed);
+                }
+            }
             // The permission gate (issue #157): a run the operator
             // manifest stopped before anything ran. The counter is the
             // distinct class the API and dashboard read; the flip is

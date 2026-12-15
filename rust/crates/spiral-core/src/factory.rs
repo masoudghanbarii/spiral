@@ -266,6 +266,38 @@ pub struct Ci {
     pub security_paths: Vec<String>,
 }
 
+/// The `[diff_guard]` table of `factory.toml` (issue #243): the
+/// diff-size guardrail pre-check's configuration. `max_diff_lines` is
+/// the changed-line ceiling (added plus deleted) a run's changeset may
+/// measure before it is refused publication; `exclude_paths` holds the
+/// glob paths whose churn (lock files, generated snapshots) never
+/// counts toward it. Absent is the default: 2000 counted lines and the
+/// module's lock/snapshot patterns (`spiral_core::diff_guard`) — an
+/// existing factory needs no edit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiffGuard {
+    /// The counted-lines ceiling. Absent (the default) is 2000; `0` is
+    /// the kill switch — every measured line fails, only an empty diff
+    /// passes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_diff_lines: Option<u64>,
+    /// The glob paths (the `crate::ci::glob_match` semantics shared by
+    /// every factory glob) a diff line never counts behind. Absent is
+    /// the module's default list; `Some(empty)` — the table's field
+    /// written as an empty list — turns every exclusion off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_paths: Option<Vec<String>>,
+}
+
+impl DiffGuard {
+    /// Whether the section narrows anything: `true` when neither field
+    /// is named, so the definition is the module default.
+    pub fn is_absent(&self) -> bool {
+        self.max_diff_lines.is_none() && self.exclude_paths.is_none()
+    }
+}
+
 /// One `[[target]]` of `factory.toml` (ADR-0001 D9): a repository the
 /// factory works on, `repo` in `owner/name` form.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -316,6 +348,12 @@ pub struct Target {
     /// fallback. Optional; empty means no reviewer configured.
     #[serde(default)]
     pub reviewers: Vec<String>,
+    /// The target's diff-size ceiling override (issue #243): different
+    /// repositories carry different diff budgets. Absent means no
+    /// override — the `[diff_guard]` table's (or the default's)
+    /// ceiling decides this target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_diff_lines: Option<u64>,
 }
 
 /// The `[intake_routing]` table of `factory.toml` (issue #127): the
@@ -660,6 +698,11 @@ pub struct Factory {
     /// run behaves exactly as before a manifest existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge: Option<crate::merge_permissions::MergeManifest>,
+    /// The `[diff_guard]` table (issue #243): the diff-size guardrail's
+    /// counted-lines ceiling and its churn exclusions. Absent is the
+    /// default — 2000 lines, the module's lock/snapshot patterns.
+    #[serde(default, skip_serializing_if = "DiffGuard::is_absent")]
+    pub diff_guard: DiffGuard,
 }
 
 impl Factory {
@@ -1075,6 +1118,27 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                     "factory.toml: merge_gate.label_prefix {prefix:?} must end in \
                      '-' — it prefixes the outcome labels the gate manages"
                 ));
+            }
+        }
+    }
+
+    // The [diff_guard] table (issue #243): glob hygiene — the exclusions
+    // may never be empty nor repeat, the same messages the ci hygiene
+    // carries. An absent table has nothing to check here.
+    if !factory.diff_guard.is_absent() {
+        if let Some(paths) = &factory.diff_guard.exclude_paths {
+            let mut seen: Vec<&String> = Vec::new();
+            for glob in paths {
+                if glob.trim().is_empty() {
+                    errors
+                        .push("factory.toml: diff_guard.exclude_paths holds an empty glob".into());
+                }
+                if seen.contains(&glob) {
+                    errors.push(format!(
+                        "factory.toml: diff_guard.exclude_paths repeats the glob {glob:?}"
+                    ));
+                }
+                seen.push(glob);
             }
         }
     }

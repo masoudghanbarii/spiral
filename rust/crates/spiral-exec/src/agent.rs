@@ -17,6 +17,7 @@ use crate::github::wait_for;
 use serde_json::Value;
 use spiral_core::governance::DiffSummary;
 use spiral_test_timing::WallClock;
+use std::collections::BTreeMap;
 use std::io::{Read, Seek};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -193,6 +194,22 @@ pub trait AgentRunner {
         repo_dir: &std::path::Path,
         worktree: &str,
     ) -> Option<DiffSummary> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The per-path measure of the run's worktree diff (issue #243):
+    /// one [`ChangeRow`] per numstat row, added and deleted lines kept
+    /// apart — the diff-size guardrail's input, the paths and the
+    /// counts its count and its top-contributor read both come from.
+    /// `None` when the diff cannot be read — no worktree, no branches,
+    /// git missing — and the gate fails open, the same fail-open every
+    /// gate carries. The default: never readable.
+    fn worktree_numstat(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
         let _ = (repo_dir, worktree);
         None
     }
@@ -615,6 +632,76 @@ impl AgentRunner for OpenCodeRunner {
         summary.removed_asserts = summary.removed_asserts.saturating_sub(added_asserts);
         Some(summary)
     }
+
+    /// The run's per-path diff measure (issue #243): per worktree
+    /// branch — the collision variants included, every branch counts —
+    /// the `git diff --numstat` rows, merged additively per path the
+    /// way the commit count and the anti-churn summary merge. A
+    /// binary row (`-` in both counts) merges too, measuring `0/0` —
+    /// it counts a changed file, never lines. Any unreadable piece
+    /// (no git, no branch list, a failed read) is `None` — the gate
+    /// fails open.
+    fn worktree_numstat(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
+        let base = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
+        let branches = self.worktree_branches(repo_dir, worktree);
+        if branches.is_empty() {
+            // No worktree branch at all: the builder produced nothing —
+            // an empty changeset, no rows.
+            return Some(Vec::new());
+        }
+        let mut rows: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        for branch in branches {
+            let numstat = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "diff",
+                    "--numstat",
+                    &format!("{base}..{branch}"),
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            for line in String::from_utf8_lossy(&numstat.stdout).lines() {
+                // The numstat columns: `added`, `removed`, then the
+                // path (a tab in the path's tail belongs to the name;
+                // the counts are the first two cells). A binary file
+                // reads `-` in both counts: it merges too, measuring
+                // `0/0` — a changed file, never lines.
+                let mut columns = line.splitn(3, '\t');
+                let added = columns.next().unwrap_or("");
+                let removed = columns.next().unwrap_or("");
+                let path = columns.next().unwrap_or("").trim_end_matches('\r');
+                if path.is_empty() {
+                    // A pathless row carries nothing — never read.
+                    continue;
+                }
+                let entry = rows.entry(path.to_string()).or_insert((0, 0));
+                entry.0 += added.parse::<u64>().unwrap_or(0);
+                entry.1 += removed.parse::<u64>().unwrap_or(0);
+            }
+        }
+        Some(
+            rows.into_iter()
+                .map(
+                    |(path, (added, deleted))| spiral_core::diff_guard::ChangeRow {
+                        path,
+                        added,
+                        deleted,
+                    },
+                )
+                .collect(),
+        )
+    }
 }
 
 /// Whether one source line declares a new type (issue #180): the
@@ -951,6 +1038,9 @@ pub struct FakeAgentRunner {
     /// The summary `worktree_diff_summary` answers with (issue #180);
     /// `None` is the unreadable diff the gate fails open on.
     diff_summary: Option<DiffSummary>,
+    /// The rows `worktree_numstat` answers with (issue #243); `None`
+    /// is the unreadable diff the gate fails open on.
+    numstat: Option<Vec<spiral_core::diff_guard::ChangeRow>>,
 }
 
 impl FakeAgentRunner {
@@ -1021,6 +1111,15 @@ impl FakeAgentRunner {
         self.diff_summary = Some(summary);
         self
     }
+
+    /// Configure what `worktree_numstat` answers (issue #243): the
+    /// measured per-path rows the diff-size guardrail's `assess`
+    /// reads. The default (unset) is `None` — the unreadable diff the
+    /// gate fails open on.
+    pub fn with_numstat(mut self, rows: Vec<spiral_core::diff_guard::ChangeRow>) -> Self {
+        self.numstat = Some(rows);
+        self
+    }
 }
 
 impl AgentRunner for FakeAgentRunner {
@@ -1083,6 +1182,14 @@ impl AgentRunner for FakeAgentRunner {
         _worktree: &str,
     ) -> Option<DiffSummary> {
         self.diff_summary
+    }
+
+    fn worktree_numstat(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+    ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
+        self.numstat.clone()
     }
 }
 

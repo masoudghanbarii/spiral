@@ -220,6 +220,7 @@ fn factory() -> Factory {
         quality_budget: None,
         permissions: spiral_core::permissions::Permissions::default(),
         merge: None,
+        diff_guard: Default::default(),
     }
 }
 

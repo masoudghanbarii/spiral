@@ -123,6 +123,7 @@ fn empty_factory() -> Factory {
         // layer is inert, the runs behave exactly as before.
         permissions: Default::default(),
         merge: None,
+        diff_guard: Default::default(),
     }
 }
 

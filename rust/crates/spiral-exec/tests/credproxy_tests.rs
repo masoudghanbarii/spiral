@@ -744,6 +744,7 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
         rotation: None,
         context: Default::default(),
         skills: Default::default(),
+        diff_guard: Default::default(),
     }
 }
 
@@ -763,6 +764,7 @@ fn no_proxy_config() -> RunnerConfig {
         rotation: None,
         context: Default::default(),
         skills: Default::default(),
+        diff_guard: Default::default(),
     }
 }
 

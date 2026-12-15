@@ -26,6 +26,7 @@ use serde_json::Value;
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
 use spiral_core::context::ContextPropagationConfig;
+use spiral_core::diff_guard::{assess, diff_size_exceeded_span, Assessment, GuardConfig};
 use spiral_core::governance::{classify, stop_rule, ChurnClass};
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
@@ -139,6 +140,12 @@ pub struct RunnerConfig {
     /// envelope. The default (both registries empty) routes nothing
     /// and records the `none` decision the empty registry makes.
     pub skills: SkillSet,
+    /// The diff-size guardrail's configuration (issue #243): the
+    /// factory's `[diff_guard]` ceiling and exclusions plus the
+    /// per-target overrides. The default (2000 lines, the module's
+    /// lock/snapshot exclusions, no overrides) arms every run with
+    /// exactly the default posture.
+    pub diff_guard: GuardConfig,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -1367,9 +1374,53 @@ pub fn run_one(
     let gate_reject = churn
         .as_ref()
         .and_then(|(_, verdict)| (!verdict.accepted).then_some((verdict.class, verdict.reason)));
+    // The diff-size guard (issue #243): a run whose changeset measures
+    // above the configured `max_diff_lines` fails too — an enormous
+    // changeset is unreviewable, expensive to CI, and the regressions
+    // it likely carries are exactly what review exists to catch. The
+    // gate runs after the build (the agent has exited) and after the
+    // churn gate (a diff already refused by class is not re-judged),
+    // before anything could publish; it reads the run's per-path
+    // numstat — never the agent's answer — counts added plus deleted
+    // lines behind the target's ceiling, and never counts the applied
+    // exclusions (lock and snapshot churn the factory tunes out). The
+    // guard fails open: a diff its reader could not measure never
+    // fails a run. The verdict travels as the assessment the comment
+    // arm and the span append both read.
+    let size = if started.is_some() && !empty_run && gate_reject.is_none() {
+        agent
+            .worktree_numstat(std::path::Path::new(repo_dir), &wt)
+            .map(|rows| {
+                assess(
+                    &rows,
+                    config
+                        .diff_guard
+                        .effective_max(&format!("{}/{}", item.owner, item.repo)),
+                    &config.diff_guard.exclude_paths,
+                )
+            })
+    } else {
+        None
+    };
+    let size_reject = size
+        .as_ref()
+        .and_then(|assessment| (!assessment.accepted).then_some(assessment));
+    // The run's rejection, if any: the churn gate's (issue #180) and
+    // the diff-size guard's (issue #243), mutually exclusive by
+    // construction — the size question is asked only of a diff the
+    // churn gate accepted, so one rejection decides the run.
+    enum Reject<'a> {
+        Churn(ChurnClass, &'a str),
+        Size(&'a Assessment),
+    }
+    let rejection = if let Some((class, reason)) = gate_reject {
+        Some(Reject::Churn(class, reason))
+    } else {
+        size_reject.map(Reject::Size)
+    };
     let (status, model, session): (&str, Option<&str>, Option<&str>) = match &started {
         Some((model, session)) => {
-            let verdict = if empty_run || gate_reject.is_some() {
+            let verdict = if empty_run || rejection.is_some() {
                 "failed"
             } else {
                 "success"
@@ -1393,7 +1444,7 @@ pub fn run_one(
         session.map(str::to_string),
     );
 
-    match (&started, empty_run, gate_reject.as_ref()) {
+    match (&started, empty_run, rejection.as_ref()) {
         (Some((model, session)), false, None) => {
             let note = match summary_posted(github, &repo_full, item.issue, run) {
                 Ok(true) => {
@@ -1445,7 +1496,7 @@ pub fn run_one(
                 ),
             );
         }
-        (Some((model, session)), false, Some((class, reason))) => {
+        (Some((model, session)), false, Some(Reject::Churn(class, reason))) => {
             // The churn failure (issue #180): the done note and the
             // issue close never fire — a diff the anti-churn gate
             // rejected is nothing to publish and never merges. The
@@ -1466,6 +1517,34 @@ pub fn run_one(
                          {reason} (issue #180): nothing to publish, no PR, no merge. \
                          Session `{session_text}`, transcript `{transcript}` (local).",
                         class.as_str(),
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+        (Some((model, session)), false, Some(Reject::Size(assessment))) => {
+            // The diff-size refusal (issue #243): the done note and the
+            // issue close never fire — an oversized changeset is
+            // nothing to publish and never merges (the empty-run and
+            // anti-churn precedent). The wording carries the actual
+            // diff size, the configured threshold, the top
+            // contributors and the applied exclusions, so an operator
+            // reads why without digging through logs (not a generic
+            // error code).
+            let display = display_model(model);
+            let session_text = session.as_deref().unwrap_or("unknown");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    display,
+                    &format!(
+                        "The diff-size guardrail refused the run's changeset — \
+                         {} (issue #243): nothing to publish, no PR, no merge. \
+                         Session `{session_text}`, transcript `{transcript}` (local).",
+                        assessment.exceeding_note(),
                     ),
                     &config.home.marker,
                 ),
@@ -1566,6 +1645,20 @@ pub fn run_one(
                 ),
             );
         }
+    }
+    // The diff-size guard's verdict span (issue #243): an item-side
+    // fact — the fold reads it and flips the item `Failed` (the
+    // empty-run and anti-churn precedent), so the ingest pass never
+    // opens, verifies, reviews or merges on an oversized branch. An
+    // unmeasurable diff (the guard's fail-open) leaves no span: only
+    // a measured verdict is recorded. The span carries the counted
+    // total, the limit judged against, the applied exclusions and the
+    // note the comment spelled.
+    if let Some(Reject::Size(assessment)) = rejection {
+        append(
+            store,
+            &diff_size_exceeded_span(item, run, &wt, assessment, &ts, version),
+        );
     }
     append(
         store,

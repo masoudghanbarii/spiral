@@ -1179,6 +1179,7 @@ mod tests {
         Target {
             repo: String::from("octo/sp"),
             default_branch: String::from("master"),
+            max_diff_lines: None,
             release: String::from("tag"),
             cd: true,
             soak_paths: Vec::new(),
@@ -1286,6 +1287,7 @@ mod tests {
         Target {
             repo: repo.into(),
             default_branch: String::from("master"),
+            max_diff_lines: None,
             release: String::from("tag"),
             cd: true,
             soak_paths: Vec::new(),
@@ -1585,6 +1587,7 @@ mod tests {
         Target {
             repo: repo.into(),
             default_branch: String::from("master"),
+            max_diff_lines: None,
             release: String::from("tag"),
             cd: true,
             soak_paths: Vec::new(),
@@ -1817,6 +1820,7 @@ mod tests {
         let target = Target {
             repo: "octo/sp".into(),
             default_branch: "master".into(),
+            max_diff_lines: None,
             release: "tag".into(),
             cd: false,
             soak_paths: vec![],

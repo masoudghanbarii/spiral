@@ -86,6 +86,7 @@ fn config_with_manifest(manifest_toml: &str) -> RunnerConfig {
         rotation: None,
         context: Default::default(),
         skills: Default::default(),
+        diff_guard: Default::default(),
     }
 }
 

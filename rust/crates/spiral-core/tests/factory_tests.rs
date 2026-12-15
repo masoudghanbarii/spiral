@@ -275,6 +275,108 @@ fn the_loop_guard_table_rejects_an_unknown_key() {
     );
 }
 
+// -------------------------------------------------- the diff guard (issue #243)
+
+/// A factory body with `[diff_guard]` inserted before `[[_target]]`
+/// — absent means no diff-guard table at all.
+fn size_guarded_factory(guard: &str) -> String {
+    factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace("[[target]]", &format!("{guard}\n[[target]]"))
+}
+
+#[test]
+fn the_diff_guard_defaults_when_absent_and_parses_when_explicit() {
+    // Absent: the module defaults — 2000 lines, the lock/snapshot
+    // exclusions, no per-target overrides; the runs keep the
+    // pre-#243 posture without an edit.
+    let factory = Factory::parse(&size_guarded_factory("")).expect("parses");
+    assert_eq!(factory.diff_guard.max_diff_lines, None);
+    assert_eq!(factory.diff_guard.exclude_paths, None);
+
+    // Explicit values parse through: a custom ceiling and a custom
+    // exclusion list.
+    let text = size_guarded_factory(
+        "[diff_guard]\nmax_diff_lines = 800\nexclude_paths = [\"Cargo.lock\", \"**/generated/**\"]\n",
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    assert_eq!(factory.diff_guard.max_diff_lines, Some(800));
+    assert_eq!(
+        factory.diff_guard.exclude_paths,
+        Some(vec![
+            "Cargo.lock".to_string(),
+            "**/generated/**".to_string()
+        ])
+    );
+
+    // An empty exclusion list is the kill switch for exclusions —
+    // every line counts.
+    let text = size_guarded_factory("[diff_guard]\nexclude_paths = []\n");
+    let factory = Factory::parse(&text).expect("parses");
+    assert_eq!(factory.diff_guard.exclude_paths, Some(Vec::new()));
+}
+
+#[test]
+fn the_diff_guard_table_rejects_an_unknown_key() {
+    let text = size_guarded_factory("").replace(
+        "[[target]]",
+        "[diff_guard]\nmax_characters = 99999\n\n[[target]]",
+    );
+    assert!(
+        Factory::parse(&text).is_err(),
+        "an unknown [diff_guard] key is rejected"
+    );
+}
+
+#[test]
+fn the_target_override_parses_and_rejects_an_unknown_key() {
+    // The per-target `max_diff_lines` override parses in a
+    // `[[target]]` table (issue #243 handoff 1).
+    let text = size_guarded_factory("").replace(
+        "default_branch = \"main\"",
+        "default_branch = \"main\"\nmax_diff_lines = 500",
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    assert_eq!(factory.target[0].max_diff_lines, Some(500));
+
+    // An unknown key in the target table is still refused.
+    let text = size_guarded_factory("").replace(
+        "default_branch = \"main\"",
+        "default_branch = \"main\"\nmax_chunks = 5",
+    );
+    assert!(
+        Factory::parse(&text).is_err(),
+        "an unknown [[target]] key is rejected"
+    );
+}
+
+#[test]
+fn the_diff_guard_validates_the_glob_hygiene() {
+    let invariants = Invariants::parse(INVARIANTS_OK).expect("parses");
+    // An empty glob in the exclusion list is refused.
+    let text = size_guarded_factory("[diff_guard]\nexclude_paths = [\"Cargo.lock\", \"\"]\n");
+    let err = validate(&Factory::parse(&text).expect("parses"), &invariants)
+        .expect_err("an empty exclusion glob is refused");
+    assert!(
+        err.join("\n")
+            .contains("diff_guard.exclude_paths holds an empty glob"),
+        "the error names the list: {err:?}"
+    );
+
+    // A repeated glob is refused.
+    let text =
+        size_guarded_factory("[diff_guard]\nexclude_paths = [\"Cargo.lock\", \"Cargo.lock\"]\n");
+    let err = validate(&Factory::parse(&text).expect("parses"), &invariants)
+        .expect_err("a repeated exclusion glob is refused");
+    assert!(
+        err.join("\n").contains("repeats the glob"),
+        "the error names the repetition: {err:?}"
+    );
+
+    // The absent table accepts — no hygiene to check.
+    let factory = Factory::parse(&size_guarded_factory("")).expect("parses");
+    validate(&factory, &invariants).expect("the absent table validates");
+}
+
 #[test]
 fn the_loop_guard_exports_and_round_trips() {
     // The defaults stay out of the export: an id-less definition

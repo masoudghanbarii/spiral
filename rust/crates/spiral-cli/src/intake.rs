@@ -525,6 +525,12 @@ fn build_runner_wiring<'a>(
         // The skill and principle registries (issue #153): loaded above,
         // the router's input; every attempt selects and injects.
         skills: skillset,
+        // The diff-size guardrail (issue #243): the factory's
+        // `[diff_guard]` table plus every target's `max_diff_lines`
+        // override, as the operator wrote it — absent is the default
+        // (2000 lines, the module's lock/snapshot exclusions), the
+        // runs guarded exactly the default posture.
+        diff_guard: spiral_core::diff_guard::GuardConfig::from_factory(factory),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

@@ -132,6 +132,7 @@ fn test_factory() -> Factory {
         target: vec![Target {
             repo: "masoudghanbarii/spiral".into(),
             default_branch: "master".into(),
+            max_diff_lines: None,
             release: "tag".into(),
             cd: false,
             soak_paths: Vec::new(),
@@ -146,5 +147,6 @@ fn test_factory() -> Factory {
         // layer is inert, the runs behave exactly as before.
         permissions: Default::default(),
         merge: None,
+        diff_guard: Default::default(),
     }
 }

@@ -219,6 +219,46 @@ fn table_row_anti_churn_off_building_is_ignored() {
     assert_eq!(state_of(&view), Some(ItemState::Verifying));
 }
 
+/// `diff_size_exceeded` from `Building` → `Failed` (issue #243):
+/// the diff-size guardrail's verdict terminates an otherwise-clean
+/// run whose changeset overflowed the configured ceiling — the
+/// ingest pass never opens a pull request on it.
+#[test]
+fn table_row_diff_size_exceeded_from_building_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "diff_size_exceeded",
+            Some(11),
+            json!({"reason": "diff-size", "counted": 2500, "limit": 2000}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// A `diff_size_exceeded` while the state is not `Building` leaves
+/// it alone (issue #243): the empty-run and anti-churn precedent —
+/// an item already verifying carries an earlier round's real work.
+#[test]
+fn table_row_diff_size_exceeded_off_building_is_ignored() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "diff_size_exceeded",
+            Some(11),
+            json!({"reason": "diff-size"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
 /// The stop rule's park span (issue #180): the fold's existing
 /// `parked` arm folds the item `Parked` — the empty-run path keeps
 /// the item `Failed`, the park ends the item's churn loop at `Parked`.

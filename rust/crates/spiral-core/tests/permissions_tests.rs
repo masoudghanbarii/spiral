@@ -494,6 +494,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         target: vec![Target {
             repo: "masoudghanbarii/spiral".into(),
             default_branch: "master".into(),
+            max_diff_lines: None,
             release: "tag".into(),
             cd: false,
             soak_paths: Vec::new(),
@@ -506,6 +507,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         quality_budget: None,
         permissions,
         merge: None,
+        diff_guard: Default::default(),
     }
 }
 

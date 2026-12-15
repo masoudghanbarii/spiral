@@ -834,6 +834,7 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         rotation: Some(rotation),
         context: Default::default(),
         skills: Default::default(),
+        diff_guard: Default::default(),
     }
 }
 

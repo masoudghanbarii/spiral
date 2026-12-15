@@ -103,6 +103,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         rotation: None,
         context: Default::default(),
         skills: Default::default(),
+        diff_guard: Default::default(),
     }
 }
 
@@ -889,6 +890,428 @@ fn an_unreadable_worktree_fails_open() {
     assert!(comments[1]
         .body
         .contains("🏁 **Issue agent · run 7 · done** · `alpha`"));
+}
+
+// ---------------------------------------------------- the diff-size
+// ------------------------------------------------------ guard (#243)
+
+/// A run whose changeset measures above the configured ceiling is
+/// failed, not succeeded — the done note and the issue close never
+/// fire (the empty-run and anti-churn precedent), the verdict spans
+/// the item, and the wording carries the actual count and the
+/// threshold (pitfall 1, and pitfall 3: not a generic error code).
+#[test]
+fn an_oversized_changeset_fails_before_anything_could_publish() {
+    use spiral_core::diff_guard::ChangeRow;
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_numstat(vec![
+            ChangeRow {
+                path: "src/lib.rs".into(),
+                added: 1400,
+                deleted: 600,
+            },
+            // The lock file rides along — the exclusion keeps its
+            // churn out of the count: the two source rows alone
+            // overflow the default ceiling.
+            ChangeRow {
+                path: "Cargo.lock".into(),
+                added: 5000,
+                deleted: 5000,
+            },
+            ChangeRow {
+                path: "src/main.rs".into(),
+                added: 1100,
+                deleted: 400,
+            },
+        ]);
+    let store = store("diff-size-reject");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "failed".into()
+        }
+    );
+    // The trail: the guard's verdict span sits on the item, the
+    // run-finished record stays fleet-level.
+    assert_eq!(
+        item_kinds(&store),
+        [
+            "run_started",
+            "context_assembled",
+            "skill_decision",
+            "agent_exit",
+            "diff_size_exceeded"
+        ]
+    );
+    let trace = store.read_item(&item());
+    let gate = &trace.spans[4];
+    assert_eq!(gate.kind, "diff_size_exceeded");
+    assert_eq!(gate.run, Some(7));
+    assert_eq!(attr(gate, "reason"), &serde_json::json!("diff-size"));
+    assert_eq!(attr(gate, "counted"), &serde_json::json!(3_500));
+    assert_eq!(attr(gate, "limit"), &serde_json::json!(2_000));
+    // The finished record says failed, still naming the model that ran.
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(attr(finished[0], "status"), &serde_json::json!("failed"));
+    // The comments: start, then the guard's fail — no done comment,
+    // and no issue close rode along.
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 2);
+    assert!(comments[1]
+        .body
+        .contains("The diff-size guardrail refused the run's changeset"));
+    // Pitfall 3: the wording is actionable — the actual count, the
+    // configured threshold and the top contributors, never a bare
+    // error code.
+    assert!(comments[1].body.contains("3500"));
+    assert!(comments[1].body.contains("2000"));
+    assert!(comments[1].body.contains("src/lib.rs (2000)"));
+    assert!(comments[1].body.contains("src/main.rs (1500)"));
+    assert!(
+        comments[1].body.contains("Cargo.lock"),
+        "the applied exclusions are named"
+    );
+    let labels = gh.labels();
+    assert_eq!(labels.len(), 2);
+    assert!(labels[0].added && !labels[1].added, "label came off");
+}
+
+/// The fold turns the guard's span into a `Failed` item — so the
+/// ingest pass never opens a pull request on the oversized branch
+/// (pitfall 2: the guard fails the run before anything could publish).
+#[test]
+fn an_oversized_changeset_folds_the_item_failed() {
+    use spiral_core::diff_guard::ChangeRow;
+    use spiral_core::state::{fold, ItemState};
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_numstat(vec![ChangeRow {
+            path: "src/lib.rs".into(),
+            added: 2_000,
+            deleted: 1_000,
+        }]);
+    let store = store("diff-size-fold");
+    let cfg = config(&["alpha"]);
+    // A stepping clock: the store orders same-item spans by ts, then
+    // id — the guard's span must read after the run started in ts.
+    let mut now = clock(&[1000.0, 1000.0, 1050.0, 1055.0, 1060.0, 1065.0]);
+
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let spans: Vec<_> = store.read_item(&item()).spans.to_vec();
+    assert_eq!(fold(&spans).state, Some(ItemState::Failed));
+}
+
+/// The exclusions hold: lock-file and snapshot churn a dependency bump
+/// rewrote never counts, so a run whose source work stays under the
+/// ceiling passes — the done comment and the success status land
+/// (pitfall 2's other half: the guard is not a tripwire on noise).
+#[test]
+fn an_excluded_lock_churn_never_fails_the_run() {
+    use spiral_core::diff_guard::ChangeRow;
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_numstat(vec![
+            ChangeRow {
+                path: "src/lib.rs".into(),
+                added: 120,
+                deleted: 30,
+            },
+            ChangeRow {
+                path: "package-lock.json".into(),
+                added: 30_000,
+                deleted: 30_000,
+            },
+            ChangeRow {
+                path: "web/app/__snapshots__/ui.ts.snap".into(),
+                added: 800,
+                deleted: 800,
+            },
+        ]);
+    let store = store("diff-size-excluded");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert_eq!(
+        item_kinds(&store),
+        [
+            "run_started",
+            "context_assembled",
+            "skill_decision",
+            "agent_exit"
+        ],
+        "no gate span: the counted source work is 150 lines, well under"
+    );
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 2);
+    assert!(comments[1]
+        .body
+        .contains("🏁 **Issue agent · run 7 · done** · `alpha`"));
+}
+
+/// A non-excluded big file still fails: the exclusions keep the
+/// mechanical churn out, never the unreviewable source diff in.
+#[test]
+fn a_non_excluded_source_overflow_still_fails() {
+    use spiral_core::diff_guard::ChangeRow;
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_numstat(vec![
+            ChangeRow {
+                path: "src/lib.rs".into(),
+                added: 1900,
+                deleted: 900,
+            },
+            ChangeRow {
+                path: "Vendor.lock".into(),
+                added: 400,
+                deleted: 400,
+            },
+        ]);
+    let store = store("diff-size-source-overflow");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "failed".into()
+        }
+    );
+    // Only the non-excluded rows counted: 2800 for the source plus the
+    // 800 lines the unlisted `Vendor.lock` contributes — no glob in
+    // the factory's list names it, so its churn counts too.
+    let trace = store.read_item(&item());
+    let gate = trace
+        .spans
+        .iter()
+        .find(|span| span.kind == "diff_size_exceeded")
+        .expect("the guard's verdict span");
+    assert_eq!(attr(gate, "counted"), &serde_json::json!(3_600));
+    let excluded = attr(gate, "excluded").as_array().expect("excluded list");
+    assert!(
+        !excluded
+            .iter()
+            .any(|glob| glob.as_str() == Some("Vendor.lock")),
+        "an unlisted path is not excluded: {excluded:?}"
+    );
+}
+
+/// The target's own ceiling decides: an override tightens (or loosens)
+/// the guard for that repo alone (issue #243 handoff 1).
+#[test]
+fn a_target_override_tightens_or_loosens_the_ceiling() {
+    use spiral_core::diff_guard::ChangeRow;
+
+    // The override: this repo runs under 100 lines.
+    let rows_for = |added: u64| {
+        FakeAgentRunner::new()
+            .with_build_exit("alpha", 0)
+            .with_worktree_commits(1)
+            .with_numstat(vec![ChangeRow {
+                path: "src/lib.rs".into(),
+                added,
+                deleted: 0,
+            }])
+    };
+    let mut overrides = BTreeMap::new();
+    overrides.insert(REPO.to_string(), 100_u64);
+    let cfg = RunnerConfig {
+        diff_guard: spiral_core::diff_guard::GuardConfig {
+            target_overrides: overrides,
+            ..spiral_core::diff_guard::GuardConfig::default()
+        },
+        ..config(&["alpha"])
+    };
+
+    // 60 lines pass; 150 lines fail — against a 100-line ceiling.
+    {
+        let gh = FakeGitHub::new();
+        let store = store("override-under");
+        let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+        let outcome = run_one(
+            &gh,
+            &rows_for(60),
+            &store,
+            &cfg,
+            None,
+            None,
+            &job(998.0),
+            7,
+            None,
+            &mut now,
+        );
+        assert_eq!(
+            outcome,
+            RunOutcome::Finished {
+                run: 7,
+                status: "success".into()
+            },
+            "60 counted lines clear the 100-line override"
+        );
+    }
+
+    {
+        let gh = FakeGitHub::new();
+        let store = store("override-over");
+        let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+        let outcome = run_one(
+            &gh,
+            &rows_for(150),
+            &store,
+            &cfg,
+            None,
+            None,
+            &job(998.0),
+            7,
+            None,
+            &mut now,
+        );
+        assert_eq!(
+            outcome,
+            RunOutcome::Finished {
+                run: 7,
+                status: "failed".into()
+            },
+            "150 counted lines exceed the 100-line override"
+        );
+        let comments = gh.comments();
+        assert!(comments[1].body.contains("above the configured limit 100"));
+    }
+}
+
+/// The guard never re-judges what the churn gate already refused: on a
+/// diff the anti-churn gate rejected, no numstat is read and no size
+/// span is stamped (one rejection decides the run).
+#[test]
+fn the_size_guard_leaves_a_churn_rejected_run_alone() {
+    use spiral_core::diff_guard::ChangeRow;
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(3)
+        .with_diff_summary(DiffSummary {
+            files_changed: 6,
+            lines_added: 4,
+            ..DiffSummary::default()
+        })
+        .with_numstat(vec![ChangeRow {
+            path: "src/lib.rs".into(),
+            added: 99_000,
+            deleted: 0,
+        }]);
+    let store = store("size-after-churn");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "failed".into()
+        }
+    );
+    // The churn gate's span, not the size guard's — the cosmetic class
+    // decided.
+    assert!(item_kinds(&store).contains(&"anti_churn".to_string()));
+    assert!(!item_kinds(&store).contains(&"diff_size_exceeded".to_string()));
+    let comments = gh.comments();
+    assert!(comments[1]
+        .body
+        .contains("The anti-churn gate rejected the run's diff"));
 }
 
 // --------------------------------------------------- the anti-churn

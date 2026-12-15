@@ -141,6 +141,15 @@ count_window_seconds = 3600
 # agent_account_id = 424242
 # bot_account_ids = [111111, 222222]
 
+# issue #243: the diff-size guardrail — the changed-line ceiling a
+# run's changeset may measure before the runner refuses it, stated
+# here so the default posture is visible and tunable. The exclusions
+# are the module's defaults (the lock files and generated snapshots
+# whose churn is count-invisible); `max_diff_lines` applies to every
+# target without its own override.
+[diff_guard]
+max_diff_lines = 2000
+
 [[target]]
 repo = "masoudghanbarii/spiral"
 default_branch = "master"
@@ -308,13 +317,24 @@ reviewers = []
 # and read paths only; the gate itself answers words, enums and
 # Result, never a panic). Every other limit is untouched.
 
+# issue #243: the ratchet moves for the diff-size guardrail — the pure
+# `spiral_core::diff_guard` module's regression suite (the count, the
+# exclusions, the assessment, the config and the span shapes), the
+# factory parse/hygiene regressions and the runner loop's guard
+# regressions (the oversized refusal, the fold, the exclusions, the
+# target override and the churn-ordering verdicts) add 15 panicking
+# calls (test verdicts only; the guard and the measurement answer
+# words and data, never a panic — production src/ adds none). The lint
+# suppressions limit is untouched (the guard needs none). Every other
+# limit is untouched.
+
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 36
 since = "2026-12-14T23:09:49Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3112
+limit = 3127
 since = "2026-12-14T23:14:59Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

@@ -99,6 +99,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         rotation: None,
         context: Default::default(),
         skills: Default::default(),
+        diff_guard: Default::default(),
     }
 }
 
