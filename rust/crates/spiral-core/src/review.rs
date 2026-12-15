@@ -523,6 +523,19 @@ impl BlockReason {
 /// The gate's verdict on recording a merged-pr fact (issue #129):
 /// `Allow` records `pr_merged` exactly as an ungated target would;
 /// `Block(reason)` records [`MERGE_BLOCKED`].
+///
+/// FACTORY-DOC: merge semantics (issue #230's comment-drift trap). The
+/// facts below are the canonical contract of [`merge_verdict`]; the
+/// comments in `factory.toml`'s `[target]` block must mirror them, and
+/// `scripts/tests/factory_comments_test.sh` fails the build when either
+/// side drifts. A backticked token is the machine-checked name: it must
+/// appear in `factory.toml`'s comments and in its anchor file (a rename
+/// must update both).
+/// FACTORY-DOC:fact: gated merges (human_review on) wait for a live, non-superseded approval of the current round token by a valid human reviewer before any `pr_merged` fact is recorded (the `ReviewPending` state)
+/// FACTORY-DOC:fact: an ungated target records `pr_merged` exactly as before, with no review round
+/// FACTORY-DOC:fact: a refused merge records a `merge_blocked` span instead of a `pr_merged` fact
+/// FACTORY-DOC:fact: turning the gate on requires `reviewers` to list at least one person, or `validate` errors
+/// FACTORY-DOC:anchors: pr_merged=rust/crates/spiral-core/src/app.rs ReviewPending=rust/crates/spiral-core/src/state.rs merge_blocked=rust/crates/spiral-core/src/review.rs reviewers=rust/crates/spiral-core/src/factory.rs validate=rust/crates/spiral-core/src/factory.rs
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// The gate lets the merge through.

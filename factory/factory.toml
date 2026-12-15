@@ -174,7 +174,11 @@ cd = false
 # factory needs no edit. Turning it on requires `reviewers` to list at
 # least one person (validate() errors otherwise); merges of gated
 # targets then wait for a live approval (the ReviewPending state)
-# before any `pr_merged` fact is recorded.
+# before any `pr_merged` fact is recorded, and a refused merge records
+# a `merge_blocked` span instead of a `pr_merged` fact. These comments
+# must mirror the canonical merge semantics in spiral-core::review
+# (the FACTORY-DOC facts); scripts/tests/factory_comments_test.sh
+# fails the build when either side drifts (issue #230).
 human_review = false
 reviewers = []
 # issue #237: the verification verdict is a commit status (`spiral/verify`,
