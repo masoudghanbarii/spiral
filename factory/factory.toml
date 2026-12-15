@@ -353,6 +353,18 @@ reviewers = []
 # validation and the reads answer words, data and Vec, never a panic —
 # production paths add none). Every other limit is untouched.
 
+# issue #239: the ratchet moves for the DORA delivery metrics — the
+# pure `spiral_core::dora` fold's regression suite (the five named
+# issue cases, the ISO-week edge and date-parse verdicts), the
+# `spiral dora` read's fail-soft unit test, the HTTP contract suite
+# (the parity, narrowing and unlinked-revert-verdict fixture appends)
+# and the app panel's kittest queries add 41 panicking calls. The fold
+# itself answers DoraReport everywhere — after the review pass it
+# carries zero `.expect()`/`.unwrap()` in production code (the
+# week-bucket recomputation reads the epoch seconds it already
+# holds) — so the whole raise is test verdicts and fixtures. Every
+# other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -360,8 +372,8 @@ limit = 36
 since = "2026-12-14T23:09:49Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3155
-since = "2026-12-14T23:14:59Z"
+limit = 3196
+since = "2026-12-15T03:00:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

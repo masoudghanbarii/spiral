@@ -205,6 +205,18 @@ fn unix_seconds(key: (u64, u64, u64, u64, u64, u64, u64)) -> i64 {
     days * 86_400 + (key.3 as i64) * 3_600 + (key.4 as i64) * 60 + key.5 as i64
 }
 
+/// The (repository, ISO year, week) bucket of an epoch-seconds stamp —
+/// the same bucket the fold's `bucket_of` closure names, derived from
+/// the day count instead of a re-parse, so events the fold already
+/// carries as seconds never re-read a timestamp (and never panic).
+fn bucket_of_epoch(repo: &str, epoch: i64) -> Option<(String, u32, u8)> {
+    if epoch < 0 {
+        return None;
+    }
+    let (year, month, day) = civil_ymd(epoch.div_euclid(86_400));
+    iso_week(year, month, day).map(|week| (repo.to_string(), week.iso_year, week.week))
+}
+
 /// The linkage a revert carries back to its originating change —
 /// `attrs.revert_of` naming the parent span's id, or the revert's own
 /// work item ref; the two forms the issue names.
@@ -429,12 +441,15 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
     let mut deployments: BTreeMap<String, Vec<Deployment>> = BTreeMap::new();
     for (item, list) in &timelines {
         for span in list {
+            let Some(ts_key) = span.ts_key() else {
+                continue;
+            };
             if span.kind == DEPLOYMENT_KIND {
                 deployments
                     .entry(item.clone())
                     .or_default()
                     .push(Deployment {
-                        at: unix_seconds(span.ts_key().expect("ts filtered above")),
+                        at: unix_seconds(ts_key),
                         span: span.clone(),
                     });
             }
@@ -567,7 +582,10 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
     for (label, list) in &timelines {
         for span in list {
             if span.kind == FAILED_POST_MERGE_KIND {
-                let signal_at = unix_seconds(span.ts_key().expect("ts filtered above"));
+                let Some(ts_key) = span.ts_key() else {
+                    continue;
+                };
+                let signal_at = unix_seconds(ts_key);
                 if let Some(deployment) = failure_target(label, signal_at, None) {
                     failed_spans.insert(deployment.id);
                 }
@@ -593,8 +611,10 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
         });
         let repo = repo_of(&revert.span)
             .unwrap_or_else(|| format!("{}/{}", attributed.owner, attributed.repo));
-        let Some(bucket_key) = bucket_of(&repo, revert.span.ts_key().expect("ts filtered above"))
-        else {
+        // The bucket is the revert's own week — the fold carries the
+        // revert's epoch seconds, so the civil date falls out of the
+        // day count; no re-parse, no panic path.
+        let Some(bucket_key) = bucket_of_epoch(&repo, revert.at) else {
             continue;
         };
         let bucket = buckets.entry(bucket_key).or_default();
@@ -617,9 +637,7 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
             let Some(repo) = repo_of(&deployment.span) else {
                 continue;
             };
-            let Some(bucket_key) =
-                bucket_of(&repo, deployment.span.ts_key().expect("ts filtered above"))
-            else {
+            let Some(bucket_key) = bucket_of_epoch(&repo, deployment.at) else {
                 continue;
             };
             let bucket = buckets.entry(bucket_key).or_default();
@@ -644,9 +662,7 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
             let Some(repo) = repo_of(&deployment.span) else {
                 continue;
             };
-            let Some(bucket_key) =
-                bucket_of(&repo, deployment.span.ts_key().expect("ts filtered above"))
-            else {
+            let Some(bucket_key) = bucket_of_epoch(&repo, deployment.at) else {
                 continue;
             };
             buckets
@@ -676,7 +692,10 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
         let Some(repo) = repo_of(latest) else {
             continue;
         };
-        let Some(bucket_key) = bucket_of(&repo, latest.ts_key().expect("ts filtered above")) else {
+        let Some(ts_key) = latest.ts_key() else {
+            continue;
+        };
+        let Some(bucket_key) = bucket_of(&repo, ts_key) else {
             continue;
         };
         buckets.entry(bucket_key).or_default().incomplete_items += 1;

@@ -95,7 +95,7 @@ pub fn dora_payload(
     to: Option<&str>,
 ) -> Result<Value, String> {
     let report = dora_report_all(home)?;
-    Ok(serde_json::to_value(&report.filtered(
+    Ok(serde_json::to_value(report.filtered(
         repo,
         from.and_then(parse_date),
         to.and_then(parse_date),
