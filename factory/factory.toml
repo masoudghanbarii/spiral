@@ -447,8 +447,8 @@ limit = 41
 since = "2026-12-15T08:23:57Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3323
-since = "2026-12-15T12:36:00Z"
+limit = 3331
+since = "2026-12-15T13:02:12Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
@@ -458,6 +458,12 @@ name = "unsafe_blocks"
 limit = 8
 since = "2026-12-15T08:23:57Z"
 
+# issue #216: the ratchet moves for the progress-fold and installer-trap
+# regressions — the new lifecycle-progress test suite adds exactly 8
+# panicking calls (test verdicts over the run-state fold only; production
+# src/ adds none — the installer's hardened paths answer with exit codes
+# and stderr diagnostics, never a panic). Every other limit is untouched.
+#
 # issue #229: the ratchet moves for the standing merge authorization —
 # the regression suites' verdict fixtures (the decide rule's pinned-merge
 # and gated-round tests, the executor's merge-effect tests) add exactly 3
