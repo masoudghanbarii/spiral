@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 use spiral_core::span::{ItemRef, Stage};
-use spiral_store::ingest::{ingest_daemon, IngestReport, CURSOR_SCHEMA};
+use spiral_store::ingest::{ingest_daemon, ingest_daemon_capped, IngestReport, CURSOR_SCHEMA};
 use spiral_store::run_logs::snapshot_for_run;
 use spiral_store::trace::TraceStore;
 use std::fs;
@@ -467,5 +467,224 @@ fn a_daemon_without_run_logs_mirrors_nothing() {
                 .map(|entries| entries.count() == 0)
                 .unwrap_or(true),
         "no run logs, no mirror rows"
+    );
+}
+
+// -----------------------------------------------------------------------
+// Issue #220: bounded log reads, atomic cursor writes and cursor-read
+// error differentiation.
+// -----------------------------------------------------------------------
+
+/// One distinct, fixed-width record per `i`: equal-length lines make the
+/// byte-cap arithmetic exact (the counter rides the URL string, never a
+/// bare JSON number — `000051` is not a legal JSON integer).
+fn bounded_record(i: usize) -> String {
+    format!(
+        r#"{{"ts":"2026-12-08T22:{:02}:{:02}+00:00","kind":"smee_stream_open","url":"https://smee.io/x{:03}","pid":7671}}"#,
+        (i / 60) % 60,
+        i % 60,
+        i
+    )
+}
+
+#[test]
+fn a_log_bigger_than_the_pass_cap_reads_bounded_and_resumes() {
+    let total = 51; // 3 caps of 17 lines each, with one remainder batch
+    let one = bounded_record(0);
+    let lines: Vec<String> = (0..total).map(bounded_record).collect();
+    let line_len = one.len() + 1; // + the newline
+    let cap = (line_len * 17) as u64;
+
+    let (home, daemon) = setup("", "", "");
+    let store = home.store();
+    let mut whole = String::new();
+    for line in &lines {
+        whole.push_str(line);
+        whole.push('\n');
+    }
+    daemon.write("logs/daemon.jsonl", &whole);
+
+    // A cap of exactly 17 lines reads exactly 17 complete lines per pass;
+    // the window never holds more than the cap.
+    let first = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+        .expect("a bounded pass succeeds");
+    assert_eq!(first.read, 17, "the cap bound the pass");
+    assert_eq!(first.appended, 17);
+    assert_eq!(first.parse_errors, 0);
+
+    let second = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+        .expect("the resume pass succeeds");
+    assert_eq!(second.read, 17, "the next window starts at the cursor");
+    assert_eq!(second.appended, 17);
+
+    // The rest of the log (17 more lines) plus a final empty pass: the
+    // store ends up holding every record exactly once.
+    let third = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+        .expect("the tail pass succeeds");
+    assert_eq!(third.read, total - 34);
+    let final_pass = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+        .expect("the settled pass succeeds");
+    assert_eq!(final_pass.read, 0, "cursor consumed the whole log");
+    assert_eq!(final_pass.appended, 0, "idempotent across the windows");
+
+    // The kind carries no issue: every record lands in the fleet file.
+    let trace = store.read_fleet("2026-12-08");
+    assert_eq!(trace.spans.len(), total, "no record lost to the cap");
+    assert_eq!(trace.parse_errors, 0);
+}
+
+#[test]
+fn the_cap_cut_inside_one_line_skips_it_and_the_pass_recovers() {
+    // A pathological log whose single line is far bigger than the cap:
+    // two capped passes skip the oversized head (one counted error per
+    // bounded window), then the remainder parses and the cursor lands at
+    // the end of the file — progress never stalls, memory stays bounded.
+    let (home, daemon) = setup("", "", "");
+    let store = home.store();
+    let giant = format!("{}x\n", "x".repeat(600));
+    let record = format!("{}\n", SMEE_OPEN);
+    daemon.write("logs/daemon.jsonl", &format!("{giant}{record}"));
+
+    let cap = 500u64;
+    let first = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+        .expect("the skip pass succeeds");
+    assert_eq!(
+        first.parse_errors, 1,
+        "the oversized window is one lost record"
+    );
+    assert_eq!(first.appended, 0);
+
+    let second = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+        .expect("the recovery pass succeeds");
+    assert_eq!(
+        second.parse_errors, 1,
+        "the line's remainder is one further error, then the record"
+    );
+    assert_eq!(second.appended, 1, "the valid record still appends");
+
+    let settled = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+        .expect("the settled pass succeeds");
+    assert_eq!(settled.read, 0, "the cursor reached the end of the file");
+
+    let text =
+        fs::read_to_string(home.path.join("cursors").join("daemon.json")).expect("cursor file");
+    let cursor = (text.trim().parse::<serde_json::Value>()).expect("cursor JSON");
+    assert_eq!(
+        cursor.get("logs/daemon.jsonl").and_then(Value::as_u64),
+        Some((giant.len() + record.len()) as u64),
+        "the cursor sits exactly at the end of the file"
+    );
+}
+
+/// Issue #220's crash-during-write regression: a pass that cannot write
+/// its cursors (a read-only cursors directory stands in for the crash)
+/// must surface the error and leave the previous cursors whole — no
+/// truncated document, no stray temporary file.
+#[test]
+fn a_failed_cursor_write_leaves_the_previous_cursors_whole() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("{SMEE_OPEN}\n"),
+        "",
+    );
+    let store = home.store();
+    pass(&store, &daemon.path);
+    let cursor_path = home.path.join("cursors").join("daemon.json");
+    let before = fs::read_to_string(&cursor_path).expect("cursor written by the first pass");
+
+    // The crash stand-in: the directory refuses every new file, so the
+    // atomic write cannot land its temporary file.
+    let dir = home.path.join("cursors");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).expect("chmod the cursors dir");
+    let err = ingest_daemon(&store, &daemon.path, "unversioned")
+        .expect_err("the pass must surface the write error, not swallow it");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+
+    // Original file intact, no partial file at the target path, no
+    // temporary residue.
+    let after = fs::read_to_string(&cursor_path).expect("the old cursor survives");
+    assert_eq!(after, before, "the previous cursors are untouched");
+    let residue: Vec<String> = fs::read_dir(&dir)
+        .expect("the dir is readable")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        residue.iter().all(|name| !name.contains(".tmp")),
+        "no temporary file remains: {residue:?}"
+    );
+
+    // Recovered: the directory writable again, the next pass writes a
+    // fresh cursor and stays atomic (mode 0600, whole JSON).
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod back");
+    pass(&store, &daemon.path);
+    let recovered: Value =
+        serde_json::from_str(&fs::read_to_string(&cursor_path).expect("recovered cursor"))
+            .expect("the recovered cursor is whole JSON");
+    assert!(recovered.get("schema").is_some());
+    let mode = fs::metadata(&cursor_path)
+        .expect("cursor metadata")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "the cursor file stays owner-only");
+}
+
+/// Issue #220's error-differentiation regression: an unreadable cursor
+/// file is surfaced (permission denied) and never resets the positions.
+#[test]
+fn an_unreadable_cursor_file_is_surfaced_not_reset() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("{SMEE_OPEN}\n"),
+        "",
+    );
+    let store = home.store();
+    pass(&store, &daemon.path);
+    let cursor_path = home.path.join("cursors").join("daemon.json");
+    let before = fs::read_to_string(&cursor_path).expect("cursor written by the first pass");
+
+    fs::set_permissions(&cursor_path, fs::Permissions::from_mode(0o000))
+        .expect("unwrite the cursor for the test");
+    let err = ingest_daemon(&store, &daemon.path, "unversioned")
+        .expect_err("a permission-denied cursor read must surface, not reset");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+    fs::set_permissions(&cursor_path, fs::Permissions::from_mode(0o600))
+        .expect("restore the cursor for cleanup");
+
+    let after = fs::read_to_string(&cursor_path).expect("the cursor survives the failed pass");
+    assert_eq!(after, before, "the failed pass did not reset the cursor");
+
+    // The stored spans survived unchanged: nothing was re-ingested from
+    // a blank cursor, the pass only refused to guess.
+    let trace = store.read_item(&"masoudghanbarii/spiral#13".parse().unwrap());
+    assert_eq!(trace.spans.len(), 1, "no duplicate re-ingest happened");
+}
+
+/// A malformed cursor document is an `InvalidData` error, never a silent
+/// blanking (issue #220): only a *missing* cursor file is the reset
+/// condition.
+#[test]
+fn a_corrupt_cursor_file_is_an_error_that_does_not_reset() {
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("{SMEE_OPEN}\n"),
+        "",
+    );
+    fs::create_dir_all(home.path.join("cursors")).expect("cursors dir");
+    fs::write(home.path.join("cursors").join("daemon.json"), "{not json").expect("corrupt write");
+    let store = home.store();
+
+    let err = ingest_daemon(&store, &daemon.path, "unversioned")
+        .expect_err("a corrupt cursor must surface");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+    assert_eq!(
+        fs::read_to_string(home.path.join("cursors").join("daemon.json"))
+            .expect("the file survives"),
+        "{not json",
+        "the corrupt cursor was not silently blanked or rewritten"
     );
 }

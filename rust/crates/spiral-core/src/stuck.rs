@@ -286,6 +286,9 @@ fn state_name(state: ItemState) -> &'static str {
         ItemState::Answered => "answered",
         ItemState::Failed => "failed",
         ItemState::Parked => "parked",
+        // The non-failure stops (issue #217).
+        ItemState::Interrupted => "interrupted",
+        ItemState::Partial => "partial",
         ItemState::RolledBack => "rolled_back",
     }
 }

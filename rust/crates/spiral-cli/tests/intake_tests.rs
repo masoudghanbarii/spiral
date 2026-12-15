@@ -6,8 +6,8 @@
 //! canonical body bytes), so the loop verifies against real HMACs.
 
 use spiral_cli::intake::{
-    cross_definition_warnings, definition_id, run_claims, run_with, stream_loop, LoopFrame,
-    LoopHooks, RunnerWiring,
+    base_branch_tick, cross_definition_warnings, definition_id, run_claims, run_with, stream_loop,
+    LoopFrame, LoopHooks, RunnerWiring,
 };
 use spiral_core::intake_registry::ClaimOutcome;
 use spiral_core::span::ItemRef;
@@ -1126,6 +1126,442 @@ fn an_unwired_loop_queues_without_comments() {
 
     std::fs::remove_dir_all(home).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// The contention guard (issue #224): a rerun or reply event arriving
+// while its item's run is queued or in flight, resolved by `[contention]`
+// `policy` — reject, defer (the default) or replace
+// ---------------------------------------------------------------------------
+
+/// The shared shape of the contention tests: two signed comment events
+/// for the same item (the rerun-or-reply shape — each comment claims
+/// its own intake key, where a second `issues.opened` would hit the
+/// registry's held claim and never reach the judge), driven through the
+/// loop with the wiring's queue live. The caller names every binding
+/// (`$policy` spliced into the factory text; `""` keeps the shipped
+/// defaults — no `[contention]` section).
+macro_rules! contention_loop {
+    ($policy:literal, $home:ident, $root:ident, $store:ident, $wiring:ident, $fake:ident, $state:ident, $factory:ident) => {
+        let $home = temp_dir("contention-home");
+        std::fs::create_dir_all(&$home).unwrap();
+        write_local(&$home, Some((RELAY_URL, HOOK_SECRET)));
+        let $root = temp_dir("contention-root");
+        std::fs::create_dir_all(&$root).unwrap();
+        // The cooldown is off (a rerun re-triggers without pause) and
+        // the policy spliced where factory text has room — `""` for the
+        // default, the test's `[contention]` section otherwise.
+        write_factory_with(&$root, "on", "cooldown_seconds = 0\n", $policy);
+        let $store = TraceStore::open(&$home).unwrap();
+        let $fake = spiral_exec::github::FakeGitHub::new();
+        let $wiring = RunnerWiring {
+            queue: spiral_exec::runner::JobQueue::new(),
+            chain: vec!["test/model".to_string()],
+            marker: "<!-- probe-runner -->".to_string(),
+            provenance: spiral_store::provenance::ProvenanceIndex::new(),
+            github: Some(&$fake),
+            runner: None,
+        };
+        let $factory = factory_of(&$root);
+        let claims = claims_of(&$home);
+        let owners = spiral_core::owners::TargetOwners::default();
+        // The reruns: issue #40's two replies, distinct texts (their
+        // digests ride the pre-computed vectors), distinct deliveries.
+        let source = FakeEventSource::new_broken(
+            [
+                runaway_envelope("del-c1", "please retry 1", D_RUNAWAY_1),
+                String::new(),
+                runaway_envelope("del-c2", "please retry 2", D_RUNAWAY_2),
+                String::new(),
+            ],
+            "curl_exit_7",
+        );
+        let opener = FakeEventSourceFactory::new([Some(source)]);
+        let stop_opener = opener.clone();
+        // The clock: two events judged — the loop stops when the source
+        // runs dry, so the extra epochs dangle harmlessly.
+        let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![
+            1.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0,
+            140.0,
+        ])));
+        let mut now_fn = {
+            let queue = Rc::clone(&epoch_queue);
+            move || {
+                queue
+                    .borrow_mut()
+                    .pop_front()
+                    .expect("the script ran out of epochs")
+            }
+        };
+        let mut sleep_fn = |_: u64| {};
+        let mut stop_fn = move || stop_opener.is_exhausted();
+        let mut hooks = LoopHooks {
+            now: &mut now_fn,
+            sleep: &mut sleep_fn,
+            stop: &mut stop_fn,
+            factory_changed: None,
+        };
+        let frame = LoopFrame {
+            store: &$store,
+            claims: &claims,
+            factory: &$factory,
+            version: "contention-version",
+            owners: &owners,
+            definition: "test-checkout",
+            sync: None,
+        };
+        let $state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&$wiring));
+    };
+}
+
+/// The run id an ack comment names: the bodies start
+/// `⏭ **Issue agent · run N · queued**` — the guard's assertions need
+/// the contender's id, and the counter is global (each test's ids ride
+/// whatever earlier tests took).
+fn ack_run(body: &str) -> u64 {
+    let start = body.find("run ").expect("the ack names its run") + "run ".len();
+    let rest = &body[start..];
+    let end = rest.find(' ').expect("the run id ends in spaces");
+    rest[..end].parse().expect("the run id is numeric")
+}
+
+#[test]
+fn a_rerun_while_its_run_waits_defers_by_default_and_names_the_contender() {
+    contention_loop!("", home, root, store, wiring, fake, state, factory);
+    // The default policy queues the rerun exactly as pre-#224 did —
+    // both events in the queue, both acks posted — its contention now
+    // visible as its own span.
+    assert_eq!(state.queue.len(), 2);
+    assert_eq!(wiring.queue.len(), 2);
+    let comments = fake.comments();
+    assert_eq!(comments.len(), 2);
+    assert!(comments[1].body.contains("position 2 in queue"));
+    let contender = ack_run(&comments[0].body);
+    assert_eq!(
+        factory.contention.policy,
+        spiral_core::factory::ContentionPolicy::Defer,
+        "no `[contention]` section is `defer`"
+    );
+
+    // The verdict span: policy and resolution named apart, the
+    // contender's run id with the state it was seen in, nothing
+    // retired.
+    let item = store.read_item(&ItemRef::parse("masoudghanbarii/spiral#40").unwrap());
+    let mut kinds: Vec<&str> = item.spans.iter().map(|span| span.kind.as_str()).collect();
+    kinds.sort_unstable();
+    assert_eq!(
+        kinds,
+        ["contention", "event_seen", "event_seen", "queued", "queued"]
+    );
+    let contention = item
+        .spans
+        .iter()
+        .find(|span| span.kind == "contention")
+        .expect("the rerun's contention is its own span");
+    assert_eq!(
+        contention.attrs.get("policy"),
+        Some(&serde_json::json!("defer"))
+    );
+    assert_eq!(
+        contention.attrs.get("resolution"),
+        Some(&serde_json::json!("deferred"))
+    );
+    assert_eq!(
+        contention.attrs.get("existing_run"),
+        Some(&serde_json::json!(contender)),
+        "the waiting run's id names the contender"
+    );
+    assert_eq!(
+        contention.attrs.get("existing_state"),
+        Some(&serde_json::json!("queued"))
+    );
+    assert!(
+        contention.attrs.get("retired_run").is_none(),
+        "nothing was retired under defer"
+    );
+
+    // The fold keeps the count and the newest resolution on the item.
+    let view = spiral_core::state::fold(&item.spans);
+    assert_eq!(view.contentions, 1);
+    assert_eq!(view.last_contention.as_deref(), Some("deferred"));
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_reject_policy_refuses_the_rerun_but_names_the_contender() {
+    contention_loop!(
+        "[contention]\npolicy = \"reject\"\n",
+        home,
+        root,
+        store,
+        wiring,
+        fake,
+        state,
+        factory
+    );
+    // The active run carries on alone: the rerun never queued — the
+    // ledger holds one job, the wiring's queue one — yet the event was
+    // judged (seen) and its verdict spanned. No second ack.
+    assert_eq!(state.queue.len(), 1);
+    assert_eq!(state.queue[0].delivery, "del-c1");
+    assert_eq!(wiring.queue.len(), 1);
+    assert!(state.deliveries.contains_key("del-c2"));
+    assert_eq!(fake.comments().len(), 1);
+    // The contender is the sole queued job — its id goes into the span.
+    let (_, contender) = wiring.queue.try_pop().expect("the sole job pops");
+
+    let item = store.read_item(&ItemRef::parse("masoudghanbarii/spiral#40").unwrap());
+    let mut kinds: Vec<&str> = item.spans.iter().map(|span| span.kind.as_str()).collect();
+    kinds.sort_unstable();
+    assert_eq!(
+        kinds,
+        ["contention", "event_seen", "event_seen", "queued"],
+        "the refusal queues nothing: one queued span, its verdict"
+    );
+    let contention = item
+        .spans
+        .iter()
+        .find(|span| span.kind == "contention")
+        .expect("the refusal's verdict is its own span");
+    assert_eq!(
+        contention.attrs.get("policy"),
+        Some(&serde_json::json!("reject"))
+    );
+    assert_eq!(
+        contention.attrs.get("resolution"),
+        Some(&serde_json::json!("rejected"))
+    );
+    assert_eq!(
+        contention.attrs.get("existing_run"),
+        Some(&serde_json::json!(contender))
+    );
+    assert_eq!(
+        contention.attrs.get("existing_state"),
+        Some(&serde_json::json!("queued"))
+    );
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_replace_policy_retires_the_waiting_run_and_takes_the_head() {
+    contention_loop!(
+        "[contention]\npolicy = \"replace\"\n",
+        home,
+        root,
+        store,
+        wiring,
+        fake,
+        state,
+        factory
+    );
+    // One job only in the live queue: the first event's wait died with
+    // the rerun's arrival, and the rerun took the queue's head (its ack
+    // says position 1 — the elevated push). The intake's own ledger
+    // keeps both events' records — append-only like the trail, whose
+    // two queued spans also stay.
+    assert_eq!(state.queue.len(), 2);
+    assert_eq!(wiring.queue.len(), 1);
+    let (popped, run) = wiring.queue.try_pop().expect("the replacement pops");
+    assert_eq!(popped.delivery, "del-c2", "the newest event is the run");
+    let comments = fake.comments();
+    assert_eq!(comments.len(), 2);
+    assert!(comments[1].body.contains("position 1 in queue"));
+    // The contender's id rides its own ack; the replacement's id is
+    // fresh (a retired wait's id never re-issues).
+    let contender = ack_run(&comments[0].body);
+    assert_ne!(run, contender, "the retired wait's id never re-issues");
+
+    let item = store.read_item(&ItemRef::parse("masoudghanbarii/spiral#40").unwrap());
+    let mut kinds: Vec<&str> = item.spans.iter().map(|span| span.kind.as_str()).collect();
+    kinds.sort_unstable();
+    assert_eq!(
+        kinds,
+        ["contention", "event_seen", "event_seen", "queued", "queued"]
+    );
+    let contention = item
+        .spans
+        .iter()
+        .find(|span| span.kind == "contention")
+        .expect("the replacement's verdict is its own span");
+    assert_eq!(
+        contention.attrs.get("policy"),
+        Some(&serde_json::json!("replace"))
+    );
+    assert_eq!(
+        contention.attrs.get("resolution"),
+        Some(&serde_json::json!("replaced"))
+    );
+    assert_eq!(
+        contention.attrs.get("existing_run"),
+        Some(&serde_json::json!(contender))
+    );
+    assert_eq!(
+        contention.attrs.get("existing_state"),
+        Some(&serde_json::json!("queued"))
+    );
+    assert_eq!(
+        contention.attrs.get("retired_run"),
+        Some(&serde_json::json!(contender)),
+        "the retired wait is named: its queue-ack's promise died"
+    );
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// The base-branch watch (issue #224): a checkout's branch moving while
+// the daemon stays up lands as a `base_branch_changed` span
+// ---------------------------------------------------------------------------
+
+/// One git invocation inside `dir`, hard-failing on a non-zero exit —
+/// the fixtures build their own checkouts (`git init`, a branch
+/// switch); nothing else a test reaches out with.
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A real git checkout on branch `branch`, one empty commit in — the
+/// branch watch's fixture.
+fn git_checkout(label: &str, branch: &str) -> PathBuf {
+    let dir = temp_dir(label);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-b", branch]);
+    git(&dir, &["config", "user.email", "agent@example.com"]);
+    git(&dir, &["config", "user.name", "spiral-test"]);
+    git(&dir, &["commit", "--allow-empty", "-m", "fixture"]);
+    dir
+}
+
+#[test]
+fn a_branch_move_while_the_daemon_stays_up_is_spanned() {
+    let checkout = git_checkout("branch-watch-home", "trunk");
+    let home = spiral_core::runner::runner_home_config(&format!(
+        "[repos]\n\"octo/spiral\" = \"{}\"\n",
+        checkout.display()
+    ))
+    .expect("the runner home parses");
+    let store = TraceStore::open(temp_dir("branch-watch-store")).unwrap();
+    let queue = spiral_exec::runner::JobQueue::new();
+    // Run 5 in flight on the watched checkout: the change routes to its
+    // item with the run's number on it.
+    queue.set_current(Some(spiral_exec::runner::Current {
+        run: 5,
+        repo: "octo/spiral".to_string(),
+        issue: 7,
+        started_epoch: 0.0,
+        agent: None,
+    }));
+    let mut known = std::collections::HashMap::new();
+
+    // The first sight of the repo is the baseline: remembered, spanned
+    // not.
+    assert_eq!(
+        base_branch_tick(&queue, &store, &home, "watch-version", &mut known),
+        0
+    );
+    let item = ItemRef::parse("octo/spiral#7").unwrap();
+    assert!(store.read_item(&item).spans.is_empty());
+
+    // The branch moved under the daemon: one span, old and new named,
+    // the in-flight run's number on it.
+    git(&checkout, &["checkout", "-b", "feature-next"]);
+    assert_eq!(
+        base_branch_tick(&queue, &store, &home, "watch-version", &mut known),
+        1
+    );
+    let trail = store.read_item(&item);
+    assert_eq!(trail.spans.len(), 1);
+    let change = &trail.spans[0];
+    assert_eq!(change.kind, "base_branch_changed");
+    assert_eq!(change.run, Some(5));
+    assert_eq!(
+        change.attrs.get("repo"),
+        Some(&serde_json::json!("octo/spiral"))
+    );
+    assert_eq!(change.attrs.get("old"), Some(&serde_json::json!("trunk")));
+    assert_eq!(
+        change.attrs.get("new"),
+        Some(&serde_json::json!("feature-next"))
+    );
+
+    // Unchanged ticks are silence.
+    assert_eq!(
+        base_branch_tick(&queue, &store, &home, "watch-version", &mut known),
+        0
+    );
+    assert_eq!(store.read_item(&item).spans.len(), 1);
+
+    // The fold keeps the branch current on the item view.
+    let view = spiral_core::state::fold(&trail.spans);
+    assert_eq!(view.base_branch.as_deref(), Some("feature-next"));
+    assert_eq!(view.branch_changes, 1);
+
+    std::fs::remove_dir_all(checkout).unwrap();
+}
+
+#[test]
+fn the_branch_watch_anchors_a_waiting_run_too() {
+    let checkout = git_checkout("branch-watch-wait", "main-wait");
+    let home = spiral_core::runner::runner_home_config(&format!(
+        "[repos]\n\"octo/spiral\" = \"{}\"\n",
+        checkout.display()
+    ))
+    .expect("the runner home parses");
+    let store = TraceStore::open(temp_dir("branch-watch-wait-store")).unwrap();
+    let queue = spiral_exec::runner::JobQueue::new();
+    // Nothing in flight: a waiting run's item anchors its repo's watch.
+    queue.push(spiral_core::intake::IntakeJob {
+        item: ItemRef::parse("octo/spiral#9").unwrap(),
+        event: "issue_comment".into(),
+        action: "created".into(),
+        delivery: "del-wait".into(),
+        queued_epoch: 1.0,
+        payload: None,
+        owner: None,
+        force_start: false,
+    });
+    let mut known = std::collections::HashMap::new();
+
+    // Baseline first, then the move: the span routes to the waiting
+    // item, no run id on it (nothing is in flight).
+    assert_eq!(
+        base_branch_tick(&queue, &store, &home, "watch-version", &mut known),
+        0
+    );
+    git(&checkout, &["checkout", "-b", "feature-later"]);
+    assert_eq!(
+        base_branch_tick(&queue, &store, &home, "watch-version", &mut known),
+        1
+    );
+    let item = ItemRef::parse("octo/spiral#9").unwrap();
+    let trail = store.read_item(&item);
+    assert_eq!(trail.spans.len(), 1);
+    assert_eq!(trail.spans[0].kind, "base_branch_changed");
+    assert_eq!(trail.spans[0].run, None);
+    assert_eq!(
+        trail.spans[0].attrs.get("old"),
+        Some(&serde_json::json!("main-wait"))
+    );
+    assert_eq!(
+        trail.spans[0].attrs.get("new"),
+        Some(&serde_json::json!("feature-later"))
+    );
+
+    std::fs::remove_dir_all(checkout).unwrap();
 }
 
 // ---------------------------------------------------------------------------

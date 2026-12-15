@@ -41,8 +41,17 @@ type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 /// whose only measured stop reason is the empty-run gate (issue #177)
 /// — the gate's own item-side flip is unchanged; the run outcome just
 /// stops reading the measured no-op as a generic build failure. Both
-/// are non-failure stops: [`Outcome::is_failure`] answers `false`, and
-/// the fleet metrics never count them as failures.
+/// are non-failure stops: [`classify_outcome`] answers `is_failure`
+/// `false`, and the fleet metrics never count them as failures.
+///
+/// Issue #217 completes the classification layer: `Split` is a run the
+/// agent explicitly marked as partial — the work divided across
+/// multiple runs, this run published only its portion — never a
+/// failure. The runner spells the agent's own stop in the
+/// `run_finished` status (`interrupted` for a timeout or signal kill,
+/// `split`, `no_change_needed`); the fold reads them here alongside
+/// issue #257's trace-proven stops, and [`classify_outcome`] remains
+/// the single source of truth every production consumer calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
@@ -52,18 +61,94 @@ pub enum Outcome {
     Answered,
     PermissionDenied,
     Interrupted,
+    Split,
     NoChangeNeeded,
     Failed,
 }
 
+/// What kind of stop one outcome is (issue #217) — the four buckets the
+/// issue's classifier contract names: a real failure, a stop that is
+/// not a failure, work still moving, and a successful conclusion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutcomeCategory {
+    Failure,
+    NonFailureStop,
+    InProgress,
+    Success,
+}
+
+/// The structured classification of one outcome (issue #217 handoff 2):
+/// `is_failure` — the question the metrics, retry and alerting paths
+/// must never answer by string-matching; `is_terminal` — whether the
+/// run concluded (an in-flight run has not); `category` — the
+/// [`OutcomeCategory`] bucket. Built only by
+/// [`classify_outcome`], the single source of truth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutcomeClassification {
+    /// The outcome is a real failure — exactly [`Outcome::Failed`].
+    pub is_failure: bool,
+    /// The run concluded (a terminal stop or success); `false` only for
+    /// [`Outcome::InFlight`].
+    pub is_terminal: bool,
+    /// The [`OutcomeCategory`] bucket the outcome sits in.
+    pub category: OutcomeCategory,
+}
+
+impl Default for OutcomeClassification {
+    /// The neutral default (serde's, for an old recorded scorecard the
+    /// new field is absent on — issue #217): the in-flight answer —
+    /// never a failure, never terminal. The fold always writes the real
+    /// one; the default only exists so an old card parses instead of
+    /// refusing its own recorded shape.
+    fn default() -> Self {
+        Self::from_outcome(Outcome::InFlight)
+    }
+}
+
+impl OutcomeClassification {
+    /// The classification of one outcome — the fold's construction path;
+    /// [`classify_outcome`] is the public spelling.
+    fn from_outcome(outcome: Outcome) -> Self {
+        let (is_failure, is_terminal, category) = match outcome {
+            Outcome::InFlight => (false, false, OutcomeCategory::InProgress),
+            Outcome::Shipped | Outcome::Answered => (false, true, OutcomeCategory::Success),
+            Outcome::Parked
+            | Outcome::PermissionDenied
+            | Outcome::Interrupted
+            | Outcome::Split
+            | Outcome::NoChangeNeeded => (false, true, OutcomeCategory::NonFailureStop),
+            Outcome::Failed => (true, true, OutcomeCategory::Failure),
+        };
+        Self {
+            is_failure,
+            is_terminal,
+            category,
+        }
+    }
+}
+
+/// The outcome classifier (issue #217): the single source of truth for
+/// "is this outcome a real failure?" — the structured result every
+/// production consumer (the fleet metrics, the retry plan, the API
+/// serialisation) calls instead of string-matching outcomes. Only
+/// [`Outcome::Failed`] is a failure; `shipped`/`answered` are
+/// successes; the non-failure stops (`parked`, `permission_denied`,
+/// `interrupted`, `split`, `no_change_needed`) are terminal stops the
+/// fleet keeps out of the failure counts.
+pub fn classify_outcome(outcome: Outcome) -> OutcomeClassification {
+    OutcomeClassification::from_outcome(outcome)
+}
+
 impl Outcome {
     /// Whether one outcome is a real failure (issue #257): the failure
-    /// classifier the fleet metrics and downstream consumers read — the
-    /// single place that decides what a "failure" is, so interrupted,
+    /// classifier the fleet metrics and downstream consumers read —
+    /// delegated to [`classify_outcome`] (issue #217), the single place
+    /// that decides what a "failure" is, so interrupted, split,
     /// no-change-needed and the other non-failure stops never inflate
     /// the failure numbers. Only [`Outcome::Failed`] is a failure.
     pub fn is_failure(self) -> bool {
-        matches!(self, Outcome::Failed)
+        classify_outcome(self).is_failure
     }
 }
 
@@ -113,6 +198,14 @@ pub struct Scorecard {
     pub time_to_green_s: Option<f64>,
     /// The run's outcome — see [`Outcome`].
     pub outcome: Outcome,
+    /// The outcome's structured classification (issue #217) —
+    /// [`classify_outcome`] of [`Scorecard::outcome`], computed in the
+    /// same fold so the API serialisation can never spell a
+    /// classification one outcome disagrees with. Deserialises as the
+    /// neutral in-flight default on an old recorded card the field is
+    /// absent on.
+    #[serde(default)]
+    pub classification: OutcomeClassification,
     /// `ts` of the `run_finished` span, or `null` while in flight.
     pub finished_ts: Option<String>,
     /// The run has the item's `pr_merged` span and the item carries an
@@ -259,6 +352,7 @@ fn score_run(
         duration_s: None,
         time_to_green_s: None,
         outcome: Outcome::InFlight,
+        classification: classify_outcome(Outcome::InFlight),
         finished_ts: None,
         escaped: false,
         source_identity: None,
@@ -266,6 +360,11 @@ fn score_run(
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
+                                                          // The finish's own `attrs.status` spelling (issue #217): the
+                                                          // runner's stop reason — `interrupted` (a timeout or signal kill),
+                                                          // `split`, `no_change_needed` — the non-failure stops the fold maps
+                                                          // beside the trace-proven ones.
+    let mut finished_status: Option<String> = None;
     let mut first_conclusion_success: Option<bool> = None;
     let mut time_to_green: Option<f64> = None;
     let mut pr_merged = false;
@@ -361,12 +460,14 @@ fn score_run(
             "empty_run" => empty_run_seen = true,
             "run_finished" => {
                 let status_success = attr_str(&span.attrs, "status").as_deref() == Some("success");
-                // The last `run_finished` of the run is its finish.
+                // The last `run_finished` of the run is its finish; its
+                // status spelling rides with it (issue #217).
                 if let Some(epoch) = epoch {
                     finished = Some((span.ts.clone(), epoch, status_success));
                 } else {
                     finished = Some((span.ts.clone(), f64::NAN, status_success));
                 }
+                finished_status = attr_str(&span.attrs, "status");
             }
             // Kinds not listed (any future dialect) touch no field.
             _ => {}
@@ -409,36 +510,67 @@ fn score_run(
         // ran, and the scorecard says so.
         Outcome::PermissionDenied
     } else {
-        match &finished {
-            // The last successful gate (issue #151): a green finish whose
-            // in-run actions failed or ended ambiguously is not a fully
-            // successful run — it scores `Failed`.
-            Some((_, _, true))
-                if !pr_opened && !in_run_action_failed && !in_run_action_ambiguous =>
+        // The runner-spelled stops (issue #217): the `run_finished`
+        // status carries the stop reason the runner itself judged —
+        // `interrupted` for a timeout or signal kill (the legacy
+        // `timeout` spelling reads the same), `split` for the agent's
+        // explicit partial mark, `no_change_needed` for the agent's
+        // explicit no-code-change determination. The kill needs no
+        // further proof — the harness ended the run — but the two
+        // agent-determined stops keep the negative mask: a run whose
+        // window carries red CI, a failed verdict or a failed or
+        // ambiguous action is a real failure whatever its agent wrote.
+        match finished_status.as_deref() {
+            Some("interrupted") | Some("timeout") => Outcome::Interrupted,
+            Some("split") | Some("no_change_needed")
+                if card.ci_red == 0
+                    && card.verdicts_failed == 0
+                    && !in_run_action_failed
+                    && !in_run_action_ambiguous =>
             {
-                Outcome::Answered
+                if finished_status.as_deref() == Some("split") {
+                    Outcome::Split
+                } else {
+                    Outcome::NoChangeNeeded
+                }
             }
-            // The measured no-op (issue #257): the empty-run gate's own
-            // span (issue #177) was the only negative fact of the whole
-            // run — no red CI, no failed verdict, no failed or ambiguous
-            // action, no pull request. The run stopped because there was
-            // nothing to publish, which is exactly what issue #257
-            // separates from a real failure: the item-side flip the gate
-            // performed (state, issue #177) is unchanged; the *run*
-            // outcome stops reading the measured no-op as a build
-            // failure.
-            _ if empty_run_seen
-                && !pr_opened
-                && card.ci_red == 0
-                && card.verdicts_failed == 0
-                && !in_run_action_failed
-                && !in_run_action_ambiguous =>
-            {
-                Outcome::NoChangeNeeded
+            _ => {
+                match &finished {
+                    // The last successful gate (issue #151): a green finish whose
+                    // in-run actions failed or ended ambiguously is not a fully
+                    // successful run — it scores `Failed`.
+                    Some((_, _, true))
+                        if !pr_opened && !in_run_action_failed && !in_run_action_ambiguous =>
+                    {
+                        Outcome::Answered
+                    }
+                    // The measured no-op (issue #257): the empty-run gate's own
+                    // span (issue #177) was the only negative fact of the whole
+                    // run — no red CI, no failed verdict, no failed or ambiguous
+                    // action, no pull request. The run stopped because there was
+                    // nothing to publish, which is exactly what issue #257
+                    // separates from a real failure: the item-side flip the gate
+                    // performed (state, issue #177) is unchanged; the *run*
+                    // outcome stops reading the measured no-op as a build
+                    // failure.
+                    _ if empty_run_seen
+                        && !pr_opened
+                        && card.ci_red == 0
+                        && card.verdicts_failed == 0
+                        && !in_run_action_failed
+                        && !in_run_action_ambiguous =>
+                    {
+                        Outcome::NoChangeNeeded
+                    }
+                    _ => Outcome::Failed,
+                }
             }
-            _ => Outcome::Failed,
         }
     };
+    // The classification (issue #217): computed from the decided
+    // outcome in the same fold, so a card can never carry a
+    // classification its outcome disagrees with.
+    card.classification = classify_outcome(card.outcome);
     card
 }
 

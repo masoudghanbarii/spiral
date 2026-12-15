@@ -7,14 +7,14 @@
 //! (ADR-0001 D2).
 
 use serde_json::{json, Map, Value};
-use spiral_core::decide::{decide, is_settled_kind, Action};
+use spiral_core::decide::{decide, is_settled_kind, Action, VERIFY_STATUS_UNPUBLISHED};
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::ItemState;
 use spiral_core::verify::DAEMON_MARKER;
 use spiral_exec::agent::{AgentError, FakeAgentRunner};
 use spiral_exec::executor::{execute, Outcome, RETRY_LIMIT};
-use spiral_exec::github::{CommentCall, FakeGitHub, Issue};
+use spiral_exec::github::{CommentCall, FakeGitHub, GhError, Issue};
 use spiral_exec::ingest_github::views_from_store;
 use spiral_exec::prober::{FakeProber, ProbeOutcome};
 use spiral_store::trace::TraceStore;
@@ -167,9 +167,14 @@ const ERROR_ANSWER: &str = "I cannot answer in JSON, sorry.";
 /// The factory for the reactor-style pass tests: verify `On`.
 fn factory() -> Factory {
     Factory {
+        merge_policy: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
+        contention: spiral_core::factory::ContentionConfig::default(),
         stuck: None,
+        merge_gate: Default::default(),
+        flags: None,
+        runbook: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
@@ -219,6 +224,8 @@ fn factory() -> Factory {
         quality_budget: None,
         permissions: spiral_core::permissions::Permissions::default(),
         merge: None,
+        diff_guard: Default::default(),
+        scheduling: Default::default(),
     }
 }
 
@@ -551,6 +558,103 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
     assert_eq!(
         spans.iter().filter(|s| s.kind == "action_failed").count(),
         3
+    );
+}
+
+/// A status write GitHub refuses (HTTP 403) is the permissions failure
+/// (issue #237): the pass records one `action_failed`, then parks the
+/// item with the gate's note — no futile retries, the item folds
+/// `Parked`, and `decide` stops proposing the same write. A generic
+/// (non-permissions) failure stays on the ordinary retry road.
+#[test]
+fn a_permissions_refused_set_status_parks_the_item() {
+    let store = store("permissions-park");
+    let gh = FakeGitHub::new().with_set_status_failures(
+        REPO,
+        vec![GhError::Failed {
+            stderr: "gh: HTTP 403: Resource not accessible by integration".into(),
+        }],
+    );
+    let agent = FakeAgentRunner::new();
+    let action = action();
+
+    let outcome = execute(
+        &action,
+        Mode::On,
+        &store,
+        &gh,
+        &agent,
+        &FakeProber::healthy(),
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
+    assert_eq!(outcome, Outcome::Failed);
+    assert!(gh.statuses().is_empty(), "a refused write sets no status");
+
+    let spans = spans_of(&store, &action);
+    assert_eq!(
+        spans.len(),
+        2,
+        "the attempt's failure span and the park, nothing else"
+    );
+    assert_eq!(spans[0].kind, "action_failed");
+    let parked = &spans[1];
+    assert_eq!(parked.kind, "parked");
+    assert_eq!(parked.stage, Stage::Verify);
+    assert_eq!(
+        parked.attrs.get("note").and_then(Value::as_str),
+        Some(VERIFY_STATUS_UNPUBLISHED),
+        "the merge gate's note rides the park"
+    );
+    assert_eq!(parked.attrs.get("sha").and_then(Value::as_str), Some(SHA));
+    // The fold: the item is at the side exit.
+    let view = views_from_store(&store)
+        .expect("the items fold")
+        .into_iter()
+        .find(|(item, _)| Some(item) == action.item())
+        .expect("the action's item folds")
+        .1;
+    assert_eq!(view.state, Some(ItemState::Parked));
+    // The pass-level guard is the fold: `decide` proposes nothing for a
+    // `Parked` item (issue #29's tests), so the executor is never asked
+    // for the same write again. A repeat `execute` here would retry the
+    // key — the key guard's own business, not the park's.
+}
+
+/// A generic (non-permissions) `set_status` failure keeps the ordinary
+/// retry road: no park is written for it (issue #237).
+#[test]
+fn a_generic_set_status_failure_writes_no_park() {
+    let store = store("generic-failure");
+    let gh = FakeGitHub::new().with_set_status_failures(
+        REPO,
+        vec![GhError::Failed {
+            stderr: "gh: HTTP 502:Bad Gateway".into(),
+        }],
+    );
+    let agent = FakeAgentRunner::new();
+    let action = action();
+    let outcome = execute(
+        &action,
+        Mode::On,
+        &store,
+        &gh,
+        &agent,
+        &FakeProber::healthy(),
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
+    assert_eq!(outcome, Outcome::Failed);
+    let spans = spans_of(&store, &action);
+    assert_eq!(spans.len(), 1, "only the failure span");
+    assert_eq!(spans[0].kind, "action_failed");
+    assert!(
+        spans.iter().all(|s| s.kind != "parked"),
+        "no park for a failure that is not the permissions class"
     );
 }
 
@@ -1589,4 +1693,187 @@ fn a_confirm_healthy_raises_the_items_live() {
     for (_, view) in views {
         assert_eq!(view.state, Some(ItemState::Live), "{view:?}");
     }
+}
+
+// --------------------------------------------------- the standing merge (#229)
+
+/// The standing merge action of one pinned head (issue #229).
+fn merge_action() -> Action {
+    Action::MergePR {
+        item: "masoudghanbarii/spiral#29"
+            .parse()
+            .expect("owner/repo#issue"),
+        repo: REPO.into(),
+        pr: 5,
+        sha: SHA.into(),
+    }
+}
+
+/// Execute one action against a configured fake, the way the plain
+/// tests do (the fake is built before it is referenced: `with_pr` is a
+/// consuming builder).
+fn exec_merge(store: &TraceStore, gh: &FakeGitHub, action: &Action, mode: Mode) -> Outcome {
+    execute(
+        action,
+        mode,
+        store,
+        gh,
+        &FakeAgentRunner::new(),
+        &FakeProber::healthy(),
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    )
+}
+
+#[test]
+fn the_standing_merge_merges_the_pinned_head_once() {
+    let store = store("merge-on");
+    let gh = FakeGitHub::new().with_pr(
+        REPO,
+        "agent/issue-29",
+        spiral_exec::github::PullRequest::open(5, SHA, NOW),
+    );
+    let action = merge_action();
+    let key = action.key();
+    let outcome = exec_merge(&store, &gh, &action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    // The merge call carried the pinned head.
+    assert_eq!(
+        gh.merges(),
+        vec![spiral_exec::github::MergeCall {
+            repo: REPO.into(),
+            pr: 5,
+            sha: SHA.into(),
+        }],
+        "the merge rode one pinned commit"
+    );
+    // The attempt settles the key (`action_done`), so a second pass
+    // never merges again.
+    let spans = spans_of(&store, &action);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].kind, "action_done");
+    assert_eq!(
+        spans[0].id,
+        span_id("spiral", &format!("action_done:{key}:1"))
+    );
+    let mut attrs = spans[0].attrs.clone();
+    let key_attr = attrs
+        .remove("key")
+        .and_then(|v| v.as_str().map(str::to_string));
+    assert_eq!(key_attr.as_deref(), Some(key.as_str()));
+    let capability = attrs
+        .remove("capability")
+        .and_then(|v| v.as_str().map(str::to_string));
+    assert_eq!(capability.as_deref(), Some("verify"));
+    assert_eq!(attrs.remove("pr").and_then(|v| v.as_i64()), Some(5));
+    let sha_attr = attrs
+        .remove("sha")
+        .and_then(|v| v.as_str().map(str::to_string));
+    assert_eq!(sha_attr.as_deref(), Some(SHA));
+
+    let again = exec_merge(&store, &gh, &action, Mode::On);
+    assert_eq!(again, Outcome::Skipped);
+    assert_eq!(gh.merges().len(), 1, "the settled key never merges twice");
+}
+
+#[test]
+fn the_standing_merge_refuses_a_head_that_moved_after_the_review() {
+    // The concrete regression (issue #146, standing via #229): the live
+    // head differs from the pinned commit — the adapter refuses, the
+    // attempt records `action_failed` and the merge never happens.
+    let gh = FakeGitHub::new().with_pr(
+        REPO,
+        "agent/issue-29",
+        spiral_exec::github::PullRequest::open(5, "fedcba9876543210", NOW),
+    );
+    let action = merge_action();
+    let store = store("merge-moved");
+    let outcome = exec_merge(&store, &gh, &action, Mode::On);
+    assert_eq!(outcome, Outcome::Failed);
+    assert!(gh.merges().is_empty(), "a moved head is merged by nothing");
+    let spans = spans_of(&store, &action);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].kind, "action_failed");
+    let error = spans[0]
+        .attrs
+        .get("error")
+        .and_then(|value| value.as_str())
+        .expect("the failure names its error");
+    assert!(
+        error.contains("the head moved after the review"),
+        "the refusal names the divergence: {error}"
+    );
+}
+
+#[test]
+fn the_standing_merge_refuses_closed_and_unknown_pull_requests() {
+    // A merged pull request is not open: the standing authorization has
+    // nothing left to merge, the attempt fails and records.
+    let gh = FakeGitHub::new().with_pr(
+        REPO,
+        "agent/issue-29",
+        spiral_exec::github::PullRequest::merged(5, SHA, NOW, NOW),
+    );
+    let action = merge_action();
+    let closed_store = store("merge-closed");
+    assert_eq!(
+        exec_merge(&closed_store, &gh, &action, Mode::On),
+        Outcome::Failed
+    );
+    assert!(gh.merges().is_empty());
+
+    // An unconfigured pull request: fail closed (no head to compare).
+    let gh = FakeGitHub::new();
+    let action = merge_action();
+    let unknown_store = store("merge-unknown");
+    assert_eq!(
+        exec_merge(&unknown_store, &gh, &action, Mode::On),
+        Outcome::Failed
+    );
+    let spans = spans_of(&unknown_store, &action);
+    assert!(
+        spans[0]
+            .attrs
+            .get("error")
+            .and_then(|value| value.as_str())
+            .is_some_and(|error| error.contains("no such pull request")),
+        "the unknown pull request refuses to merge: {spans:?}"
+    );
+}
+
+#[test]
+fn the_standing_merge_rehearses_in_shadow_mode() {
+    // The rehearsal records the decision and performs no effect: the
+    // D10 promotion ladder the merge policy rides (Shadow records, On
+    // performs).
+    let gh = FakeGitHub::new().with_pr(
+        REPO,
+        "agent/issue-29",
+        spiral_exec::github::PullRequest::open(5, SHA, NOW),
+    );
+    let action = merge_action();
+    let shadow_store = store("merge-shadow");
+    let outcome = exec_merge(&shadow_store, &gh, &action, Mode::Shadow);
+    assert_eq!(outcome, Outcome::Shadow);
+    assert!(gh.merges().is_empty());
+    let spans = spans_of(&shadow_store, &action);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].kind, "action_shadow");
+
+    // Off performs nothing at all: no effect, no span.
+    let gh = FakeGitHub::new().with_pr(
+        REPO,
+        "agent/issue-29",
+        spiral_exec::github::PullRequest::open(5, SHA, NOW),
+    );
+    let off_store = store("merge-off");
+    let outcome = exec_merge(&off_store, &gh, &action, Mode::Off);
+    assert_eq!(outcome, Outcome::Skipped);
+    assert!(gh.merges().is_empty());
+    assert!(
+        spans_of(&off_store, &action).is_empty(),
+        "mode Off decides nothing, writes nothing"
+    );
 }

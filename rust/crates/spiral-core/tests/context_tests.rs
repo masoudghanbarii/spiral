@@ -52,6 +52,7 @@ fn config() -> ContextConfig {
         capability_modes: [("verify".to_string(), "shadow".to_string())]
             .into_iter()
             .collect(),
+        runbook_scheduled: None,
     }
 }
 
@@ -119,6 +120,7 @@ fn trail() -> Vec<Span> {
             "20261210T205655Z-run7-spiral-i41.log",
             "2026-12-10T22:00:00Z",
             VERSION,
+            None,
             None,
             None,
             None,
@@ -655,6 +657,7 @@ fn the_envelope_serializes_without_the_new_keys_when_no_skill_rode() {
             factory_version: "factory-x".into(),
             frozen_paths: vec![],
             capability_modes: Default::default(),
+            runbook_scheduled: None,
         },
     );
     let json: serde_json::Value =

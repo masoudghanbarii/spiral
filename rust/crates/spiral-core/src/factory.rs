@@ -266,6 +266,38 @@ pub struct Ci {
     pub security_paths: Vec<String>,
 }
 
+/// The `[diff_guard]` table of `factory.toml` (issue #243): the
+/// diff-size guardrail pre-check's configuration. `max_diff_lines` is
+/// the changed-line ceiling (added plus deleted) a run's changeset may
+/// measure before it is refused publication; `exclude_paths` holds the
+/// glob paths whose churn (lock files, generated snapshots) never
+/// counts toward it. Absent is the default: 2000 counted lines and the
+/// module's lock/snapshot patterns (`spiral_core::diff_guard`) — an
+/// existing factory needs no edit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiffGuard {
+    /// The counted-lines ceiling. Absent (the default) is 2000; `0` is
+    /// the kill switch — every measured line fails, only an empty diff
+    /// passes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_diff_lines: Option<u64>,
+    /// The glob paths (the `crate::ci::glob_match` semantics shared by
+    /// every factory glob) a diff line never counts behind. Absent is
+    /// the module's default list; `Some(empty)` — the table's field
+    /// written as an empty list — turns every exclusion off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_paths: Option<Vec<String>>,
+}
+
+impl DiffGuard {
+    /// Whether the section narrows anything: `true` when neither field
+    /// is named, so the definition is the module default.
+    pub fn is_absent(&self) -> bool {
+        self.max_diff_lines.is_none() && self.exclude_paths.is_none()
+    }
+}
+
 /// One `[[target]]` of `factory.toml` (ADR-0001 D9): a repository the
 /// factory works on, `repo` in `owner/name` form.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -316,6 +348,12 @@ pub struct Target {
     /// fallback. Optional; empty means no reviewer configured.
     #[serde(default)]
     pub reviewers: Vec<String>,
+    /// The target's diff-size ceiling override (issue #243): different
+    /// repositories carry different diff budgets. Absent means no
+    /// override — the `[diff_guard]` table's (or the default's)
+    /// ceiling decides this target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_diff_lines: Option<u64>,
 }
 
 /// The `[intake_routing]` table of `factory.toml` (issue #127): the
@@ -450,6 +488,283 @@ fn default_count_window_seconds() -> u64 {
     3600
 }
 
+/// The `[contention]` policy (issue #224): what a rerun or reply event
+/// does when its item's run is already queued or in flight. The words
+/// are the issue's — `reject` drops the event, `defer` queues it
+/// behind the active one, `replace` retires the waiting run and takes
+/// the queue's head for the new event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContentionPolicy {
+    /// The contending event never queues — the trace records the
+    /// contention and the item's active run carries on.
+    Reject,
+    /// The contending event queues behind the active run, exactly the
+    /// pre-#224 behavior — the span is the only change (the default:
+    /// the least destructive resolution, so an unedited factory
+    /// behaves as before, its contention just visible now).
+    Defer,
+    /// The newest event wins: a waiting run the item already holds is
+    /// retired (its id dies, recorded in the span) and the new event
+    /// takes the queue's head. An in-flight run is never torn down
+    /// mid-flight (the runner's no-preemption rule) — there, replace
+    /// means the new run is elevated to start the moment the active
+    /// one exits.
+    Replace,
+}
+
+impl ContentionPolicy {
+    /// The lowercase spelling the `factory.toml` key and the
+    /// `contention` span's attrs carry.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ContentionPolicy::Reject => "reject",
+            ContentionPolicy::Defer => "defer",
+            ContentionPolicy::Replace => "replace",
+        }
+    }
+
+    /// The policy from its lowercase spelling; `None` is anything else
+    /// (the toml parse names the valid words in its error path).
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "reject" => Some(ContentionPolicy::Reject),
+            "defer" => Some(ContentionPolicy::Defer),
+            "replace" => Some(ContentionPolicy::Replace),
+            _ => None,
+        }
+    }
+}
+
+/// The `[contention]` table of `factory.toml` (issue #224): the guard's
+/// resolution policy. The single key defaults to `defer`, so an
+/// unedited factory needs no edit — today's queueing behavior, its
+/// contention now spanned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContentionConfig {
+    /// The resolution policy. `defer` by default.
+    #[serde(default = "default_contention_policy")]
+    pub policy: ContentionPolicy,
+}
+
+/// The default of the optional `[contention]` `policy` (issue #224).
+fn default_contention_policy() -> ContentionPolicy {
+    ContentionPolicy::Defer
+}
+
+impl Default for ContentionConfig {
+    /// `defer`: the least destructive resolution (issue #224).
+    fn default() -> Self {
+        Self {
+            policy: default_contention_policy(),
+        }
+    }
+}
+
+/// The merge-gate tripwire's mode (issue #235), parsed from the
+/// lowercase strings of `factory.toml`'s `[merge_gate]` table:
+/// `"off"`, `"observe"`, `"enforce"`.
+///
+/// This ladder lives inside the table, not in `[modes]`: the tripwire is
+/// not a spend capability whose promotion follows the shadow-rehearsal
+/// ladder (ADR-0001 D10) but a deterministic read-only evaluation the
+/// operator tunes by looking at what observe records. `observe` logs and
+/// labels without blocking; `enforce` is where the hold bites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MergeGateMode {
+    /// Do nothing; the tripwire is absent (the pre-#235 behaviour).
+    #[default]
+    Off,
+    /// Evaluate, record and label, but hold nothing.
+    Observe,
+    /// Evaluate, record, label **and hold** the merge when a rule fires.
+    Enforce,
+}
+
+/// One `[[merge_gate.rules]]` entry of `factory.toml` (issue #235): the
+/// declarative tripwire rule. A rule names at least one matcher —
+/// `path_globs`, `content_patterns` or a size threshold — a reason the
+/// gate posts verbatim, and an optional `exclude_paths` narrowing.
+///
+/// Content patterns are deterministic **keyword literals**: matched
+/// case-insensitively as substrings of the added or modified diff lines.
+/// No regular-expression engine rides along (ADR-0001 D13), and the same
+/// keyword list reads back from the file exactly as it went in — the
+/// auditability the tripwire is built for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeGateRule {
+    /// The rule's id; unique across `merge_gate.rules` (checked by
+    /// [`validate`]) and the stable name comments, labels and the
+    /// tripwire panel name it by.
+    pub id: String,
+    /// The human reason, posted on the held pull request verbatim —
+    /// a label without a reason comment is pitfall 8, so `validate`
+    /// refuses the empty reason.
+    pub reason: String,
+    /// The path globs the rule fires on. The [`crate::ci::glob_match`]
+    /// semantics of `frozen.paths` and `[ci]` apply, and a path glob
+    /// reads the **renamed** path of a moved file — the diff parsing
+    /// carries rename detection so a moved frozen path cannot hide
+    /// behind its old name (issue #235 pitfall 5). Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_globs: Vec<String>,
+    /// The keyword literals (case-insensitive substrings) the rule fires
+    /// on when an added or modified diff line carries one. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_patterns: Vec<String>,
+    /// The largest number of added lines the diff may carry; a bigger
+    /// diff fires (the limit itself stays quiet, so `0` holds any
+    /// addition). Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_added: Option<u64>,
+    /// The largest number of removed lines the diff may carry. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_removed: Option<u64>,
+    /// The path globs a content or size rule never reads: test
+    /// directories, generated trees, fixtures. Optional; a path-glob rule
+    /// never excludes (its matcher is the paths themselves).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_paths: Vec<String>,
+    /// Whether the content matcher tolerates comment lines: `true`
+    /// (the default, spelled out so the definition stays auditable)
+    /// skips lines the file's language opens as comments — the
+    /// keyword-in-a-comment false positive is pitfall 6. Content
+    /// patterns only; a rule without content patterns ignores it.
+    #[serde(
+        default = "default_merge_gate_ignore_comments",
+        skip_serializing_if = "is_true"
+    )]
+    pub ignore_comments: bool,
+}
+
+/// The default of `[[merge_gate.rules]]` `ignore_comments` (issue #235):
+/// comment lines never match (pitfall 6).
+fn default_merge_gate_ignore_comments() -> bool {
+    true
+}
+
+/// `#[serde(skip_serializing_if)]` helper for `ignore_comments`'s
+/// explicit-when-true spelling: the comment rule's default is written in
+/// every definition that keeps it.
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// The `[merge_gate]` table of `factory.toml` (issue #235): the
+/// deterministic merge-gate tripwire — the declarative rules evaluated
+/// against every pull request's diff before any probabilistic judge sees
+/// it. Absent (the default) is `mode = "off"` with no rules: an existing
+/// factory needs no edit.
+///
+/// The rules ride the definition file (ADR-0001 D9), so the gate the
+/// daemon runs is the one the repository's history records — never a
+/// script beside it ([`crate::merge_gate`] evaluates, the executor and
+/// the ingest fold act).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeGate {
+    /// The tripwire's ladder: `observe` records and labels without
+    /// holding, `enforce` holds. Written out (no `#[serde(default)]`
+    /// silent string) so a definition that turns the gate on says so in
+    /// words.
+    #[serde(default)]
+    pub mode: MergeGateMode,
+    /// The rules, evaluated in file order; every fired rule's `reason`
+    /// is collected into the gate's verdict. Optional; empty with a
+    /// non-off `mode` is a configured-but-empty tripwire ([`validate`]
+    /// warns nothing — it holds nothing, honestly).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<MergeGateRule>,
+    /// The prefix of the outcome labels the gate applies (`gate-hold`,
+    /// …) and cleans up on a re-run — the stale-label rule (issue #235
+    /// pitfall 4). Only labels the gate itself manages carry the prefix;
+    /// `validate` requires the literal form `label-` shaped. Absent is
+    /// the `gate-` default (the executor's `prefix_of` fills it in),
+    /// written only when the definition overrides it — so the export
+    /// round-trips (`parse(to_toml(f)) == f`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_prefix: Option<String>,
+}
+
+impl Default for MergeGate {
+    fn default() -> Self {
+        Self {
+            mode: MergeGateMode::Off,
+            rules: Vec::new(),
+            label_prefix: None,
+        }
+    }
+}
+
+/// The capability modes the `[merge_policy]` table (issue #229) can name
+/// in `allowed_capability_modes`: the four acting capabilities
+/// (ADR-0001 D10). A standing merge authorization rides one of these —
+/// the mode whose evidence and effective mode the executor already
+/// resolves — and any other word in the list is a definition error, the
+/// same way a misspelled model in `[models]` cannot pass silently.
+pub const MERGE_POLICY_MODES: [&str; 4] = ["verify", "release", "rollback", "improve"];
+
+fn default_merge_policy_require_pinned_commit() -> bool {
+    true
+}
+
+/// The `[merge_policy]` table of `factory.toml` (issue #229): the
+/// standing merge authorization of the daemon's post-CI merge step. An
+/// enabled policy lets the daemon merge an interactive agent run's pull
+/// request when CI passed — the verification it rode — its capability
+/// mode is in [`MergePolicy::allowed_capability_modes`], and the pull
+/// request's head is the pinned commit the merge gate reviewed; no
+/// separate human merge instruction is needed. Absent (the default) is
+/// `enabled = false`: every merge continues to land through its human
+/// reviewer, exactly the pre-#229 behaviour.
+///
+/// The pinned-commit requirement is the policy's safety floor (issue
+/// #146's merge confidence, made standing): `require_pinned_commit`
+/// defaults to true and [`validate`] refuses `enabled` with it false —
+/// an auto-merge that does not name the exact reviewed commit can merge
+/// unreviewed output, which is the one failure the policy must never
+/// have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergePolicy {
+    /// The standing authorization's switch: `true` lets the daemon's
+    /// post-CI merge step merge on the gates' behalf. Written out (no
+    /// `skip_serializing_if`) so a definition that arms the policy says
+    /// so in file order, wherever it stands.
+    #[serde(default)]
+    pub enabled: bool,
+    /// The head-commit pin: an auto-merge only fires when the pull
+    /// request's head is the exact SHA the reviewer (the verifier's
+    /// verdict, or the CI rollup before it) covered. Defaults to true
+    /// and stays true: [`validate`] refuses the armed policy that
+    /// turns it off.
+    #[serde(
+        default = "default_merge_policy_require_pinned_commit",
+        skip_serializing_if = "is_true"
+    )]
+    pub require_pinned_commit: bool,
+    /// The capability modes the standing authorization rides. Empty
+    /// authorizes nothing; with `enabled` an empty list is a
+    /// [`validate`] error, so the armed policy always names its modes
+    /// (honest configuration: nothing the operator did not write rides
+    /// through).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_capability_modes: Vec<String>,
+}
+
+impl Default for MergePolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            require_pinned_commit: true,
+            allowed_capability_modes: Vec::new(),
+        }
+    }
+}
+
 /// The factory definition, `factory/factory.toml` (ADR-0001 D9). Unknown
 /// keys are an error, so the file cannot grow a field the code does not
 /// know about. (`Eq` is gone since issue #34: `[watch]` carries a ratio.)
@@ -488,11 +803,32 @@ pub struct Factory {
     /// enqueues per item inside the count window.
     #[serde(default)]
     pub loop_guard: LoopGuardConfig,
+    /// The `[contention]` table (issue #224): the rerun/reply
+    /// contention guard's resolution policy. Absent is `defer` — the
+    /// pre-#224 queueing behavior, its contention now spanned.
+    #[serde(default)]
+    pub contention: ContentionConfig,
     /// The `[stuck]` table (issue #241): the stuck-work-item detector's
     /// per-state thresholds, staleness window and alert cooldown. Absent
     /// keeps the module defaults.
     #[serde(default)]
     pub stuck: Option<crate::stuck::StuckConfig>,
+    /// The `[merge_gate]` table (issue #235): the deterministic
+    /// merge-gate tripwire. Absent is `mode = "off"` with no rules.
+    #[serde(default)]
+    pub merge_gate: crate::factory::MergeGate,
+    /// The `[merge_policy]` table (issue #229): the standing merge
+    /// authorization of the daemon's post-CI merge step. Absent is the
+    /// default — the policy is off, every merge lands through its
+    /// human reviewer exactly as before.
+    #[serde(default)]
+    pub merge_policy: MergePolicy,
+    /// The `[flags]` table (issue #238): the feature-flag gate's
+    /// policy — user-facing path globs, the naming convention, the
+    /// flipped-on flags. Absent is the gate off: every merge records
+    /// exactly as before, so an existing factory needs no edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<crate::flags::FlagPolicy>,
     /// The `[quality_budget]` table (spiral #116): the ratcheting
     /// baseline of static quality metrics — `capture` measures the
     /// codebase into it, `factory check` (the CI gate) enforces it,
@@ -519,6 +855,27 @@ pub struct Factory {
     /// run behaves exactly as before a manifest existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge: Option<crate::merge_permissions::MergeManifest>,
+    /// The `[diff_guard]` table (issue #243): the diff-size guardrail's
+    /// counted-lines ceiling and its churn exclusions. Absent is the
+    /// default — 2000 lines, the module's lock/snapshot patterns.
+    #[serde(default, skip_serializing_if = "DiffGuard::is_absent")]
+    pub diff_guard: DiffGuard,
+    /// The `[scheduling]` table (issue #242): the fleet scheduler's
+    /// priority weights, dependency declarations, per-group concurrency
+    /// caps and retry limits. Absent is exactly the pre-scheduler
+    /// fleet: the queue runs in arrival order and nothing is deferred,
+    /// capped or parked.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::scheduler::SchedulingConfig::is_absent"
+    )]
+    pub scheduling: crate::scheduler::SchedulingConfig,
+    /// The `[runbook]` table (issue #231): the delivery playbook, the
+    /// RSI runbook and the scheduled automation recipe. Absent means
+    /// none of them — the factory has no runbook gates, and the
+    /// pipeline behaves exactly as a pre-#231 definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runbook: Option<crate::runbook::Runbook>,
 }
 
 impl Factory {
@@ -586,19 +943,23 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
 
     if factory.schema != SCHEMA_VERSION {
         errors.push(format!(
-            "factory.toml: schema is {}, must be {SCHEMA_VERSION}",
+            "factory.toml: schema is {}, must be {SCHEMA_VERSION} (e.g. schema = {SCHEMA_VERSION})",
             factory.schema
         ));
     }
     if invariants.schema != SCHEMA_VERSION {
         errors.push(format!(
-            "invariants.toml: schema is {}, must be {SCHEMA_VERSION}",
+            "invariants.toml: schema is {}, must be {SCHEMA_VERSION} (e.g. schema = {SCHEMA_VERSION})",
             invariants.schema
         ));
     }
 
     if factory.trusted_authors.is_empty() {
-        errors.push("factory.toml: trusted_authors must not be empty".into());
+        errors.push(
+            "factory.toml: trusted_authors must not be empty (e.g. trusted_authors = \
+             [\"your-github-login\"])"
+                .into(),
+        );
     }
 
     // The `[builder]` context override (issue #136): a mode always
@@ -629,36 +990,47 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             "budgets.retries_per_item",
             factory.budgets.retries_per_item,
             invariants.ceilings.retries_per_item,
+            3,
         ),
         (
             "budgets.run_minutes",
             factory.budgets.run_minutes,
             invariants.ceilings.run_minutes,
+            60,
         ),
         (
             "budgets.runs_per_hour",
             factory.budgets.runs_per_hour,
             invariants.ceilings.runs_per_hour,
+            10,
         ),
         (
             "improve.max_open",
             factory.improve.max_open,
             invariants.ceilings.improve_max_open,
+            3,
         ),
     ];
-    for (name, value, ceiling) in budgets {
+    for (name, value, ceiling, example) in budgets {
         if value == 0 {
-            errors.push(format!("factory.toml: {name} must be greater than 0"));
+            errors.push(format!(
+                "factory.toml: {name} must be greater than 0 (e.g. {name} = {example})"
+            ));
         }
         if value > ceiling {
             errors.push(format!(
-                "factory.toml: {name} is {value}, above the invariants.toml ceiling {ceiling}"
+                "factory.toml: {name} is {value}, above the invariants.toml ceiling {ceiling} \
+                 (e.g. a value at or below {ceiling})"
             ));
         }
     }
 
     if factory.models.chain.is_empty() {
-        errors.push("factory.toml: models.chain must not be empty".into());
+        errors.push(
+            "factory.toml: models.chain must not be empty (e.g. models.chain = \
+             [\"provider/model\"])"
+                .into(),
+        );
     }
 
     // The requested efforts (issue #105): every key must name a chain
@@ -759,12 +1131,29 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         errors.extend(crate::quality::quality_budget_errors(budget));
     }
 
+    // The [runbook] table (issue #231): the delivery playbook needs at
+    // least one independent-review step, the RSI runbook needs circuit
+    // breakers, and the scheduled recipe needs breakers plus a merge
+    // authority distinct from its deploy authority. One report, with
+    // everything else.
+    if let Some(runbook) = &factory.runbook {
+        errors.extend(crate::runbook::runbook_errors(runbook));
+    }
+
     let mut seen = Vec::new();
     for (i, target) in factory.target.iter().enumerate() {
-        if !is_owner_slash_name(&target.repo) {
+        // The slug rules (issue #225): every target is judged by the one
+        // repository-slug validator the webhook payloads and the item
+        // refs judge by, so a slug the event side accepts the
+        // configuration side accepts too. The dot-prefixed special
+        // repositories stay valid; traversal and off-alphabet text are
+        // refused with the validator's own reason.
+        if let Err(e) = crate::repo_slug::parse(&target.repo) {
             errors.push(format!(
-                "factory.toml: target[{}].repo {:?} is not owner/name",
-                i, target.repo
+                "factory.toml: target[{}].repo {:?} is not owner/name: {}",
+                i,
+                target.repo,
+                e.reason()
             ));
         }
         if seen.contains(&target.repo) {
@@ -833,8 +1222,164 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
         if factory.ci.security_paths.is_empty() {
             errors.push(
-                "factory.toml: ci.security_paths (the security allowlist) must not be empty".into(),
+                "factory.toml: ci.security_paths (the security allowlist) must not be empty \
+                 (e.g. security_paths = [\".github/workflows/**\"])"
+                    .into(),
             );
+        }
+    }
+
+    // The [merge_gate] table (issue #235): rule hygiene — unique ids,
+    // non-empty reasons, at least one matcher per rule, no empty glob or
+    // pattern, a label prefix of the `name-` shape, and a mode spelled
+    // in the ladder's vocabulary (the parse already rejects other
+    // words; the deny_unknown_fields rejects other keys).
+    if factory.merge_gate.mode != MergeGateMode::Off || !factory.merge_gate.rules.is_empty() {
+        let mut seen: Vec<&String> = Vec::new();
+        for (i, rule) in factory.merge_gate.rules.iter().enumerate() {
+            if seen.contains(&&rule.id) {
+                errors.push(format!(
+                    "factory.toml: merge_gate.rules[{}].id {:?} repeats a rule id",
+                    i, rule.id
+                ));
+            }
+            seen.push(&rule.id);
+            if rule.id.trim().is_empty() {
+                errors.push(format!(
+                    "factory.toml: merge_gate.rules[{}].id must not be empty",
+                    i
+                ));
+            }
+            if rule.reason.trim().is_empty() {
+                errors.push(format!(
+                    "factory.toml: merge_gate.rules[{}].id {:?} carries an empty \
+                     reason — a label without a posted reason is a held nobody \
+                     can audit (issue #235 pitfall 8)",
+                    i, rule.id
+                ));
+            }
+            let matchers = !rule.path_globs.is_empty()
+                || !rule.content_patterns.is_empty()
+                || rule.max_added.is_some()
+                || rule.max_removed.is_some();
+            if !matchers {
+                errors.push(format!(
+                    "factory.toml: merge_gate.rules[{}] {:?} names no matcher — \
+                     give it path_globs, content_patterns or a size threshold",
+                    i, rule.id
+                ));
+            }
+            for (name, list) in [
+                ("path_globs", &rule.path_globs),
+                ("exclude_paths", &rule.exclude_paths),
+            ] {
+                let mut rule_seen: Vec<&String> = Vec::new();
+                for glob in list {
+                    if glob.trim().is_empty() {
+                        errors.push(format!(
+                            "factory.toml: merge_gate.rules[{}] {}.{} holds an empty glob",
+                            i, rule.id, name
+                        ));
+                    }
+                    if rule_seen.contains(&glob) {
+                        errors.push(format!(
+                            "factory.toml: merge_gate.rules[{}] {}.{} repeats the \
+                             glob {glob:?}",
+                            i, rule.id, name
+                        ));
+                    }
+                    rule_seen.push(glob);
+                }
+            }
+            for pattern in &rule.content_patterns {
+                if pattern.trim().is_empty() {
+                    errors.push(format!(
+                        "factory.toml: merge_gate.rules[{}] {}.content_patterns \
+                         holds an empty pattern",
+                        i, rule.id
+                    ));
+                }
+            }
+            if let Some(max) = rule.max_added {
+                if max == 0 {
+                    errors.push(format!(
+                        "factory.toml: merge_gate.rules[{}] {}.max_added is 0 — \
+                         drop the size matcher instead of a rule that never fires",
+                        i, rule.id
+                    ));
+                }
+            }
+            if let Some(max) = rule.max_removed {
+                if max == 0 {
+                    errors.push(format!(
+                        "factory.toml: merge_gate.rules[{}] {}.max_removed is 0 — \
+                         drop the size matcher instead of a rule that never fires",
+                        i, rule.id
+                    ));
+                }
+            }
+        }
+        if let Some(prefix) = factory.merge_gate.label_prefix.as_deref() {
+            if !prefix.ends_with('-') || prefix.len() < 2 {
+                errors.push(format!(
+                    "factory.toml: merge_gate.label_prefix {prefix:?} must end in \
+                     '-' — it prefixes the outcome labels the gate manages"
+                ));
+            }
+        }
+    }
+
+    // The [flags] table (issue #238): the feature-flag gate's hygiene —
+    // a policy that requires gating names at least one user-facing
+    // glob, the flipped-on names satisfy the policy's own convention,
+    // and the enabled list never repeats. The absent table has nothing
+    // to check here.
+    if let Some(flags) = &factory.flags {
+        if flags.require && flags.user_paths.is_empty() {
+            errors.push(
+                "factory.toml: flags.require is true while flags.user_paths is empty — \
+                 a gate that can never name a user-facing change is a misconfiguration"
+                    .into(),
+            );
+        }
+        let mut seen: Vec<&String> = Vec::new();
+        for name in &flags.enabled {
+            if name.trim().is_empty() {
+                errors.push("factory.toml: flags.enabled holds an empty flag name".into());
+            }
+            if !crate::flags::name_matches_convention(flags, name) {
+                errors.push(format!(
+                    "factory.toml: flags.enabled names {name:?} — it does not satisfy \
+                     the [flags].naming convention the same table declares"
+                ));
+            }
+            if seen.contains(&name) {
+                errors.push(format!(
+                    "factory.toml: flags.enabled repeats the flag {name:?}"
+                ));
+            }
+            seen.push(name);
+        }
+    }
+
+    // The [diff_guard] table (issue #243): glob hygiene — the exclusions
+    // may never be empty nor repeat, the same messages the ci hygiene
+    // carries. An absent table has nothing to check here.
+    if !factory.diff_guard.is_absent() {
+        if let Some(paths) = &factory.diff_guard.exclude_paths {
+            let mut seen: Vec<&String> = Vec::new();
+            for glob in paths {
+                if glob.trim().is_empty() {
+                    errors
+                        .push("factory.toml: diff_guard.exclude_paths holds an empty glob".into());
+                }
+                if seen.contains(&glob) {
+                    errors.push(format!(
+                        "factory.toml: diff_guard.exclude_paths repeats the glob {glob:?}"
+                    ));
+                }
+                seen.push(glob);
+            }
         }
     }
 
@@ -861,6 +1406,51 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     errors.extend(crate::merge_permissions::validation_errors(
         factory.merge.as_ref(),
     ));
+
+    // The [merge_policy] table (issue #229): the standing merge
+    // authorization's own gate. An armed policy must keep the pinned
+    // commit — the whole point of the policy is merging exactly what the
+    // reviewer covered — and must name the capability modes it rides;
+    // the names themselves come from the capability vocabulary, never
+    // free text.
+    if factory.merge_policy.enabled {
+        if !factory.merge_policy.require_pinned_commit {
+            errors.push(
+                "factory.toml: merge_policy.enabled without require_pinned_commit is refused \
+                 (issue #229): an auto-merge that does not pin the reviewed commit can merge \
+                 code no one reviewed"
+                    .into(),
+            );
+        }
+        if factory.merge_policy.allowed_capability_modes.is_empty() {
+            errors.push(
+                "factory.toml: merge_policy.enabled lists no allowed_capability_modes — an \
+                 armed policy must name the capability modes it rides"
+                    .into(),
+            );
+        }
+    }
+    for mode in &factory.merge_policy.allowed_capability_modes {
+        if !MERGE_POLICY_MODES.contains(&mode.as_str()) {
+            errors.push(format!(
+                "factory.toml: merge_policy.allowed_capability_modes {mode:?} is not a \
+                 capability mode — one of {}",
+                MERGE_POLICY_MODES.join("/")
+            ));
+        }
+    }
+
+    // The [scheduling] table (issue #242): the scheduler's own hygiene
+    // — reference shapes, no self-dependency, group caps and retry
+    // limits inside the invariants ceiling. The absent table has
+    // nothing to check here.
+    if !factory.scheduling.is_absent() {
+        errors.extend(
+            factory
+                .scheduling
+                .validation_errors(invariants.ceilings.retries_per_item),
+        );
+    }
 
     if errors.is_empty() {
         Ok(())
@@ -900,15 +1490,14 @@ pub fn warnings(factory: &Factory) -> Vec<String> {
                 .into(),
         );
     }
-    warnings
-}
-
-/// `owner/name`: exactly one `/`, both halves non-empty.
-fn is_owner_slash_name(repo: &str) -> bool {
-    match repo.split_once('/') {
-        Some((owner, name)) => !owner.is_empty() && !name.is_empty() && !name.contains('/'),
-        None => false,
+    if !factory.scheduling.is_absent() && factory.modes.intake != Mode::On {
+        warnings.push(format!(
+            "factory.toml: the [scheduling] table is set while modes.intake is {} — the \
+             scheduler is never consulted (e.g. set modes.intake = \"on\", or drop the table)",
+            factory.modes.intake
+        ));
     }
+    warnings
 }
 
 /// The factory version (ADR-0001 D9): FNV-1a 64-bit over the `(path,

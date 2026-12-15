@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 use spiral_core::app::{
-    detail, factory_view, Effect, ItemDetail, Msg, ReactorHealth, RunTail, StreamHealth,
-    TriggersCounts, TriggersView, TAIL_MAX_BYTES,
+    detail, factory_view, Effect, ItemDetail, MergeGateOutcome, MergeGateRuleView, MergeGateView,
+    Msg, ReactorHealth, RunTail, StreamHealth, TriggersCounts, TriggersView, TAIL_MAX_BYTES,
 };
 use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ts_key, ItemRef, Span};
@@ -66,6 +66,17 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // answer the toast's words both ways.
             Effect::LoadTriggers => {
                 let _ = out.send(Msg::TriggersLoaded(read_triggers(&home)));
+            }
+            // The merge-gate view (issue #235): mode, rules, warnings
+            // and recorded outcomes off the traces — reads only, like
+            // everything else this thread answers.
+            Effect::LoadMergeGate => {
+                let _ = out.send(Msg::MergeGateLoaded(read_merge_gate(&home, Path::new("."))));
+            }
+            // The DORA report (issue #239): the whole store's spans
+            // folded into per-repository ISO-week rows — reads only.
+            Effect::LoadDora => {
+                let _ = out.send(Msg::DoraLoaded(read_dora(&home)));
             }
             Effect::CreateTrigger(rule) => {
                 let _ = out.send(Msg::TriggersWritten(create_trigger(&home, &rule)));
@@ -290,6 +301,123 @@ pub fn load_factory_view(home: &Path, repo_root: &Path) -> Msg {
     };
     let (spans, cards) = read_all_spans(home);
     Msg::FactoryLoaded(Ok(factory_view(&factory, &spans, &cards)))
+}
+
+/// The merge-gate view read (issue #235), the worker side of
+/// `Effect::LoadMergeGate`: the committed `[merge_gate]` definition of
+/// the checkout the app runs in (mode, rules, and the rule set's
+/// glob-gap warnings), plus every recorded gate outcome off the traces
+/// — the fleet spans and the item-bound ones. Fail-soft per the app's
+/// contract (ADR-0001 D15):
+///
+/// - no loadable factory definition is an honest `off` with no rules —
+///   the recorded outcomes still read;
+/// - a store that does not open is the error string the screen shows;
+/// - one unreadable span is skipped, never fatal.
+pub fn read_merge_gate(home: &Path, root: &Path) -> Result<MergeGateView, String> {
+    let (mode, rules, warnings) = match load_factory(root) {
+        Ok((factory, _, _)) => {
+            let mode = spiral_core::merge_gate::mode_word(factory.merge_gate.mode).to_string();
+            let warnings = spiral_core::merge_gate::glob_gap_warnings(&factory.merge_gate);
+            let rules = factory
+                .merge_gate
+                .rules
+                .iter()
+                .map(|rule| MergeGateRuleView {
+                    id: rule.id.clone(),
+                    reason: rule.reason.clone(),
+                    path_globs: rule.path_globs.clone(),
+                    content_patterns: rule.content_patterns.clone(),
+                    max_added: rule.max_added,
+                    max_removed: rule.max_removed,
+                    exclude_paths: rule.exclude_paths.clone(),
+                })
+                .collect();
+            (mode, rules, warnings)
+        }
+        Err(_) => ("off".to_string(), Vec::new(), Vec::new()),
+    };
+    // The recorded outcomes: the fleet spans (the item-less
+    // evaluations) plus every item's spans, in store order.
+    let store = TraceStore::open(home).map_err(|e| e.to_string())?;
+    let mut holds: Vec<MergeGateOutcome> = Vec::new();
+    let mut observations: Vec<MergeGateOutcome> = Vec::new();
+    let mut evaluations = 0_usize;
+    let mut note = |spans: &[Span]| {
+        for span in spans {
+            match span.kind.as_str() {
+                "merge_gate_held" => holds.push(outcome_of(span)),
+                "merge_gate_observed" => observations.push(outcome_of(span)),
+                "merge_gate_evaluated" => evaluations += 1,
+                _ => {}
+            }
+        }
+    };
+    for span in store.fleet_spans() {
+        note(std::slice::from_ref(&span));
+    }
+    match store.read_all_items() {
+        Ok(batch) => {
+            let (spans_by_item, _) = batch.into_spans();
+            for spans in spans_by_item.values() {
+                note(spans);
+            }
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    Ok(MergeGateView {
+        mode,
+        rules,
+        warnings,
+        holds,
+        observations,
+        evaluations,
+    })
+}
+
+/// The DORA report read (issue #239), the worker side of
+/// `Effect::LoadDora`: the whole trace store — every item's spans plus
+/// the fleet file's item-less ones (`attrs.repo`-attributed rollback
+/// records ride there) — folded by [`spiral_core::dora::dora_report`]
+/// into per-repository ISO-week rows. Fail-soft per the app's contract
+/// (ADR-0001 D15): a store that does not open is the error string the
+/// screen shows, never a panic.
+pub fn read_dora(home: &Path) -> Result<spiral_core::dora::DoraReport, String> {
+    let store = TraceStore::open(home).map_err(|e| e.to_string())?;
+    let (spans_by_item, _) = store
+        .read_all_items()
+        .map_err(|e| e.to_string())?
+        .into_spans();
+    let mut spans = spans_by_item.into_values().flatten().collect::<Vec<_>>();
+    spans.extend(store.fleet_spans());
+    Ok(spiral_core::dora::dora_report(&spans))
+}
+
+/// One recorded outcome: the span's item text (when it carried one),
+/// its head, fired rule ids, run and stamp.
+fn outcome_of(span: &Span) -> MergeGateOutcome {
+    MergeGateOutcome {
+        item: span.item.as_ref().map(|item| item.to_string()),
+        sha: span
+            .attrs
+            .get("sha")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        rules: span
+            .attrs
+            .get("rules")
+            .and_then(|value| value.as_array())
+            .map(|rules| {
+                rules
+                    .iter()
+                    .filter_map(|rule| rule.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        run: span.run,
+        ts: span.ts.clone(),
+    }
 }
 
 /// The trigger rules' view (issue #131): the rules table, the handoff
@@ -562,5 +690,140 @@ mod tests {
             serve_base()
         };
         assert_eq!(url, SERVE_URL);
+    }
+
+    /// One gate span for the read tests (`<owner>__<repo>` item file or
+    /// the fleet file when there is no item).
+    fn gate_span(
+        item: Option<&str>,
+        run: Option<u64>,
+        ts: &str,
+        kind: &str,
+        sha: &str,
+        rules: &[&str],
+    ) -> Span {
+        // `spiral_core` re-exports `serde_json` (the app itself never
+        // depends on the crate — ADR-0001 D13's list): the attrs map
+        // builds from the same json helper the store's readers use.
+        let attrs = spiral_core::serde_json::json!({
+            "sha": sha,
+            "rules": rules,
+        });
+        Span::new(
+            spiral_core::span::span_id("spiral", &format!("{ts}{kind}")),
+            ts.into(),
+            item.map(|item| item.parse().unwrap()),
+            run,
+            spiral_core::span::Stage::Verify,
+            kind,
+            "spiral",
+            "v0",
+            attrs.as_object().cloned().unwrap_or_default(),
+        )
+    }
+
+    /// A fresh temp store home, unique per test.
+    fn gate_home(tag: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("spiral-gate-{}-{tag}", std::process::id(),));
+        let _ = std::fs::remove_dir_all(&home);
+        home
+    }
+
+    /// The gate read collects the recorded outcomes off the traces —
+    /// the fleet hold, the item observation, the evaluated count — and
+    /// reads honest `off` + no rules where no factory definition
+    /// loads (the test crate's directory has none).
+    #[test]
+    fn the_gate_read_collects_the_outcomes_fail_soft() {
+        let home = gate_home("read");
+        {
+            let store = TraceStore::open(&home).unwrap();
+            store
+                .append(&gate_span(
+                    None,
+                    Some(7),
+                    "2026-12-10T10:00:00Z",
+                    "merge_gate_held",
+                    "abc123def4567890",
+                    &["frozen-paths", "oversized-diff"],
+                ))
+                .unwrap();
+            store
+                .append(&gate_span(
+                    Some("masoudghanbarii/spiral#235"),
+                    None,
+                    "2026-12-10T11:00:00Z",
+                    "merge_gate_observed",
+                    "abc123def4567890",
+                    &["workflow-content"],
+                ))
+                .unwrap();
+            for ts in ["2026-12-10T09:00:00Z", "2026-12-10T09:05:00Z"] {
+                store
+                    .append(&gate_span(
+                        None,
+                        None,
+                        ts,
+                        "merge_gate_evaluated",
+                        "feed00",
+                        &[],
+                    ))
+                    .unwrap();
+            }
+            // A work span of another kind never enters the gate's view.
+            store
+                .append(&gate_span(
+                    Some("masoudghanbarii/spiral#235"),
+                    Some(2),
+                    "2026-12-10T12:00:00Z",
+                    "event_seen",
+                    "zz",
+                    &[],
+                ))
+                .unwrap();
+        }
+        let view = read_merge_gate(&home, Path::new(".")).unwrap();
+
+        // No factory definition loads from the test crate's directory:
+        // the tripwire reads honestly off.
+        assert_eq!(view.mode, "off");
+        assert!(view.rules.is_empty());
+        assert!(view.warnings.is_empty());
+
+        // The fleet hold and the item-bound observation, in store
+        // order, and the evaluated count.
+        assert_eq!(view.holds.len(), 1);
+        let hold = &view.holds[0];
+        assert_eq!(hold.item, None);
+        assert_eq!(hold.sha, "abc123def4567890");
+        assert_eq!(
+            hold.rules,
+            vec!["frozen-paths".to_string(), "oversized-diff".to_string()]
+        );
+        assert_eq!(hold.run, Some(7));
+
+        assert_eq!(view.observations.len(), 1);
+        let observation = &view.observations[0];
+        assert_eq!(
+            observation.item,
+            Some("masoudghanbarii/spiral#235".to_string())
+        );
+        assert_eq!(observation.rules, vec!["workflow-content".to_string()]);
+
+        assert_eq!(view.evaluations, 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A store home that cannot open (the path is a file) is the error
+    /// string the screen shows — never a panic, never a half read.
+    #[test]
+    fn a_store_home_that_cannot_open_reads_as_the_error_string() {
+        let block = std::env::temp_dir().join(format!("spiral-gate-file-{}", std::process::id(),));
+        let _ = std::fs::remove_file(&block);
+        std::fs::write(&block, b"not a home").unwrap();
+
+        let error = read_merge_gate(&block, Path::new(".")).unwrap_err();
+        assert!(error.contains("could not create"), "got: {error}");
+        let _ = std::fs::remove_file(&block);
     }
 }

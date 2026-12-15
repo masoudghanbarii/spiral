@@ -78,6 +78,65 @@ security_paths = [
   "security/**",
 ]
 
+# issue #235: the deterministic merge-gate tripwire — declarative rules
+# over a pull request's diff, evaluated by `spiral gate` (the pure
+# spiral-core::merge_gate verdict; no judge, no grace window). The gate
+# ships in `observe`: every evaluation is recorded and the fired rules
+# labelled on the pull request with their reason comment, but nothing
+# holds — the operator reads the observe record (the tripwire panel,
+# `GET /api/merge_gate`) and promotes to `enforce` deliberately. The
+# rules start with the highest-signal surfaces: the frozen paths (a
+# diff that touches them is the classic silent-ratchet move), CI
+# workflow edits (pitfall 6: added lines only, comments skipped), and
+# a size cap that flags outsized diffs without a body of context.
+# content_patterns are case-insensitive keyword literals (no regex —
+# ADR-0001 D13 bans third-party deps beyond the three).
+[merge_gate]
+mode = "observe"
+label_prefix = "gate-"
+
+[[merge_gate.rules]]
+id = "frozen-paths"
+reason = "This pull request touches a frozen path (workflows, invariants, release or CI scripts). Frozen paths are load-bearing: change them only with the operator's explicit say-so, in a dedicated pull request named for it."
+path_globs = [
+  ".github/workflows/**",
+  "scripts/ci.sh",
+  "scripts/release_gate.sh",
+  "scripts/release.sh",
+  "factory/invariants.toml",
+]
+exclude_paths = []
+
+[[merge_gate.rules]]
+id = "workflow-content"
+reason = "This pull request adds CI workflow content. Added workflow lines run in every future build: the operator reviews each one before it lands (comments are skipped; only added lines count)."
+path_globs = [".github/workflows/*"]
+content_patterns = ["runs-on:", "secrets.", "curl ", "actions/", "workflow_dispatch"]
+exclude_paths = []
+
+[[merge_gate.rules]]
+id = "migration-edits"
+reason = "This pull request edits a database migration. Migrations are write-once in deployed checkouts: edit only with a fresh, explicitly numbered migration."
+path_globs = ["database/migrations/*"]
+
+[[merge_gate.rules]]
+id = "oversized-diff"
+reason = "This pull request's diff is >400 added lines. Reviewers need a context-rich, reviewable change: split it, or say why the size is necessary in the description."
+max_added = 400
+
+# issue #229: the standing merge authorization. Once armed, the daemon
+# merges an interactive agent run's pull request after the gates — CI
+# green on the exact reviewed head, the verify capability named here,
+# and (on gated targets) the round's live human approval — with no
+# separate human merge instruction. The pinned-commit requirement stays
+# on always: an auto-merge that does not pin the reviewed commit can
+# merge code no one reviewed, and factory validation refuses the
+# combination. Disabling this table (or deleting it) restores the
+# pre-#229 behaviour: every merge lands through its human reviewer.
+[merge_policy]
+enabled = true
+allowed_capability_modes = ["verify"]
+
 # issue #139: the webhook loop guard — at intake, before the queue, the
 # sender's stable account id (the rename-proof numeric identity, never the
 # display login) is checked: the agent's own account and every registered
@@ -95,6 +154,37 @@ count_window_seconds = 3600
 # agent_account_id = 424242
 # bot_account_ids = [111111, 222222]
 
+# The contention guard (issue #224): a rerun or reply event arriving
+# while its run is already queued or in flight. reject drops the event,
+# defer queues it behind the active one (the pre-#224 behavior, the
+# default), replace retires the waiting run and takes the queue's head.
+[contention]
+policy = "defer"
+
+# issue #243: the diff-size guardrail — the changed-line ceiling a
+# run's changeset may measure before the runner refuses it, stated
+# here so the default posture is visible and tunable. The exclusions
+# are the module's defaults (the lock files and generated snapshots
+# whose churn is count-invisible); `max_diff_lines` applies to every
+# target without its own override.
+[diff_guard]
+max_diff_lines = 2000
+
+# issue #242: the fleet scheduler's configuration — the priority
+# weights (label to weight, the highest dispatches first), the
+# dependency declarations (`owner/repo#n` waiting on their blockers,
+# resolved when the blocker turns terminal or parked), the per-group
+# concurrency caps (group name to max simultaneous runs) and the retry
+# limits (the default plus per-label overrides, at or under the
+# invariants ceiling). Absent the table the scheduler stays inert: the
+# queue plans in arrival order, nothing is deferred, capped or parked.
+# This example arms the pass with the ceiling-honest default limit and
+# a priority label the fleet's issues may carry; the per-item read is
+# exactly as before until labels, blockers or groups name real items.
+[scheduling]
+retry_limit = 3
+priorities = { urgent = 10 }
+
 [[target]]
 repo = "masoudghanbarii/spiral"
 default_branch = "master"
@@ -104,9 +194,22 @@ cd = false
 # factory needs no edit. Turning it on requires `reviewers` to list at
 # least one person (validate() errors otherwise); merges of gated
 # targets then wait for a live approval (the ReviewPending state)
-# before any `pr_merged` fact is recorded.
+# before any `pr_merged` fact is recorded, and a refused merge records
+# a `merge_blocked` span instead of a `pr_merged` fact. These comments
+# must mirror the canonical merge semantics in spiral-core::review
+# (the FACTORY-DOC facts); scripts/tests/factory_comments_test.sh
+# fails the build when either side drifts (issue #230).
 human_review = false
 reviewers = []
+# issue #237: the verification verdict is a commit status (`spiral/verify`,
+# ADR-0001 D6.4), and it only holds a merge while the platform enforces
+# it. The operator's duty on every target this daemon verifies: configure
+# the branch protection of `default_branch` (Settings → Branches →
+# Require status checks) to require `spiral/verify`. The run pass warns
+# — once per process, with in-flight work — when the required check is
+# missing or unreadable; without it, a push after a pass can inherit the
+# earlier commit's approval on the platform side, exactly the stale
+# approval #237 closes.
 
 # issue #118: the ratchet moves for the CI optimizer's code — the new
 # spiral-core::ci module, its span builders and the `spiral ci` command
@@ -246,7 +349,6 @@ reviewers = []
 
 
 
-
 # issue #180: the ratchet moves for the agent governance gate — the
 # diff-measurement git fixtures in the runner agent's test module and
 # the gate's span-attr reads add 8 panicking calls (test verdicts and
@@ -256,19 +358,142 @@ reviewers = []
 # verdicts and fixtures only; the sync paths answer words and data,
 # never a panic). Every other limit is untouched.
 
+# issue #235: the ratchet moves for the merge-gate tripwire — the
+# tripwire's own test module (parser, evaluator, verdict, comment and
+# span shapes), the gate CLI's apply/evaluate tests, and the panel,
+# endpoint and worker read tests add 23 panicking calls (test verdicts
+# and read paths only; the gate itself answers words, enums and
+# Result, never a panic). Every other limit is untouched.
+
+# issue #243: the ratchet moves for the diff-size guardrail — the pure
+# `spiral_core::diff_guard` module's regression suite (the count, the
+# exclusions, the assessment, the config and the span shapes), the
+# factory parse/hygiene regressions and the runner loop's guard
+# regressions (the oversized refusal, the fold, the exclusions, the
+# target override and the churn-ordering verdicts) add 15 panicking
+# calls (test verdicts only; the guard and the measurement answer
+# words and data, never a panic — production src/ adds none). The lint
+# suppressions limit is untouched (the guard needs none). Every other
+# limit is untouched.
+
+# issue #217: the ratchet moves for the run-outcome classification —
+# the runner loop's stop-mark regressions (the signal-kill verdict,
+# the split and no-change-needed publish/refuse fixtures' worktree
+# stand-ins), the classifier's own table test and the old-shape
+# deserialisation compat test add 10 panicking calls (test verdicts and
+# fixtures only; the classifier, the runner's status decision and the
+# folds answer words and enums, never a panic — production src/ adds
+# none). Every other limit is untouched.
+
+# issue #242: the ratchet moves for the fleet scheduler — the pure
+# `spiral_core::scheduler` module (the config's validation suite with
+# the cycle, cap and ceiling verdicts, the planner's regression suite
+# and the force-bypass verdict), the exec runner's scheduling wiring
+# tests (the dependency-ordered line, the park-and-exclude) and the
+# serve endpoint's fleet/plan-preview read tests add 28 panicking
+# calls (test verdicts and fixture appends only; the planner, the
+# validation and the reads answer words, data and Vec, never a panic —
+# production paths add none). Every other limit is untouched.
+
+# issue #239: the ratchet moves for the DORA delivery metrics — the
+# pure `spiral_core::dora` fold's regression suite (the five named
+# issue cases, the ISO-week edge and date-parse verdicts), the
+# `spiral dora` read's fail-soft unit test, the HTTP contract suite
+# (the parity, narrowing and unlinked-revert-verdict fixture appends)
+# and the app panel's kittest queries add 41 panicking calls. The fold
+# itself answers DoraReport everywhere — after the review pass it
+# carries zero `.expect()`/`.unwrap()` in production code (the
+# week-bucket recomputation reads the epoch seconds it already
+# holds) — so the whole raise is test verdicts and fixtures. Every
+# other limit is untouched.
+
+# issue #238: the ratchet moves for the feature-flag gate — merge is not
+# release. The pure gate (`spiral_core::flags`, the verdict and the two
+# span builders) carries zero panicking calls and no lint suppression in
+# production code; every raise is test verdicts plus the one
+# `too_many_arguments` allow the pub `ingest_github` signature shares
+# with its `ingest_item` sibling (the new `flags` policy rides beside
+# the existing parameters). Every other limit is untouched.
+
+# issue #237: the ratchet moves for the verification publish gate — the
+# reviewed SHA is what a merge answers for, and a refused status write
+# parks. The new production code (`reviewed_sha`, `status_publish_parked`,
+# the merge gate, the permissions classifier, the executor's park) carries
+# zero `.unwrap()`/`.expect()` and no lint suppression; every raise is
+# test verdicts and fixtures (the publish-gate, merge-block and
+# required-check suites). Every other limit is untouched.
+
+# issue #236: the ratchet moves for the CLI's grouped help and the
+# dashboard's accessibility contracts — the two new contract suites'
+# `.expect()`/unwrap-free verdicts (the help edge, the page
+# accessibility static contract) add 4 panicking calls; the production
+# layer (the help module, the dispatcher, the page additions) adds
+# none. Every other limit is untouched.
+
+# issue #224: the ratchet moves for the rerun-contention guard and the
+# base-branch watch — the CLI loop's contention regressions (the three
+# policies' verdict spans over the contender's run and state, the
+# elevated push, the fold's count/resolution reads), the branch-watch
+# regressions (the in-flight and waiting anchors, the old/new span) and
+# the runner-loop's real-checkout fixtures add 35 panicking calls (test
+# verdicts and git fixtures only; the guard and the watch are
+# fail-soft, the production paths answer words and Option, never a
+# panic). Every other limit is untouched.
+
+# issue #215: the ratchet moves for the pipeline-definition tooling —
+# the upgrade-diff and merge test suites (the core tree tests over
+# inline TOML and the CLI contract tests running the real binary's
+# validate/diff/merge) add 88 panicking calls, all in tests/ fixtures
+# (test verdicts only; the tooling's own src/ adds none — the pure
+# core functions answer Results). Every other limit is untouched.
+
+[quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 36
-since = "2026-12-14T23:09:49Z"
+limit = 41
+since = "2026-12-15T08:23:57Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3089
-since = "2026-12-14T23:14:59Z"
+limit = 3419
+since = "2026-12-15T13:21:09Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-14T23:09:49Z"
+since = "2026-12-15T08:23:57Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-14T23:09:49Z"
+since = "2026-12-15T08:23:57Z"
+
+# issue #216: the ratchet moves for the progress-fold and installer-trap
+# regressions — the new lifecycle-progress test suite adds exactly 8
+# panicking calls (test verdicts over the run-state fold only; production
+# src/ adds none — the installer's hardened paths answer with exit codes
+# and stderr diagnostics, never a panic). Every other limit is untouched.
+#
+# issue #229: the ratchet moves for the standing merge authorization —
+# the regression suites' verdict fixtures (the decide rule's pinned-merge
+# and gated-round tests, the executor's merge-effect tests) add exactly 3
+# panicking calls; the production layer (the MergePolicy schema, the
+# standing_merge rule, the merge_pr adapters, the executor's merge arm)
+# adds none — every new path refuses with a typed error, never a panic.
+# Every other limit is untouched.
+#
+# issue #228: the ratchet moves for the dock-icon fix — the app_icon
+# module's decode test adds exactly 1 panicking call (the `.expect(` on
+# the icon decode); the production layer adds none (the icon path falls
+# back with a printed error, never a panic). Every other limit untouched.
+#
+# issue #220: the ratchet moves for the file-I/O hardening — the store's
+# regression suites for the hardened edges (the atomic cursor write, the
+# unreadable and corrupt cursor verdicts, the bounded log-read windows
+# and the trace store's concurrent-append race test) add exactly 30
+# panicking calls (test verdicts and fixture reads only; the hardened
+# paths answer io::Result and typed errors, never a panic — production
+# src/ adds none). Every other limit is untouched.
+[flags]
+user_paths = ["rust/**", "factory/**"]
+exempt_paths = ["docs/**", "rust/**/*.md"]
+naming = "spiral.*"
+enabled = []
+require = true

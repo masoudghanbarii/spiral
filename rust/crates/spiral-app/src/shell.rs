@@ -23,6 +23,22 @@ use crate::worker;
 /// [`spiral_core::app::LOAD_INTERVAL_SECONDS`].
 const REPAINT_AFTER: Duration = Duration::from_millis(500);
 
+/// The window the app opens with: title and size, and — when it decodes —
+/// the design-system app icon as the viewport icon (issue #228). eframe
+/// stamps that icon on the running process's macOS Dock tile; without it
+/// the dock logo "weirdly changes" to eframe's default egui icon the
+/// moment the window opens, away from the bundled spiral the app shows
+/// while it is closed.
+fn window() -> ViewportBuilder {
+    let viewport = ViewportBuilder::default()
+        .with_title("Spiral")
+        .with_inner_size(egui::vec2(1280.0, 800.0));
+    match crate::app_icon::icon() {
+        Some(icon) => viewport.with_icon(icon),
+        None => viewport,
+    }
+}
+
 /// The running app: the pure state plus the two channel ends to the
 /// reader thread. There is exactly one per process.
 struct Shell {
@@ -43,9 +59,7 @@ struct Shell {
 /// Open the window: run the [`Shell`] until it is closed.
 pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_title("Spiral")
-            .with_inner_size(egui::vec2(1280.0, 800.0)),
+        viewport: window(),
         ..Default::default()
     };
     eframe::run_native(
