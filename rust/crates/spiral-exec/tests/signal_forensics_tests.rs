@@ -5,7 +5,7 @@
 
 use spiral_core::runner::agent_exit_span;
 use spiral_core::span::{span_id, ItemRef, Stage};
-use spiral_exec::agent::{AgentRunner, BuilderContext, OpenCodeRunner};
+use spiral_exec::agent::{AgentRunner, BuilderContext, OpenCodeRunner, StepTuning};
 use std::path::PathBuf;
 
 /// The per-file env lock: the three spawners share one process env, and
@@ -104,8 +104,7 @@ fn call_tuned(
             "fake-model",
             "the prompt",
             timeout_s,
-            effort,
-            advisor,
+            StepTuning { effort, advisor },
         )
         .expect("the fake spawns")
 }

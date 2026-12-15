@@ -20,7 +20,7 @@
 //! (`now`), so the whole loop is deterministic under tests — no test
 //! spawns a process or touches the network.
 
-use crate::agent::AgentRunner;
+use crate::agent::{AgentRunner, StepTuning};
 use crate::github::GitHub;
 use serde_json::{json, Value};
 use spiral_core::assignment::Assignment;
@@ -1669,8 +1669,10 @@ pub fn run_one(
             model,
             &prompt,
             timeout_s,
-            effort_text,
-            advisor_text,
+            StepTuning {
+                effort: effort_text,
+                advisor: advisor_text,
+            },
         );
         let (code, terminating_signal, terminator, session, duration_s) = match result {
             Ok(exit) => (

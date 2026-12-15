@@ -137,6 +137,20 @@ pub struct BuilderContext {
     pub context_file: Option<String>,
 }
 
+/// The step's resolved tuning (issue #213) one builder invocation
+/// carries as explicit parameters — never env vars and never settings
+/// files in the run's private home: `effort` is the applied
+/// reasoning-effort level's name (the catalog-proven one, `None` when
+/// none applies) and `advisor` the step's resolved advisor-model
+/// identifier. Every harness implementation maps them onto its own
+/// invocation surface; a value the surface cannot carry is the
+/// implementation's honesty to record, never to drop silently.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StepTuning<'a> {
+    pub effort: Option<&'a str>,
+    pub advisor: Option<&'a str>,
+}
+
 /// One agent model behind a trait (issue #29): the prompt in, the
 /// assistant's answer text out. `timeout_s` is the enforced limit; the
 /// runner kills the run when it closes in.
@@ -154,14 +168,9 @@ pub trait AgentRunner {
     /// the outcome is [`AgentExit`] whatever the code. Only a spawn
     /// failure errs.
     ///
-    /// The resolved step tuning (issue #213) rides as explicit
-    /// parameters, never env vars and never settings files in the
-    /// run's private home: `effort` is the applied reasoning-effort
-    /// level's name (the catalog-proven one, `None` when none applies)
-    /// and `advisor` the step's resolved advisor-model identifier.
-    /// Every harness implementation maps them onto its own invocation
-    /// surface; a value the surface cannot carry is the
-    /// implementation's honesty to record, never to drop silently.
+    /// The resolved step tuning rides in [`StepTuning`] — one explicit
+    /// parameter per invocation, so a harness switch or a fallback
+    /// chain carries the same pair with it.
     fn run_build(
         &self,
         repo_dir: &std::path::Path,
@@ -169,8 +178,7 @@ pub trait AgentRunner {
         model: &str,
         prompt: &str,
         timeout_s: u64,
-        effort: Option<&str>,
-        advisor: Option<&str>,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError>;
 
     /// The builder run's context — the run's identity and transcript —
@@ -423,9 +431,9 @@ impl AgentRunner for OpenCodeRunner {
         model: &str,
         prompt: &str,
         timeout_s: u64,
-        effort: Option<&str>,
-        advisor: Option<&str>,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError> {
+        let StepTuning { effort, advisor } = tuning;
         let context = self.builder_context()?;
         // The transcript everything the child says lands in: the run log
         // under `<home>/runs`, the name the loop computed for its spans.
@@ -1346,9 +1354,9 @@ impl AgentRunner for FakeAgentRunner {
         model: &str,
         prompt: &str,
         timeout_s: u64,
-        effort: Option<&str>,
-        advisor: Option<&str>,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError> {
+        let StepTuning { effort, advisor } = tuning;
         self.build_calls.set(self.build_calls.get() + 1);
         let context = self.pending_context.borrow_mut().take().unwrap_or_default();
         self.builder_calls.borrow_mut().push(BuilderCall {

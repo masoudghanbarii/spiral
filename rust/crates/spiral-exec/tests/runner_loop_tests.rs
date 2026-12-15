@@ -12,7 +12,7 @@ use spiral_core::lifecycle::iso;
 use spiral_core::runner::{run_log_name, worktree_name};
 use spiral_core::scheduler::SchedulingConfig;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
-use spiral_exec::agent::{AgentError, AgentExit, AgentRunner, FakeAgentRunner};
+use spiral_exec::agent::{AgentError, AgentExit, AgentRunner, FakeAgentRunner, StepTuning};
 use spiral_exec::github::{FakeGitHub, Issue};
 use spiral_exec::runner::{
     queue_ack_message, queued_ack_comment, reconcile_manual_runs, reconcile_retries, run_one,
@@ -701,6 +701,10 @@ fn a_level_free_run_stamps_no_effort_attr() {
 
 // ------------------------------------ the resolved step tuning (issue #213)
 
+/// One recorded build call: the model and the tuning pair it carried
+/// (issue #213) — `(model, effort, advisor)`, in call order.
+type TuneCall = (String, Option<String>, Option<String>);
+
 /// A second, differently-shaped harness (issue #213): one recording the
 /// tuning parameters each build call carries. A settings-survive-a-
 /// harness-switch run is observable by handing the same pipeline
@@ -711,12 +715,12 @@ fn a_level_free_run_stamps_no_effort_attr() {
 struct TuneRecordingHarness {
     /// The models that fail once (their first call), then succeed.
     fail_once: Vec<String>,
-    /// One `(model, effort, advisor)` per build call, in call order.
-    calls: RefCell<Vec<(String, Option<String>, Option<String>)>>,
+    /// One record per build call, in call order.
+    calls: RefCell<Vec<TuneCall>>,
 }
 
 impl TuneRecordingHarness {
-    fn calls(&self) -> Vec<(String, Option<String>, Option<String>)> {
+    fn calls(&self) -> Vec<TuneCall> {
         self.calls.borrow().clone()
     }
 }
@@ -733,9 +737,9 @@ impl AgentRunner for TuneRecordingHarness {
         model: &str,
         _prompt: &str,
         _timeout_s: u64,
-        effort: Option<&str>,
-        advisor: Option<&str>,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError> {
+        let StepTuning { effort, advisor } = tuning;
         self.calls.borrow_mut().push((
             model.to_string(),
             effort.map(str::to_string),
