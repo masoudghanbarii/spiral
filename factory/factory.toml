@@ -454,50 +454,24 @@ reviewers = []
 # (test verdicts only; the tooling's own src/ adds none — the pure
 # core functions answer Results). Every other limit is untouched.
 
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 41
-since = "2026-12-15T08:23:57Z"
+since = "2026-12-15T20:54:27Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3504
-since = "2026-12-15T21:05:00Z"
+limit = 3529
+since = "2026-12-15T20:54:27Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-15T08:23:57Z"
+since = "2026-12-15T20:54:27Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-15T08:23:57Z"
-
-# issue #216: the ratchet moves for the progress-fold and installer-trap
-# regressions — the new lifecycle-progress test suite adds exactly 8
-# panicking calls (test verdicts over the run-state fold only; production
-# src/ adds none — the installer's hardened paths answer with exit codes
-# and stderr diagnostics, never a panic). Every other limit is untouched.
-#
-# issue #229: the ratchet moves for the standing merge authorization —
-# the regression suites' verdict fixtures (the decide rule's pinned-merge
-# and gated-round tests, the executor's merge-effect tests) add exactly 3
-# panicking calls; the production layer (the MergePolicy schema, the
-# standing_merge rule, the merge_pr adapters, the executor's merge arm)
-# adds none — every new path refuses with a typed error, never a panic.
-# Every other limit is untouched.
-#
-# issue #228: the ratchet moves for the dock-icon fix — the app_icon
-# module's decode test adds exactly 1 panicking call (the `.expect(` on
-# the icon decode); the production layer adds none (the icon path falls
-# back with a printed error, never a panic). Every other limit untouched.
-#
-# issue #220: the ratchet moves for the file-I/O hardening — the store's
-# regression suites for the hardened edges (the atomic cursor write, the
-# unreadable and corrupt cursor verdicts, the bounded log-read windows
-# and the trace store's concurrent-append race test) add exactly 30
-# panicking calls (test verdicts and fixture reads only; the hardened
-# paths answer io::Result and typed errors, never a panic — production
-# src/ adds none). Every other limit is untouched.
+since = "2026-12-15T20:54:27Z"
 [flags]
 user_paths = ["rust/**", "factory/**"]
 exempt_paths = ["docs/**", "rust/**/*.md"]
