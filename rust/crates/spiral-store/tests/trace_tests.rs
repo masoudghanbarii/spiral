@@ -429,3 +429,57 @@ fn the_action_record_round_trips_the_jsonl_trace_format() {
     assert!(content.contains(r#""status":"failed""#));
     assert!(content.contains(r#""status":"succeeded""#));
 }
+
+/// Issue #220's log-write race regression: many threads appending spans
+/// at once leave one whole, parseable line per append — no partial
+/// lines, no duplicates, no lost spans — because the store serializes
+/// the dedup scan and the append.
+#[test]
+fn concurrent_appends_stay_whole_lines() {
+    let home = TempHome::new("concurrent");
+    let store = home.store();
+    let threads = 8usize;
+    let per_thread = 30usize;
+
+    std::thread::scope(|scope| {
+        for t in 0..threads {
+            for j in 0..per_thread {
+                let store = &store;
+                scope.spawn(move || {
+                    let id = span_id("daemon", &format!("race-{t}-{j}"));
+                    let span = Span::new(
+                        id,
+                        format!("2026-12-10T21:{:02}:{:02}Z", 20 + (t + j / 60) % 10, j % 60),
+                        Some("octo/sp#1".parse().unwrap()),
+                        Some(11),
+                        Stage::Build,
+                        "run_started",
+                        "daemon",
+                        "3fa9c1e2b7d0",
+                        attrs("the entry"),
+                    );
+                    assert_eq!(store.append(&span).expect("append"), AppendStatus::Appended);
+                });
+            }
+        }
+    });
+
+    let text = fs::read_to_string(home.path.join("traces/octo__sp/1.jsonl"))
+        .expect("the item's trace file");
+    let mut ids: Vec<String> = text
+        .lines()
+        .map(|line| {
+            spiral_core::span::parse_line(line)
+                .expect("every line is a whole, parseable span")
+                .id
+        })
+        .collect();
+    assert_eq!(ids.len(), threads * per_thread, "one line per append");
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), threads * per_thread, "no duplicated span lines");
+
+    let trace = store.read_item(&"octo/sp#1".parse().unwrap());
+    assert_eq!(trace.spans.len(), threads * per_thread);
+    assert_eq!(trace.parse_errors, 0);
+}

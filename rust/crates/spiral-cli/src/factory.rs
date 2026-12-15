@@ -29,6 +29,9 @@ pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
         Some("export") => export(&args[1..]),
+        Some("validate") => validate(&args[1..]),
+        Some("diff") => diff(&args[1..]),
+        Some("merge") => merge(&args[1..]),
         Some(other) => {
             eprintln!(
                 "spiral: unrecognized subcommand: factory {other}\n\n{}",
@@ -37,7 +40,10 @@ pub fn run(args: &[String]) -> i32 {
             2
         }
         None => {
-            eprintln!("spiral: expected `factory check`\n\n{}", serve::USAGE);
+            eprintln!(
+                "spiral: expected `factory check` (or validate, diff, merge)\n\n{}",
+                serve::USAGE
+            );
             2
         }
     }
@@ -117,33 +123,104 @@ fn export(flags: &[String]) -> i32 {
     }
 }
 
-/// The `--root` extraction shared by the verbs.
+/// The parsed flags of one factory verb: `(--root, --against, --out,
+/// --force, --strict)` — the value flags optional, the two switches
+/// boolean.
+pub(crate) type VerbFlags = (String, Option<String>, Option<String>, bool, bool);
+
+/// The `--root` extraction shared by `check` and `export`: the one
+/// shared flag parser allowed only `--root` through — a `--strict` or
+/// `--force` on a check is no less a usage error than a `--port`.
 fn check_root(flags: &[String]) -> Result<String, i32> {
+    verb_flags(flags, "check", &["root"]).map(|(root, ..)| root)
+}
+
+/// The flags the validate/diff/merge verbs speak, one shared parser:
+/// every flag outside `allowed` is a usage error (nothing silent, the
+/// contract `check`'s tests pin), and every repeated value flag refuses
+/// the second value (one meaning per flag). Returns [`VerbFlags`].
+fn verb_flags(flags: &[String], verb: &str, allowed: &[&str]) -> Result<VerbFlags, i32> {
     let mut root = String::from(".");
-    let mut i = 0;
+    let mut against: Option<String> = None;
+    let mut out: Option<String> = None;
+    let mut force = false;
+    let mut strict = false;
+    let mut i = 0usize;
     while i < flags.len() {
-        match flags[i].as_str() {
-            "--root" => {
-                i += 1;
-                match flags.get(i) {
-                    Some(value) => root = value.clone(),
-                    None => {
-                        eprintln!("spiral: --root requires a value");
-                        return Err(2);
-                    }
-                }
-            }
-            other => match other.strip_prefix("--root=") {
-                Some(value) => root = value.to_string(),
-                None => {
-                    eprintln!("spiral: unrecognized flag: {other}");
+        let flag = flags[i].clone();
+        i += 1;
+        match flag.as_str() {
+            "--force" => {
+                if !allowed.contains(&"force") {
+                    eprintln!("spiral factory {verb}: unrecognized flag: {flag}");
                     return Err(2);
                 }
+                force = true;
+            }
+            "--strict" => {
+                if !allowed.contains(&"strict") {
+                    eprintln!("spiral factory {verb}: unrecognized flag: {flag}");
+                    return Err(2);
+                }
+                strict = true;
+            }
+            "--root" | "--against" | "--out" => {
+                let name = flag.trim_start_matches('-').to_string();
+                if !allowed.contains(&name.as_str()) {
+                    eprintln!("spiral factory {verb}: unrecognized flag: {flag}");
+                    return Err(2);
+                }
+                let value = match flags.get(i) {
+                    Some(value) => {
+                        i += 1;
+                        value.clone()
+                    }
+                    None => {
+                        eprintln!("spiral factory {verb}: {name} requires a value");
+                        return Err(2);
+                    }
+                };
+                let slot = match flag.as_str() {
+                    "--root" => &mut root,
+                    "--against" => against.get_or_insert_with(String::new),
+                    _ => out.get_or_insert_with(String::new),
+                };
+                if flag != "--root" && !slot.is_empty() {
+                    eprintln!("spiral factory {verb}: --{name} is given more than once");
+                    return Err(2);
+                }
+                *slot = value;
+            }
+            other => match other.strip_prefix("--root=") {
+                Some(value) if allowed.contains(&"root") => root = value.to_string(),
+                Some(_) => {
+                    eprintln!("spiral factory {verb}: unrecognized flag: {other}");
+                    return Err(2);
+                }
+                None => match other.strip_prefix("--against=") {
+                    Some(value) if allowed.contains(&"against") => {
+                        against = Some(value.to_string())
+                    }
+                    Some(_) => {
+                        eprintln!("spiral factory {verb}: unrecognized flag: {other}");
+                        return Err(2);
+                    }
+                    None => match other.strip_prefix("--out=") {
+                        Some(value) if allowed.contains(&"out") => out = Some(value.to_string()),
+                        _ => {
+                            eprintln!("spiral factory {verb}: unrecognized flag: {other}");
+                            return Err(2);
+                        }
+                    },
+                },
             },
         }
-        i += 1;
     }
-    Ok(root)
+    if root.is_empty() {
+        eprintln!("spiral factory {verb}: --root requires a value");
+        return Err(2);
+    }
+    Ok((root, against, out, force, strict))
 }
 
 /// The owner resolution errors of the factory's declared owners
@@ -188,4 +265,262 @@ fn resolution_errors(factory: &spiral_core::factory::Factory) -> Vec<String> {
 /// The one-line spelling of one unresolved owner (issue #126).
 fn render_resolution_error(target: &str, error: &OwnerError) -> String {
     format!("owner directory: target {target:?} owner: {error}")
+}
+
+// -------------------------------------------------- issue #215: the
+// pipeline definition's validate / diff / merge verbs
+
+/// `spiral factory validate [--root <dir>] [--strict]` (issue #215): the
+/// schema-first definition check — the same load, budget enforcement and
+/// owner resolution `check` runs, plus the cross-field warnings of the
+/// parked sections (a section configured while its capability stands
+/// off). Every error names its full field path and a concrete example of
+/// a valid value; the JSON line carries both `errors` and `warnings`, so
+/// a definition with only parked sections stays `ok: true` (exit 0) —
+/// `--strict` turns the warnings into failures (exit 2) for the CI or
+/// pre-restart gate that wants the parked half-configuration refused
+/// too.
+fn validate(flags: &[String]) -> i32 {
+    let (root, _, _, _, strict) = match verb_flags(flags, "validate", &["root", "strict"]) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+
+    match load_factory(PathBuf::from(&root).as_path()) {
+        Ok((factory, _, version)) => {
+            let mut errors = match enforce_quality_budget(Path::new(&root), &factory) {
+                Ok(Some(errors)) => errors,
+                Ok(None) => Vec::new(),
+                Err(e) => vec![e],
+            };
+            errors.extend(resolution_errors(&factory));
+            let warnings = spiral_core::factory::warnings(&factory);
+            if errors.is_empty() && (warnings.is_empty() || !strict) {
+                println!(
+                    "{}",
+                    json!({ "ok": true, "version": version, "errors": Vec::<String>::new(), "warnings": warnings })
+                );
+                0
+            } else {
+                println!(
+                    "{}",
+                    json!({ "ok": false, "errors": errors, "warnings": warnings })
+                );
+                2
+            }
+        }
+        Err(e) => {
+            println!(
+                "{}",
+                json!({ "ok": false, "errors": e.errors, "warnings": Vec::<String>::new() })
+            );
+            2
+        }
+    }
+}
+
+/// The definition texts of the two sides of a diff or a merge: the local
+/// definition under `--root` (`factory/factory.toml`) and the reference
+/// one at the `--against` path (a `factory.toml` file, a `factory/`
+/// directory, or a checkout root holding `factory/`). Errors name the
+/// path and the fact — the reader never guesses what was missing.
+fn side_texts(root: &str, against: &str) -> Result<(String, String), String> {
+    let local = PathBuf::from(root).join("factory").join("factory.toml");
+    let local = std::fs::read_to_string(&local).map_err(|e| {
+        format!(
+            "the local factory.toml ({}, and it is required): {e}",
+            local.display()
+        )
+    })?;
+    let reference_path = PathBuf::from(against);
+    let reference_path = if reference_path.is_dir() {
+        let inner = reference_path.join("factory").join("factory.toml");
+        if inner.is_file() {
+            inner
+        } else {
+            reference_path.join("factory.toml")
+        }
+    } else {
+        reference_path
+    };
+    let reference = std::fs::read_to_string(&reference_path).map_err(|e| {
+        format!(
+            "the reference factory.toml ({}, --against): {e}",
+            reference_path.display()
+        )
+    })?;
+    Ok((local, reference))
+}
+
+/// The side texts for `diff`/`merge`, with the parsed flags and the
+/// `--against` requirement enforced (a diff without a reference is a
+/// usage error, not an empty report). Returns the full flag tuple plus
+/// the two definition texts, so each verb reads only the flags it
+/// speaks (`diff`: none beyond `--root`/`--against`; `merge`: `--out`
+/// and `--force` too) and the flags of the process are parsed once.
+fn diff_merge_texts(flags: &[String], verb: &str) -> Result<(VerbFlags, (String, String)), i32> {
+    let allowed: &[&str] = if verb == "merge" {
+        &["root", "against", "out", "force"]
+    } else {
+        &["root", "against"]
+    };
+    let parsed = verb_flags(flags, verb, allowed)?;
+    let (root, against, ..) = parsed.clone();
+    match against {
+        Some(against) => match side_texts(&root, &against) {
+            Ok(pair) => Ok((parsed, pair)),
+            Err(message) => {
+                println!("{}", json!({ "ok": false, "errors": vec![message] }));
+                Err(2)
+            }
+        },
+        None => {
+            eprintln!("spiral factory {verb}: --against <path> is required");
+            Err(2)
+        }
+    }
+}
+
+/// `spiral factory diff --against <path> [--root <dir>]` (issue #215):
+/// the leaf-path differences between the local pipeline definition and
+/// the reference one — added, removed and changed, every entry with both
+/// values named. The exit reflects diff(1)'s contract: 0 when the
+/// definitions place no leaf differently, 1 when they do (the machine
+/// gateable signal), 2 when either side cannot be read.
+fn diff(flags: &[String]) -> i32 {
+    let (_, (local, reference)) = match diff_merge_texts(flags, "diff") {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    match spiral_core::factory_diff::diff(&local, &reference) {
+        Ok(report) => {
+            let same = report.is_empty();
+            println!(
+                "{}",
+                json!({
+                    "ok": true,
+                    "same": same,
+                    "added": added_removed_json(&report.added),
+                    "removed": added_removed_json(&report.removed),
+                    "changed": report.changed.iter().map(|(path, change)| json!({
+                        "path": path,
+                        "local": spiral_core::factory_diff::value_to_json(change.local.as_ref()),
+                        "reference": spiral_core::factory_diff::value_to_json(change.reference.as_ref()),
+                    })).collect::<Vec<_>>(),
+                })
+            );
+            if same {
+                0
+            } else {
+                1
+            }
+        }
+        Err(message) => {
+            println!("{}", json!({ "ok": false, "errors": vec![message] }));
+            2
+        }
+    }
+}
+
+/// One `added`/`removed` entry as JSON: the path with the value at it.
+fn added_removed_json(
+    entries: &std::collections::BTreeMap<String, toml::Value>,
+) -> Vec<serde_json::Value> {
+    entries
+        .iter()
+        .map(|(path, value)| {
+            json!({
+                "path": path,
+                "value": spiral_core::factory_diff::value_to_json(Some(value)),
+            })
+        })
+        .collect()
+}
+
+/// The `preserved` entries as JSON: the path with both values (local and
+/// reference) — the manual-review list the merge reports.
+fn preserved_json(
+    entries: &[(String, spiral_core::factory_diff::ValueChange)],
+) -> Vec<serde_json::Value> {
+    entries
+        .iter()
+        .map(|(path, change)| {
+            json!({
+                "path": path,
+                "local": spiral_core::factory_diff::value_to_json(change.local.as_ref()),
+                "reference": spiral_core::factory_diff::value_to_json(change.reference.as_ref()),
+            })
+        })
+        .collect()
+}
+
+/// `spiral factory merge --against <path> [--root <dir>] [--out <file>]
+/// [--force]` (issue #215): the reference's new defaults applied into
+/// the local definition, every local customization preserved and
+/// reported (`preserved` names the path with both values, the manual
+/// review list), every local-only field carried through and flagged.
+/// The merged definition goes to stdout as TOML text (`--out` writes it
+/// to a file; an existing file needs `--force`, nothing is overwritten
+/// silently). Exit 2 when either side cannot be read or the merge
+/// cannot be serialised — never a partial document.
+fn merge(flags: &[String]) -> i32 {
+    let ((_, _, out, force, _), (local, reference)) = match diff_merge_texts(flags, "merge") {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    let merged = match spiral_core::factory_diff::merge(&local, &reference) {
+        Ok(merged) => merged,
+        Err(message) => {
+            println!("{}", json!({ "ok": false, "errors": vec![message] }));
+            return 2;
+        }
+    };
+    let text = match spiral_core::factory_diff::merged_toml(&merged.merged) {
+        Ok(text) => text,
+        Err(message) => {
+            println!("{}", json!({ "ok": false, "errors": vec![message] }));
+            return 2;
+        }
+    };
+    if let Some(out) = out {
+        let path = PathBuf::from(&out);
+        if path.exists() && !force {
+            println!(
+                "{}",
+                json!({ "ok": false, "errors": vec![format!(
+                    "the merge target {out} exists — pass --force to overwrite it deliberately"
+                )] })
+            );
+            return 2;
+        }
+        if let Err(e) = std::fs::write(&path, &text) {
+            println!(
+                "{}",
+                json!({ "ok": false, "errors": vec![format!("cannot write {out}: {e}")] })
+            );
+            return 2;
+        }
+        println!(
+            "{}",
+            json!({
+                "ok": true,
+                "merged": out,
+                "applied": merged.applied,
+                "preserved": preserved_json(&merged.preserved),
+                "local_only": merged.local_only,
+            })
+        );
+    } else {
+        println!(
+            "{}",
+            json!({
+                "ok": true,
+                "applied": merged.applied,
+                "preserved": preserved_json(&merged.preserved),
+                "local_only": merged.local_only,
+                "merged_toml": text,
+            })
+        );
+    }
+    0
 }

@@ -85,6 +85,8 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// A config with `chain` and the loop tests' template.
 fn config(chain: &[&str]) -> RunnerConfig {
     RunnerConfig {
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: chain.iter().map(|m| m.to_string()).collect(),
         run_minutes: 40,
@@ -92,12 +94,14 @@ fn config(chain: &[&str]) -> RunnerConfig {
         factory_version: "test-factory".into(),
         proxy: None,
         permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
         skills: Default::default(),
+        diff_guard: Default::default(),
     }
 }
 

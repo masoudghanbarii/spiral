@@ -57,5 +57,8 @@ fn state_word(state: ItemState) -> &'static str {
         ItemState::Failed => "Failed",
         ItemState::Parked => "Parked",
         ItemState::RolledBack => "RolledBack",
+        // The non-failure stops (issue #217).
+        ItemState::Interrupted => "Interrupted",
+        ItemState::Partial => "Partial",
     }
 }

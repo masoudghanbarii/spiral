@@ -660,6 +660,13 @@ pub enum SkipReason {
     /// so this one would exceed the per-issue and per-pull-request
     /// ceiling — count-based, in addition to the time-based cooldown.
     RunsPerItem,
+    /// The repository slug (issue #225): the payload's
+    /// `repository.full_name` is not a valid `owner/name` slug — a
+    /// traversal sequence, all dots, an off-alphabet owner among the
+    /// causes — so the event is adversarial or foreign to the forge.
+    /// The dot-prefixed special repositories (`.github` among them) are
+    /// valid; they never land here.
+    BadRepoSlug,
 }
 
 impl SkipReason {
@@ -668,7 +675,7 @@ impl SkipReason {
     /// `agent_self_comment`, `cooldown`, `hourly_cap`, `queue_full`,
     /// `bad_signature`, `not_routed`, `claimed_elsewhere`,
     /// `registry_unavailable`, `owner_unresolved`, `agent_self_identity`,
-    /// `bot_identity`, `runs_per_item`, `already_admitted`,
+    /// `bot_identity`, `runs_per_item`, `bad_repo_slug`, `already_admitted`,
     /// `admission_unavailable`.
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -688,6 +695,7 @@ impl SkipReason {
             SkipReason::AgentSelfIdentity => "agent_self_identity",
             SkipReason::BotIdentity => "bot_identity",
             SkipReason::RunsPerItem => "runs_per_item",
+            SkipReason::BadRepoSlug => "bad_repo_slug",
             SkipReason::AlreadyAdmitted => "already_admitted",
             SkipReason::AdmissionUnavailable => "admission_unavailable",
         }
@@ -969,35 +977,50 @@ impl IntakeState {
     }
 }
 
-/// The gate pipeline (the issue's `admit`): apply the eleven gates in
+/// The gate pipeline (the issue's `admit`): apply the gates below in
 /// order and return the verdict. Reads only — recording is the caller's, through
 /// [`IntakeState::record_queued`] and [`IntakeState::record_seen`]:
 ///
-/// 1. the repo is a factory target and the payload names a work item
-///    (gate 1b, issue #127: the event's source must be inside the
-///    definition's intake routing; an absent routing matches all),
-/// 2. the action is subscribed,
-/// 3. the delivery id was not seen before,
-/// 4. the loop guard's author identity (issue #139): the sender's
+/// 1. the repository slug itself is valid (issue #225: a refused slug —
+///    traversal, all dots, an off-alphabet owner — gets its own reason
+///    before anything else runs),
+/// 2. the repo is a factory target and the payload names a work item,
+/// 3. the event's source is inside the definition's intake routing
+///    (issue #127; an absent routing matches all),
+/// 4. the action is subscribed,
+/// 5. the delivery id was not seen before,
+/// 6. the loop guard's author identity (issue #139): the sender's
 ///    stable account id — a rename-proof identity, never the display
 ///    login — is neither the agent's own account nor a bot's (under
 ///    the conservative default, every `Bot`-typed sender),
-/// 5. the sender is in `trusted_authors`,
-/// 6. an issue comment does not carry the daemon marker,
-/// 7. the action is not notify-only,
-/// 8. the per-item run-count ceiling is not reached (issue #139),
-/// 9. the per-item cooldown has passed,
-/// 10. the hourly cap is not reached,
-/// 11. the queue is not full.
+/// 7. the sender is in `trusted_authors`,
+/// 8. an issue comment does not carry the daemon marker,
+/// 9. the action is not notify-only,
+/// 10. the per-item run-count ceiling is not reached (issue #139),
+/// 11. the per-item cooldown has passed,
+/// 12. the hourly cap is not reached,
+/// 13. the queue is not full.
 pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: f64) -> Admit {
-    // 1. Repo target and work item, fail-closed together: a payload that
-    //    names no item is indistinguishable from an unwatched one.
+    // 1. The repository slug (issue #225): a full name the one slug
+    //    validator refuses — a traversal sequence, all dots, an
+    //    off-alphabet owner — is refused here with its own reason,
+    //    before any target match, so an adversarial payload cannot hide
+    //    in a repository name and the verdict names the cause.
+    if event
+        .repo()
+        .is_some_and(|repo| crate::repo_slug::parse(repo).is_err())
+    {
+        return Admit::Skip(SkipReason::BadRepoSlug);
+    }
+
+    // 1b. Repo target and work item, fail-closed together: a payload
+    //    that names no item is indistinguishable from an unwatched one.
     let item = match (event.repo(), event.item()) {
         (Some(repo), Some(item)) if factory.target(repo).is_some() => item,
         _ => return Admit::Skip(SkipReason::RepoNotWatched),
     };
 
-    // 1b. The intake routing (issue #127): the definition is
+    // 1c. The intake routing (issue #127): the definition is
     //     responsible for this event's source, or the event is
     //     another definition's to judge.
     if !crate::intake_registry::routing_matches(&factory.intake_routing, event) {
@@ -1168,6 +1191,24 @@ fn event_attrs(event: &WebhookEvent) -> Map<String, Value> {
     .clone()
 }
 
+/// The issue's label names a webhook payload carries (`issue.labels`
+/// as `[{name: …}, …]`), or an empty list — the same read
+/// [`WebhookEvent::label_names`] makes, on the stored body of a job.
+pub fn payload_label_names(payload: Option<&Value>) -> Vec<String> {
+    let Some(labels) = payload
+        .and_then(|payload| payload.get("issue"))
+        .and_then(|issue| issue.get("labels"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    labels
+        .iter()
+        .filter_map(|label| label.get("name").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect()
+}
+
 /// `event_seen`: the event passed the transport's gates and is of a
 /// watched item — one per admitted-or-judged event, before the verdict.
 pub fn event_seen_span(event: &WebhookEvent, ts: &str, factory: &str) -> Span {
@@ -1201,6 +1242,14 @@ pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
     // surface. Absent for an owner-less target, never an empty string.
     if let Some(owner) = &job.owner {
         attrs.insert("owner".into(), json!(owner));
+    }
+    // The queued event's labels (issue #242): the issue's label names
+    // the payload carries — the scheduler's priority, group and
+    // retry reads ride the admission record. Absent when the payload
+    // names none, never an empty list.
+    let labels = payload_label_names(job.payload.as_ref());
+    if !labels.is_empty() {
+        attrs.insert("labels".into(), json!(labels));
     }
     let mut span = intake_span(
         format!("queued|{}", job.delivery),
@@ -1284,6 +1333,51 @@ pub fn claimed_elsewhere_span(
         ts,
         event.item(),
         "skipped",
+        attrs,
+        factory,
+    );
+    crate::attribution::from_webhook(event).apply_to(&mut span);
+    span
+}
+
+/// The guard's verdict (issue #224): what the configured `policy`
+/// decided about an event whose item already had a run queued or in
+/// flight, and which runs were involved — the contender's id with the
+/// state it was seen in (`existing_state`: `in_flight` or `queued`)
+/// and, when `replace` retired a waiting run, that run's id.
+pub struct ContentionVerdict {
+    pub policy: &'static str,
+    pub resolution: &'static str,
+    pub existing_run: u64,
+    pub existing_state: &'static str,
+    pub retired_run: Option<u64>,
+}
+
+/// `contention` (issue #224): a rerun or reply event arrived while its
+/// item's run was already queued or in flight — the guard's verdict
+/// span. The configured `policy` and the resolution actually taken are
+/// named apart (a `replace` with nothing waiting resolves as
+/// `elevated`), and absent run ids are absent attrs — never empty
+/// strings.
+pub fn contention_span(
+    event: &WebhookEvent,
+    verdict: &ContentionVerdict,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = event_attrs(event);
+    attrs.insert("policy".into(), json!(verdict.policy));
+    attrs.insert("resolution".into(), json!(verdict.resolution));
+    attrs.insert("existing_state".into(), json!(verdict.existing_state));
+    attrs.insert("existing_run".into(), json!(verdict.existing_run));
+    if let Some(run) = verdict.retired_run {
+        attrs.insert("retired_run".into(), json!(run));
+    }
+    let mut span = intake_span(
+        format!("contention|{}|{}", event.delivery, verdict.resolution),
+        ts,
+        event.item(),
+        "contention",
         attrs,
         factory,
     );

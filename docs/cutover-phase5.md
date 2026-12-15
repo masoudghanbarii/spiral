@@ -53,7 +53,7 @@ agent_run_label = "agent-run"        # the in-flight label
 marker = "<!-- issue-agent:autonomous-run -->"
 
 [repos]
-"masoudghanbarii/spiral" = "/Users/hmac/repositories/spiral"
+"masoudghanbarii/spiral" = "<local checkout of this repo>"
 ```
 
 `[repos]` maps a watched repo's full name to an **existing checkout**;

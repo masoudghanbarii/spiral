@@ -33,8 +33,9 @@ use crate::prober::{ProbeOutcome, Prober};
 use serde_json::{json, Map, Value};
 use spiral_core::decide::{
     is_settled_kind, Action, Capability, ACTION_ABANDONED, ACTION_DONE, ACTION_FAILED,
-    ACTION_SHADOW, CONTRADICTION,
+    ACTION_SHADOW, CONTRADICTION, VERIFY_CONTEXT, VERIFY_STATUS_UNPUBLISHED,
 };
+use spiral_core::evidence;
 use spiral_core::factory::Mode;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::verify::{
@@ -146,8 +147,9 @@ pub fn execute(
                 }
                 Err(e) => {
                     // The attempt number is the count before this
-                    // failure, plus one; the third failure abandons the
-                    // key, and the marker counts the attempt it closes.
+                    // failure, plus one; the third failure abandons
+                    // the key, and the marker counts the attempt it
+                    // closes.
                     let failures = state.failures + 1;
                     append(
                         store,
@@ -160,6 +162,36 @@ pub fn execute(
                             factory_version,
                         ),
                     );
+                    // The refused status write (issue #237): GitHub
+                    // answered 403/404 — the credentials cannot publish
+                    // the commit status, so retrying would park the
+                    // loop without ever succeeding, and a merge with no
+                    // published verdict must never happen. The item
+                    // parks here (the side exit the fold reads), with
+                    // the note the merge gate reads back; the parked
+                    // state also stops the pass from re-deciding the
+                    // same write.
+                    if let (Action::SetStatus { item, sha, .. }, EffectError::Gh(error)) =
+                        (action, e)
+                    {
+                        if error.is_permissions_error() {
+                            append(
+                                store,
+                                parked_span(
+                                    item,
+                                    sha,
+                                    VERIFY_STATUS_UNPUBLISHED,
+                                    now,
+                                    factory_version,
+                                ),
+                            );
+                            eprintln!(
+                                "spiral run: the {VERIFY_CONTEXT} status for {item} at {sha} \
+                                 could not be published ({error}); the item parks, the merge \
+                                 stays blocked",
+                            );
+                        }
+                    }
                     if failures >= RETRY_LIMIT {
                         append(
                             store,
@@ -183,6 +215,10 @@ pub enum EffectError {
     Gh(GhError),
     /// The verifier's agent run failed.
     Agent(AgentError),
+    /// The verification's check-run twin failed (issue #253): bounded
+    /// permission retries exhausted, or a surfaced gh error (a dead
+    /// repository, a parse miss) that never silently drops the write.
+    CheckRun(crate::checkrun::PublishError),
 }
 
 impl std::fmt::Display for EffectError {
@@ -190,6 +226,7 @@ impl std::fmt::Display for EffectError {
         match self {
             EffectError::Gh(e) => write!(f, "github: {e}"),
             EffectError::Agent(e) => write!(f, "agent: {e}"),
+            EffectError::CheckRun(e) => write!(f, "check run: {e}"),
         }
     }
 }
@@ -222,15 +259,34 @@ fn perform(
             state,
             description,
             ..
-        } => gh
-            .set_status(repo, sha, context, state.name(), description)
-            .map_err(EffectError::Gh),
+        } => {
+            // The commit status stays the source of truth (issue #26).
+            gh.set_status(repo, sha, context, state.name(), description)
+                .map_err(EffectError::Gh)?;
+            // The check-run twin (issue #253): the same fact in GitHub's
+            // check-run shape — a spinner while the verification runs, a
+            // terminal conclusion when it delivers. The write recovers
+            // through its stable external id, so a retried action
+            // (the executor's `action_failed` path) never duplicates the
+            // run; the previous cycle's still-running spinner, when the
+            // trail shows one, is completed `cancelled` first — a
+            // superseded push leaves no stale pending check.
+            publish_status_check_run(gh, store, action).map_err(EffectError::CheckRun)
+        }
         Action::PostComment {
             repo, issue, body, ..
         } => gh.comment(repo, *issue, body).map_err(EffectError::Gh),
         Action::Park { item, sha, note } => {
             append(store, parked_span(item, sha, note, now, factory_version));
             Ok(())
+        }
+        // The standing merge authorization's effect (issue #229): the
+        // squash merge of the pinned head. No span is appended here —
+        // the `action_done` bookkeeping is generic above, and the
+        // `pr_merged` fact is the next ingest pass's read (the merge
+        // gate allowed it; the fold, not the executor, owns the state).
+        Action::MergePR { repo, pr, sha, .. } => {
+            gh.merge_pr(repo, *pr, sha).map_err(EffectError::Gh)
         }
         Action::RunVerifier {
             item,
@@ -621,6 +677,105 @@ fn contradiction_span(repo: &str, tag: &str, now: &str, factory_version: &str) -
     )
 }
 
+/// Publish the check-run twin of a status write (issue #253): the
+/// verification status's context is the check's name, its state maps
+/// one-to-one onto the publisher's phases — `pending` a spinner
+/// ([`Phase::Started`](crate::checkrun::Phase)), the verdict a
+/// `success`/`failure` conclusion — and its description the output
+/// summary. The previous verification cycle (the item's trail of
+/// settled actions and verdicts carries every shas it keyed to), when
+/// it differs from this commit, rides the request as its stale cycle:
+/// a still-running spinner of the superseded push is completed
+/// `cancelled` before the new one opens.
+fn publish_status_check_run(
+    gh: &dyn GitHub,
+    store: &TraceStore,
+    action: &Action,
+) -> Result<(), crate::checkrun::PublishError> {
+    let Action::SetStatus {
+        item,
+        repo,
+        sha,
+        context,
+        state,
+        description,
+        ..
+    } = action
+    else {
+        // The twin rides only the verification status write (issue
+        // #26's one effect); any other action has no check run.
+        return Ok(());
+    };
+    let work_item = format!("{}/{}#{}", item.owner, item.repo, item.issue);
+    // The previous verification cycle, when the trail shows one: its
+    // commit and the external id the publisher supersedes it under.
+    let prior = previous_cycle_sha(store, item, sha);
+    let prior_id = prior
+        .as_deref()
+        .map(|prior| crate::checkrun::verification_external_id(&work_item, prior));
+    let stale: Vec<crate::checkrun::Stale> = match (&prior, &prior_id) {
+        (Some(prior), Some(id)) => vec![crate::checkrun::Stale {
+            sha: prior,
+            external_id: id,
+        }],
+        _ => Vec::new(),
+    };
+    let external_id = crate::checkrun::verification_external_id(&work_item, sha);
+    let request = crate::checkrun::Request {
+        repo,
+        name: context,
+        external_id: &external_id,
+        sha,
+        phase: match state {
+            spiral_core::decide::StatusState::Pending => crate::checkrun::Phase::Started,
+            spiral_core::decide::StatusState::Success => crate::checkrun::Phase::Succeeded,
+            spiral_core::decide::StatusState::Failure | spiral_core::decide::StatusState::Error => {
+                crate::checkrun::Phase::Failed
+            }
+        },
+        summary: description,
+        stale: &stale,
+        attempts: crate::checkrun::ATTEMPTS,
+    };
+    let published = crate::checkrun::publish(gh, &request)?;
+    if let Err(reason) = published.written {
+        // Skips are correct, not failures — one line each, for the
+        // transcript the operator reads.
+        eprintln!(
+            "spiral executor: check run {}: skipped ({reason})",
+            published.id
+        );
+    }
+    Ok(())
+}
+
+/// The latest verification sha of the item's trail that is not the
+/// current one (issue #253): the last span in store order whose
+/// `attrs.sha` names a different commit — a settled action (`done`,
+/// `shadow` or `abandoned`) or a `verdict`. `None` when this item has
+/// never verified another commit, or only verified this one.
+fn previous_cycle_sha(store: &TraceStore, item: &ItemRef, sha: &str) -> Option<String> {
+    store
+        .read_item(item)
+        .spans
+        .iter()
+        .rfind(|span| {
+            (spiral_core::decide::is_settled_kind(&span.kind) || span.kind == "verdict")
+                && span
+                    .attrs
+                    .get("sha")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|span_sha| !span_sha.is_empty() && span_sha != sha)
+                    .unwrap_or(false)
+        })
+        .and_then(|span| {
+            span.attrs
+                .get("sha")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+}
+
 /// The independent verifier's pass over one commit head (issue #29):
 /// the issue's criteria, the diff, the CI evidence, the rendered prompt,
 /// and the model chain — the first model answers, and on a runner error
@@ -652,6 +807,21 @@ fn run_verifier(
     let checks = gh.checks(repo, pr).map_err(EffectError::Gh)?;
     let ci = ci_summary(&checks);
 
+    // The evidence material (issue #248): the changed paths and the PR
+    // description — the visual-evidence gate and the failure-mode
+    // coverage gate run beside the criteria and CI checks.
+    let changed = gh.pr_files(repo, pr).map_err(EffectError::Gh)?;
+    let paths: Vec<&str> = changed.iter().map(String::as_str).collect();
+    let pr_view = gh.pr(repo, pr).map_err(EffectError::Gh)?;
+    // A `None` read (the PR the host no longer carries) leaves the
+    // evidence assessment without a description — the same empty-body
+    // treatment, the gates answer on what is visible.
+    let pr_body = pr_view
+        .map(|view| view.body)
+        .unwrap_or(None)
+        .unwrap_or_default();
+    let assessment = evidence::assess(&paths, &diff, &pr_body);
+
     let prompt = render_verifier_prompt(
         template,
         &issue.title,
@@ -680,6 +850,10 @@ fn run_verifier(
             }
         };
         let verdict = parse_verdict(&answer, &criteria, item, Some(pr), sha, model);
+        // The evidence gates beside the criteria (issue #248): a gate
+        // failure holds the verdict with the missing evidence in the
+        // note, whatever the criteria themselves said.
+        let verdict = assessment.gate.enforce(verdict);
         // An `error` verdict of a model with a next model left counts
         // for nothing — the fallback's own answer says whether this
         // attempt produced a verdict at all.
@@ -697,10 +871,17 @@ fn run_verifier(
                     && span.attrs.get("sha").and_then(Value::as_str) == Some(sha)
             })
             .count() as u64;
-        append(
-            store,
-            verdict_span(&verdict, &criteria, attempt, now, factory_version),
-        );
+        append(store, {
+            let mut span = verdict_span(&verdict, &criteria, attempt, now, factory_version);
+            // The evidence checks ride the structured verdict
+            // (issue #248): visual classification, visual-evidence
+            // reading, missing failure-mode tests, the human-review
+            // flag.
+            for (key, value) in assessment.attrs() {
+                span.attrs.insert(key, value);
+            }
+            span
+        });
         return match verdict.overall {
             Overall::Error => Err(EffectError::Agent(AgentError::Output(verdict.note))),
             _ => Ok(()),
@@ -866,6 +1047,17 @@ fn action_span(
             attrs.insert("item".into(), json!(item));
             attrs.insert("sha".into(), json!(sha));
             attrs.insert("note".into(), json!(note));
+        }
+        Action::MergePR {
+            item,
+            repo,
+            pr,
+            sha,
+        } => {
+            attrs.insert("item".into(), json!(item));
+            attrs.insert("repo".into(), json!(repo));
+            attrs.insert("pr".into(), json!(pr));
+            attrs.insert("sha".into(), json!(sha));
         }
         Action::PublishRelease {
             repo,

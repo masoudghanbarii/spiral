@@ -125,7 +125,10 @@ impl WorkItem {
     pub fn from_reference(reference: &str) -> Option<WorkItem> {
         let (repo, number) = reference.split_once('#')?;
         let repo = repo.trim();
-        if repo.is_empty() || !repo.contains('/') || number.is_empty() {
+        // The slug rules (issue #225): the repo half is judged by the
+        // one repository-slug validator — traversal and off-alphabet
+        // text never become a batch task's per-repo key.
+        if !crate::repo_slug::is_valid(repo) || number.is_empty() {
             return None;
         }
         Some(WorkItem {
@@ -291,6 +294,18 @@ impl BatchOrchestrator {
                     Err("a work item's id must not be empty".to_string())
                 } else if item.repo.trim().is_empty() {
                     Err(format!("the work item {:?} names no repository", item.id))
+                } else if let Err(e) = crate::repo_slug::parse(item.repo.trim()) {
+                    // The slug rules (issue #225): a descriptor may name
+                    // any repository text it likes, but only a valid
+                    // slug is submitted (the ref-parsed items passed the
+                    // same validator already).
+                    Err(format!(
+                        "the work item {:?} names the repository {:?}, which is not \
+                         owner/name: {}",
+                        item.id,
+                        item.repo,
+                        e.reason()
+                    ))
                 } else if !seen.insert(item.id.clone()) {
                     Err(format!("duplicate work item id {:?}", item.id))
                 } else {

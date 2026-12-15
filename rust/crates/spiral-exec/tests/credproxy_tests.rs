@@ -725,6 +725,8 @@ fn clock(steps: &[f64]) -> impl FnMut() -> f64 + '_ {
 fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -> RunnerConfig {
     let _ = revoked;
     RunnerConfig {
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
@@ -737,17 +739,21 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
             ttl_seconds: 600,
         }),
         permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
         skills: Default::default(),
+        diff_guard: Default::default(),
     }
 }
 
 fn no_proxy_config() -> RunnerConfig {
     RunnerConfig {
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
@@ -755,12 +761,14 @@ fn no_proxy_config() -> RunnerConfig {
         factory_version: "test-factory".into(),
         proxy: None,
         permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
         skills: Default::default(),
+        diff_guard: Default::default(),
     }
 }
 
@@ -1082,6 +1090,8 @@ fn serve_pins_each_dispatch_and_skips_a_duplicate_delivery() {
     )))
     .expect("the trace store opens");
     let cfg = RunnerConfig {
+        scheduling: Default::default(),
+        runbook: None,
         assignment: Some(spiral_exec::runner::AssignmentConfig {
             home: assignment_home.clone(),
         }),

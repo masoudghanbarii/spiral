@@ -10,9 +10,11 @@
 
 pub mod agent;
 pub mod audit;
+pub mod checkrun;
 pub mod credproxy;
 pub mod deliveries;
 pub mod executor;
+pub mod format_check;
 pub mod github;
 pub mod ingest_github;
 pub mod prober;
@@ -24,4 +26,5 @@ pub mod sandbox_http;
 pub mod sandbox_manager;
 pub mod sandbox_provider;
 pub mod stream;
+pub mod sync_reconcile;
 pub mod workspace;

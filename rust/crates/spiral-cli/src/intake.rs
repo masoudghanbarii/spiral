@@ -45,14 +45,14 @@ use spiral_core::admission::{
     Disposition,
 };
 use spiral_core::error_classification::classify_transport;
-use spiral_core::factory::{Factory, Mode};
+use spiral_core::factory::{ContentionPolicy, Factory, Mode};
 use spiral_core::intake::{
-    admit, claimed_elsewhere_span, drain_cleanup_span, drain_started_span, event_seen_span,
-    factory_reload_rejected_span, factory_reloaded_span, loop_guard_rejection_span,
-    notify_only_span, parse_sse, queue_full_drop_span, queued_span, run_requeued_span,
-    skipped_span, stream_error_classified_span, stream_open_span, stream_recovered_span,
-    unmatched_webhook_span, verify_signature_relayed, Admit, IntakeJob, IntakeState, SkipReason,
-    SseEvent, WebhookEvent, HOUR_WINDOW,
+    admit, claimed_elsewhere_span, contention_span, drain_cleanup_span, drain_started_span,
+    event_seen_span, factory_reload_rejected_span, factory_reloaded_span,
+    loop_guard_rejection_span, notify_only_span, parse_sse, queue_full_drop_span, queued_span,
+    run_requeued_span, skipped_span, stream_error_classified_span, stream_open_span,
+    stream_recovered_span, unmatched_webhook_span, verify_signature_relayed, Admit, IntakeJob,
+    IntakeState, SkipReason, SseEvent, WebhookEvent, HOUR_WINDOW,
 };
 use spiral_core::intake_registry::{
     intake_event_key, overlap_warnings, ClaimOutcome, IntakeDefinition,
@@ -63,6 +63,9 @@ use spiral_core::owners::{AccountDirectory as OwnerAccountDirectory, TargetOwner
 use spiral_core::provenance::{creating_run, RunFlight};
 use spiral_core::serde_json::json;
 use spiral_core::span::Span;
+use spiral_core::sync::{
+    event_kind_of, sync_enqueued_span, AttemptFence, InboxEventKind, SourceRowInput,
+};
 use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::github::{GhCli, GitHub};
 use spiral_exec::runner as builder_runner;
@@ -72,6 +75,7 @@ use spiral_store::intake_admissions::{AdmissionOutcome, IntakeAdmissionStore};
 use spiral_store::intake_claims::IntakeClaimStore;
 use spiral_store::owner_directory::OwnerDirectory;
 use spiral_store::provenance::ProvenanceIndex;
+use spiral_store::sync::SyncStore;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::path::{Path, PathBuf};
 
@@ -216,6 +220,13 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         Err(e) => eprintln!("spiral intake: could not read the admission ledger: {e}"),
     }
 
+    // The sync store (issue #182): the `sync/` artifact's presence turns
+    // the durable enqueue on. Absent — the artifact was never stood up —
+    // the intake behaves exactly as before (the observe-first plane;
+    // `spiral sync up` is its activation, the reload cycle re-reads it).
+    let sync_store = SyncStore::open(home);
+    let sync: Option<&SyncStore> = sync_store.present().then_some(&sync_store);
+
     // The shipped connection: one `curl` per (re)connect, until the
     // interrupt. Neither the URL nor the secret is named past this
     // point — the loop's spans and messages carry classes only. The
@@ -272,6 +283,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
             version: &version,
             owners: &owners,
             definition: &definition_id(repo_root),
+            sync,
         };
         // The hooks are rebuilt per cycle: the watcher is borrowed by
         // the hook only while the stream runs, so the cycle's adoption
@@ -491,11 +503,21 @@ fn build_runner_wiring<'a>(
         template,
         factory_version: version.to_string(),
         proxy: None,
+        // The fleet scheduler's configuration (issue #242): the
+        // factory's `[scheduling]` table as the operator wrote it —
+        // absent is the default, the queue plans in arrival order and
+        // nothing is deferred, capped or parked.
+        scheduling: factory.scheduling.clone(),
         // The permission manifest (issue #157): the factory's
         // `[permissions]` table as the operator wrote it — absent is
         // the default, the gate resolves inert, the runs are exactly
         // as before.
         permissions: factory.permissions.clone(),
+        // The merge manifest (issue #246): the factory's `[merge]`
+        // table as the operator wrote it — absent is the default, the
+        // merge-scope gate runs nowhere, the runs are exactly as
+        // before.
+        merge_manifest: factory.merge.clone(),
         // The capability catalog (issue #105): the file-backed cache
         // under the Spiral home; an unreadable store is a cold cache —
         // the runs validate against what the catalog can prove, and a
@@ -552,10 +574,28 @@ fn build_runner_wiring<'a>(
                 }),
             frozen_paths: factory.frozen.paths.clone(),
             capability_modes: spiral_core::context::modes_map(&factory.modes),
+            runbook_scheduled: factory
+                .runbook
+                .as_ref()
+                .and_then(|book| book.scheduled.as_ref())
+                .and_then(spiral_core::runbook::scheduled_note),
         },
         // The skill and principle registries (issue #153): loaded above,
         // the router's input; every attempt selects and injects.
         skills: skillset,
+        // The diff-size guardrail (issue #243): the factory's
+        // `[diff_guard]` table plus every target's `max_diff_lines`
+        // override, as the operator wrote it — absent is the default
+        // (2000 lines, the module's lock/snapshot exclusions), the
+        // runs guarded exactly the default posture.
+        diff_guard: spiral_core::diff_guard::GuardConfig::from_factory(factory),
+        // The delivery playbook (issue #231): the build-time steps a
+        // successful run executes and records — a factory without
+        // `[runbook.delivery]` builds exactly as before.
+        runbook: factory
+            .runbook
+            .as_ref()
+            .and_then(|runbook| runbook.delivery.clone()),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();
@@ -610,6 +650,23 @@ fn build_runner_wiring<'a>(
         eprintln!("spiral intake: the runner thread would not start");
         return None;
     };
+    // The base-branch watch (issue #224): a quiet thread beside the
+    // runner — each tick reads the current branch of every checkout a
+    // queued or in-flight run works from, and a branch that moved while
+    // the daemon stayed up lands as a `base_branch_changed` span on the
+    // affected item's trail. Fail-soft on both ends: a checkout that
+    // reads not and a store that writes not leave the watch silent —
+    // reported context, never a run blocker. The first sight of a repo
+    // is its baseline, not a change.
+    {
+        let watch_queue = queue.clone();
+        let watch_store = store.clone();
+        let watch_home = config.home.clone();
+        let watch_version = config.factory_version.clone();
+        let _ = std::thread::Builder::new()
+            .name("spiral-branch-watch".into())
+            .spawn(move || base_branch_watch(watch_queue, watch_store, watch_home, watch_version));
+    }
     Some(RunnerWiring {
         queue,
         chain: config.chain.clone(),
@@ -618,6 +675,107 @@ fn build_runner_wiring<'a>(
         github: Some(github),
         runner: Some(runner),
     })
+}
+
+/// The base-branch watch's tick interval (issue #224): the same steady
+/// cadence the runner's reconcile pass beats at (issue #141).
+const BASE_BRANCH_WATCH_INTERVAL_S: u64 = 30;
+
+/// The base-branch watch loop (issue #224): [`base_branch_tick`] every
+/// [`BASE_BRANCH_WATCH_INTERVAL_S`] seconds, for the daemon's life — the
+/// runner's thread keeps the same posture (it does not outlive the
+/// process; nothing signals it either).
+fn base_branch_watch(
+    queue: builder_runner::JobQueue,
+    store: TraceStore,
+    home: spiral_core::runner::RunnerHome,
+    version: String,
+) {
+    let mut known: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    loop {
+        let _ = base_branch_tick(&queue, &store, &home, &version, &mut known);
+        std::thread::sleep(std::time::Duration::from_secs(BASE_BRANCH_WATCH_INTERVAL_S));
+    }
+}
+
+/// One tick of the base-branch watch (issue #224): every repo a queued
+/// or in-flight run works from gets its checkout's current branch read
+/// (`git -C ... rev-parse --abbrev-ref HEAD`, the run-start path's own
+/// read) and compared against the last-known one —
+///
+///   - first sight is the baseline: remembered, never spanned,
+///   - unchanged is silence,
+///   - changed is one `base_branch_changed` span on the affected
+///     item's trail (the in-flight run's number on it, when one runs),
+///     the old and new branch named. A store write that fails keeps the
+///     old memory so the next tick retries the same change.
+///
+/// Returns the number of changes spanned. In-memory bookkeeping only:
+/// the map dies with the thread, and the next daemon re-baselines.
+pub fn base_branch_tick(
+    queue: &builder_runner::JobQueue,
+    store: &TraceStore,
+    home: &spiral_core::runner::RunnerHome,
+    version: &str,
+    known: &mut std::collections::HashMap<String, String>,
+) -> usize {
+    // Repo → (the item to route the span to, the in-flight run or
+    // None): the current run anchors its repo when one runs, else the
+    // first waiting job.
+    let mut anchors: std::collections::BTreeMap<String, (spiral_core::span::ItemRef, Option<u64>)> =
+        std::collections::BTreeMap::new();
+    if let Some(current) = queue.current() {
+        let repo = current.repo.clone();
+        if let Some((owner, name)) = repo.split_once('/') {
+            let item = spiral_core::span::ItemRef {
+                owner: owner.to_string(),
+                repo: name.to_string(),
+                issue: current.issue,
+            };
+            anchors.insert(repo, (item, Some(current.run)));
+        }
+    }
+    for item_text in queue.waiting_items() {
+        let Ok(item) = spiral_core::span::ItemRef::parse(&item_text) else {
+            continue;
+        };
+        let repo = format!("{}/{}", item.owner, item.repo);
+        anchors.entry(repo).or_insert((item, None));
+    }
+    let mut changes = 0;
+    for (repo, (item, run)) in anchors {
+        let Some(dir) = home.repos.get(&repo) else {
+            continue;
+        };
+        let Some(branch) = builder_runner::checkout_base_branch(dir) else {
+            continue;
+        };
+        match known.get(&repo) {
+            None => {
+                known.insert(repo, branch);
+            }
+            Some(prev) if *prev == branch => {}
+            Some(prev) => {
+                let ts = stamp(serve::system_now_f64());
+                let span = spiral_core::runner::base_branch_changed_span(
+                    &item, run, &repo, prev, &branch, &ts, version,
+                );
+                match store.append(&span) {
+                    Ok(_) => {
+                        known.insert(repo, branch);
+                        changes += 1;
+                    }
+                    Err(e) => {
+                        // The memory stays: the next tick retries this
+                        // same change, so it is never lost, never
+                        // doubled either (the store dedupes by span id).
+                        eprintln!("spiral intake: the base-branch change span writes not: {e}");
+                    }
+                }
+            }
+        }
+    }
+    changes
 }
 
 /// The definition watcher (issue #155): polls `factory/` under the
@@ -1111,6 +1269,10 @@ pub struct LoopFrame<'a> {
     pub owners: &'a TargetOwners,
     /// The claiming definition's id (the canonical checkout root).
     pub definition: &'a str,
+    /// The sync store (issue #182), when the `sync/` artifact is present
+    /// under the home: the durable enqueue's edge. `None` keeps the
+    /// intake exactly as before (the observe-first activation).
+    pub sync: Option<&'a SyncStore>,
 }
 
 /// The intake loop (issue #40). Until `stop`: open the stream, emit
@@ -1150,6 +1312,15 @@ pub fn stream_loop<O: SseOpener>(
     let mut ever_opened = false;
     let mut broken_at: Option<f64> = None;
     let mut pending: Vec<String> = Vec::new();
+
+    // The durable inbox's recovery (issue #182): the pending rows of an
+    // interrupted attempt replay exactly once at the start — the durable
+    // seen-ledger preloaded first, so an already-judged delivery meets
+    // the duplicate gate and never re-queues its run.
+    if let Some(sync) = frame.sync {
+        preload_durable_seen(store, &mut state);
+        replay_inbox(sync, frame, &mut state, hooks, runner);
+    }
 
     loop {
         // The hot-reload check (issue #155): the outer loop top, before
@@ -1287,11 +1458,20 @@ pub fn stream_loop<O: SseOpener>(
 /// order the issue gives): the transport's signature gate first, the
 /// delivery's being-seen bookkeeping, the commit-hash normalisation
 /// against the store's known commits (issue #139), then the eleven-gate
-/// [`admit`],
-/// then the cross-definition claim (issue #127) before anything is
-/// queued — every verdict with its own span. One event's problems are
-/// never the loop's: an append that fails is a stderr line, and the
-/// stream goes on.
+/// [`admit`], then the cross-definition claim (issue #127) before
+/// anything is queued — every verdict with its own span. One event's
+/// problems are never the loop's: an append that fails is a stderr line,
+/// and the stream goes on.
+///
+/// The durable enqueue (issue #182) rides the frame's head: the **signed
+/// events of a bound repository go into the durable inbox first — one
+/// batched flush per binding** (the burst window's one write commitment,
+/// never a per-event write) — then the attempt anchors, then the push
+/// coalescing, then this judging, then the boundary's completion (the
+/// consumed seqs leave the record in one commit). A kill mid-frame
+/// leaves the rows in the record: the next start replays them (the
+/// durable seen-ledger keeps an already-judged delivery from
+/// re-queuing its run).
 fn judge_frame(
     events: &[SseEvent],
     secret: &str,
@@ -1302,13 +1482,20 @@ fn judge_frame(
 ) {
     let LoopFrame {
         store,
-        claims,
-        admissions,
+        claims: _,
+        admissions: _,
         factory,
         version,
-        owners,
         definition,
+        sync,
+        ..
     } = frame;
+
+    // -- the pre-pass: parse + verify (the transport gate) ------------------
+    // Identical with and without the sync store: the signed events
+    // continue to `judge_signed`, the bad-signature events carry their
+    // span and stop here exactly as before.
+    let mut signed: Vec<WebhookEvent> = Vec::new();
     for sse in events {
         let webhook = WebhookEvent::parse(sse);
         // The transport gate (snapshot §1): fail-closed. A missing
@@ -1328,6 +1515,152 @@ fn judge_frame(
             );
             continue;
         }
+        signed.push(webhook);
+    }
+
+    // -- the durable enqueue + attempt anchor + coalescing (issue #182) ----
+    // The frame's rows per binding, ONE batched flush per repo (the
+    // burst window's one write), the coalescing collapsing superseded
+    // pushes (the rows an already-started attempt anchors stand), and
+    // the claim the boundary completion reads.
+    let mut consumed: Vec<(String, AttemptFence, Vec<u64>)> = Vec::new();
+    let coalesced_away: &mut std::collections::HashSet<(String, String)> =
+        &mut std::collections::HashSet::new();
+    if let Some(sync) = sync {
+        let epoch_frame = (hooks.now)();
+        let mut by_repo: std::collections::BTreeMap<String, Vec<SourceRowInput>> =
+            std::collections::BTreeMap::new();
+        for webhook in &signed {
+            if let Some(source) = webhook.repo() {
+                if factory.target(source).is_some() && !webhook.delivery.is_empty() {
+                    by_repo
+                        .entry(source.to_string())
+                        .or_default()
+                        .push(durable_row(webhook));
+                }
+            }
+        }
+        for (repo, rows) in by_repo {
+            // The enqueue: one committed write for the whole batch; a
+            // failed commit leaves the record exactly as before (the
+            // rollback) and this frame degrades to judging as before —
+            // the stderr note names the gap.
+            let enqueued = match sync.enqueue_batch(&repo, &rows, epoch_frame, None) {
+                Ok(enqueued) => enqueued,
+                Err(e) => {
+                    eprintln!("spiral intake: the durable enqueue failed for {repo}: {e}");
+                    continue;
+                }
+            };
+            if !enqueued.is_empty() {
+                append(
+                    store,
+                    &sync_enqueued_span(
+                        &repo,
+                        enqueued.len(),
+                        Some((
+                            enqueued.first().expect("non-empty").seq,
+                            enqueued.last().expect("non-empty").seq,
+                        )),
+                        &stamp(epoch_frame),
+                        version,
+                    ),
+                );
+            }
+            // The coalescing at the processing boundary, before the
+            // anchor claim: the unanchored superseded pushes collapse to
+            // the latest head, the rows of a live attempt stand. The
+            // coalesced deliveries' events leave the frame's judging —
+            // the record's rows are the truth they were superseded by.
+            let seqs_before: std::collections::HashSet<u64> =
+                enqueued.iter().map(|row| row.seq).collect();
+            if sync.coalesce(&repo).unwrap_or(0) > 0 {
+                if let Some(record) = sync.source(&repo) {
+                    let surviving: std::collections::HashSet<u64> =
+                        record.rows.iter().map(|row| row.seq).collect();
+                    for row in &enqueued {
+                        if !surviving.contains(&row.seq) {
+                            coalesced_away.insert((repo.clone(), row.delivery.clone()));
+                        }
+                    }
+                }
+            }
+            // The attempt: the frame's claim under its own generation —
+            // the anchor the coalescing preserved the positions under,
+            // the fence the boundary completion revalidates.
+            let seqs: Vec<u64> = {
+                let after: std::collections::HashSet<u64> = sync
+                    .source(&repo)
+                    .map(|record| record.rows.iter().map(|row| row.seq).collect())
+                    .unwrap_or_default();
+                let mut seqs: Vec<u64> = seqs_before
+                    .into_iter()
+                    .filter(|seq| after.contains(seq))
+                    .collect();
+                seqs.sort_unstable();
+                seqs
+            };
+            match sync.begin_attempt(&repo, definition, (hooks.now)()) {
+                Ok(fence) => consumed.push((repo, fence, seqs)),
+                Err(e) => {
+                    // A fresh foreign claim holds the record (another
+                    // worker, another replica): the frame judges, and
+                    // the rows the winner's attempt then consumes read
+                    // back what this frame's spans already say.
+                    let _ = e;
+                }
+            }
+        }
+    }
+
+    // -- the judging (unchanged semantics, per signed event) ---------------
+    for webhook in &signed {
+        if let Some(source) = webhook.repo() {
+            if coalesced_away.contains(&(source.to_string(), webhook.delivery.clone())) {
+                // Coalesced to a newer head before the attempt claimed
+                // it: no judgement of a superseded push.
+                continue;
+            }
+        }
+        judge_signed(webhook, frame, state, hooks, runner);
+    }
+
+    // -- the boundary completion (issue #182) ------------------------------
+    // One commit per binding: the consumed rows leave the record, the
+    // cursor advances, the claim drops. A stale fence refuses — the
+    // winner consumed them — and nothing is written.
+    for (repo, fence, seqs) in consumed {
+        let Some(sync) = sync else {
+            continue;
+        };
+        // A stale fence (the winner consumed the rows) writes nothing;
+        // this frame's spans stand either way.
+        let _ = sync.complete_attempt(&repo, &seqs, &fence, (hooks.now)());
+    }
+}
+
+/// One signed event's judging — the pre-existing per-event body the
+/// frame loop ran for every verified delivery (`event_seen` through the
+/// [`admit`] match, the owner gate and the cross-definition claim
+/// included), unchanged in every verdict.
+fn judge_signed(
+    webhook: &WebhookEvent,
+    frame: &LoopFrame<'_>,
+    state: &mut IntakeState,
+    hooks: &mut LoopHooks<'_>,
+    runner: Option<&RunnerWiring<'_>>,
+) {
+    let LoopFrame {
+        store,
+        claims,
+        admissions,
+        factory,
+        version,
+        owners,
+        definition,
+        sync: _sync,
+    } = frame;
+    {
         // A signed delivery is seen, whatever the gates then say — the
         // event's arrival span, before the read-only [`admit`].
         let epoch = (hooks.now)();
@@ -1341,7 +1674,7 @@ fn judge_frame(
         let provenance = match runner {
             Some(wiring) => wiring.queue.current().and_then(|current| {
                 creating_run(
-                    &webhook,
+                    webhook,
                     &wiring.marker,
                     Some(RunFlight {
                         run: current.run,
@@ -1351,7 +1684,7 @@ fn judge_frame(
             }),
             None => None,
         };
-        let mut seen = event_seen_span(&webhook, &stamp(epoch), version);
+        let mut seen = event_seen_span(webhook, &stamp(epoch), version);
         if let Some(found) = &provenance {
             found.apply_to(&mut seen);
         }
@@ -1377,7 +1710,7 @@ fn judge_frame(
         // besides), so correlation never happens silently and the
         // mismatch is on the record. Observed, not rejected: the gates
         // beneath still judge the event as themselves.
-        if let Some(seed) = spiral_core::loop_guard::webhook_commit_sha(&webhook) {
+        if let Some(seed) = spiral_core::loop_guard::webhook_commit_sha(webhook) {
             let known = known_commits(store);
             if spiral_core::loop_guard::normalize_commit_sha(seed, &known).is_none() {
                 eprintln!(
@@ -1385,7 +1718,7 @@ fn judge_frame(
                 );
                 append(
                     store,
-                    &unmatched_webhook_span(&webhook, seed, &stamp(epoch), version),
+                    &unmatched_webhook_span(webhook, seed, &stamp(epoch), version),
                 );
             }
         }
@@ -1395,7 +1728,7 @@ fn judge_frame(
         // read-only judge counts it.
         state.prune_runs_by_item(epoch, factory.loop_guard.count_window_seconds);
 
-        match admit(&webhook, state, factory, epoch) {
+        match admit(webhook, state, factory, epoch) {
             Admit::Queue(mut job) => {
                 // The owner gate (issue #126): a target that names an
                 // owner queues only a resolved one — the resolved email
@@ -1414,7 +1747,7 @@ fn judge_frame(
                         None => {
                             state.record_seen(&webhook.delivery, epoch);
                             let mut span = skipped_span(
-                                &webhook,
+                                webhook,
                                 SkipReason::OwnerUnresolved,
                                 None,
                                 &stamp(epoch),
@@ -1426,7 +1759,7 @@ fn judge_frame(
                                     .insert("owner_reason".into(), json!(error.code()));
                             }
                             append(store, &span);
-                            continue;
+                            return;
                         }
                     }
                 }
@@ -1440,21 +1773,21 @@ fn judge_frame(
                 // is another definition's run to make; a registry that
                 // reads or writes not is a bypass waiting, so the event
                 // drops.
-                let key = match intake_event_key(&webhook) {
+                let key = match intake_event_key(webhook) {
                     Some(key) => key,
                     None => {
                         state.record_seen(&webhook.delivery, epoch);
                         append(
                             store,
                             &skipped_span(
-                                &webhook,
+                                webhook,
                                 SkipReason::RegistryUnavailable,
                                 None,
                                 &stamp(epoch),
                                 version,
                             ),
                         );
-                        continue;
+                        return;
                     }
                 };
                 let claim_ts = stamp(epoch);
@@ -1465,9 +1798,9 @@ fn judge_frame(
                         state.record_seen(&webhook.delivery, epoch);
                         append(
                             store,
-                            &claimed_elsewhere_span(&webhook, &claimant, &claim_ts, version),
+                            &claimed_elsewhere_span(webhook, &claimant, &claim_ts, version),
                         );
-                        continue;
+                        return;
                     }
                     Ok(ClaimOutcome::Won) => {}
                     Err(e) => {
@@ -1476,14 +1809,94 @@ fn judge_frame(
                         append(
                             store,
                             &skipped_span(
-                                &webhook,
+                                webhook,
                                 SkipReason::RegistryUnavailable,
                                 None,
                                 &stamp(epoch),
                                 version,
                             ),
                         );
-                        continue;
+                        return;
+                    }
+                }
+                // The contention guard (issue #224): a rerun or reply
+                // event for an item whose run is already queued or
+                // in flight is a contention, resolved by the factory's
+                // `[contention]` `policy` — `reject`, `defer` or
+                // `replace`. Nothing guards where no runner exists
+                // (with nothing to run the queue, nothing can contend),
+                // and the verdict lands as its own `contention` span
+                // whatever the policy: under the default `defer` the
+                // behavior is exactly the pre-#224 queueing, its
+                // contention visible now.
+                let contention = runner.and_then(|wiring| {
+                    // The in-flight slot first: the run the runner is
+                    // making right now, same item. Otherwise the
+                    // waiting line: the job the item already holds.
+                    let in_flight = wiring
+                        .queue
+                        .current()
+                        .filter(|current| {
+                            current.repo == repo_full && current.issue == job.item.issue
+                        })
+                        .map(|current| (current.run, "in_flight"));
+                    let waiting = if in_flight.is_some() {
+                        None
+                    } else {
+                        wiring
+                            .queue
+                            .waiting_run(&job.item)
+                            .map(|run| (run, "queued"))
+                    };
+                    in_flight.or(waiting)
+                });
+                let mut elevated = false;
+                if let Some((existing_run, existing_state)) = contention {
+                    let policy = factory.contention.policy;
+                    // `replace` upgrades to the newest event: the
+                    // waiting run retires (the promise its queue-ack
+                    // made dies, named in the span's `retired_run`) and
+                    // the new job takes the queue's head. An in-flight
+                    // run is never torn down mid-flight — the queue is
+                    // the runner's waiting line, not a preemption — so
+                    // there replace means the new job is elevated to
+                    // start the moment the active one exits.
+                    let retired = match policy {
+                        ContentionPolicy::Replace => {
+                            runner.and_then(|wiring| wiring.queue.remove_item(&job.item))
+                        }
+                        _ => None,
+                    };
+                    let resolution = match (policy, retired) {
+                        (ContentionPolicy::Reject, _) => "rejected",
+                        (ContentionPolicy::Defer, _) => "deferred",
+                        (ContentionPolicy::Replace, Some(_)) => "replaced",
+                        (ContentionPolicy::Replace, None) => "elevated",
+                    };
+                    append(
+                        store,
+                        &contention_span(
+                            webhook,
+                            &spiral_core::intake::ContentionVerdict {
+                                policy: policy.as_str(),
+                                resolution,
+                                existing_run,
+                                existing_state,
+                                retired_run: retired,
+                            },
+                            &stamp(epoch),
+                            version,
+                        ),
+                    );
+                    match policy {
+                        // The contender carries on alone; the new event
+                        // is seen, spanned and gone.
+                        ContentionPolicy::Reject => {
+                            state.record_seen(&webhook.delivery, epoch);
+                            return;
+                        }
+                        ContentionPolicy::Replace => elevated = true,
+                        ContentionPolicy::Defer => {}
                     }
                 }
                 // The event-admission ledger (issue #249): the claim is
@@ -1502,21 +1915,21 @@ fn judge_frame(
                 // reads or writes not is a bypass waiting, so the event
                 // drops, fail-closed like the claim registry's refusal
                 // above.
-                let akey = match admission_key(&webhook) {
+                let akey = match admission_key(webhook) {
                     Some(key) => key,
                     None => {
                         state.record_seen(&webhook.delivery, epoch);
                         append(
                             store,
                             &skipped_span(
-                                &webhook,
+                                webhook,
                                 SkipReason::AdmissionUnavailable,
                                 None,
                                 &stamp(epoch),
                                 version,
                             ),
                         );
-                        continue;
+                        return;
                     }
                 };
                 let lead = AdmissionRecord {
@@ -1536,14 +1949,14 @@ fn judge_frame(
                         append(
                             store,
                             &skipped_span(
-                                &webhook,
+                                webhook,
                                 SkipReason::AdmissionUnavailable,
                                 None,
                                 &stamp(epoch),
                                 version,
                             ),
                         );
-                        continue;
+                        return;
                     }
                     Ok(AdmissionOutcome::Held { entry }) => {
                         // Already admitted — every disposition counts
@@ -1551,7 +1964,7 @@ fn judge_frame(
                         // truth: the entry's run and disposition.
                         state.record_durable_entry(entry.clone());
                         let mut span = skipped_span(
-                            &webhook,
+                            webhook,
                             SkipReason::AlreadyAdmitted,
                             None,
                             &stamp(epoch),
@@ -1563,7 +1976,7 @@ fn judge_frame(
                         span.attrs
                             .insert("disposition".into(), json!(entry.disposition.as_str()));
                         append(store, &span);
-                        continue;
+                        return;
                     }
                     Ok(AdmissionOutcome::Won) => {
                         // The consult's append leads the key: fold the
@@ -1588,9 +2001,15 @@ fn judge_frame(
                 // now — assigned at enqueue time, the daemon's id fix —
                 // and the ack comment names its position and the
                 // current run. Warn-only: a failed comment never
-                // unqueues a job.
+                // unqueues a job. The contention guard's `replace`
+                // resolution (issue #224) takes the queue's head: the
+                // newest event is the run the runner dequeues first.
                 if let Some(wiring) = runner {
-                    let (run, position) = wiring.queue.push(job.clone());
+                    let (run, position) = if elevated {
+                        wiring.queue.push_elevated(job.clone())
+                    } else {
+                        wiring.queue.push(job.clone())
+                    };
                     // Issue #249: the admission learns its job's run id,
                     // recorded the moment the enqueue answered it. The
                     // note is warn-only — the run ran either way, and
@@ -1666,7 +2085,7 @@ fn judge_frame(
                 state.record_seen(&webhook.delivery, epoch);
                 append(
                     store,
-                    &queue_full_drop_span(&webhook, &stamp(epoch), version),
+                    &queue_full_drop_span(webhook, &stamp(epoch), version),
                 );
             }
             Admit::Skip(reason) => {
@@ -1676,9 +2095,9 @@ fn judge_frame(
                 // named, the per-item ceiling carrying its counts.
                 if let Some(guard_reason) = reason.loop_guard_reason() {
                     let span =
-                        loop_guard_span(&webhook, guard_reason, state, factory, epoch, version);
+                        loop_guard_span(webhook, guard_reason, state, factory, epoch, version);
                     append(store, &span);
-                    continue;
+                    return;
                 }
                 // The cooldown carries the remaining seconds it holds
                 // (snapshot §7); the other reasons carry nothing.
@@ -1688,12 +2107,12 @@ fn judge_frame(
                     }),
                     _ => None,
                 };
-                let mut span = skipped_span(&webhook, reason, remaining, &stamp(epoch), version);
                 // The refusing entry's evidence (issue #249): a
                 // re-arrival the pure gate refused names the run and
                 // disposition it was already admitted under.
+                let mut span = skipped_span(webhook, reason, remaining, &stamp(epoch), version);
                 if reason == SkipReason::AlreadyAdmitted {
-                    if let Some(key) = admission_key(&webhook) {
+                    if let Some(key) = admission_key(webhook) {
                         if let Some(entry) = state.durable_admissions.get(&key) {
                             if let Some(run) = entry.run {
                                 span.attrs.insert("admitted_run".into(), json!(run));
@@ -1707,8 +2126,98 @@ fn judge_frame(
             }
             Admit::NotifyOnly => {
                 state.record_seen(&webhook.delivery, epoch);
-                append(store, &notify_only_span(&webhook, &stamp(epoch), version));
+                append(store, &notify_only_span(webhook, &stamp(epoch), version));
             }
+        }
+    }
+    let _ = claims;
+}
+
+/// The crash recovery's replay (issue #182): every binding's pending
+/// rows re-judge exactly once, under a fresh attempt — the coalescing
+/// at the boundary first (superseded pushes collapse), then the rows in
+/// seq order through the usual judging, then one consumption commit.
+/// A row whose delivery the durable seen-ledger holds (already judged
+/// before the kill) meets its duplicate gate: the replay never
+/// re-queues its run.
+fn replay_inbox(
+    sync: &SyncStore,
+    frame: &LoopFrame<'_>,
+    state: &mut IntakeState,
+    hooks: &mut LoopHooks<'_>,
+    runner: Option<&RunnerWiring<'_>>,
+) {
+    for binding in sync.bindings() {
+        let repo = binding.repo.clone();
+        let Ok(_first) = sync.begin_attempt(&repo, frame.definition, (hooks.now)()) else {
+            // Someone else holds the record: their attempt owns the rows.
+            continue;
+        };
+        let _dropped = sync.coalesce(&repo);
+        let Some(record) = sync.source(&repo) else {
+            continue;
+        };
+        for row in &record.rows {
+            // The row is the transport's durably received event: the
+            // synthetic webhook carries its event type, delivery and
+            // body — the signature gate is NOT re-run (the row exists
+            // because the gate passed at receipt), the gates judge.
+            let webhook = WebhookEvent {
+                event: row.event_name().to_string(),
+                delivery: row.delivery.clone(),
+                signature: None,
+                body: row.body_json(),
+            };
+            judge_signed(&webhook, frame, state, hooks, runner);
+        }
+        let seqs: Vec<u64> = record.rows.iter().map(|row| row.seq).collect();
+        let _ = sync.complete_attempt(&repo, &seqs, &_first, (hooks.now)());
+    }
+}
+
+/// One webhook event's durable row shape (the burst window's input):
+/// the delivery id, the event type and action, the row kind, the push
+/// head and the raw body — never a secret, never a signature header.
+fn durable_row(webhook: &WebhookEvent) -> SourceRowInput {
+    let event = webhook.event.clone();
+    let kind = event_kind_of(&event);
+    let mut row = SourceRowInput::new(webhook.delivery.clone(), event, kind)
+        .with_action(webhook.action().map(|a: &str| a.to_string()));
+    if kind == InboxEventKind::Push {
+        // The head the coalescing collapses to (the loop guard's sha
+        // read is the same fact).
+        row.head = spiral_core::loop_guard::webhook_commit_sha(webhook).map(String::from);
+    }
+    if let Some(body) = &webhook.body {
+        row.body = Some(body.to_string());
+    }
+    row
+}
+
+/// The durable seen-ledger's preload (issue #182): the `event_seen`
+/// spans' delivery ids — the batch fetch's one pass and the fleet file's
+/// — so a replayed row meets its already-judged delivery in this state
+/// and the duplicate gate skips it. `record_seen`'s 7-day retention
+/// keeps the map bounded.
+fn preload_durable_seen(store: &TraceStore, state: &mut IntakeState) {
+    let mut spans = store.fleet_spans();
+    if let Ok(batch) = store.read_all_items() {
+        spans.extend(batch.into_spans().0.into_values().flatten());
+    }
+    for span in spans {
+        if span.kind != "event_seen" {
+            continue;
+        }
+        let delivery = span
+            .attrs
+            .get("delivery")
+            .and_then(serde_json::Value::as_str)
+            .map(String::from);
+        let Some(delivery) = delivery else {
+            continue;
+        };
+        if let Some(epoch) = spiral_core::watch::ts_epoch(&span.ts) {
+            state.record_seen(&delivery, epoch as f64);
         }
     }
 }
@@ -1751,10 +2260,11 @@ fn loop_guard_span(
 /// meets, which is the honest reading of an unreadable record.
 fn known_commits(store: &TraceStore) -> std::collections::BTreeSet<String> {
     let mut spans = store.fleet_spans();
-    if let Ok(items) = store.list_items() {
-        for item in items {
-            spans.extend(store.read_item(&item).spans);
-        }
+    // The batch fetch's one pass (issue #179); a store that cannot be
+    // listed knows nothing about the items — the per-item scan degraded
+    // the same way.
+    if let Ok(batch) = store.read_all_items() {
+        spans.extend(batch.into_spans().0.into_values().flatten());
     }
     spiral_core::loop_guard::known_commit_shas(&spans)
 }
