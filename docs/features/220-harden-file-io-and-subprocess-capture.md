@@ -1,6 +1,6 @@
 ---
 issue: 220
-pr: 0
+pr: 546
 area: core
 status: shipped
 date: 2026-12-15
