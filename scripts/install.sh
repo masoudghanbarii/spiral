@@ -14,8 +14,10 @@
 #
 # Exits: 2 usage, 3 checksum mismatch (nothing installed), 4 failed health
 # check (the new version directory is removed), 1 everything else (the
-# pre-flight checks included: no checksum tool, or the release lookup and
-# its API errors).
+# pre-flight checks included: an unsupported platform, no checksum tool, or
+# the release lookup and its API errors, issue #230) — and the post-checksum
+# archive traps (issue #216): a corrupt, oversized or symlink-escaping
+# archive installs nothing and removes the unpacked directory.
 set -euo pipefail
 
 # check_checksum_tool (issue #230, trap 1): the archive is worthless when
@@ -74,6 +76,19 @@ if [ -z "$home" ]; then
   home="${SPIRAL_HOME:-$HOME/.spiral}"
 fi
 
+# check_platform (issue #216): the release assets are the macOS-universal
+# binaries, so an on-machine delivery anywhere else can never pass the
+# health check — refuse before the first request instead of discovering it
+# after a full download and unpack.
+host_os="$(uname -s 2>/dev/null || true)"
+case "$host_os" in
+  Darwin) : ;;
+  *)
+    echo "install: unsupported platform '$host_os': the release assets are the macOS-universal binaries and can never pass the health check here" >&2
+    echo "install: nothing was downloaded; on-machine delivery with this installer is macOS only" >&2
+    exit 1 ;;
+esac
+
 # The pre-flight checksum-tool check (issue #230, trap 1), before any
 # network request or download step.
 check_checksum_tool
@@ -110,6 +125,26 @@ if [ ! -f "$tmp/SHA256SUMS" ]; then
   echo "install: the release does not publish SHA256SUMS" >&2
   exit 1
 fi
+
+# The size cap (issue #216): an asset may be validly checksummed against a
+# sums file the attacker also published; an archive of implausible size is
+# refused before any unpack. The default cap is 2 GiB and
+# SPIRAL_INSTALL_MAX_ARCHIVE_BYTES may lower or raise it deliberately.
+max_archive_bytes="${SPIRAL_INSTALL_MAX_ARCHIVE_BYTES:-2147483648}"
+case "$max_archive_bytes" in
+  '' | *[!0-9]*)
+    echo "install: SPIRAL_INSTALL_MAX_ARCHIVE_BYTES must be a number of bytes, got '$max_archive_bytes'" >&2
+    exit 1 ;;
+esac
+for archive in "$tmp/$tar_asset" "$tmp/$app_asset"; do
+  [ -f "$archive" ] || continue
+  size="$(wc -c <"$archive" | tr -d '[:space:]')"
+  if [ "$size" -gt "$max_archive_bytes" ]; then
+    echo "install: $(basename "$archive") is $size bytes, over the $max_archive_bytes-byte cap; refusing to unpack a release asset of that size" >&2
+    echo "install: raise SPIRAL_INSTALL_MAX_ARCHIVE_BYTES only if the release is known to carry an archive this large" >&2
+    exit 1
+  fi
+done
 
 sha256_of() { # sha256_of <file> — the hex digest, whichever tool exists
   if command -v shasum >/dev/null 2>&1; then
@@ -154,6 +189,33 @@ if [ -f "$tmp/$app_asset" ]; then
   unzip -q -o "$tmp/$app_asset" -d "$version_dir" \
     || { echo "install: could not unpack $app_asset" >&2; rm -rf "$version_dir"; exit 1; }
 fi
+
+# Step 4b (issue #216): no entry extracted from either archive may escape
+# the version directory through a symlink. A relative target cannot leave
+# the directory without a '..' component, and no absolute target may be
+# named at all, so both are refused here; a link that stays inside (as any
+# legitimate relative link does) is unpacked and installed.
+while IFS= read -r -d '' link; do
+  target="$(readlink "$link")"
+  escaped=""
+  case "$target" in
+    /*) escaped="an absolute target outside $version_dir" ;;
+  esac
+  if [ -z "$escaped" ]; then
+    IFS='/' read -r -a link_segments <<<"$target"
+    for segment in "${link_segments[@]}"; do
+      if [ "$segment" = ".." ]; then
+        escaped="a '..' traversal outside $version_dir"
+        break
+      fi
+    done
+  fi
+  if [ -n "$escaped" ]; then
+    echo "install: the release archives contain the symlink ${link#"$version_dir/"} -> $target ($escaped); refusing to install an archive that escapes the version directory" >&2
+    rm -rf "$version_dir"
+    exit 1
+  fi
+done < <(find "$version_dir" -type l -print0 2>/dev/null)
 
 # Step 5: the health check. bin/spiral --version must print the tag
 # without the leading v (the release build stamps it, ADR-0001 D16).
