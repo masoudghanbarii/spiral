@@ -447,10 +447,22 @@ fn automation_display(entry: &Value) -> Value {
 /// already set wins — the run's own metadata is the authority; a record
 /// adds only a null. Empty strings are no value.
 fn backfill_run_metadata(o: &mut Map<String, Value>, src: &Value) {
-    for key in ["automation", "stage"] {
+    // `agent`/`turn` backfill a run whose start line carried no pin
+    // (issue #210): the ledger row (or a later entry) that knows the
+    // member and the turn fills them — the same rule the metadata keys
+    // follow, the sources the fold can trust, never a guess.
+    for key in ["automation", "stage", "agent", "turn"] {
         let set = o
             .get(key)
-            .map(|v| !v.is_null() && v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false))
+            .map(|v| {
+                !v.is_null()
+                    && v.as_str()
+                        .map(|s| !s.trim().is_empty())
+                        // The pin's turn is a number, not a string: a
+                        // present turn (whatever its value) is set, and
+                        // a source turn never demotes an existing one.
+                        .unwrap_or_else(|| v.as_u64().is_some())
+            })
             .unwrap_or(false);
         if set {
             continue;
@@ -570,6 +582,16 @@ fn new_run(entry: &Value) -> Value {
     r.insert(
         "stage".into(),
         entry.get("stage").cloned().unwrap_or(nul.clone()),
+    );
+    // The pinned rotation member and its turn (issue #210): the
+    // dispatch's own fields, surfaced verbatim — `agent` names the
+    // member whose credentials funded the run, `turn` its rotation
+    // sequence position. Both null on an unpinned run — the pre-#210
+    // logs carry neither, and those runs serialise exactly as before.
+    r.insert("agent".into(), or_falsy(entry.get("agent"), nul.clone()));
+    r.insert(
+        "turn".into(),
+        entry.get("turn").cloned().unwrap_or(nul.clone()),
     );
     r.insert("queued_ts".into(), nul.clone());
     r.insert("queued_iso".into(), nul.clone());
@@ -1432,6 +1454,12 @@ pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<
             "issue": e.get("issue").cloned().unwrap_or(Value::Null),
             "action": e.get("action").cloned().unwrap_or(Value::Null),
             "delivery": e.get("delivery").cloned().unwrap_or(Value::Null),
+            // The queued pin, when the producer names one (issue #210):
+            // the member the event's turn is riding and the turn number
+            // — surfaced verbatim, null when the queued line carries
+            // neither (the pre-#210 logs serialise exactly as before).
+            "agent": e.get("agent").cloned().unwrap_or(Value::Null),
+            "turn": e.get("turn").cloned().unwrap_or(Value::Null),
             "position": e.get("queue_size").cloned().unwrap_or(Value::Null),
             "elapsed_s": match (ts, Some(now)) {
                 (Some(t), Some(n)) => serde_json::json!(round1((n - t).max(0.0))),
@@ -1691,6 +1719,12 @@ pub fn assignment_map(runs: &[Value], _now: Option<f64>) -> Value {
                     "action": run.get("action").cloned().unwrap_or(Value::Null),
                     "started_iso": run.get("started_iso").cloned().unwrap_or(Value::Null),
                     "elapsed_s": run.get("elapsed_s").cloned().unwrap_or(Value::Null),
+                    // The pinned ownership (issue #210): the member whose
+                    // credentials fund the in-flight run and the turn it
+                    // rode — the queue snapshot's own answer to "who is
+                    // next", never a guess off the queue's order.
+                    "agent": run.get("agent").cloned().unwrap_or(Value::Null),
+                    "turn": run.get("turn").cloned().unwrap_or(Value::Null),
                 }),
             );
         }

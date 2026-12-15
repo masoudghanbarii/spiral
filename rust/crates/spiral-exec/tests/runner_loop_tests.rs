@@ -3768,3 +3768,254 @@ fn the_never_started_outcomes_carry_their_verbatim_lines_again() {
         None
     );
 }
+
+// --------------------------------------------------- the rotation pin
+// (issue #210)
+
+/// A unique assignment home for one rotation test.
+fn assignment_home(label: &str) -> PathBuf {
+    let id = N.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "spiral-runner-loop-{}-assignment-{label}-{id}",
+        std::process::id() as u64
+    ))
+}
+
+/// Seeds a two-member pool (both connected) under `home`: the
+/// mutations write the rotation document, which is the configured
+/// signal itself.
+fn seed_pool(home: &std::path::Path, members: &[(&str, &str)]) {
+    let store = spiral_store::assignment_store::AssignmentStore::open(home)
+        .expect("the assignment store opens");
+    for (agent, credential) in members {
+        let revision = store.state().expect("the state reads").revision();
+        store
+            .mutate(revision, |state| {
+                state.add_member(
+                    spiral_core::assignment::AgentMember::connected(agent, credential),
+                    state.revision,
+                )
+            })
+            .expect("the member joins");
+    }
+}
+
+/// The owned `parked` spans of the store (the store's read hands back
+/// a fresh trace, so the spans are collected owned).
+fn parked_spans(store: &TraceStore) -> Vec<Span> {
+    store
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .filter(|span| span.kind == "parked")
+        .collect()
+}
+
+/// Pitfall (a) of issue #210: a *configured* rotation with an empty
+/// (or fully-ineligible) pool parks the dequeued run loudly — a
+/// distinct `parked` span names the reason, the job keeps its run
+/// id and its place (requeued), no run ever starts unpinned, and
+/// `serve` reports zero. The park is idempotent in the trail (one
+/// span per parked run) and loud once per pass on the log.
+#[test]
+fn a_configured_empty_pool_parks_the_run_and_never_falls_back() {
+    let home = assignment_home("empty-park");
+    {
+        // The document, written without a single member: configured
+        // (the file exists), dispatching impossible (EmptyRotation).
+        let assignment = spiral_store::assignment_store::AssignmentStore::open(&home)
+            .expect("the assignment store opens");
+        let revision = assignment.state().expect("the state reads").revision();
+        assignment
+            .mutate(revision, |_| {
+                Ok::<(), spiral_core::assignment::AssignmentError>(())
+            })
+            .expect("the empty pool lands");
+    }
+    let queue = JobQueue::new();
+    queue.push(job(EPOCH));
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let trace = store("assignment-park");
+    let cfg = RunnerConfig {
+        assignment: Some(spiral_exec::runner::AssignmentConfig { home: home.clone() }),
+        ..config(&["alpha"])
+    };
+    // Two passes: both spin on the empty pool (the bounded backoff
+    // between them), then the loop stops.
+    let mut now = clock(&[1000.0, 1000.5, 1001.0, 1001.5, 1100.0]);
+    let served = serve(
+        &queue,
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        &mut stop_after(2),
+        &mut now,
+        false,
+    );
+
+    assert_eq!(served, 0, "nothing ran — the pool was empty");
+    // The job is back in the line with its run id: the park never
+    // consumed it.
+    assert!(!queue.is_empty(), "the parked job is requeued");
+    // The loud records: exactly one parked span (the idempotent
+    // append keeps one per parked run), name-spelling the reason.
+    let parked = parked_spans(&trace);
+    assert_eq!(parked.len(), 1, "one span per parked run");
+    let note = attr(&parked[0], "note").as_str().expect("the note is text");
+    assert!(
+        note.contains("assignment:"),
+        "the note names the cause: {note}"
+    );
+    let scheduler_id = span_id("spiral", &format!("parked:park:{ITEM}"));
+    assert_ne!(
+        parked[0].id, scheduler_id,
+        "the id is the assignment park's own — a scheduler-parked run's span can coexist"
+    );
+    // And NO run ever started: no silent unpinned fallback, no
+    // comments, no labels.
+    assert!(
+        !trace
+            .read_item(&item())
+            .spans
+            .iter()
+            .any(|span| span.kind == "run_started"),
+        "the pool's emptiness is surfaced, never silently rerouted"
+    );
+    assert!(gh.comments().is_empty(), "nothing ran to comment on");
+
+    // The recovery: an operator joins a member — the same job (never
+    // recorded in the rotation's seen ring during the park) assigns
+    // normally on the next pass.
+    seed_pool(&home, &[("agent-a", "cred-a")]);
+    let served = serve(
+        &queue,
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        &mut stop_after(2),
+        &mut now,
+        false,
+    );
+    assert_eq!(served, 1, "the parked job ran once the pool had a member");
+    assert!(queue.is_empty());
+    let started: Vec<Span> = trace
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .filter(|span| span.kind == "run_started")
+        .collect();
+    assert_eq!(started.len(), 1);
+    assert_eq!(attr(&started[0], "agent").as_str(), Some("agent-a"));
+    assert_eq!(attr(&started[0], "turn").as_u64(), Some(1));
+}
+
+/// The turn ledger (issue #210): consecutive queued jobs ride
+/// consecutive members — the pins alternate across the pool and each
+/// run's `run_started` span names its agent and its turn. A
+/// redelivered delivery still runs unpinned (no second turn).
+#[test]
+fn the_pinned_pool_alternates_owners_across_consecutive_runs() {
+    let home = assignment_home("alternation");
+    seed_pool(&home, &[("agent-a", "cred-a"), ("agent-b", "cred-b")]);
+    let queue = JobQueue::new();
+    let mut first = job(EPOCH);
+    first.delivery = "del-1".into();
+    queue.push(first);
+    let mut second = job(EPOCH + 5.0);
+    second.delivery = "del-2".into();
+    queue.push(second);
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let trace = store("alternation");
+    let cfg = RunnerConfig {
+        assignment: Some(spiral_exec::runner::AssignmentConfig { home: home.clone() }),
+        ..config(&["alpha"])
+    };
+    // A strictly increasing clock: the run-started stamps then sort
+    // in dispatch order.
+    let curve: Vec<f64> = (0..50).map(|i| EPOCH + i as f64 * 0.5).collect();
+    let mut now = clock(&curve);
+    let served = serve(
+        &queue,
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        &mut stop_after(3),
+        &mut now,
+        false,
+    );
+    assert_eq!(served, 2, "both jobs ran");
+
+    let started: Vec<Span> = trace
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .filter(|span| span.kind == "run_started")
+        .collect();
+    assert_eq!(started.len(), 2);
+    // The pins alternate, and each names the turn it rode.
+    assert_eq!(attr(&started[0], "agent").as_str(), Some("agent-a"));
+    assert_eq!(attr(&started[0], "turn").as_u64(), Some(1));
+    assert_eq!(attr(&started[1], "agent").as_str(), Some("agent-b"));
+    assert_eq!(attr(&started[1], "turn").as_u64(), Some(2));
+
+    // No parked span: eligibility held throughout.
+    assert!(parked_spans(&trace).is_empty(), "nothing parked");
+}
+
+/// The legacy posture (issues #107, #210): no rotation document — the
+/// rotation is simply not configured — dispatches unpinned exactly as
+/// before, even though the store's unconfigured state refuses every
+/// dispatch. No park, no parked span: the pin is opt-in by document.
+#[test]
+fn an_unconfigured_rotation_dispatches_unpinned_without_parking() {
+    let home = assignment_home("legacy");
+    // Nothing seeded: no rotation.json anywhere under the home.
+    let queue = JobQueue::new();
+    queue.push(job(EPOCH));
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let trace = store("legacy");
+    let cfg = RunnerConfig {
+        assignment: Some(spiral_exec::runner::AssignmentConfig { home: home.clone() }),
+        ..config(&["alpha"])
+    };
+    let mut now = clock(&[1000.0, 1005.0, 1100.0, 1105.0, 1200.0]);
+
+    let served = serve(
+        &queue,
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        &mut stop_after(2),
+        &mut now,
+        false,
+    );
+    assert_eq!(served, 1, "the unconfigured rotation never holds the line");
+    assert!(queue.is_empty());
+    let started: Vec<Span> = trace
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .filter(|span| span.kind == "run_started")
+        .collect();
+    assert_eq!(started.len(), 1);
+    assert!(
+        started[0].attrs.get("agent").is_none(),
+        "the unconfigured dispatch is unpinned, exactly as before"
+    );
+    assert!(
+        started[0].attrs.get("turn").is_none(),
+        "an unpinned run carries no turn"
+    );
+    assert!(parked_spans(&trace).is_empty(), "nothing parked");
+}

@@ -477,6 +477,15 @@ reviewers = []
 # the production paths stay fail-soft (the ingest records the refusal and
 # the suppressed write, never a panic). Every other limit is untouched.
 
+# issue #210: the ratchet moves for the credential-rotation ownership
+# work — the dispatch-park path's pitfall suite (the loud park, the
+# alternation and the legacy-unpinned regressions), the turn-counter
+# engine and store tests, and the fold regression for the assignment
+# map/queue/run rows add 33 panicking calls, all test verdicts
+# (`.expect()`/`assert!` over the seeded rotation fixtures and parked
+# spans); the production paths stay fail-soft (the park records and
+# requeues, never a panic). Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -484,7 +493,7 @@ limit = 41
 since = "2026-12-15T23:03:15Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3603
+limit = 3636
 since = "2026-12-15T23:03:15Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

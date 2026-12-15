@@ -176,6 +176,15 @@ pub struct ItemView {
     /// pre-#126 item serialises exactly as before).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The pinned rotation agent (issue #210): the item's newest
+    /// `run_started` span's non-empty `attrs.agent` — the member whose
+    /// credentials funded the item's newest run. The *newest* one: the
+    /// pin is per-run, and the view shows the present truth, with an
+    /// older run's pin superseded by a newer run's. Unset means no run
+    /// of the item was ever pinned (the pre-#210 posture and the
+    /// unconfigured rotation serialise exactly as before).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// The reviewer the open review round names (issue #129): the newest
     /// `spiral`-sourced `review_requested` span's `attrs.reviewer`. `None`
     /// while no review round ever opened.
@@ -725,6 +734,19 @@ pub fn fold(spans: &[Span]) -> ItemView {
     // first span that carried one — read after the span loop in the
     // same one place as its siblings (`owners::first_in`).
     view.owner = crate::owners::first_in(spans);
+    // The pinned rotation agent (issue #210): the item's newest
+    // `run_started` span's non-empty `attrs.agent`, read after the
+    // span loop in the same one place — the run's own record of the
+    // member whose credentials funded it, the newest pin being the
+    // view's present truth.
+    view.agent = spans
+        .iter()
+        .rev()
+        .filter(|span| span.kind == "run_started")
+        .find_map(|span| match span.attrs.get("agent") {
+            Some(Value::String(agent)) if !agent.is_empty() => Some(agent.clone()),
+            _ => None,
+        });
     // The granular failure reason (issue #212): read once, after the
     // span loop, from the item's newest stop — `Failed` is a real
     // failure and names its step, `Interrupted` and `Partial` carry

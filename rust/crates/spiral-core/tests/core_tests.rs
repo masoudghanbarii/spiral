@@ -181,7 +181,8 @@ fn test_pair_in_flight() {
     let expected = serde_json::json!({"masoudghanbarii/R#30": {
         "run_id": 7, "issue": 30, "repo": "masoudghanbarii/R",
         "event": "issues", "action": "opened",
-        "started_iso": ts(t_started), "elapsed_s": 30.0}});
+        "started_iso": ts(t_started), "elapsed_s": 30.0,
+        "agent": serde_json::Value::Null, "turn": serde_json::Value::Null}});
     assert!(
         py_eq(&p["assignments"], &expected),
         "assignments mismatch: {} vs {expected}",
@@ -304,6 +305,100 @@ fn a_run_row_carries_the_automations_name_and_stage_key() {
     let r = &p["recent_runs"][0];
     assert!(r["automation"].is_null());
     assert!(r["stage"].is_null());
+}
+
+#[test]
+fn a_run_row_surfaces_the_pinned_owner_and_turn() {
+    // The pinned ownership (issue #210) folds from four homes at once:
+    // the daemon's start line, a ledger row (the backfill), the queue
+    // line, and the assignment map — pass-through only, `null` when
+    // the sources name neither (the pre-#210 posture serialises
+    // exactly as before).
+    let (t0, t2) = (100.0, 111.5);
+
+    // 1. The start line names the member and its turn: the in-flight
+    //    row, the assignment map and the queue row all carry them.
+    let queued = serde_json::json!({
+        "ts": ts(t0), "kind": "queued", "event": "issues",
+        "repo": "masoudghanbarii/R", "issue": 30, "action": "opened",
+        "delivery": "d1", "queue_size": 1,
+        "agent": "agent-a", "turn": 1
+    });
+    let seen = serde_json::json!({
+        "ts": ts(t0 + 1.0), "kind": "event_seen", "event": "issues",
+        "delivery": "d1", "signature": true
+    });
+    // A second queued line that is never dispatched: the queue
+    // snapshot keeps it, and the queued pin rides the row.
+    let queued_waiting = serde_json::json!({
+        "ts": ts(t0 + 2.0), "kind": "queued", "event": "issues",
+        "repo": "masoudghanbarii/R", "issue": 31, "action": "opened",
+        "delivery": "d2", "queue_size": 2,
+        "agent": "agent-b", "turn": 2
+    });
+    let p = build(
+        vec![one_text(vec![
+            seen.to_string(),
+            queued.to_string(),
+            queued_waiting.to_string(),
+            run_line_kw(
+                t0 + 10.0,
+                2,
+                "masoudghanbarii/R",
+                30,
+                &[
+                    ("agent", Value::String("agent-a".into())),
+                    ("turn", Value::from(1)),
+                ],
+            ),
+        ])],
+        None,
+        Some(t0 + 30.0),
+    );
+    let inflight = &p["in_flight"].as_array().unwrap()[0];
+    assert_eq!(inflight["agent"], serde_json::json!("agent-a"));
+    assert_eq!(inflight["turn"], serde_json::json!(1));
+    let q = &p["queue"].as_array().unwrap()[0];
+    assert_eq!(q["issue"], serde_json::json!(31));
+    assert_eq!(q["agent"], serde_json::json!("agent-b"));
+    assert_eq!(q["turn"], serde_json::json!(2));
+    assert_eq!(
+        p["assignments"]["masoudghanbarii/R#30"]["agent"],
+        serde_json::json!("agent-a")
+    );
+    assert_eq!(
+        p["assignments"]["masoudghanbarii/R#30"]["turn"],
+        serde_json::json!(1)
+    );
+
+    // 2. The start line predates the naming: the ledger row backfills
+    //    both — a run whose dispatch was logged pre-pin still reads.
+    let ledger = serde_json::json!({"runs": [{"ts": ts(t2), "ts_epoch": t2,
+        "run_id": 5, "repo": "masoudghanbarii/R", "issue": 30, "status": "success",
+        "duration_s": 12.0, "agent": "agent-b", "turn": 3}]});
+    let p = build(
+        vec![one_text(vec![run_line(t0, 5)])],
+        Some(ledger),
+        Some(t2 + 1.0),
+    );
+    let r = &p["recent_runs"][0];
+    assert_eq!(r["agent"], serde_json::json!("agent-b"));
+    assert_eq!(r["turn"], serde_json::json!(3));
+
+    // 3. Neither source names a pin: both keys present and null — the
+    //    row shape is stable, and an unpinned (legacy or duplicate)
+    //    run serialises exactly as before.
+    let p = build(
+        vec![one_text(vec![
+            run_line(t0, 4),
+            finish_line_kw(t2, 4, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    let r = &p["recent_runs"][0];
+    assert!(r["agent"].is_null());
+    assert!(r["turn"].is_null());
 }
 
 #[test]

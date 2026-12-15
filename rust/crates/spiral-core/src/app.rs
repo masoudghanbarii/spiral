@@ -5386,6 +5386,8 @@ mod tests {
             run: 1,
             factory: factory.to_string(),
             model: None,
+            agent: None,
+            turn: None,
             fallbacks: 0,
             ci_runs: 0,
             ci_red: 0,

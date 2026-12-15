@@ -1728,3 +1728,52 @@ fn a_refusal_supersedes_an_earlier_refusal_wholesale() {
         "the newest refusal's reasons replace the older ones wholesale"
     );
 }
+
+/// The pinned rotation agent (issue #210): the item's *newest* run's
+/// pin is the view's present truth — an older run's pin is superseded
+/// by a newer run's, and an item never pinned serialises exactly as
+/// before (no key on the wire).
+#[test]
+fn the_view_names_the_newest_pinned_run_and_an_unpinned_item_has_none() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    // Two pinned runs: turn 1 rode agent-a, turn 2 rode agent-b. The
+    // newer pin wins.
+    let view = fold(&[
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(1),
+            json!({"agent": "agent-a", "turn": 1}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_started",
+            Some(2),
+            json!({"agent": "agent-b", "turn": 2}),
+        ),
+    ]);
+    assert_eq!(view.agent.as_deref(), Some("agent-b"));
+
+    // A later unpinned run (a duplicate delivery's redelivery, the
+    // #107 posture) does not erase the last pin the trail names.
+    let view = fold(&[
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(1),
+            json!({"agent": "agent-a", "turn": 1}),
+        ),
+        sp("2026-12-10T10:00:00Z", "run_started", Some(2), json!({})),
+    ]);
+    assert_eq!(view.agent.as_deref(), Some("agent-a"));
+
+    // Never pinned: the key simply does not exist.
+    let view = fold(&[sp(
+        "2026-12-10T09:00:00Z",
+        "run_started",
+        Some(1),
+        json!({}),
+    )]);
+    assert!(view.agent.is_none(), "no pin, no key");
+    let _ = item;
+}

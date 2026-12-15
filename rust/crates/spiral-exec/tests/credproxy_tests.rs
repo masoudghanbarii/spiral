@@ -987,6 +987,7 @@ fn run_one_pins_the_lease_and_span_to_the_rotation_member() {
     let pinned = spiral_core::assignment::Assignment {
         agent_id: "agent-b".to_string(),
         credential: id_b.clone(),
+        turn: 1,
     };
     let mut now = clock(&[1000.0, 1000.0, 1001.0, 1100.0, 1105.0, 1105.0]);
 

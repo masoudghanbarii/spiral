@@ -183,6 +183,8 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
             "run",
             "factory",
             "model",
+            "agent",
+            "turn",
             "fallbacks",
             "ci_runs",
             "ci_red",
@@ -198,6 +200,11 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
             "escaped",
         ]
     );
+    // The pinned ownership (issue #210) rides in the new columns: the
+    // fixture's runs carry no pin, so both read null — the unpinned
+    // posture's spelling.
+    assert_eq!(cards[2]["agent"], serde_json::json!(null));
+    assert_eq!(cards[2]["turn"], serde_json::json!(null));
     // The in-flight card's classification is spelled out beside it.
     assert_eq!(
         cards[0]["classification"],

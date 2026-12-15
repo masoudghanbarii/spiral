@@ -113,9 +113,10 @@ const phases=(r.queue_s!=null&&r.execution_s!=null)?'queue '+fmtS(r.queue_s)+' �
 return '<tr tabindex="0" data-row="1" aria-label="run of #'+esc(r.issue)+'"><td>'+runPill(r)+'</td><td>#'+esc(r.issue)+'</td><td class="dim">'+
 esc(String(r.repo||'').split('/')[1]||r.repo||'—')+'</td>'+
 '<td>'+esc(runLabel(r))+'</td><td>'+esc(r.run_id==null?'—':r.run_id)+'</td>'+
+'<td class="dim">'+esc(r.agent||'—')+(r.turn!=null?' <span class="pill">turn '+esc(r.turn)+'</span>':'')+'</td>'+
 '<td>'+shortIso(r.started_iso)+'</td><td title="'+esc((phases?'total run time — '+phases:'').trim())+'">'+(live?'<span class="dim">total '+fmtS(el)+'</span>':fmtS(el))+'</td>'+
 '<td>'+transcriptCell(r,live)+'</td></tr>';}
-const TH='<tr><th>status</th><th>issue</th><th>repo</th><th>event</th><th>run</th><th>started</th><th>total run time</th><th>transcript</th></tr>';
+const TH='<tr><th>status</th><th>issue</th><th>repo</th><th>event</th><th>run</th><th>agent</th><th>started</th><th>total run time</th><th>transcript</th></tr>';
 async function poll(){try{const res=await fetch('/api/lifecycle',{cache:'no-store'});
 if(!res.ok)throw new Error('HTTP '+res.status);
 const d=await res.json();render(d);
@@ -153,10 +154,10 @@ if(!d.in_flight.length)inf.innerHTML='<span class="dim">idle — no agent runnin
 else inf.innerHTML='<table>'+TH+d.in_flight.map(r=>runRow(r,true)).join('')+'</table>';
 const q=document.getElementById('queue');
 if(!d.queue.length)q.innerHTML='<span class="dim">empty</span>';
-else q.innerHTML='<table><tr><th>pos (qsize)</th><th>issue</th><th>event/action</th><th>repo</th><th>queued at</th><th>wait</th></tr>'+
+else q.innerHTML='<table><tr><th>pos (qsize)</th><th>issue</th><th>event/action</th><th>repo</th><th>agent</th><th>queued at</th><th>wait</th></tr>'+
 d.queue.map(qe=>'<tr><td>#'+esc(qe.position)+'</td><td>#'+esc(qe.issue)+'</td><td>'+
 esc(qe.event||'')+'/'+esc(qe.action||'')+'</td><td class="dim">'+
-esc(String(qe.repo||'').split('/')[1]||'')+'</td><td>'+shortIso(qe.ts)+
+esc(String(qe.repo||'').split('/')[1]||'')+'</td><td class="dim">'+esc(qe.agent||'—')+(qe.turn!=null?' <span class="pill">turn '+esc(qe.turn)+'</span>':'')+'</td><td>'+shortIso(qe.ts)+
 (qe.stale?' <span class="pill warn">stale (daemon restarted)</span>':'')+'</td><td>'+fmtS(qe.elapsed_s)+'</td></tr>').join('')+'</table>'+
 ((d.queue_drops||[]).length?'<div class="dim" style="padding:6px 8px 0">recent queue_full_drop events: '+
 esc(d.queue_drops.length)+'</div>':'');
@@ -242,8 +243,8 @@ function renderItems(d){const el=document.getElementById('workitems');
 const items=d.items||[];
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+
-'</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'—')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td></tr>';});
-el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th></tr>'+rows+'</table>'+
+'</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'—')+'</td><td class="dim">'+esc(it.agent||'—')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td></tr>';});
+el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';
 renderBoard(d);}
 const BOARD=['intake','plan','build','verify','merge','release','deploy','failed','improve'];

@@ -167,6 +167,19 @@ pub struct Scorecard {
     /// `attrs.model` of the last `run_started` or `model_retry` span of
     /// the run — the model the run ended up on.
     pub model: Option<String>,
+    /// `attrs.agent` of the run's `run_started` span (issue #210): the
+    /// rotation member whose credentials funded the run, with the turn
+    /// number the pin rode on `attrs.turn`. Traceability, not inference
+    /// — "whose credentials ran this job" is answered by the run's own
+    /// record. `None` on an unpinned run (the pre-#210 posture and the
+    /// unconfigured rotation serialise exactly as before).
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// `attrs.turn` of the run's `run_started` span (issue #210): the
+    /// rotation turn the pinned run rode — the sequence position the
+    /// alternation reads. `None` on an unpinned run.
+    #[serde(default)]
+    pub turn: Option<u64>,
     /// Number of `model_retry` spans (fallbacks used).
     pub fallbacks: usize,
     /// Number of `ci_completed` spans.
@@ -360,6 +373,8 @@ fn score_run(
         run,
         factory: String::new(),
         model: None,
+        agent: None,
+        turn: None,
         fallbacks: 0,
         ci_runs: 0,
         ci_red: 0,
@@ -420,6 +435,11 @@ fn score_run(
                     card.factory = span.factory.clone();
                 }
                 card.model = attr_str(&span.attrs, "model");
+                // The pinned rotation member and its turn (issue #210):
+                // read straight off the run's own `run_started` span —
+                // `None` on an unpinned run, both fields independently.
+                card.agent = attr_str(&span.attrs, "agent");
+                card.turn = span.attrs.get("turn").and_then(Value::as_u64);
                 // The run's external origin (issue #121), read straight
                 // off the run's own `run_started` span — never derived
                 // from the run number or the item ref. A blank one is

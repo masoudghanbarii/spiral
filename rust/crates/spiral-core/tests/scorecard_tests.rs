@@ -1325,3 +1325,35 @@ fn scorecard_leaves_the_url_unset_when_the_run_carries_none() {
         );
     }
 }
+
+/// The pinned rotation member and its turn (issue #210): read off the
+/// run's own `run_started` span — both fields independently, `None`
+/// on an unpinned run.
+#[test]
+fn the_scorecard_names_the_pinned_member_and_turn() {
+    let pinned = vec![
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(9),
+            json!({"agent": "agent-a", "turn": 3, "model": "ollama-cloud/m"}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(9),
+            json!({"status": "success"}),
+        ),
+    ];
+    let cards = scorecards(&pinned);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].agent.as_deref(), Some("agent-a"));
+    assert_eq!(cards[0].turn, Some(3));
+
+    // The unpinned run (the pre-#210 posture and the duplicate's): the
+    // fields simply stay None.
+    let cards = scorecards(&answered_run(11));
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].agent.is_none());
+    assert!(cards[0].turn.is_none());
+}

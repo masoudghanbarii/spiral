@@ -1076,6 +1076,14 @@ pub fn run_one(
             Value::String(text.into()),
         );
     }
+    // The rotation turn (issue #210): the number the pinned dispatch
+    // rode, on the run's own record — the state fold, the scorecard
+    // and the API answer "which member, on which turn" off it, never
+    // by inference. Absent on an unpinned run — the same schema the
+    // pre-rotation fleet carried.
+    if let Some(pin) = pinned {
+        started.attrs.insert("turn".into(), json!(pin.turn));
+    }
     append(store, &started);
 
     // In-flight visibility, warn-only like the daemon's apply.
@@ -2711,6 +2719,10 @@ pub fn serve(
     // The reconcile's last look (issues #141, #174): bounded like the
     // empty-queue wait, so an idle loop never spins on the store.
     let mut last_reconcile = f64::NEG_INFINITY;
+    // The loud park's dedupe (issue #210): (item, run, reason) pairs
+    // the loop already named on stderr — a spinning park stays silent
+    // after its first line, a new park (or a new reason) shouts again.
+    let mut parked_notices: BTreeSet<(String, u64, String)> = BTreeSet::new();
     // The scheduling pass's clock (issue #242): the pass re-plans on a
     // push or once per interval — and only when the factory arms it;
     // the default configuration runs the loop exactly as before.
@@ -2780,15 +2792,57 @@ pub fn serve(
             }
             continue;
         };
-        // The dequeue-time pin (issue #107): the rotation hands the
-        // dequeued run its agent, and the run's credential lease rides
-        // that agent's credential for the run's whole duration. A busy
-        // rotation is answered by retrying once and then dispatching
-        // unpinned — the queue never waits on an operator's mutation.
-        let pinned = config
-            .assignment
-            .as_ref()
-            .and_then(|assignment| pinned_agent(assignment, &job.delivery));
+        // The dequeue-time pin (issues #107, #210): the rotation hands
+        // the dequeued run its agent, and the run's credential lease
+        // rides that agent's credential for the run's whole duration.
+        // A configured rotation that cannot dispatch parks the job
+        // with its reason (the loud #210 posture — a silent unpinned
+        // fallback never outranks a configured pool); an unconfigured
+        // rotation dispatches exactly as before.
+        let pinned = match config.assignment.as_ref() {
+            None => None,
+            Some(assignment) => match dispatch_query(assignment, &job.delivery) {
+                DispatchPin::Pinned(assignment) => Some(assignment),
+                DispatchPin::Unpinned => None,
+                DispatchPin::Unavailable(reason) => {
+                    // Pitfall (a) of issue #210: a configured-but-empty
+                    // (or fully-ineligible) pool is a loud park, not a
+                    // silent fallback. The job keeps its run id and its
+                    // place in the line; the parked span names the
+                    // reason in the state table (the API's item fold)
+                    // and the daemon log names it too — once per
+                    // (item, run, reason), not once per spin. No turn
+                    // is numbered and no delivery recorded (the engine
+                    // refuses whole), so once a member is eligible the
+                    // same job dispatches normally — the park recovers
+                    // with the operator's action, no re-queue ticket
+                    // needed.
+                    let item = job.item.to_string();
+                    let already_shouted = !parked_notices.insert((item, run, reason.clone()));
+                    if !already_shouted {
+                        eprintln!("spiral runner: run {run} parked: {reason}");
+                    }
+                    let ts = iso(Some(now())).unwrap_or_default();
+                    append(
+                        store,
+                        &assignment_parked_span(
+                            &job.item,
+                            run,
+                            &reason,
+                            &ts,
+                            &config.factory_version,
+                        ),
+                    );
+                    queue.requeue_front(job.clone(), run);
+                    // The bounded backoff (the same spin bound the
+                    // all-deferred line parks with): the next pass
+                    // re-asks the rotation — the pool may have been
+                    // repaired since.
+                    std::thread::sleep(std::time::Duration::from_millis(ROTATION_PARK_BACKOFF_MS));
+                    continue;
+                }
+            },
+        };
         let outcome = run_one(
             github,
             agent,
@@ -2812,23 +2866,101 @@ pub fn serve(
     }
 }
 
-/// The dispatch query (issue #107): the rotation's next eligible agent
-/// for this delivery, from the store's non-blocking turn-taking. A busy
-/// rotation is retried once, then the run goes unpinned for this
-/// dispatch — retryable-busy, never a blocking wait. A refused or
-/// duplicate-dispatched event (`None` in both) runs unpinned too: the
-/// duplicate guard inside the store means a redelivered event never
-/// spends a second turn even when the intake's in-memory guard forgot
-/// it across a restart.
-fn pinned_agent(config: &AssignmentConfig, delivery: &str) -> Option<Assignment> {
+/// The dispatch query's answer (issues #107, #210): one of the three
+/// postures the dequeue-time pin can take.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DispatchPin {
+    /// The run is pinned: the assignment the run's credential lease
+    /// and ownership attribution ride.
+    Pinned(Assignment),
+    /// The run dispatches unpinned, exactly as the pre-rotation
+    /// runner did — the legacy posture, for a rotation that is not
+    /// configured (no document, the opt-in flow's before state) and
+    /// for a delivery that already spent its turn (the duplicate
+    /// guard: a redelivered event never runs pinned twice).
+    Unpinned,
+    /// The rotation is configured and cannot dispatch now. The loud
+    /// posture of issue #210: the job parks with this reason, and no
+    /// silent fallback to the default credential path ever outranks
+    /// the pin.
+    Unavailable(String),
+}
+
+/// The bounded backoff of the dispatch park (issue #210), in
+/// milliseconds: the loop re-asks the rotation on this clock while it
+/// waits for a member to become eligible — a human-scale action needs
+/// no sub-second spin, and a push wakes the loop's other duties
+/// regardless.
+pub const ROTATION_PARK_BACKOFF_MS: u64 = 250;
+
+/// The dispatch query (issues #107, #210): the rotation's next
+/// eligible agent for this delivery, from the store's non-blocking
+/// turn-taking. A busy rotation is retried once, in place — then the
+/// distinction that keeps pitfall (a) loud: a configured rotation (the
+/// document exists) answers **any** refusal — a persistent busy, an
+/// empty or fully-ineligible pool, a refused or unreadable document —
+/// with [`DispatchPin::Unavailable`]; the job parks with the reason.
+/// An absent document is the unconfigured rotation, and its refusals
+/// dispatch unpinned exactly as #107 shipped (the store's own rule: a
+/// missing document is an empty, unconfigured rotation).
+fn dispatch_query(config: &AssignmentConfig, delivery: &str) -> DispatchPin {
     use spiral_store::assignment_store::AssignmentStore;
-    let store = AssignmentStore::open(&config.home).ok()?;
+    let store = match AssignmentStore::open(&config.home) {
+        Ok(store) => store,
+        Err(e) => {
+            // The store itself is unread: fail-closed. Whether the
+            // rotation were configured or not is unknown — a loud park
+            // beats a silent guess in either direction.
+            return DispatchPin::Unavailable(format!("the assignment store is unavailable: {e}"));
+        }
+    };
+    let configured = store.has_document();
     for attempt in 0..2 {
         match store.next_task_agent(delivery) {
-            Ok(assignment) => return assignment,
+            Ok(Some(assignment)) => return DispatchPin::Pinned(assignment),
+            Ok(None) => {
+                // A duplicate delivery (an already-processed event) or
+                // an unpinned-nothing: no second turn, the run goes
+                // out unpinned (the #107 posture).
+                return DispatchPin::Unpinned;
+            }
             Err(e) if e.is_retryable() && attempt == 0 => continue,
-            Err(_) => return None,
+            Err(e) => {
+                if !configured {
+                    // No rotation document: an empty, unconfigured
+                    // rotation dispatches unpinned — the #107 posture
+                    // the opt-in flow depends on.
+                    return DispatchPin::Unpinned;
+                }
+                return DispatchPin::Unavailable(e.to_string());
+            }
         }
     }
-    None
+    unreachable!("the retry loop returns from every arm");
+}
+
+/// The span a parked job records (issue #210): the fold's `parked`
+/// kind — the state table (the API's item fold) shows the exclusion —
+/// with the reason in the `note` and the run id in `run`, so the
+/// parked job is answerable on the API: *this run waited because* the
+/// pool was empty or ineligible, not silently rerouted. The id carries
+/// the run id (a requeue keeps its run id, so one parked job stays one
+/// span; a later parking after a recovery is a new run with a fresh
+/// record).
+fn assignment_parked_span(item: &ItemRef, run: u64, reason: &str, ts: &str, factory: &str) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("item".into(), json!(item.to_string()));
+    attrs.insert("run".into(), json!(run));
+    attrs.insert("note".into(), json!(format!("assignment: {reason}")));
+    Span::new(
+        spiral_core::span::span_id("spiral", &format!("parked:assignment:{item}:{run}")),
+        ts.to_string(),
+        Some(item.clone()),
+        None,
+        spiral_core::span::Stage::Plan,
+        "parked",
+        "spiral",
+        factory,
+        attrs,
+    )
 }
