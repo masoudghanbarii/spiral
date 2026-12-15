@@ -73,6 +73,7 @@ fn empty_factory() -> Factory {
         stuck: None,
         merge_gate: Default::default(),
         flags: None,
+        runbook: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
@@ -472,6 +473,87 @@ fn a_pass_verdict_completes_the_status_with_success() {
         )
         .is_empty());
     }
+}
+
+#[test]
+fn a_pass_verdict_with_a_blocked_playbook_parks_with_the_gate_reason() {
+    // Pitfall 1 of issue #231, at the decision layer: the factory
+    // declares an independent-review step, no passing outcome for the
+    // head SHA is on file, and the passing verdict the gate refuses
+    // becomes the park instead of the merge-ready status. The item
+    // stays in verification until its review step is recorded.
+    let playbook = factory_with_delivery_playbook();
+    let view = verifying_pr(29, SHA, 5);
+    let spans = vec![verdict_span_of(
+        29,
+        SHA,
+        Overall::Pass,
+        "2026-12-11T00:00:01Z",
+    )];
+    let actions = decide(&[view], &done_keys(&[]), &spans, &playbook);
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(
+        actions[0],
+        Action::Park {
+            item: item(29),
+            sha: SHA.into(),
+            note: "step 0 (independent-review): no recorded outcome".into(),
+        }
+    );
+    // Once the review step's passing outcome is on file for the head
+    // SHA, the same pass releases the transition with the success
+    // status as before.
+    let outcomes = vec![verdict_span_of(
+        29,
+        SHA,
+        Overall::Pass,
+        "2026-12-11T00:00:01Z",
+    )];
+    let review = spiral_core::runbook::step_entry_span(
+        &factory_with_delivery_playbook()
+            .runbook
+            .expect("a runbook")
+            .delivery
+            .expect("a playbook"),
+        0,
+        true,
+        &item(29),
+        Some(1),
+        spiral_core::span::Stage::Verify,
+        SHA,
+        "2026-12-11T00:00:02Z",
+        "factory 1.0.0",
+    )
+    .expect("a span");
+    let mut spans = outcomes;
+    spans.push(review);
+    let actions = decide(
+        &[verifying_pr(29, SHA, 5)],
+        &done_keys(&[]),
+        &spans,
+        &factory_with_delivery_playbook(),
+    );
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert!(actions[0].key().contains("success"));
+}
+
+/// The empty factory with a `[runbook.delivery]` playbook of one
+/// blocking independent-review step (issue #231).
+fn factory_with_delivery_playbook() -> Factory {
+    let mut factory = empty_factory();
+    factory.runbook = Some(spiral_core::runbook::Runbook {
+        delivery: Some(spiral_core::runbook::DeliveryPlaybook {
+            steps: vec![spiral_core::runbook::PlaybookStep {
+                step_type: spiral_core::runbook::StepType::IndependentReview,
+                context: spiral_core::runbook::StepContext::Fresh,
+                gate: spiral_core::runbook::GatePolicy::Block,
+                reviewer: None,
+            }],
+        }),
+        rsi: None,
+        scheduled: None,
+    });
+    factory
 }
 
 #[test]

@@ -19,6 +19,7 @@ use spiral_core::governance::DiffSummary;
 use spiral_test_timing::WallClock;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -213,6 +214,29 @@ pub trait AgentRunner {
         let _ = (repo_dir, worktree);
         None
     }
+
+    /// The run's primary worktree checkout on disk (issue #231): the
+    /// directory `git worktree list` names for the branch
+    /// `opencode/<worktree>` — the delivery playbook's format check
+    /// walks it, untracked files included. `None` when no worktree
+    /// carries the branch (or git could not say) — the step fails
+    /// open, the run is never failed for a checkout its reader could
+    /// not see. The default: never readable.
+    fn worktree_path(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<PathBuf> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The run's worktree branch's head SHA (issue #231): what the
+    /// build's commits sit at, as `rev-parse` names the branch — the
+    /// SHA the recorded step outcomes stamp, so the delivery gate
+    /// scoped to a head SHA reads only this cycle's outcomes. `None`
+    /// when the branch cannot be read — fail open, as the gates do.
+    /// The default: never readable.
+    fn worktree_head_sha(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<String> {
+        let _ = (repo_dir, worktree);
+        None
+    }
 }
 
 /// Where the agent's binary path lives: `local.toml` under the spiral
@@ -305,6 +329,44 @@ impl OpenCodeRunner {
 }
 
 impl AgentRunner for OpenCodeRunner {
+    /// The run's primary worktree checkout on disk (issue #231): the
+    /// directory `git worktree list` names for the branch
+    /// `opencode/<worktree>` — the delivery playbook's format check
+    /// walks it, untracked files included. The literal branch first;
+    /// a collision variant's checkout answers only when the literal
+    /// one has none. `None` fails the step open.
+    fn worktree_path(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<PathBuf> {
+        for branch in [
+            format!("refs/heads/opencode/{worktree}"),
+            self.worktree_branch(repo_dir, worktree)?,
+        ] {
+            for (path, listed) in Self::git_worktrees(repo_dir) {
+                if listed.as_deref() == Some(branch.as_str()) {
+                    return Some(PathBuf::from(path));
+                }
+            }
+        }
+        None
+    }
+
+    /// The run's worktree branch's head SHA (issue #231): what the
+    /// build's commits sit at, as `rev-parse` names the branch — the
+    /// SHA the recorded step outcomes stamp, so the delivery gate
+    /// scoped to a head SHA reads only this cycle's outcomes. `None`
+    /// when the branch cannot be read; fail open, as the gates do.
+    fn worktree_head_sha(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<String> {
+        let branch = self.worktree_branch(repo_dir, worktree)?;
+        let output = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", &branch])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (sha.len() == 40).then_some(sha)
+    }
+
     fn complete(&self, prompt: &str, model: &str, timeout_s: u64) -> Result<String, AgentError> {
         // A new empty temporary directory: the agent has no repository
         // and nothing to write over (issue #29).
@@ -775,6 +837,56 @@ impl OpenCodeRunner {
             .filter(|line| !line.is_empty())
             .map(str::to_string)
             .collect()
+    }
+
+    /// The run's worktree branch, git's full `refs/heads/` form: the
+    /// literal `opencode/<worktree>` when it exists, else the
+    /// lexicographically last collision variant — the run's work is
+    /// whichever branch the attempts left, and a named one beats an
+    /// unnamed doubt.
+    fn worktree_branch(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<String> {
+        let mut branches = self.worktree_branches(repo_dir, worktree);
+        branches.sort();
+        branches.pop()
+    }
+
+    /// `git worktree list --porcelain`'s blocks, one `(path, branch)`
+    /// pair per detached-or-not worktree; an unreadable list is an
+    /// empty one — the reader fails open.
+    fn git_worktrees(repo_dir: &std::path::Path) -> Vec<(String, Option<String>)> {
+        let Ok(output) = Command::new("git")
+            .args([
+                "-C",
+                &repo_dir.to_string_lossy(),
+                "worktree",
+                "list",
+                "--porcelain",
+            ])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        let mut blocks: Vec<(String, Option<String>)> = Vec::new();
+        let mut current: Option<(String, Option<String>)> = None;
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                if let Some(finished) = current.take() {
+                    blocks.push(finished);
+                }
+                current = Some((path.trim().to_string(), None));
+            } else if let Some(branch) = line.strip_prefix("branch ") {
+                if let Some(entry) = current.as_mut() {
+                    entry.1 = Some(branch.trim().to_string());
+                }
+            }
+        }
+        if let Some(finished) = current.take() {
+            blocks.push(finished);
+        }
+        blocks
     }
 }
 

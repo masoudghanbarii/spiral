@@ -526,6 +526,11 @@ fn build_runner_wiring<'a>(
                 }),
             frozen_paths: factory.frozen.paths.clone(),
             capability_modes: spiral_core::context::modes_map(&factory.modes),
+            runbook_scheduled: factory
+                .runbook
+                .as_ref()
+                .and_then(|book| book.scheduled.as_ref())
+                .and_then(spiral_core::runbook::scheduled_note),
         },
         // The skill and principle registries (issue #153): loaded above,
         // the router's input; every attempt selects and injects.
@@ -536,6 +541,13 @@ fn build_runner_wiring<'a>(
         // (2000 lines, the module's lock/snapshot exclusions), the
         // runs guarded exactly the default posture.
         diff_guard: spiral_core::diff_guard::GuardConfig::from_factory(factory),
+        // The delivery playbook (issue #231): the build-time steps a
+        // successful run executes and records — a factory without
+        // `[runbook.delivery]` builds exactly as before.
+        runbook: factory
+            .runbook
+            .as_ref()
+            .and_then(|runbook| runbook.delivery.clone()),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

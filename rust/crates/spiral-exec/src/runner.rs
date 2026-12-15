@@ -22,7 +22,7 @@
 
 use crate::agent::AgentRunner;
 use crate::github::GitHub;
-use serde_json::Value;
+use serde_json::{json, Value};
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
 use spiral_core::context::ContextPropagationConfig;
@@ -38,8 +38,8 @@ use spiral_core::runner::{
 };
 use spiral_core::scheduler::{self as scheduler, SchedItem};
 use spiral_core::skills::SkillSet;
-use spiral_core::span::ItemRef;
-use spiral_store::trace::TraceStore;
+use spiral_core::span::{ItemRef, Span};
+use spiral_store::trace::{AppendStatus, TraceStore};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -153,6 +153,13 @@ pub struct RunnerConfig {
     /// table empty) schedules exactly as before: arrival order, no
     /// deferrals, no caps, no parks.
     pub scheduling: spiral_core::scheduler::SchedulingConfig,
+    /// The `[runbook.delivery]` playbook (issue #231): the ordered
+    /// steps a successful build records outcomes for — the format
+    /// check runs over the run's worktree (untracked files included)
+    /// and its outcome lands as a `runbook_step` span stamped with the
+    /// branch's head SHA. `None` (the table absent) runs exactly as
+    /// before: no extra steps, no extra spans.
+    pub runbook: Option<spiral_core::runbook::DeliveryPlaybook>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -646,6 +653,117 @@ pub fn next_run_id() -> u64 {
     NEXT.fetch_add(1, Ordering::SeqCst)
 }
 
+/// The run's finish, stamped for the RSI runbook (issue #231): a run on
+/// an improvement item — its labels carry the engine's
+/// `factory-improvement` label — is an RSI run, and its `run_finished`
+/// span carries `runbook = "rsi"`, so the runbook's budget breaker
+/// measures the loop's consumed minutes straight off the trace without
+/// any other bookkeeping (see `spiral_core::runbook::rsi_state_from_spans`).
+#[allow(clippy::too_many_arguments)]
+fn run_finished_for(
+    labels: &[String],
+    run: u64,
+    status: &str,
+    model: Option<&str>,
+    session: Option<&str>,
+    effort: Option<&str>,
+    duration_s: f64,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut span = run_finished_span(
+        run,
+        status,
+        model,
+        session,
+        effort,
+        duration_s,
+        ts,
+        factory_version,
+    );
+    if labels
+        .iter()
+        .any(|label| label == spiral_core::signatures::IMPROVE_LABEL)
+    {
+        span.attrs.insert("runbook".into(), json!("rsi"));
+    }
+    span
+}
+
+/// The delivery playbook's build-time check steps (issue #231): a
+/// successful build executes the playbook's format check over the run's
+/// worktree — the full tree, git's untracked files included, the
+/// pitfall the walker exists for — and records one `runbook_step` span
+/// per step, stamped with the worktree branch's head SHA, so the
+/// verify stage's delivery gate reads a real outcome for this cycle's
+/// SHA. A failed check records its failure honestly — the gate, not
+/// the run's exit code, holds the transition.
+///
+/// Fail-open everywhere the gates fail open: a worktree or branch the
+/// reader cannot see, or an unreadable walk, records nothing — a
+/// recorded step is one that was actually judged.
+#[allow(clippy::too_many_arguments)]
+fn record_playbook_checks(
+    playbook: &spiral_core::runbook::DeliveryPlaybook,
+    agent: &dyn AgentRunner,
+    repo_dir: &std::path::Path,
+    worktree: &str,
+    item: &ItemRef,
+    run: u64,
+    store: &TraceStore,
+    ts: &str,
+    factory_version: &str,
+) {
+    if !playbook
+        .steps
+        .iter()
+        .any(|step| step.step_type == spiral_core::runbook::StepType::FormatCheck)
+    {
+        return;
+    }
+    let Some(wt_path) = agent.worktree_path(repo_dir, worktree) else {
+        return;
+    };
+    let Some(head) = agent.worktree_head_sha(repo_dir, worktree) else {
+        return;
+    };
+    let formatter = crate::format_check::RustFmt {
+        edition: crate::format_check::repo_rs_edition(&wt_path),
+    };
+    let passed = match crate::format_check::run(&wt_path, &formatter) {
+        Ok(()) => true,
+        Err(report) => {
+            eprintln!("spiral runner: runbook format check failed for {item}: {report}");
+            false
+        }
+    };
+    for (index, step) in playbook.steps.iter().enumerate() {
+        if step.step_type != spiral_core::runbook::StepType::FormatCheck {
+            continue;
+        }
+        let span = spiral_core::runbook::step_entry_span(
+            playbook,
+            index,
+            passed,
+            item,
+            Some(run),
+            spiral_core::span::Stage::Build,
+            &head,
+            ts,
+            factory_version,
+        );
+        let Some(span) = span else { continue };
+        match store.append(&span) {
+            Ok(AppendStatus::Appended) if passed => {}
+            Ok(AppendStatus::Appended) => {
+                eprintln!("spiral runner: runbook step {} failed ({item})", index)
+            }
+            Ok(AppendStatus::Duplicate) => {}
+            Err(e) => eprintln!("spiral runner: runbook step span: {e}"),
+        }
+    }
+}
+
 // ------------------------------------------------------------- wording
 
 /// The queued comment's message (issue #41), the daemon's
@@ -912,6 +1030,7 @@ pub fn run_one(
         factory_version: version.to_string(),
         frozen_paths: config.context.frozen_paths.clone(),
         capability_modes: config.context.capability_modes.clone(),
+        runbook_scheduled: config.context.runbook_scheduled.clone(),
     };
 
     // The in-flight slot, for the queue-ack's `current` line, held for
@@ -992,7 +1111,8 @@ pub fn run_one(
             // verdict span, then the finish.
             append(
                 store,
-                &run_finished_span(
+                &run_finished_for(
+                    &material.labels,
                     run,
                     "failed",
                     None,
@@ -1127,7 +1247,8 @@ pub fn run_one(
             // verdict span, then the finish.
             append(
                 store,
-                &run_finished_span(
+                &run_finished_for(
+                    &material.labels,
                     run,
                     "failed",
                     None,
@@ -1830,9 +1951,30 @@ pub fn run_one(
             &diff_size_exceeded_span(item, run, &wt, assessment, &ts, version),
         );
     }
+    // The delivery playbook's build-time steps (issue #231): a
+    // successful build — commits on the branch, nothing the gates
+    // refuse — runs the playbook's format check over the worktree and
+    // records the outcomes, head SHA stamped, before the run's finish.
+    // A factory without a playbook records nothing.
+    if started.is_some() && !empty_run && rejection.is_none() {
+        if let Some(playbook) = &config.runbook {
+            record_playbook_checks(
+                playbook,
+                agent,
+                std::path::Path::new(repo_dir),
+                &wt,
+                item,
+                run,
+                store,
+                &ts,
+                version,
+            );
+        }
+    }
     append(
         store,
-        &run_finished_span(
+        &run_finished_for(
+            &material.labels,
             run,
             &status,
             model.as_deref(),

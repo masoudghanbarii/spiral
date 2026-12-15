@@ -588,9 +588,21 @@ pub fn decide(
             };
             let criteria = criteria_from_span(latest);
             match verdict.overall {
-                // Rule 3 — accepted: the verdict completes the status.
+                // Rule 3 — accepted: the verdict completes the status —
+                // after the delivery playbook's gate (issue #231): a
+                // factory with a playbook releases the verify→merge
+                // transition only when every blocking step has a passing
+                // outcome for this head SHA; the refused item parks with
+                // the step's reason until its steps are on file.
                 Overall::Pass | Overall::Skipped => {
-                    push(status(StatusState::Success, "verification passed"));
+                    match crate::runbook::delivery_refusal(factory, spans, item, sha) {
+                        Some(reason) => push(Action::Park {
+                            item: item.clone(),
+                            sha: sha.to_string(),
+                            note: reason,
+                        }),
+                        None => push(status(StatusState::Success, "verification passed")),
+                    }
                 }
                 // Rules 4/5 — rejected: send it back, or park at budget.
                 Overall::Fail => {

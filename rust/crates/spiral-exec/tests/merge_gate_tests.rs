@@ -78,6 +78,7 @@ fn home() -> spiral_core::runner::RunnerHome {
 fn config_with_merge(table: Option<&str>) -> RunnerConfig {
     RunnerConfig {
         scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,

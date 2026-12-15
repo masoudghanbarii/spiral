@@ -49,6 +49,7 @@ pub mod release;
 pub mod retry;
 pub mod review;
 pub mod run_summary;
+pub mod runbook;
 pub mod runner;
 pub mod scheduler;
 pub mod scorecard;

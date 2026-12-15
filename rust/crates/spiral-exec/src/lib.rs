@@ -14,6 +14,7 @@ pub mod checkrun;
 pub mod credproxy;
 pub mod deliveries;
 pub mod executor;
+pub mod format_check;
 pub mod github;
 pub mod ingest_github;
 pub mod prober;

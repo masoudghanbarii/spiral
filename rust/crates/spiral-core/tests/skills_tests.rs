@@ -93,6 +93,7 @@ fn envelope_for() -> ContextEnvelope {
             factory_version: "factory-x".into(),
             frozen_paths: vec![],
             capability_modes: Default::default(),
+            runbook_scheduled: None,
         },
     )
 }

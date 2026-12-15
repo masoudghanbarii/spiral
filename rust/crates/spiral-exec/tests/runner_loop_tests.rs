@@ -120,6 +120,7 @@ fn home() -> spiral_core::runner::RunnerHome {
 fn config(chain: &[&str]) -> RunnerConfig {
     RunnerConfig {
         scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: chain.iter().map(|m| m.to_string()).collect(),
         run_minutes: 40,
@@ -1228,6 +1229,7 @@ fn a_target_override_tightens_or_loosens_the_ceiling() {
     overrides.insert(REPO.to_string(), 100_u64);
     let cfg = RunnerConfig {
         scheduling: Default::default(),
+        runbook: None,
         diff_guard: spiral_core::diff_guard::GuardConfig {
             target_overrides: overrides,
             ..spiral_core::diff_guard::GuardConfig::default()

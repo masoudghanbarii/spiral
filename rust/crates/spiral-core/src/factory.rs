@@ -719,6 +719,12 @@ pub struct Factory {
         skip_serializing_if = "crate::scheduler::SchedulingConfig::is_absent"
     )]
     pub scheduling: crate::scheduler::SchedulingConfig,
+    /// The `[runbook]` table (issue #231): the delivery playbook, the
+    /// RSI runbook and the scheduled automation recipe. Absent means
+    /// none of them — the factory has no runbook gates, and the
+    /// pipeline behaves exactly as a pre-#231 definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runbook: Option<crate::runbook::Runbook>,
 }
 
 impl Factory {
@@ -957,6 +963,15 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // capture's load would raise.
     if let Some(budget) = &factory.quality_budget {
         errors.extend(crate::quality::quality_budget_errors(budget));
+    }
+
+    // The [runbook] table (issue #231): the delivery playbook needs at
+    // least one independent-review step, the RSI runbook needs circuit
+    // breakers, and the scheduled recipe needs breakers plus a merge
+    // authority distinct from its deploy authority. One report, with
+    // everything else.
+    if let Some(runbook) = &factory.runbook {
+        errors.extend(crate::runbook::runbook_errors(runbook));
     }
 
     let mut seen = Vec::new();

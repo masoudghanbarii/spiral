@@ -88,6 +88,7 @@ fn home() -> spiral_core::runner::RunnerHome {
 fn config() -> RunnerConfig {
     RunnerConfig {
         scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,

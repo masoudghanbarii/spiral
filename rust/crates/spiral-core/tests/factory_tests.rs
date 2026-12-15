@@ -1031,3 +1031,72 @@ fn the_models_export_omits_absent_tables_and_round_trips() {
     let reparsed = parse_factory(&text);
     assert_eq!(reparsed, plain, "the round-trip is lossless");
 }
+
+#[test]
+fn a_factory_without_runbook_sections_loads_and_validates() {
+    // Runbooks are optional (issue #231): a definition without any
+    // `[runbook]` table parses, validates and exports with no
+    // `runbook` key — every factory from before #231 behaves exactly
+    // as before.
+    let factory = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
+    assert!(factory.runbook.is_none(), "{factory:?}");
+    let invariants = Invariants::parse(INVARIANTS_OK).expect("parses");
+    assert!(validate(&factory, &invariants).is_ok());
+    let text = export(&factory);
+    assert!(
+        !text.contains("runbook"),
+        "the export names no runbook table: {text}"
+    );
+}
+
+#[test]
+fn the_runbook_table_round_trips_through_the_factory_export() {
+    // The `[runbook]` table the factory carries rides the export's
+    // round-trip: `parse(to_toml(f))` equals `f` with the runbook
+    // present, and the exported text keeps all three tables (issue
+    // #231).
+    let mut factory = committed_factory();
+    factory.runbook = Some(spiral_core::runbook::Runbook {
+        delivery: Some(spiral_core::runbook::DeliveryPlaybook {
+            steps: vec![
+                spiral_core::runbook::PlaybookStep {
+                    step_type: spiral_core::runbook::StepType::IndependentReview,
+                    context: spiral_core::runbook::StepContext::Fresh,
+                    gate: spiral_core::runbook::GatePolicy::Block,
+                    reviewer: None,
+                },
+                spiral_core::runbook::PlaybookStep {
+                    step_type: spiral_core::runbook::StepType::FormatCheck,
+                    context: spiral_core::runbook::StepContext::Same,
+                    gate: spiral_core::runbook::GatePolicy::Block,
+                    reviewer: None,
+                },
+            ],
+        }),
+        rsi: Some(spiral_core::runbook::RsIRunbook {
+            circuit_breakers: Some(spiral_core::runbook::CircuitBreakers {
+                max_consecutive_failures: 2,
+                budget_cap_minutes: 60,
+                cooldown_minutes: Some(30),
+            }),
+            distinct_reviewer: true,
+        }),
+        scheduled: Some(spiral_core::runbook::ScheduledRecipe {
+            schedule: "0 6 * * *".into(),
+            merge_authority: "merge-bot".into(),
+            deploy_authority: "deploy-bot".into(),
+            circuit_breakers: Some(spiral_core::runbook::CircuitBreakers {
+                max_consecutive_failures: 3,
+                budget_cap_minutes: 45,
+                cooldown_minutes: None,
+            }),
+        }),
+    });
+    let text = export(&factory);
+    assert!(
+        text.contains("[[runbook.delivery.steps]]") && text.contains("[runbook.rsi]"),
+        "the export keeps the runbook tables: {text}"
+    );
+    let reparsed = parse_factory(&text);
+    assert_eq!(reparsed, factory, "the round-trip is lossless");
+}
