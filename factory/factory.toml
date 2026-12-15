@@ -177,6 +177,15 @@ cd = false
 # before any `pr_merged` fact is recorded.
 human_review = false
 reviewers = []
+# issue #237: the verification verdict is a commit status (`spiral/verify`,
+# ADR-0001 D6.4), and it only holds a merge while the platform enforces
+# it. The operator's duty on every target this daemon verifies: configure
+# the branch protection of `default_branch` (Settings → Branches →
+# Require status checks) to require `spiral/verify`. The run pass warns
+# — once per process, with in-flight work — when the required check is
+# missing or unreadable; without it, a push after a pass can inherit the
+# earlier commit's approval on the platform side, exactly the stale
+# approval #237 closes.
 
 # issue #118: the ratchet moves for the CI optimizer's code — the new
 # spiral-core::ci module, its span builders and the `spiral ci` command
@@ -373,34 +382,31 @@ reviewers = []
 # with its `ingest_item` sibling (the new `flags` policy rides beside
 # the existing parameters). Every other limit is untouched.
 
+# issue #237: the ratchet moves for the verification publish gate — the
+# reviewed SHA is what a merge answers for, and a refused status write
+# parks. The new production code (`reviewed_sha`, `status_publish_parked`,
+# the merge gate, the permissions classifier, the executor's park) carries
+# zero `.unwrap()`/`.expect()` and no lint suppression; every raise is
+# test verdicts and fixtures (the publish-gate, merge-block and
+# required-check suites). Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 37
-since = "2026-12-15T05:00:00Z"
+since = "2026-12-15T06:31:00Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3201
-since = "2026-12-15T04:30:00Z"
+limit = 3213
+since = "2026-12-15T06:31:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-14T23:09:49Z"
+since = "2026-12-15T06:31:00Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-14T23:09:49Z"
-
-# ---- the feature-flag gate (issue #238) -------------------------------------
-# Merge is not release: a pull request that changes user-facing behavior
-# (rust/**, factory/** — the code the daemon runs and the policy the
-# daemon enforces) must name its gate with a `Flags:` line in the pull
-# request body. A flag with no configuration anywhere evaluates off, so
-# a gated merge ships dark: the behavior lands and stays invisible until
-# the name is added to `enabled` — the deliberate, auditable flip, one
-# edit of this file per release. `naming` holds the convention a flag
-# name must match (`spiral.`, the repo's own prefix); `auto_flip` stays
-# unset — flips are never automatic, only due-detected.
+since = "2026-12-15T06:31:00Z"
 [flags]
 user_paths = ["rust/**", "factory/**"]
 exempt_paths = ["docs/**", "rust/**/*.md"]

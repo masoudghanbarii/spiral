@@ -84,7 +84,11 @@ fn table_row_pr_opened_is_verifying() {
     assert_eq!(view.head_sha.as_deref(), Some("abc123"));
 }
 
-/// `verdict` with `attrs.overall == "fail"` → `Building`.
+/// `verdict` with `attrs.overall == "fail"` → `Building`, and the
+/// verdict's `attrs.sha` folds into `verified_sha` (issue #237): the
+/// reviewed commit the merge gate holds a merge against — a later push
+/// moves `head_sha` while this stays, and the mismatch is a stale
+/// verdict. The newest verdict's sha wins.
 #[test]
 fn table_row_failed_verdict_is_building() {
     let view = fold(&[
@@ -102,6 +106,66 @@ fn table_row_failed_verdict_is_building() {
         ),
     ]);
     assert_eq!(state_of(&view), Some(ItemState::Building));
+}
+
+/// The fold's `verified_sha` (issue #237): the newest `verdict` span's
+/// `attrs.sha` — the reviewed commit — riding with the verdict itself.
+#[test]
+fn verified_sha_follows_the_newest_verdict() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77, "sha": "aaa111"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "verdict",
+            Some(11),
+            json!({"overall": "pass", "sha": "aaa111"}),
+        ),
+        // The push moved the head; the next cycle's verdict covers the
+        // new commit and replaces the reviewed SHA.
+        sp(
+            "2026-12-10T21:02:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77, "sha": "bbb222"}),
+        ),
+        sp(
+            "2026-12-10T21:03:00Z",
+            "verdict",
+            Some(11),
+            json!({"overall": "pass", "sha": "bbb222"}),
+        ),
+    ]);
+    assert_eq!(view.head_sha.as_deref(), Some("bbb222"));
+    assert_eq!(view.verified_sha.as_deref(), Some("bbb222"));
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+/// A verdict without a readable sha leaves `verified_sha` at its
+/// default (`None` — no reviewed commit on record), while the verdict
+/// itself still folds.
+#[test]
+fn verified_sha_stays_none_without_a_verdict_sha() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77, "sha": "aaa111"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "verdict",
+            Some(11),
+            json!({"overall": "pass"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+    assert_eq!(view.verified_sha, None);
 }
 
 /// `run_finished` with `status == "success"` and no `pr_opened` so far →

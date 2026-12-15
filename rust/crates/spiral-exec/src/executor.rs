@@ -33,7 +33,7 @@ use crate::prober::{ProbeOutcome, Prober};
 use serde_json::{json, Map, Value};
 use spiral_core::decide::{
     is_settled_kind, Action, Capability, ACTION_ABANDONED, ACTION_DONE, ACTION_FAILED,
-    ACTION_SHADOW, CONTRADICTION,
+    ACTION_SHADOW, CONTRADICTION, VERIFY_CONTEXT, VERIFY_STATUS_UNPUBLISHED,
 };
 use spiral_core::factory::Mode;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
@@ -146,8 +146,9 @@ pub fn execute(
                 }
                 Err(e) => {
                     // The attempt number is the count before this
-                    // failure, plus one; the third failure abandons the
-                    // key, and the marker counts the attempt it closes.
+                    // failure, plus one; the third failure abandons
+                    // the key, and the marker counts the attempt it
+                    // closes.
                     let failures = state.failures + 1;
                     append(
                         store,
@@ -160,6 +161,36 @@ pub fn execute(
                             factory_version,
                         ),
                     );
+                    // The refused status write (issue #237): GitHub
+                    // answered 403/404 — the credentials cannot publish
+                    // the commit status, so retrying would park the
+                    // loop without ever succeeding, and a merge with no
+                    // published verdict must never happen. The item
+                    // parks here (the side exit the fold reads), with
+                    // the note the merge gate reads back; the parked
+                    // state also stops the pass from re-deciding the
+                    // same write.
+                    if let (Action::SetStatus { item, sha, .. }, EffectError::Gh(error)) =
+                        (action, e)
+                    {
+                        if error.is_permissions_error() {
+                            append(
+                                store,
+                                parked_span(
+                                    item,
+                                    sha,
+                                    VERIFY_STATUS_UNPUBLISHED,
+                                    now,
+                                    factory_version,
+                                ),
+                            );
+                            eprintln!(
+                                "spiral run: the {VERIFY_CONTEXT} status for {item} at {sha} \
+                                 could not be published ({error}); the item parks, the merge \
+                                 stays blocked",
+                            );
+                        }
+                    }
                     if failures >= RETRY_LIMIT {
                         append(
                             store,

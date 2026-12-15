@@ -499,6 +499,11 @@ pub enum BlockReason {
     ApprovalSuperseded,
     /// The approving reviewer is not a valid human with write access.
     ReviewerInvalid,
+    /// Issue #237: the newest verification cycle ended with the verdict's
+    /// commit status unpublished (a refused status write parked the
+    /// item) — no `spiral/verify` status covers the merge candidate, so
+    /// the platform's required check and the gate cannot vouch for it.
+    Unpublished,
 }
 
 impl BlockReason {
@@ -510,6 +515,7 @@ impl BlockReason {
             BlockReason::ApprovalSuperseded => "review_approval_superseded",
             BlockReason::ReviewerInvalid => "reviewer_invalid",
             BlockReason::CommitDiverged => "merge_commit_diverged",
+            BlockReason::Unpublished => "verify_status_unpublished",
         }
     }
 }
@@ -549,6 +555,86 @@ pub fn merge_verdict_checked(
         }
     }
     merge_verdict(spans, rules)
+}
+
+/// The commit the verifier last reviewed (issue #237): the newest
+/// `verdict` span for the item carries the exact SHA it judged
+/// (`attrs.sha`, written by [`crate::verify::verdict_span`]). With no
+/// verdict yet, the newest `ci_completed` span's SHA is the best known
+/// cover — an item whose first verification has not produced a verdict
+/// still keeps the #146 CI-level guard. Ties fall to store order: a
+/// later span is the newer verdict.
+pub fn reviewed_sha(spans: &[Span], item: &ItemRef) -> Option<String> {
+    let matches_item = |span: &Span| span.item.as_ref() == Some(item);
+    let span_sha = |span: &Span| -> Option<String> {
+        span.attrs
+            .get("sha")
+            .and_then(Value::as_str)
+            .filter(|sha| !sha.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(sha) = spans
+        .iter()
+        .rev()
+        .find(|span| span.kind == "verdict" && matches_item(span))
+        .and_then(span_sha)
+    {
+        return Some(sha);
+    }
+    spans
+        .iter()
+        .rev()
+        .find(|span| span.kind == "ci_completed" && matches_item(span))
+        .and_then(span_sha)
+}
+
+/// Whether the item's newest verification cycle ended unpublished
+/// (issue #237): a `spiral`-sourced `parked` span carrying
+/// [`crate::decide::VERIFY_STATUS_UNPUBLISHED`] — the verdict's commit
+/// status write was refused — with no later `verdict` span for the
+/// item. The next cycle's verdict clears the marker; the retry/budget
+/// parks carry different notes and never match, and a foreign-source
+/// `parked` span can never pose as the gate's hold (the review kinds'
+/// source rule).
+pub fn status_publish_parked(spans: &[Span], item: &ItemRef) -> bool {
+    let Some(parked) = spans.iter().rposition(|span| {
+        span.kind == "parked"
+            && span.source == SOURCE
+            && span.item.as_ref() == Some(item)
+            && span.attrs.get("note").and_then(Value::as_str)
+                == Some(crate::decide::VERIFY_STATUS_UNPUBLISHED)
+    }) else {
+        return false;
+    };
+    !spans[parked + 1..]
+        .iter()
+        .any(|span| span.kind == "verdict" && span.item.as_ref() == Some(item))
+}
+
+/// The merge gate of the daemon's merge step (issue #237), over one
+/// item's spans: [`merge_verdict_checked`] on the SHA the verifier
+/// *reviewed* ([`reviewed_sha`], never the live head), then the
+/// unpublished-status guard ([`status_publish_parked`]). A diverged head
+/// or an unpublished verdict both block: the platform holds the merge
+/// when branch protection requires `spiral/verify` (the operator's
+/// factory-definition duty), and the gate refuses the `pr_merged` fact
+/// when the trace cannot vouch for the merge candidate at all.
+pub fn merge_gate(
+    spans: &[Span],
+    item: &ItemRef,
+    rules: Option<&ReviewRules>,
+    merge_sha: Option<&str>,
+) -> Verdict {
+    let verified = reviewed_sha(spans, item);
+    match merge_verdict_checked(spans, rules, verified.as_deref(), merge_sha) {
+        Verdict::Block(reason) => return Verdict::Block(reason),
+        Verdict::Allow => {}
+    }
+    if status_publish_parked(spans, item) {
+        Verdict::Block(BlockReason::Unpublished)
+    } else {
+        Verdict::Allow
+    }
 }
 
 pub fn merge_verdict(spans: &[Span], rules: Option<&ReviewRules>) -> Verdict {

@@ -7,14 +7,14 @@
 //! (ADR-0001 D2).
 
 use serde_json::{json, Map, Value};
-use spiral_core::decide::{decide, is_settled_kind, Action};
+use spiral_core::decide::{decide, is_settled_kind, Action, VERIFY_STATUS_UNPUBLISHED};
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::ItemState;
 use spiral_core::verify::DAEMON_MARKER;
 use spiral_exec::agent::{AgentError, FakeAgentRunner};
 use spiral_exec::executor::{execute, Outcome, RETRY_LIMIT};
-use spiral_exec::github::{CommentCall, FakeGitHub, Issue};
+use spiral_exec::github::{CommentCall, FakeGitHub, GhError, Issue};
 use spiral_exec::ingest_github::views_from_store;
 use spiral_exec::prober::{FakeProber, ProbeOutcome};
 use spiral_store::trace::TraceStore;
@@ -555,6 +555,103 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
     assert_eq!(
         spans.iter().filter(|s| s.kind == "action_failed").count(),
         3
+    );
+}
+
+/// A status write GitHub refuses (HTTP 403) is the permissions failure
+/// (issue #237): the pass records one `action_failed`, then parks the
+/// item with the gate's note — no futile retries, the item folds
+/// `Parked`, and `decide` stops proposing the same write. A generic
+/// (non-permissions) failure stays on the ordinary retry road.
+#[test]
+fn a_permissions_refused_set_status_parks_the_item() {
+    let store = store("permissions-park");
+    let gh = FakeGitHub::new().with_set_status_failures(
+        REPO,
+        vec![GhError::Failed {
+            stderr: "gh: HTTP 403: Resource not accessible by integration".into(),
+        }],
+    );
+    let agent = FakeAgentRunner::new();
+    let action = action();
+
+    let outcome = execute(
+        &action,
+        Mode::On,
+        &store,
+        &gh,
+        &agent,
+        &FakeProber::healthy(),
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
+    assert_eq!(outcome, Outcome::Failed);
+    assert!(gh.statuses().is_empty(), "a refused write sets no status");
+
+    let spans = spans_of(&store, &action);
+    assert_eq!(
+        spans.len(),
+        2,
+        "the attempt's failure span and the park, nothing else"
+    );
+    assert_eq!(spans[0].kind, "action_failed");
+    let parked = &spans[1];
+    assert_eq!(parked.kind, "parked");
+    assert_eq!(parked.stage, Stage::Verify);
+    assert_eq!(
+        parked.attrs.get("note").and_then(Value::as_str),
+        Some(VERIFY_STATUS_UNPUBLISHED),
+        "the merge gate's note rides the park"
+    );
+    assert_eq!(parked.attrs.get("sha").and_then(Value::as_str), Some(SHA));
+    // The fold: the item is at the side exit.
+    let view = views_from_store(&store)
+        .expect("the items fold")
+        .into_iter()
+        .find(|(item, _)| Some(item) == action.item())
+        .expect("the action's item folds")
+        .1;
+    assert_eq!(view.state, Some(ItemState::Parked));
+    // The pass-level guard is the fold: `decide` proposes nothing for a
+    // `Parked` item (issue #29's tests), so the executor is never asked
+    // for the same write again. A repeat `execute` here would retry the
+    // key — the key guard's own business, not the park's.
+}
+
+/// A generic (non-permissions) `set_status` failure keeps the ordinary
+/// retry road: no park is written for it (issue #237).
+#[test]
+fn a_generic_set_status_failure_writes_no_park() {
+    let store = store("generic-failure");
+    let gh = FakeGitHub::new().with_set_status_failures(
+        REPO,
+        vec![GhError::Failed {
+            stderr: "gh: HTTP 502:Bad Gateway".into(),
+        }],
+    );
+    let agent = FakeAgentRunner::new();
+    let action = action();
+    let outcome = execute(
+        &action,
+        Mode::On,
+        &store,
+        &gh,
+        &agent,
+        &FakeProber::healthy(),
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+    );
+    assert_eq!(outcome, Outcome::Failed);
+    let spans = spans_of(&store, &action);
+    assert_eq!(spans.len(), 1, "only the failure span");
+    assert_eq!(spans[0].kind, "action_failed");
+    assert!(
+        spans.iter().all(|s| s.kind != "parked"),
+        "no park for a failure that is not the permissions class"
     );
 }
 

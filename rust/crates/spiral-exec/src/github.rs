@@ -81,6 +81,30 @@ impl fmt::Display for GhError {
 
 impl std::error::Error for GhError {}
 
+impl GhError {
+    /// Whether the failure reads as the status API refusing this
+    /// caller (issue #237): an HTTP 403 (permission denied) or 404
+    /// (the protected resource or the repo unreadable for these
+    /// credentials), or gh's own permissions wording ("resource not
+    /// accessible", "forbidden") when the status line is cut. A
+    /// refused status write is *the* permissions failure a fork's or
+    /// app-runner's token hits; the executor parks the item on it
+    /// instead of retrying a write that will never succeed.
+    pub fn is_permissions_error(&self) -> bool {
+        match self {
+            GhError::Failed { stderr } => {
+                let lower = stderr.to_lowercase();
+                lower.contains("http 403")
+                    || lower.contains("http 404")
+                    || lower.contains("resource not accessible")
+                    || lower.contains("forbidden")
+                    || lower.contains("not accessible by")
+            }
+            _ => false,
+        }
+    }
+}
+
 /// One pull request seen through the trait (ADR-0001 F6). `state` is gh's,
 /// lowercased (`open`, `closed`, `merged`); a merged PR carries `merged_at`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -317,6 +341,13 @@ pub trait GitHub {
         state: &str,
         description: &str,
     ) -> Result<(), GhError>;
+    /// The branch-protection required status checks of `repo`'s `branch`
+    /// (issue #237): the configured contexts' names, the readiness read
+    /// the run pass warns from — the verifier's verdict holds a merge
+    /// only while branch protection requires `spiral/verify`. No
+    /// protection configured (or an unreadable one) is the caller's
+    /// warning case, its error carries gh's.
+    fn required_status_checks(&self, repo: &str, branch: &str) -> Result<Vec<String>, GhError>;
     /// The repository webhooks of `repo` (issue #108): the hooks' ids,
     /// activity and URLs as the hooks API answers them — the sync flow's
     /// "what already exists on the repository" read, and the readiness
@@ -912,6 +943,19 @@ pub struct FakeGitHub {
     /// else; an exhausted queue lets the call through — the same shape
     /// the check-run calls' flaw queue has (issue #253).
     pr_read_flaws: std::cell::RefCell<std::collections::VecDeque<GhError>>,
+    /// The queued `set_status` flaws (issue #237): each `set_status`
+    /// call on `repo` consumes one queued error and fails with it
+    /// before recording anything; `None` = success. The permissions
+    /// failure a fork's or install-token's status write hits — the
+    /// executor's park path.
+    set_status_flaws:
+        std::cell::RefCell<std::collections::BTreeMap<String, std::collections::VecDeque<GhError>>>,
+    /// The branch-protection required status checks per `(repo, branch)`
+    /// (issue #237), as `gh api
+    /// repos/<repo>/branches/<branch>/protection/required_status_checks`
+    /// lists the contexts. Unconfigured means no protection: the read
+    /// fails with gh's 404, the warning case.
+    required_checks: std::collections::BTreeMap<(String, String), Vec<String>>,
     failing_repo: Option<String>,
     /// The token's introspection answer (issue #246): the canned `gh
     /// api /installation` JSON (`Some(Ok(..))`), or the canned
@@ -1066,6 +1110,28 @@ impl FakeGitHub {
     /// `set_status` is the executor's failure path (issue #26).
     pub fn with_failing_repo(mut self, repo: &str) -> Self {
         self.failing_repo = Some(repo.into());
+        self
+    }
+
+    /// Queue the failure responses of `set_status` per `repo`
+    /// (issue #237): the fake answers each call with the queue's next
+    /// error, then records freely once the queue is exhausted — the
+    /// refused status write (an HTTP 403/404, the permissions class).
+    pub fn with_set_status_failures(self, repo: &str, flaws: Vec<GhError>) -> Self {
+        self.set_status_flaws
+            .borrow_mut()
+            .entry(repo.into())
+            .or_default()
+            .extend(flaws);
+        self
+    }
+
+    /// Configure the branch-protection required status checks of one
+    /// branch (issue #237), as the protection read answers the
+    /// contexts' names.
+    pub fn with_required_checks(mut self, repo: &str, branch: &str, contexts: Vec<String>) -> Self {
+        self.required_checks
+            .insert((repo.into(), branch.into()), contexts);
         self
     }
 
@@ -1529,6 +1595,16 @@ impl GitHub for FakeGitHub {
         description: &str,
     ) -> Result<(), GhError> {
         self.fail(repo)?;
+        // The queued flaw, before anything is recorded (issue #237): a
+        // refused write leaves no status behind.
+        if let Some(error) = self
+            .set_status_flaws
+            .borrow_mut()
+            .get_mut(repo)
+            .and_then(|flaws| flaws.pop_front())
+        {
+            return Err(error);
+        }
         self.statuses.borrow_mut().push(StatusCall {
             repo: repo.into(),
             sha: sha.into(),
@@ -1537,6 +1613,22 @@ impl GitHub for FakeGitHub {
             description: description.into(),
         });
         Ok(())
+    }
+
+    /// The branch protection of `(repo, branch)` (issue #237): the
+    /// configured contexts; unconfigured is GitHub's 404 — no
+    /// protection configured for the read to answer.
+    fn required_status_checks(&self, repo: &str, branch: &str) -> Result<Vec<String>, GhError> {
+        self.fail(repo)?;
+        match self
+            .required_checks
+            .get(&(repo.to_string(), branch.to_string()))
+        {
+            Some(contexts) => Ok(contexts.clone()),
+            None => Err(GhError::Failed {
+                stderr: "gh: Not Found (HTTP 404)".into(),
+            }),
+        }
     }
 
     /// The repo's configured hooks plus the ones this fake created
@@ -2191,6 +2283,36 @@ impl GitHub for GhCli {
             format!("description={description}"),
         ];
         self.gh_run(&args)
+    }
+
+    /// The branch protection's required checks (issue #237):
+    /// `gh api repos/<repo>/branches/<branch>/protection/required_status_checks`
+    /// — `{"contexts": [...]}` shape. GitHub removed the endpoint for
+    /// repos without branch protection (gh's 404) and answers
+    /// `contexts` as strings; a legacy object entry is read by its
+    /// `context` key and anything else is skipped. The unreadable read
+    /// is the caller's warning case, not a pass error.
+    fn required_status_checks(&self, repo: &str, branch: &str) -> Result<Vec<String>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/branches/{branch}/protection/required_status_checks"),
+        ];
+        let value = self.gh_json(&args)?;
+        let contexts = value
+            .get("contexts")
+            .and_then(Value::as_array)
+            .ok_or_else(|| GhError::Json("required status checks answered no contexts".into()))?;
+        Ok(contexts
+            .iter()
+            .filter_map(|entry| match entry {
+                Value::String(name) => Some(name.clone()),
+                Value::Object(object) => object
+                    .get("context")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                _ => None,
+            })
+            .collect())
     }
 
     /// The repo's hooks (issue #108): `gh api repos/<repo>/hooks` — a
@@ -3397,6 +3519,102 @@ mod tests {
         assert!(gh.issue("octo/bad", 4).is_err());
         assert!(gh.checks("octo/good", 3).is_ok());
         assert!(gh.pr_for_branch("octo/good", "agent/issue-1").is_ok());
+    }
+
+    /// The permissions classifier (issue #237): GitHub's 403 (the
+    /// refused write), 404 (the protected resource), and gh's own
+    /// "not accessible" wording; any other failure is not.
+    #[test]
+    fn the_permissions_classifier_reads_the_refusal_wording() {
+        for stderr in [
+            "gh: HTTP 403: Resource not accessible by integration",
+            "gh: HTTP 404: Not Found",
+            "gh: Branch not protected: forbidden",
+            "HTTP 403: Resource not accessible by personal access token",
+        ] {
+            assert!(
+                GhError::Failed {
+                    stderr: stderr.into()
+                }
+                .is_permissions_error(),
+                "reads as refused: {stderr}"
+            );
+        }
+        for stderr in [
+            "gh: HTTP 502: Bad Gateway",
+            "gh: HTTP 500: Internal Server Error",
+            "gh: no pull requests found for branch",
+            "",
+        ] {
+            assert!(
+                !GhError::Failed {
+                    stderr: stderr.into()
+                }
+                .is_permissions_error(),
+                "not a refusal: {stderr}"
+            );
+        }
+        assert!(
+            !GhError::TimedOut { seconds: 30 }.is_permissions_error(),
+            "a timeout is a retry, never a refusal"
+        );
+    }
+
+    /// The fake's queued `set_status` failures (issue #237): every call
+    /// until the queue is exhausted fails with the next error and
+    /// records no status; then the status lands.
+    #[test]
+    fn the_fakes_set_status_failures_consume_and_then_release() {
+        let gh = FakeGitHub::new().with_set_status_failures(
+            "octo/sp",
+            vec![
+                GhError::Failed {
+                    stderr: "gh: HTTP 403: Resource not accessible".into(),
+                },
+                GhError::Failed {
+                    stderr: "gh: HTTP 404: Not Found".into(),
+                },
+            ],
+        );
+        let first = gh.set_status("octo/sp", "a", "spiral/verify", "pending", "d");
+        assert!(first.is_err(), "the first refused call fails");
+        assert!(gh.statuses().is_empty(), "a refused write leaves no status");
+        assert!(gh
+            .set_status("octo/sp", "a", "spiral/verify", "pending", "d")
+            .is_err());
+        assert!(gh
+            .set_status("octo/sp", "a", "spiral/verify", "success", "done")
+            .is_ok());
+        let recorded = gh.statuses();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].state, "success");
+        // The queue rides on `repo`: another repo fails from the start.
+        let untouched = FakeGitHub::new();
+        assert!(untouched
+            .set_status("octo/other", "b", "spiral/verify", "pending", "d")
+            .is_ok());
+    }
+
+    /// The fake's required-checks read (issue #237): the configured
+    /// branch answers its contexts, an unconfigured (or unprotected)
+    /// branch is GitHub's 404, and a failing repo fails the read.
+    #[test]
+    fn the_fakes_required_checks_answer_configured_and_404() {
+        let gh = FakeGitHub::new()
+            .with_required_checks(
+                "octo/sp",
+                "master",
+                vec!["spiral/verify".into(), "ci/full".into()],
+            )
+            .with_failing_repo("octo/bad");
+        assert_eq!(
+            gh.required_status_checks("octo/sp", "master")
+                .expect("the configured answer"),
+            vec!["spiral/verify".to_string(), "ci/full".to_string()]
+        );
+        let unprotected = gh.required_status_checks("octo/sp", "dev");
+        assert!(unprotected.is_err(), "no protection: the 404 case");
+        assert!(gh.required_status_checks("octo/bad", "master").is_err());
     }
 
     /// gh's `pr view --json files`, and the broken entries filtered out.

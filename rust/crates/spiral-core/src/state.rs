@@ -76,6 +76,12 @@ pub struct ItemView {
     /// D7): a `Merged` item whose latest verdict is not passing holds
     /// the release.
     pub verdict: Option<Overall>,
+    /// The commit SHA the newest `verdict` span judged (issue #237):
+    /// `attrs.sha` riding with the verdict, the reviewed SHA the merge
+    /// gate holds a merge against — a later push moves `head_sha` while
+    /// this one stays, and the mismatch is exactly a stale verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_sha: Option<String>,
     /// The state is `Merged` and no `release_published` span followed the
     /// merge.
     pub unreleased: bool,
@@ -370,6 +376,12 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 // span without a readable overall leaves it unchanged.
                 if let Some(verdict) = verdict_from_span(span) {
                     view.verdict = Some(verdict.overall);
+                }
+                // The reviewed commit (issue #237): the SHA the verdict
+                // judged, folded alongside the verdict itself — the
+                // merge gate's mismatch guard reads it back.
+                if let Some(sha) = attr_sha(span) {
+                    view.verified_sha = Some(sha);
                 }
                 if overall_fail {
                     view.retries += 1;

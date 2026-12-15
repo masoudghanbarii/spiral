@@ -466,23 +466,16 @@ fn ingest_item(
                 // The spans of the pass so far (the gate reads the freshest
                 // review state, this pass's appends included).
                 let spans = store.read_item(item).spans;
-                // Issue #146 (merge confidence): the merge gate verifies the
-                // exact commit — the PR's head must match the SHA that passed
-                // verification; a diverged commit parks the run.
-                let verified_sha = spans
-                    .iter()
-                    .rev()
-                    .find(|span| span.kind == "ci_completed")
-                    .and_then(|span| span.attrs.get("sha"))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
+                // Issue #146 (merge confidence) + #237 (the merge gate):
+                // the gate judges the exact commit — the PR's head must
+                // match the SHA the verifier *reviewed* (the newest
+                // `verdict` span's SHA; the #146 CI fallback when no
+                // verdict exists yet), and the item must not sit parked
+                // on an unpublished status write. A diverged head or an
+                // unpublished verdict parks the run; the pass re-verifies
+                // the new head on a later cycle.
                 let merge_sha = Some(pr.head_sha.as_str());
-                match review::merge_verdict_checked(
-                    &spans,
-                    rules.as_ref(),
-                    verified_sha.as_deref(),
-                    merge_sha,
-                ) {
+                match review::merge_gate(&spans, item, rules.as_ref(), merge_sha) {
                     review::Verdict::Allow => {
                         emit(
                             store,
@@ -2429,6 +2422,242 @@ mod tests {
             .unwrap()
             .1;
         assert_eq!(view.state, Some(ItemState::Merged));
+    }
+
+    /// The merge gate judges the SHA the verifier *reviewed*, not the
+    /// commit the CI happened to cover last (issue #237): a verdict of
+    /// `aaa111`, a later push landing `bbb222` whose CI is green, and
+    /// the merge of `bbb222` is refused — `merge_blocked` with the
+    /// diverged reason, no `pr_merged` fact. The pass re-verifies the
+    /// new head; a fresh verdict of `bbb222` lets the merge land.
+    #[test]
+    fn a_merge_of_an_unreviewed_push_is_blocked_on_the_stale_verdict() {
+        let home = TempHome::new("stale-verdict-merge");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+        seed(
+            &store,
+            &it,
+            "ci_completed",
+            "2026-12-10T10:30:00Z",
+            &[
+                ("pr", json!(5)),
+                ("sha", json!("aaa111")),
+                ("conclusion", json!("success")),
+            ],
+        );
+        seed(
+            &store,
+            &it,
+            "verdict",
+            "2026-12-10T10:00:00Z",
+            &[("sha", json!("aaa111")), ("overall", json!("pass"))],
+        );
+        // The push: the head moved to `bbb222` and the builder-side CI
+        // covered it — but no verifier ever judged `bbb222`.
+        seed(
+            &store,
+            &it,
+            "ci_completed",
+            "2026-12-10T11:30:00Z",
+            &[
+                ("pr", json!(5)),
+                ("sha", json!("bbb222")),
+                ("conclusion", json!("success")),
+            ],
+        );
+        let target = Target {
+            repo: "octo/sp".into(),
+            default_branch: "master".into(),
+            max_diff_lines: None,
+            release: "tag".into(),
+            cd: false,
+            soak_paths: vec![],
+            deploy_workflow: None,
+            rollback_input: None,
+            owner: None,
+            human_review: false,
+            reviewers: vec![],
+        };
+        let gh = FakeGitHub::new().with_pr(
+            "octo/sp",
+            "agent/issue-7",
+            PullRequest::merged(5, "bbb222", "2026-12-10T12:00:00Z", "2026-12-10T13:00:00Z"),
+        );
+
+        let report = ingest_github(
+            &store,
+            &gh,
+            std::slice::from_ref(&target),
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+        let blocked = gate_spans(&store, &it)
+            .into_iter()
+            .find(|span| span.kind == "merge_blocked")
+            .expect("the stale merge is refused");
+        assert_eq!(
+            attr(&blocked, "reason"),
+            Some(&json!("merge_commit_diverged")),
+            "the CI-covered head is not the reviewed commit"
+        );
+        assert_eq!(attr(&blocked, "pr"), Some(&json!(5)));
+        assert!(
+            store
+                .read_item(&it)
+                .spans
+                .iter()
+                .all(|span| span.kind != "pr_merged"),
+            "the unreviewed output never records as merged"
+        );
+
+        // The verifier catches up with the push: its verdict of
+        // `bbb222` is the newest, the gate's mismatch is gone.
+        seed(
+            &store,
+            &it,
+            "verdict",
+            "2026-12-10T12:30:00Z",
+            &[("sha", json!("bbb222")), ("overall", json!("pass"))],
+        );
+        let second = ingest_github(
+            &store,
+            &gh,
+            &[target],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            NOW,
+        );
+        assert_eq!(second.errors, 0);
+        assert!(
+            store
+                .read_item(&it)
+                .spans
+                .iter()
+                .any(|span| span.kind == "pr_merged"),
+            "the re-verified commit lands on the next pass"
+        );
+    }
+
+    /// The merge gate refuses a merge while the item's last verification
+    /// cycle ended with an unpublished status write (issue #237): the
+    /// verdict's `spiral/verify` status was refused, so no published
+    /// status — and no platform required check — can vouch for the
+    /// merge. While parked the pass skips the item entirely (the
+    /// executor's hold); the gate is the second line for the window the
+    /// operator re-queues the item (`force_started`) and the builder
+    /// runs again. A later verdict — a retried, published cycle —
+    /// clears the hold and the merge lands.
+    #[test]
+    fn a_merge_stays_blocked_while_the_verdict_status_is_unpublished() {
+        let home = TempHome::new("unpublished-status-merge");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed_verified(&store, &it);
+        // The executor's park (the refused status write): `spiral`-
+        // sourced, the gate's own note, after the verdict.
+        let parked = Span::new(
+            span_id("spiral", "parked:park:octo/sp#7"),
+            "2026-12-10T11:30:00Z".into(),
+            Some(it.clone()),
+            None,
+            Stage::Verify,
+            "parked",
+            "spiral",
+            FACTORY,
+            [(
+                "note".to_string(),
+                json!(spiral_core::decide::VERIFY_STATUS_UNPUBLISHED),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        store.append(&parked).expect("the park appends");
+        // The operator's re-queue and the builder's re-run: the item is
+        // considered again (Building), the old park in its spans still.
+        seed(&store, &it, "run_started", "2026-12-10T11:45:00Z", &[]);
+        let target = Target {
+            repo: "octo/sp".into(),
+            default_branch: "master".into(),
+            max_diff_lines: None,
+            release: "tag".into(),
+            cd: false,
+            soak_paths: vec![],
+            deploy_workflow: None,
+            rollback_input: None,
+            owner: None,
+            human_review: false,
+            reviewers: vec![],
+        };
+        let gh = FakeGitHub::new().with_pr(
+            "octo/sp",
+            "agent/issue-7",
+            PullRequest::merged(5, "abc123", "2026-12-10T10:00:00Z", "2026-12-10T15:00:00Z"),
+        );
+
+        let report = ingest_github(
+            &store,
+            &gh,
+            std::slice::from_ref(&target),
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+        let blocked = gate_spans(&store, &it)
+            .into_iter()
+            .find(|span| span.kind == "merge_blocked")
+            .expect("the unpublished merge is refused");
+        assert_eq!(
+            attr(&blocked, "reason"),
+            Some(&json!("verify_status_unpublished"))
+        );
+        assert!(
+            store
+                .read_item(&it)
+                .spans
+                .iter()
+                .all(|span| span.kind != "pr_merged"),
+            "no pr_merged fact while the status never went out"
+        );
+
+        // The retried cycle: the verdict's status published (the park
+        // is behind a newer verdict) — the merge records as ever.
+        seed(
+            &store,
+            &it,
+            "verdict",
+            "2026-12-10T12:30:00Z",
+            &[("sha", json!("abc123")), ("overall", json!("pass"))],
+        );
+        let second = ingest_github(
+            &store,
+            &gh,
+            &[target],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            NOW,
+        );
+        assert_eq!(second.errors, 0);
+        assert!(
+            store
+                .read_item(&it)
+                .spans
+                .iter()
+                .any(|span| span.kind == "pr_merged"),
+            "a published verdict releases the hold"
+        );
     }
 
     // -------------------------------------------------- the empty-run

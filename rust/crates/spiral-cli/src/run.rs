@@ -105,6 +105,9 @@ pub fn run(flags: &[String]) -> i32 {
     let home = spiral_home();
     let agent = OpenCodeRunner::from_home(&home);
     let prober = CurlProber::new();
+    // The required-check readiness warning of issue #237: once per
+    // process, on the first pass that has in-flight work.
+    let mut required_check_warned = false;
     loop {
         // 1. Load the factory. An invalid factory is a configuration
         // problem, not a retry: print it and exit 2 (issue #26).
@@ -152,6 +155,18 @@ pub fn run(flags: &[String]) -> i32 {
                 factory.flags.as_ref(),
                 &now,
             );
+            // The required-check readiness warning (issue #237): the
+            // verifier's verdict holds a merge only while branch
+            // protection requires the `spiral/verify` status check. Once
+            // per process, when in-flight work exists (an empty store's
+            // pass reads nothing and calls nothing), each target with
+            // in-flight work is read; a missing or unreadable required
+            // check warns — the operator's factory-definition duty, the
+            // run never fails on it.
+            if !views.is_empty() && !required_check_warned {
+                required_check_warned = true;
+                warn_required_checks(&gh, &factory, &views);
+            }
             if report.errors > 0 {
                 eprintln!(
                     "spiral run: GitHub ingest had {} item error(s)",
@@ -424,6 +439,54 @@ pub(crate) fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>)
         }
     }
     (done_keys, spans)
+}
+
+/// The required-check readiness warning of issue #237: for each factory
+/// target, the branch protection's required status checks are read (once
+/// per process, from the run pass, with in-flight work on the store) and
+/// a target whose protection does not require the `spiral/verify` check —
+/// or whose protection cannot be read — warns on stderr. A warning only:
+/// the run pass carries on; the check is the operator side of
+/// ADR-0001 D6.4's verdict-as-commit-status, documented in
+/// `factory/factory.toml`.
+fn warn_required_checks(gh: &dyn GitHub, factory: &Factory, views: &[(ItemRef, ItemView)]) {
+    for target in &factory.target {
+        // A target with no in-flight work (no item of its own in the
+        // pass's views) is not being verified right now; its warning
+        // waits for the first pass where work exists.
+        let busy = views
+            .iter()
+            .any(|(item, _)| format!("{}/{}", item.owner, item.repo) == target.repo);
+        if !busy {
+            continue;
+        }
+        match gh.required_status_checks(&target.repo, &target.default_branch) {
+            Ok(contexts) => {
+                if !contexts
+                    .iter()
+                    .any(|context| context == decide::VERIFY_CONTEXT)
+                {
+                    eprintln!(
+                        "spiral run: warning: branch protection on {}/{} does not require \
+                         the {} status check (requires {:?}): the verifier's verdict does \
+                         not hold a merge — see factory/factory.toml (issue #237)",
+                        target.repo,
+                        target.default_branch,
+                        decide::VERIFY_CONTEXT,
+                        contexts,
+                    );
+                }
+            }
+            Err(e) => eprintln!(
+                "spiral run: warning: could not read branch protection for {}/{} ({}): \
+                 configure it to require the {} status check (issue #237)",
+                target.repo,
+                target.default_branch,
+                e,
+                decide::VERIFY_CONTEXT,
+            ),
+        }
+    }
 }
 
 /// One escaped-defect linking pass (issue #35, ADR-0001 D8): the store's
@@ -1150,5 +1213,51 @@ mod experiments {
                 .any(|span| span.kind == "action_done" || span.kind == "action_shadow"),
             "off appends no action span"
         );
+    }
+}
+
+#[cfg(test)]
+mod required_checks {
+    //! The run pass's startup warning: a target with in-flight work has
+    //! its branch protection read once per process, and a protection
+    //! that does not require the `spiral/verify` check (or cannot be
+    //! read) warns — a warning only, never a run error.
+
+    use super::*;
+    use spiral_exec::github::FakeGitHub;
+
+    /// One read for the busy target, none for a quiet one: the warning
+    /// waits for the first pass where work exists (an empty store's pass
+    /// reads nothing, and no test touches the network — ADR-0001 D2).
+    #[test]
+    fn the_warning_reads_protected_branches_only_where_work_exists() {
+        let factory = test_factory(); // its one target is `octo/sp`
+        let busy_views = vec![("octo/sp#7".parse::<ItemRef>().unwrap(), ItemView::default())];
+
+        let gh = FakeGitHub::new().with_required_checks(
+            "octo/sp",
+            "master",
+            vec!["spiral/verify".into(), "ci/full".into()],
+        );
+        warn_required_checks(&gh, &factory, &busy_views);
+        assert_eq!(gh.calls(), 1, "one protected-branch read for the target");
+
+        let quiet = FakeGitHub::new().with_required_checks(
+            "octo/sp",
+            "master",
+            vec!["spiral/verify".into()],
+        );
+        warn_required_checks(&quiet, &factory, &[]);
+        assert_eq!(
+            quiet.calls(),
+            0,
+            "no in-flight work, no protection read, no warning"
+        );
+
+        // An unprotected (unreadable) branch warns too — the error path
+        // is a warning, and the run carries on either way.
+        let unprotected = FakeGitHub::new();
+        warn_required_checks(&unprotected, &factory, &busy_views);
+        assert_eq!(unprotected.calls(), 1);
     }
 }

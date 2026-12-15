@@ -45,6 +45,13 @@ pub const VERIFY_DESCRIPTION: &str = "waiting for verification";
 /// verdicts (or an abandoned verifier action) for one SHA park the item.
 pub const VERIFIER_UNAVAILABLE: &str = "verifier unavailable";
 
+/// The note a parked item carries when its verification verdict's commit
+/// status could not be published — the status write was refused
+/// (issue #237). The executor parks on the refused write; the merge gate
+/// reads the note back: a verdict whose status never went out holds the
+/// merge, so an unpublishable verdict can never wave a merge through.
+pub const VERIFY_STATUS_UNPUBLISHED: &str = "verifier status not published";
+
 /// The span kind of a performed action (mode On, effect succeeded).
 pub const ACTION_DONE: &str = "action_done";
 /// The span kind of a shadowed action decision (mode Shadow, no effect).
