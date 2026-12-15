@@ -1,6 +1,6 @@
 ---
 issue: 239
-pr: PENDING
+pr: 533
 area: delivery
 status: shipped
 date: 2026-12-15
