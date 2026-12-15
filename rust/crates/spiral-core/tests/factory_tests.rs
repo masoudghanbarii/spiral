@@ -3,8 +3,10 @@
 //! committed `factory/` files are read from the repo root (reading files
 //! in tests is fine — the D2 purity gate covers `src/` only).
 
+use spiral_core::capabilities::EffortLevel;
 use spiral_core::factory::{
-    factory_version, validate, warnings, Factory, Invariants, LoopGuardConfig, Mode, SCHEMA_VERSION,
+    factory_version, validate, warnings, Factory, Invariants, LoopGuardConfig, Mode, Models,
+    SCHEMA_VERSION,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -1214,4 +1216,59 @@ fn the_standing_merge_policy_validates() {
         "enabled = true\nallowed_capability_modes = [\"verify\", \"release\", \"rollback\", \"improve\"]",
     ));
     no_errors(&factory, &invariants);
+}
+
+#[test]
+fn the_resolved_ladder_wins_the_step_fills_the_default_steps_none() {
+    // The definition: chain a/one, a/two — a/one tuned per-step, a/two
+    // riding the pipeline defaults, a/three naming neither (it names
+    // nothing and is not on the chain, resolved as the defaults say).
+    let models = Models {
+        chain: vec!["a/one".into(), "a/two".into()],
+        efforts: [("a/one".to_string(), "high".to_string())].into(),
+        effort: Some("low".into()),
+        advisor: Some("advisor/base".into()),
+        advisors: [("a/one".to_string(), "advisor/special".to_string())].into(),
+        routes: Default::default(),
+        aliases: Default::default(),
+    };
+
+    // The step override wins both ladders.
+    assert_eq!(models.resolved_effort("a/one"), Some(EffortLevel::High));
+    assert_eq!(models.resolved_advisor("a/one"), Some("advisor/special"));
+
+    // The pipeline default fills the gap; it applies to every chain
+    // entry (the runner consults it per dispatched step).
+    assert_eq!(models.resolved_effort("a/two"), Some(EffortLevel::Low));
+    assert_eq!(models.resolved_advisor("a/two"), Some("advisor/base"));
+
+    // Both ladders resolve case-insensitively (the EffortLevel parse is
+    // the single speller).
+    let models = Models {
+        efforts: [("a/one".to_string(), "HIGH".to_string())].into(),
+        ..models.clone()
+    };
+    assert_eq!(models.resolved_effort("a/one"), Some(EffortLevel::High));
+
+    // An unparseable value resolves to None — never a silently invented
+    // level (validate catches it already; this is belt and braces).
+    let models = Models {
+        effort: Some("urgent".into()),
+        ..models.clone()
+    };
+    assert_eq!(models.resolved_effort("a/two"), None);
+
+    // The empty definition: no tuning fields at all is the harness
+    // default and no advisor company.
+    let bare = Models {
+        chain: vec!["a/one".into()],
+        efforts: Default::default(),
+        effort: None,
+        advisor: None,
+        advisors: Default::default(),
+        routes: Default::default(),
+        aliases: Default::default(),
+    };
+    assert_eq!(bare.resolved_effort("a/one"), None);
+    assert_eq!(bare.resolved_advisor("a/one"), None);
 }

@@ -137,6 +137,20 @@ pub struct BuilderContext {
     pub context_file: Option<String>,
 }
 
+/// The step's resolved tuning (issue #213) one builder invocation
+/// carries as explicit parameters — never env vars and never settings
+/// files in the run's private home: `effort` is the applied
+/// reasoning-effort level's name (the catalog-proven one, `None` when
+/// none applies) and `advisor` the step's resolved advisor-model
+/// identifier. Every harness implementation maps them onto its own
+/// invocation surface; a value the surface cannot carry is the
+/// implementation's honesty to record, never to drop silently.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StepTuning<'a> {
+    pub effort: Option<&'a str>,
+    pub advisor: Option<&'a str>,
+}
+
 /// One agent model behind a trait (issue #29): the prompt in, the
 /// assistant's answer text out. `timeout_s` is the enforced limit; the
 /// runner kills the run when it closes in.
@@ -153,6 +167,10 @@ pub trait AgentRunner {
     /// isolated worktree `worktree`, with the agent's own environment;
     /// the outcome is [`AgentExit`] whatever the code. Only a spawn
     /// failure errs.
+    ///
+    /// The resolved step tuning rides in [`StepTuning`] — one explicit
+    /// parameter per invocation, so a harness switch or a fallback
+    /// chain carries the same pair with it.
     fn run_build(
         &self,
         repo_dir: &std::path::Path,
@@ -160,6 +178,7 @@ pub trait AgentRunner {
         model: &str,
         prompt: &str,
         timeout_s: u64,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError>;
 
     /// The builder run's context — the run's identity and transcript —
@@ -412,7 +431,9 @@ impl AgentRunner for OpenCodeRunner {
         model: &str,
         prompt: &str,
         timeout_s: u64,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError> {
+        let StepTuning { effort, advisor } = tuning;
         let context = self.builder_context()?;
         // The transcript everything the child says lands in: the run log
         // under `<home>/runs`, the name the loop computed for its spans.
@@ -431,24 +452,63 @@ impl AgentRunner for OpenCodeRunner {
         use std::io::Write;
         writeln!(
             log,
-            "# run {} repo {} issue #{} event {} action {} model {}",
-            context.run, context.repo, context.issue, context.event, context.action, model
+            "# run {} repo {} issue #{} event {} action {} model {} effort {} advisor {}",
+            context.run,
+            context.repo,
+            context.issue,
+            context.event,
+            context.action,
+            model,
+            effort.unwrap_or("default"),
+            advisor.unwrap_or("none")
         )
         .map_err(|e| AgentError::Spawn(e.to_string()))?;
 
         // The daemon's builder command, `--auto` and an isolated
         // worktree; the prompt is the last argument. An empty chain
         // entry runs the builder's default model (no `-m`).
+        //
+        // The effort knob (issue #213): the step's applied level rides
+        // the `-m` argument as the harness's documented variant suffix
+        // (`provider/model#variant`) — an explicit parameter of the
+        // invocation line, not an env variable and never a settings
+        // file in the run's private home. Only a catalog-proven level
+        // arrives here (the runner's enforcement downgrades what the
+        // model cannot prove), and an empty chain entry — the builder's
+        // default model — carries no `-m` at all, so no level can ride
+        // it either. A harness that grew a dedicated effort flag would
+        // swap this spelling in one place.
+        let tuned_model = match effort {
+            Some(level) if !model.is_empty() => format!("{model}#{level}"),
+            _ => model.to_string(),
+        };
+        // The advisor model (issue #213) rides the prompt — the
+        // invocation's last argument — as an explicit directive the
+        // same command line carries: no env var, no settings file in
+        // the run's home, and the value survives a harness switch the
+        // way the effort parameter does, because the runner passes
+        // both on every attempt from the pipeline definition alone.
+        // (opencode carries no dedicated advisor flag today; when one
+        // appears, this spelling swaps for it in one place.)
+        let tuned_prompt = match advisor {
+            Some(id) => format!(
+                "{prompt}\n\nAdvisor model (the pipeline definition \
+                 named it for this step): `{id}`. Where the task calls \
+                 for a second opinion, consult it before committing a \
+                 change of direction."
+            ),
+            None => prompt.to_string(),
+        };
         let mut cmd = Command::new(&self.binary);
         cmd.args(["run", "--auto", "--archived", "--format", "json"])
             .arg("--worktree")
             .arg(worktree)
             .arg("--title")
             .arg(format!("agent {} #{}", context.repo, context.issue));
-        if !model.is_empty() {
-            cmd.arg("-m").arg(model);
+        if !tuned_model.is_empty() {
+            cmd.arg("-m").arg(&tuned_model);
         }
-        cmd.arg(prompt)
+        cmd.arg(tuned_prompt)
             .current_dir(repo_dir)
             .stdin(Stdio::null())
             .stdout(
@@ -1120,6 +1180,13 @@ pub struct BuilderCall {
     pub worktree: String,
     /// The enforced limit, in seconds.
     pub timeout_s: u64,
+    /// The resolved reasoning effort the step ran at (issue #213),
+    /// `None` when none was — the record of what the harness would
+    /// have been sent.
+    pub effort: Option<String>,
+    /// The resolved advisor model the step named (issue #213), `None`
+    /// when none was.
+    pub advisor: Option<String>,
 }
 
 /// The in-memory [`AgentRunner`] (ADR-0001 D2): the tests' fake. Answers
@@ -1287,7 +1354,9 @@ impl AgentRunner for FakeAgentRunner {
         model: &str,
         prompt: &str,
         timeout_s: u64,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError> {
+        let StepTuning { effort, advisor } = tuning;
         self.build_calls.set(self.build_calls.get() + 1);
         let context = self.pending_context.borrow_mut().take().unwrap_or_default();
         self.builder_calls.borrow_mut().push(BuilderCall {
@@ -1297,6 +1366,10 @@ impl AgentRunner for FakeAgentRunner {
             repo_dir: repo_dir.to_string_lossy().into_owned(),
             worktree: worktree.into(),
             timeout_s,
+            // The resolved step tuning (issue #213), recorded verbatim —
+            // the evidence of what the harness would have been sent.
+            effort: effort.map(str::to_string),
+            advisor: advisor.map(str::to_string),
         });
         if let Some(error) = self.build_errors.get(model) {
             return Err(error.clone());

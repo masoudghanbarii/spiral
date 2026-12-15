@@ -20,7 +20,7 @@
 //! (`now`), so the whole loop is deterministic under tests — no test
 //! spawns a process or touches the network.
 
-use crate::agent::AgentRunner;
+use crate::agent::{AgentRunner, StepTuning};
 use crate::github::GitHub;
 use serde_json::{json, Value};
 use spiral_core::assignment::Assignment;
@@ -114,6 +114,21 @@ pub struct RunnerConfig {
     /// The operator's saved effort per model (issue #105), keyed by the
     /// chain-entry text (`provider/model`); empty, no run carries one.
     pub efforts: BTreeMap<String, EffortLevel>,
+    /// The pipeline-level default reasoning effort (issue #213): the
+    /// level every step runs at when its chain entry names no override
+    /// in `efforts`. `None` is the pre-#213 shape — the harness's own
+    /// default governs.
+    pub effort: Option<EffortLevel>,
+    /// The pipeline-level default advisor model (issue #213): the
+    /// identifier every step's harness invocation consults when its
+    /// chain entry names no override in `advisors`. `None` runs every
+    /// step advisor-less, exactly as before.
+    pub advisor: Option<String>,
+    /// The per-step advisor overrides (issue #213), keyed by the
+    /// chain-entry text like `efforts` is. A key the step's chain
+    /// entry answers wins over the pipeline default; neither naming
+    /// one means no advisor.
+    pub advisors: BTreeMap<String, String>,
     /// The agent-assignment rotation (issue #107): when set, every
     /// dequeued run pins to the rotation's next eligible agent — the
     /// run's credential lease rides the agent's credential and the
@@ -701,6 +716,7 @@ fn run_finished_for(
     model: Option<&str>,
     session: Option<&str>,
     effort: Option<&str>,
+    advisor: Option<&str>,
     duration_s: f64,
     ts: &str,
     factory_version: &str,
@@ -711,6 +727,7 @@ fn run_finished_for(
         model,
         session,
         effort,
+        advisor,
         duration_s,
         ts,
         factory_version,
@@ -1194,6 +1211,7 @@ pub fn run_one(
                     None,
                     None,
                     None,
+                    None,
                     t_end - job.queued_epoch,
                     &ts,
                     version,
@@ -1330,6 +1348,7 @@ pub fn run_one(
                     None,
                     None,
                     None,
+                    None,
                     t_end - job.queued_epoch,
                     &ts,
                     version,
@@ -1374,7 +1393,10 @@ pub fn run_one(
     // dispatches — an adjusted level is warned here, and what was proven
     // applicable is what attempt one is recorded with. (The decision is
     // the dispatch contract: when the agent invocation surface grows a
-    // real effort knob, this is the level it sends.)
+    // real effort knob, this is the level it sends — and since #213 it
+    // does: the applied level rides every attempt's harness invocation.)
+    // The request resolves per step (issue #213): the chain entry's own
+    // override first, the pipeline-level default filling the gap.
     let first = config.chain.first().map(String::as_str).unwrap_or("");
     let pre_decision = if config.chain.is_empty() {
         // Nothing dispatches: no model to validate a level against.
@@ -1386,7 +1408,11 @@ pub fn run_one(
         spiral_core::capabilities::enforce_effort(
             config.catalog.as_ref(),
             first,
-            config.efforts.get(first).copied(),
+            // The resolved request (issue #213): the entry's own
+            // override first, the pipeline-level default filling the
+            // gap — the same resolution the dispatch below repeats per
+            // attempt.
+            config.efforts.get(first).copied().or(config.effort),
             EFFORT_POLICY,
         )
     };
@@ -1414,6 +1440,10 @@ pub fn run_one(
     let mut tried: Vec<(String, i64)> = Vec::new();
     let mut started: Option<(String, Option<String>)> = None;
     let mut started_effort: Option<EffortLevel> = None;
+    // The successful attempt's resolved advisor (issue #213), tracked
+    // beside the effort for the run's finish span — the dashboard's
+    // per-run headline carries what the step dispatched.
+    let mut started_advisor: Option<String> = None;
     let mut warned_minutes = 0u64;
     let mut was_killed = false;
     while let Some(model) = next_model(&config.chain, attempts) {
@@ -1593,6 +1623,45 @@ pub fn run_one(
                 runtime.heartbeat(lease, now());
             }
         }
+        // The resolved step tuning (issue #213), computed before the
+        // dispatch it arms: the effort request resolves through the
+        // entry override and the pipeline default, then the catalog's
+        // enforcement decides the level the invocation sends — the
+        // same decision that stamps the attempt's exit span below. The
+        // advisor resolves the same ladder with no catalog to prove
+        // it: an open identifier, the pipeline-definition contract.
+        let requested_effort = config.efforts.get(model).copied().or(config.effort);
+        let enforced = if attempts == 1 {
+            pre_decision.clone()
+        } else {
+            // A fallback computes its own verdict: the model the chain
+            // moved to is re-checked at the moment of dispatch — the
+            // decision hoisted before the attempt it arms, its warning
+            // held for after the attempt (the comment order the daemon
+            // set: the run warns for what ran, never before it).
+            spiral_core::capabilities::enforce_effort(
+                config.catalog.as_ref(),
+                model,
+                requested_effort,
+                EFFORT_POLICY,
+            )
+        };
+        let applied = enforced.applied();
+        let effort_text = applied.map(EffortLevel::as_str);
+        let advisor_text = config
+            .advisors
+            .get(model)
+            .map(String::as_str)
+            .or(config.advisor.as_deref());
+        // The resolved values for the step (issue #213): logged here,
+        // recorded on the exit span below — what dispatched is never a
+        // guess on the dashboards.
+        eprintln!(
+            "spiral runner: run {run} attempt {attempts} model {display} \
+             effort {e} advisor {a}",
+            e = effort_text.unwrap_or("default"),
+            a = advisor_text.unwrap_or("none")
+        );
         let attempt_start = now();
         let result = agent.run_build(
             std::path::Path::new(repo_dir),
@@ -1600,6 +1669,10 @@ pub fn run_one(
             model,
             &prompt,
             timeout_s,
+            StepTuning {
+                effort: effort_text,
+                advisor: advisor_text,
+            },
         );
         let (code, terminating_signal, terminator, session, duration_s) = match result {
             Ok(exit) => (
@@ -1614,21 +1687,13 @@ pub fn run_one(
             // missing model was its chain moving on — same shape).
             Err(_) => (-1, None, None, None, 0.0),
         };
-        // The execution-time enforcement (issue #105), the safety net:
-        // the model actually invoked — after whatever fallback-chain
-        // transition moved the run here — re-checked at the moment of
-        // dispatch. The first attempt's verdict is the pre-run one
-        // above (already warned); a fallback warns on its own change.
-        let enforced = if attempts == 1 {
-            pre_decision.clone()
-        } else {
-            let decision = spiral_core::capabilities::enforce_effort(
-                config.catalog.as_ref(),
-                model,
-                config.efforts.get(model).copied(),
-                EFFORT_POLICY,
-            );
-            if let Some(warning) = decision.warning() {
+        // The execution-time enforcement's warning (issue #105), the
+        // safety net's comment: a fallback whose verdict changed or
+        // dropped the request warns here — after the attempt, as
+        // today; the first attempt's verdict was the pre-run one
+        // (already warned).
+        if attempts > 1 {
+            if let Some(warning) = enforced.warning() {
                 let _ = github.comment(
                     &repo_full,
                     item.issue,
@@ -1641,10 +1706,7 @@ pub fn run_one(
                     ),
                 );
             }
-            decision
-        };
-        let applied = enforced.applied();
-        let effort_text = applied.map(EffortLevel::as_str);
+        }
         let ts = iso(Some(now())).unwrap_or_default();
         append(
             store,
@@ -1656,6 +1718,7 @@ pub fn run_one(
                 duration_s,
                 session.as_deref(),
                 effort_text,
+                advisor_text,
                 terminating_signal,
                 terminator.as_deref(),
                 &ts,
@@ -1689,6 +1752,7 @@ pub fn run_one(
         if code == 0 {
             started = Some((model.to_string(), session));
             started_effort = applied;
+            started_advisor = advisor_text.map(str::to_string);
             break;
         }
         // The chain moves on (the span is logged for every non-zero
@@ -2159,6 +2223,7 @@ pub fn run_one(
             model.as_deref(),
             session.as_deref(),
             started_effort.map(EffortLevel::as_str),
+            started_advisor.as_deref(),
             t_end - job.queued_epoch,
             &ts,
             version,

@@ -340,6 +340,147 @@ fn cross_source_repeated_lines_still_fold_into_one_run_record() {
     );
 }
 
+/// 7. The invocation tuning (issue #213): an `agent_exit` line whose log
+///    record carries the step's resolved effort and advisor folds that
+///    pair into the run's exits record — and an untuned exit folds the
+///    same record with neither value (nulls, the dashboard's omission
+///    convention for per-attempt records).
+#[test]
+fn the_agent_exit_folds_the_step_tuning_into_the_exit_record() {
+    let tuned = pair_runs(
+        &[
+            entry(
+                "2026-12-13T10:05:00Z",
+                "run_started",
+                "octo/spiral",
+                41,
+                json!({ "run_id": 1, "event": "issues", "action": "opened" }),
+            ),
+            entry(
+                "2026-12-13T11:00:00Z",
+                "agent_exit",
+                "octo/spiral",
+                41,
+                json!({
+                    "exit_code": 0,
+                    "effort": "medium",
+                    "advisor": "advisor/base",
+                }),
+            ),
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(tuned.len(), 1, "one run: {:?}", tuned);
+    let exits = tuned[0]["exits"].as_array().expect("the exits list");
+    assert_eq!(exits.len(), 1);
+    assert_eq!(exits[0]["effort"], json!("medium"));
+    assert_eq!(exits[0]["advisor"], json!("advisor/base"));
+    assert_eq!(
+        exits[0]["exit_code"],
+        json!(0),
+        "the exit rides beside them"
+    );
+
+    // An invocation with neither (the harness default) folds the record
+    // with the nulls — present keys, absent values.
+    let plain = pair_runs(
+        &[
+            entry(
+                "2026-12-13T10:05:00Z",
+                "run_started",
+                "octo/spiral",
+                41,
+                json!({ "run_id": 1, "event": "issues", "action": "opened" }),
+            ),
+            entry(
+                "2026-12-13T11:00:00Z",
+                "agent_exit",
+                "octo/spiral",
+                41,
+                json!({ "exit_code": 0 }),
+            ),
+        ],
+        &[],
+        None,
+    );
+    let exits = plain[0]["exits"].as_array().expect("the exits list");
+    assert_eq!(exits[0]["effort"], Value::Null);
+    assert_eq!(exits[0]["advisor"], Value::Null);
+}
+
+/// 8. The run finish (issue #213) backfills the headline with the
+///    producing step's resolved pair — the model and session's shape:
+///    the keys exist when the finish names the pair, and are absent
+///    (never invented) when it does not.
+#[test]
+fn the_run_finish_backfills_the_resolved_tuning_headline() {
+    let tuned = pair_runs(
+        &[
+            entry(
+                "2026-12-13T10:05:00Z",
+                "run_started",
+                "octo/spiral",
+                41,
+                json!({ "run_id": 1, "event": "issues", "action": "opened" }),
+            ),
+            entry(
+                "2026-12-13T11:00:00Z",
+                "agent_exit",
+                "octo/spiral",
+                41,
+                json!({
+                    "exit_code": 0,
+                    "effort": "low",
+                    "advisor": "advisor/base",
+                }),
+            ),
+            entry(
+                "2026-12-13T11:05:00Z",
+                "run_finished",
+                "octo/spiral",
+                41,
+                json!({
+                    "run_id": 1,
+                    "status": "success",
+                    "effort": "low",
+                    "advisor": "advisor/base",
+                }),
+            ),
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(tuned.len(), 1);
+    assert_eq!(tuned[0]["status"], json!("success"));
+    assert_eq!(
+        tuned[0]["effort"],
+        json!("low"),
+        "the headline names the level"
+    );
+    assert_eq!(
+        tuned[0]["advisor"],
+        json!("advisor/base"),
+        "the headline names the advisor"
+    );
+
+    // A finish that names neither (the harness-default invocation)
+    // backfills nothing: the headline keys stay absent, never nulls
+    // dressed as values.
+    let plain = pair_runs(&full_trail(), &[], None);
+    assert_eq!(plain[0]["status"], json!("success"));
+    assert_eq!(
+        plain[0].get("effort"),
+        None,
+        "no headline effort without a tuned step"
+    );
+    assert_eq!(
+        plain[0].get("advisor"),
+        None,
+        "no headline advisor without a tuned step"
+    );
+}
+
 // ---------------------------------------------------------------- helpers
 
 /// One JSONL text out of entries, in the given order.

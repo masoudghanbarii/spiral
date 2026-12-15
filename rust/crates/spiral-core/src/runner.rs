@@ -748,7 +748,9 @@ pub fn model_retry_span(
 /// and `session` — absent, not `null`, when unknown, as the daemon's
 /// omission. This Rust-runner attempt's applied reasoning-effort
 /// (issue #105) goes into `effort` — absent, not `null`, when none was
-/// applied; `attempt` is the id's discriminator again: two attempts on
+/// applied; so does the step's resolved advisor model (issue #213)
+/// into `advisor`, the same shape. `attempt` is the id's discriminator
+/// again: two attempts on
 /// one item never share an id. Issue #145 adds the signal forensics:
 /// `terminating_signal` (the POSIX signal that ended the attempt) and
 /// `terminator` (`runner` = the timeout kill, `external` = anything the
@@ -762,6 +764,7 @@ pub fn agent_exit_span(
     duration_s: f64,
     session: Option<&str>,
     effort: Option<&str>,
+    advisor: Option<&str>,
     terminating_signal: Option<i32>,
     terminator: Option<&str>,
     ts: &str,
@@ -776,6 +779,9 @@ pub fn agent_exit_span(
     }
     if let Some(effort) = effort {
         attrs.insert("effort".into(), json!(effort));
+    }
+    if let Some(advisor) = advisor {
+        attrs.insert("advisor".into(), json!(advisor));
     }
     if let Some(sig) = terminating_signal {
         attrs.insert("terminating_signal".into(), json!(sig));
@@ -802,7 +808,9 @@ pub fn agent_exit_span(
 /// stays the verifier's). `attrs` keep `status`, `model` (the model
 /// that produced; `null` when none did), `session` and `duration_s`
 /// (queue → finish) — plus `effort` (issue #105), the applied
-/// reasoning-effort of the producing model, absent when none was.
+/// reasoning-effort of the producing model, and `advisor` (issue
+/// #213), the step's resolved advisor model, both absent when none
+/// applied.
 #[allow(clippy::too_many_arguments)]
 pub fn run_finished_span(
     run: u64,
@@ -810,6 +818,7 @@ pub fn run_finished_span(
     model: Option<&str>,
     session: Option<&str>,
     effort: Option<&str>,
+    advisor: Option<&str>,
     duration_s: f64,
     ts: &str,
     factory_version: &str,
@@ -832,6 +841,9 @@ pub fn run_finished_span(
     );
     if let Some(effort) = effort {
         attrs.insert("effort".into(), json!(effort));
+    }
+    if let Some(advisor) = advisor {
+        attrs.insert("advisor".into(), json!(advisor));
     }
     attrs.insert("duration_s".into(), json!(round_tenth(duration_s)));
     runner_span(
@@ -1632,6 +1644,7 @@ mod tests {
             12.34,
             Some("ses_abc"),
             Some("medium"),
+            Some("prov/expert"),
             None,
             None,
             "2026-12-10T21:00:00Z",
@@ -1649,6 +1662,11 @@ mod tests {
             "the applied effort rides the usage record (issue #105)"
         );
         assert_eq!(
+            span.attrs.get("advisor").and_then(Value::as_str),
+            Some("prov/expert"),
+            "the step's resolved advisor rides the attempt record (issue #213)"
+        );
+        assert_eq!(
             span.attrs.get("duration_s").and_then(Value::as_f64),
             Some(12.3)
         );
@@ -1662,6 +1680,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             "2026-12-10T21:00:00Z",
             "v0.2.0",
         );
@@ -1669,6 +1688,10 @@ mod tests {
         assert!(
             !silent.attrs.contains_key("effort"),
             "no effort applied — the attr stays absent"
+        );
+        assert!(
+            !silent.attrs.contains_key("advisor"),
+            "no advisor resolved — the attr stays absent (issue #213)"
         );
         span.validate().unwrap();
         silent.validate().unwrap();
@@ -1682,6 +1705,7 @@ mod tests {
             Some("beta"),
             Some("ses_abc"),
             Some("low"),
+            Some("prov/expert"),
             61.5,
             "2026-12-10T22:00:00Z",
             "v0.2.0",
@@ -1704,9 +1728,15 @@ mod tests {
             Some("low"),
             "the producing model's applied effort is the usage record's"
         );
+        assert_eq!(
+            span.attrs.get("advisor").and_then(Value::as_str),
+            Some("prov/expert"),
+            "the producing step's resolved advisor is the usage record's (issue #213)"
+        );
         let failed = run_finished_span(
             12,
             "failed",
+            None,
             None,
             None,
             None,
@@ -1716,7 +1746,10 @@ mod tests {
         );
         assert_eq!(failed.attrs.get("model"), Some(&Value::Null));
         assert_eq!(failed.attrs.get("session"), Some(&Value::Null));
-        assert!(!failed.attrs.contains_key("effort"));
+        assert!(
+            !failed.attrs.contains_key("effort") && !failed.attrs.contains_key("advisor"),
+            "nothing produced — neither tuning rides (issue #213)"
+        );
         span.validate().unwrap();
         failed.validate().unwrap();
     }

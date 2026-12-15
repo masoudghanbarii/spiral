@@ -579,6 +579,9 @@ mod tests {
                 "llamacpp/qwen4".to_owned(),
             ],
             efforts: BTreeMap::new(),
+            effort: None,
+            advisor: None,
+            advisors: BTreeMap::new(),
             routes: table(&[("ollama-cloud", "Subscription"), ("llamacpp", "byok")]),
             aliases: BTreeMap::new(),
         };
