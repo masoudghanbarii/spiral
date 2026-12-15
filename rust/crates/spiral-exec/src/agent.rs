@@ -17,7 +17,9 @@ use crate::github::wait_for;
 use serde_json::Value;
 use spiral_core::governance::DiffSummary;
 use spiral_test_timing::WallClock;
+use std::collections::BTreeMap;
 use std::io::{Read, Seek};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -196,6 +198,45 @@ pub trait AgentRunner {
         let _ = (repo_dir, worktree);
         None
     }
+
+    /// The per-path measure of the run's worktree diff (issue #243):
+    /// one [`ChangeRow`] per numstat row, added and deleted lines kept
+    /// apart — the diff-size guardrail's input, the paths and the
+    /// counts its count and its top-contributor read both come from.
+    /// `None` when the diff cannot be read — no worktree, no branches,
+    /// git missing — and the gate fails open, the same fail-open every
+    /// gate carries. The default: never readable.
+    fn worktree_numstat(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The run's primary worktree checkout on disk (issue #231): the
+    /// directory `git worktree list` names for the branch
+    /// `opencode/<worktree>` — the delivery playbook's format check
+    /// walks it, untracked files included. `None` when no worktree
+    /// carries the branch (or git could not say) — the step fails
+    /// open, the run is never failed for a checkout its reader could
+    /// not see. The default: never readable.
+    fn worktree_path(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<PathBuf> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The run's worktree branch's head SHA (issue #231): what the
+    /// build's commits sit at, as `rev-parse` names the branch — the
+    /// SHA the recorded step outcomes stamp, so the delivery gate
+    /// scoped to a head SHA reads only this cycle's outcomes. `None`
+    /// when the branch cannot be read — fail open, as the gates do.
+    /// The default: never readable.
+    fn worktree_head_sha(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<String> {
+        let _ = (repo_dir, worktree);
+        None
+    }
 }
 
 /// Where the agent's binary path lives: `local.toml` under the spiral
@@ -288,6 +329,44 @@ impl OpenCodeRunner {
 }
 
 impl AgentRunner for OpenCodeRunner {
+    /// The run's primary worktree checkout on disk (issue #231): the
+    /// directory `git worktree list` names for the branch
+    /// `opencode/<worktree>` — the delivery playbook's format check
+    /// walks it, untracked files included. The literal branch first;
+    /// a collision variant's checkout answers only when the literal
+    /// one has none. `None` fails the step open.
+    fn worktree_path(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<PathBuf> {
+        for branch in [
+            format!("refs/heads/opencode/{worktree}"),
+            self.worktree_branch(repo_dir, worktree)?,
+        ] {
+            for (path, listed) in Self::git_worktrees(repo_dir) {
+                if listed.as_deref() == Some(branch.as_str()) {
+                    return Some(PathBuf::from(path));
+                }
+            }
+        }
+        None
+    }
+
+    /// The run's worktree branch's head SHA (issue #231): what the
+    /// build's commits sit at, as `rev-parse` names the branch — the
+    /// SHA the recorded step outcomes stamp, so the delivery gate
+    /// scoped to a head SHA reads only this cycle's outcomes. `None`
+    /// when the branch cannot be read; fail open, as the gates do.
+    fn worktree_head_sha(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<String> {
+        let branch = self.worktree_branch(repo_dir, worktree)?;
+        let output = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", &branch])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (sha.len() == 40).then_some(sha)
+    }
+
     fn complete(&self, prompt: &str, model: &str, timeout_s: u64) -> Result<String, AgentError> {
         // A new empty temporary directory: the agent has no repository
         // and nothing to write over (issue #29).
@@ -615,6 +694,76 @@ impl AgentRunner for OpenCodeRunner {
         summary.removed_asserts = summary.removed_asserts.saturating_sub(added_asserts);
         Some(summary)
     }
+
+    /// The run's per-path diff measure (issue #243): per worktree
+    /// branch — the collision variants included, every branch counts —
+    /// the `git diff --numstat` rows, merged additively per path the
+    /// way the commit count and the anti-churn summary merge. A
+    /// binary row (`-` in both counts) merges too, measuring `0/0` —
+    /// it counts a changed file, never lines. Any unreadable piece
+    /// (no git, no branch list, a failed read) is `None` — the gate
+    /// fails open.
+    fn worktree_numstat(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
+        let base = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
+        let branches = self.worktree_branches(repo_dir, worktree);
+        if branches.is_empty() {
+            // No worktree branch at all: the builder produced nothing —
+            // an empty changeset, no rows.
+            return Some(Vec::new());
+        }
+        let mut rows: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        for branch in branches {
+            let numstat = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "diff",
+                    "--numstat",
+                    &format!("{base}..{branch}"),
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            for line in String::from_utf8_lossy(&numstat.stdout).lines() {
+                // The numstat columns: `added`, `removed`, then the
+                // path (a tab in the path's tail belongs to the name;
+                // the counts are the first two cells). A binary file
+                // reads `-` in both counts: it merges too, measuring
+                // `0/0` — a changed file, never lines.
+                let mut columns = line.splitn(3, '\t');
+                let added = columns.next().unwrap_or("");
+                let removed = columns.next().unwrap_or("");
+                let path = columns.next().unwrap_or("").trim_end_matches('\r');
+                if path.is_empty() {
+                    // A pathless row carries nothing — never read.
+                    continue;
+                }
+                let entry = rows.entry(path.to_string()).or_insert((0, 0));
+                entry.0 += added.parse::<u64>().unwrap_or(0);
+                entry.1 += removed.parse::<u64>().unwrap_or(0);
+            }
+        }
+        Some(
+            rows.into_iter()
+                .map(
+                    |(path, (added, deleted))| spiral_core::diff_guard::ChangeRow {
+                        path,
+                        added,
+                        deleted,
+                    },
+                )
+                .collect(),
+        )
+    }
 }
 
 /// Whether one source line declares a new type (issue #180): the
@@ -688,6 +837,56 @@ impl OpenCodeRunner {
             .filter(|line| !line.is_empty())
             .map(str::to_string)
             .collect()
+    }
+
+    /// The run's worktree branch, git's full `refs/heads/` form: the
+    /// literal `opencode/<worktree>` when it exists, else the
+    /// lexicographically last collision variant — the run's work is
+    /// whichever branch the attempts left, and a named one beats an
+    /// unnamed doubt.
+    fn worktree_branch(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<String> {
+        let mut branches = self.worktree_branches(repo_dir, worktree);
+        branches.sort();
+        branches.pop()
+    }
+
+    /// `git worktree list --porcelain`'s blocks, one `(path, branch)`
+    /// pair per detached-or-not worktree; an unreadable list is an
+    /// empty one — the reader fails open.
+    fn git_worktrees(repo_dir: &std::path::Path) -> Vec<(String, Option<String>)> {
+        let Ok(output) = Command::new("git")
+            .args([
+                "-C",
+                &repo_dir.to_string_lossy(),
+                "worktree",
+                "list",
+                "--porcelain",
+            ])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        let mut blocks: Vec<(String, Option<String>)> = Vec::new();
+        let mut current: Option<(String, Option<String>)> = None;
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                if let Some(finished) = current.take() {
+                    blocks.push(finished);
+                }
+                current = Some((path.trim().to_string(), None));
+            } else if let Some(branch) = line.strip_prefix("branch ") {
+                if let Some(entry) = current.as_mut() {
+                    entry.1 = Some(branch.trim().to_string());
+                }
+            }
+        }
+        if let Some(finished) = current.take() {
+            blocks.push(finished);
+        }
+        blocks
     }
 }
 
@@ -951,6 +1150,18 @@ pub struct FakeAgentRunner {
     /// The summary `worktree_diff_summary` answers with (issue #180);
     /// `None` is the unreadable diff the gate fails open on.
     diff_summary: Option<DiffSummary>,
+    /// The rows `worktree_numstat` answers with (issue #243); `None`
+    /// is the unreadable diff the gate fails open on.
+    numstat: Option<Vec<spiral_core::diff_guard::ChangeRow>>,
+    /// The per-model kill evidence (`terminating_signal`, `terminator`)
+    /// the exit record carries (issue #217): the signal-death shape —
+    /// code `-1`, a signal, a terminator — a limit kill's `124`
+    /// sibling. Unconfigured models carry none.
+    build_kills: std::collections::BTreeMap<String, (Option<i32>, Option<String>)>,
+    /// The directory `worktree_path` answers with (issue #217): the
+    /// worktree checkout the status-file read lands in; `None` is the
+    /// unreadable worktree the read fails open on.
+    worktree_dir: Option<std::path::PathBuf>,
 }
 
 impl FakeAgentRunner {
@@ -1013,12 +1224,39 @@ impl FakeAgentRunner {
         self
     }
 
+    /// Configure the kill evidence of one model (issue #217): the
+    /// signal-death shape of an attempt's end — a code `-1`, the
+    /// terminating signal and the terminator (`"runner"` or
+    /// `"external"`). `124` via [`Self::with_build_exit`] simulates
+    /// the limit kill.
+    pub fn with_build_kill(mut self, model: &str, signal: i32, terminator: &str) -> Self {
+        self.build_kills
+            .insert(model.into(), (Some(signal), Some(terminator.into())));
+        self
+    }
+
+    /// Configure the directory `worktree_path` answers (issue #217):
+    /// the worktree checkout the status-file read reads.
+    pub fn with_worktree_path(mut self, path: &std::path::Path) -> Self {
+        self.worktree_dir = Some(path.to_path_buf());
+        self
+    }
+
     /// Configure what `worktree_diff_summary` answers (issue #180):
     /// the measured five-count `DiffSummary` the anti-churn gate's
     /// `classify` reads. The default (unset) is `None` — the
     /// unreadable diff the gate fails open on.
     pub fn with_diff_summary(mut self, summary: DiffSummary) -> Self {
         self.diff_summary = Some(summary);
+        self
+    }
+
+    /// Configure what `worktree_numstat` answers (issue #243): the
+    /// measured per-path rows the diff-size guardrail's `assess`
+    /// reads. The default (unset) is `None` — the unreadable diff the
+    /// gate fails open on.
+    pub fn with_numstat(mut self, rows: Vec<spiral_core::diff_guard::ChangeRow>) -> Self {
+        self.numstat = Some(rows);
         self
     }
 }
@@ -1064,17 +1302,28 @@ impl AgentRunner for FakeAgentRunner {
             return Err(error.clone());
         }
         let code = self.build_exits.get(model).copied().unwrap_or(0);
+        let (terminating_signal, terminator) =
+            self.build_kills.get(model).cloned().unwrap_or((None, None));
         Ok(AgentExit {
             code,
             session: (code == 0).then(|| format!("ses_fake-{model}")),
             log: "fake-run.log".into(),
             duration_s: 0.0,
-            ..Default::default()
+            terminating_signal,
+            terminator,
         })
     }
 
     fn worktree_commit_count(&self, _repo_dir: &std::path::Path, _worktree: &str) -> Option<u64> {
         self.worktree_commits
+    }
+
+    fn worktree_path(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+    ) -> Option<std::path::PathBuf> {
+        self.worktree_dir.clone()
     }
 
     fn worktree_diff_summary(
@@ -1083,6 +1332,14 @@ impl AgentRunner for FakeAgentRunner {
         _worktree: &str,
     ) -> Option<DiffSummary> {
         self.diff_summary
+    }
+
+    fn worktree_numstat(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+    ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
+        self.numstat.clone()
     }
 }
 

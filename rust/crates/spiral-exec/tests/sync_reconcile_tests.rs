@@ -34,6 +34,7 @@ fn target(repo: &str) -> Target {
     Target {
         repo: repo.to_string(),
         default_branch: "master".to_string(),
+        max_diff_lines: None,
         release: "tag".to_string(),
         cd: false,
         deploy_workflow: None,

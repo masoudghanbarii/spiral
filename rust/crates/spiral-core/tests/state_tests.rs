@@ -84,7 +84,11 @@ fn table_row_pr_opened_is_verifying() {
     assert_eq!(view.head_sha.as_deref(), Some("abc123"));
 }
 
-/// `verdict` with `attrs.overall == "fail"` → `Building`.
+/// `verdict` with `attrs.overall == "fail"` → `Building`, and the
+/// verdict's `attrs.sha` folds into `verified_sha` (issue #237): the
+/// reviewed commit the merge gate holds a merge against — a later push
+/// moves `head_sha` while this stays, and the mismatch is a stale
+/// verdict. The newest verdict's sha wins.
 #[test]
 fn table_row_failed_verdict_is_building() {
     let view = fold(&[
@@ -102,6 +106,66 @@ fn table_row_failed_verdict_is_building() {
         ),
     ]);
     assert_eq!(state_of(&view), Some(ItemState::Building));
+}
+
+/// The fold's `verified_sha` (issue #237): the newest `verdict` span's
+/// `attrs.sha` — the reviewed commit — riding with the verdict itself.
+#[test]
+fn verified_sha_follows_the_newest_verdict() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77, "sha": "aaa111"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "verdict",
+            Some(11),
+            json!({"overall": "pass", "sha": "aaa111"}),
+        ),
+        // The push moved the head; the next cycle's verdict covers the
+        // new commit and replaces the reviewed SHA.
+        sp(
+            "2026-12-10T21:02:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77, "sha": "bbb222"}),
+        ),
+        sp(
+            "2026-12-10T21:03:00Z",
+            "verdict",
+            Some(11),
+            json!({"overall": "pass", "sha": "bbb222"}),
+        ),
+    ]);
+    assert_eq!(view.head_sha.as_deref(), Some("bbb222"));
+    assert_eq!(view.verified_sha.as_deref(), Some("bbb222"));
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+/// A verdict without a readable sha leaves `verified_sha` at its
+/// default (`None` — no reviewed commit on record), while the verdict
+/// itself still folds.
+#[test]
+fn verified_sha_stays_none_without_a_verdict_sha() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77, "sha": "aaa111"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "verdict",
+            Some(11),
+            json!({"overall": "pass"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+    assert_eq!(view.verified_sha, None);
 }
 
 /// `run_finished` with `status == "success"` and no `pr_opened` so far →
@@ -126,6 +190,100 @@ fn table_row_unsuccessful_run_finished_from_building_is_failed() {
             "run_finished",
             Some(11),
             json!({"status": "failed"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// `run_finished` with the runner's `split` spelling (issue #217) from
+/// `Building` → `Partial`: the agent marked the work a deliberate
+/// split — the item waits for the rest, never failed.
+#[test]
+fn table_row_split_run_finished_from_building_is_partial() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "split"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Partial));
+}
+
+/// The split fold is masked by the run's own negative facts (issue
+/// #217): a marked run whose discrete action failed is a failure —
+/// the agent's word never hides one.
+#[test]
+fn table_row_split_run_finished_with_a_failed_action_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "action_failed",
+            Some(11),
+            json!({"name": "verify", "status": "failed"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "split"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// `run_finished` with the runner's `interrupted` spelling (issue
+/// #217) — and the legacy `timeout` spelling — from `Building` →
+/// `Interrupted`: the harness ended the run, the item waits to be
+/// retried, never failed.
+#[test]
+fn table_row_interrupted_run_finished_from_building_is_interrupted() {
+    for status in ["interrupted", "timeout"] {
+        let view = fold(&[
+            sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+            sp(
+                "2026-12-10T21:01:00Z",
+                "run_finished",
+                Some(11),
+                json!({"status": status}),
+            ),
+        ]);
+        assert_eq!(state_of(&view), Some(ItemState::Interrupted), "{status}");
+    }
+}
+
+/// `run_finished` with the runner's `no_change_needed` spelling (issue
+/// #217) from `Building` → `Closed`: the agent's mark agreed with the
+/// measured no-op — the item closes without a failure.
+#[test]
+fn table_row_no_change_needed_run_finished_from_building_is_closed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "no_change_needed"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Closed));
+}
+
+/// A silent empty run (no mark, issue #217) stays a failure: the
+/// `empty_run` gate span folds `Failed` even when the agreeing finish
+/// never carries the mark.
+#[test]
+fn table_row_silent_empty_run_stays_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "empty_run",
+            Some(11),
+            json!({"reason": "empty-run"}),
         ),
     ]);
     assert_eq!(state_of(&view), Some(ItemState::Failed));
@@ -214,6 +372,46 @@ fn table_row_anti_churn_off_building_is_ignored() {
             "anti_churn",
             Some(11),
             json!({"reason": "anti-churn"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+/// `diff_size_exceeded` from `Building` → `Failed` (issue #243):
+/// the diff-size guardrail's verdict terminates an otherwise-clean
+/// run whose changeset overflowed the configured ceiling — the
+/// ingest pass never opens a pull request on it.
+#[test]
+fn table_row_diff_size_exceeded_from_building_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "diff_size_exceeded",
+            Some(11),
+            json!({"reason": "diff-size", "counted": 2500, "limit": 2000}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// A `diff_size_exceeded` while the state is not `Building` leaves
+/// it alone (issue #243): the empty-run and anti-churn precedent —
+/// an item already verifying carries an earlier round's real work.
+#[test]
+fn table_row_diff_size_exceeded_off_building_is_ignored() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "diff_size_exceeded",
+            Some(11),
+            json!({"reason": "diff-size"}),
         ),
     ]);
     assert_eq!(state_of(&view), Some(ItemState::Verifying));

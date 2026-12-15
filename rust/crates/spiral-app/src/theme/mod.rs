@@ -197,6 +197,11 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
         // ⚡ needs the operator
         ItemState::Parked => t::WARNING,
         ItemState::Failed | ItemState::RolledBack => t::ERROR,
+        // The non-failure stops (issue #217): an interrupted run needs
+        // the operator (the attention hue, never the error red); a
+        // split waits for the rest of its work (the waiting hue).
+        ItemState::Interrupted => t::WARNING,
+        ItemState::Partial => t::INFO,
     }
 }
 
@@ -265,8 +270,10 @@ mod tests {
             ItemState::Failed,
             ItemState::Parked,
             ItemState::RolledBack,
+            ItemState::Interrupted,
+            ItemState::Partial,
         ];
-        let expected: [(&str, Color32); 13] = [
+        let expected: [(&str, Color32); 15] = [
             ("Seen", t::TEXT_SOFT),
             ("Queued", t::TEXT_SOFT),
             ("Building", t::GOLD_400),
@@ -280,6 +287,8 @@ mod tests {
             ("Failed", t::ERROR),
             ("Parked", t::WARNING),
             ("RolledBack", t::ERROR),
+            ("Interrupted", t::WARNING),
+            ("Partial", t::INFO),
         ];
         assert_eq!(
             all_variants.len(),
@@ -301,6 +310,8 @@ mod tests {
                 "Failed" => ItemState::Failed,
                 "Parked" => ItemState::Parked,
                 "RolledBack" => ItemState::RolledBack,
+                "Interrupted" => ItemState::Interrupted,
+                "Partial" => ItemState::Partial,
                 other => unreachable!("{other} is not an ItemState"),
             };
             assert_eq!(

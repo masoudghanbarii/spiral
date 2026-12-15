@@ -79,6 +79,13 @@ pub struct ContextConfig {
     /// The capability modes, capability → `off`/`shadow`/`on`
     /// (ADR-0001 D10), as the factory declares them.
     pub capability_modes: BTreeMap<String, String>,
+    /// The `[runbook.scheduled]` recipe's constraints (issue #231) —
+    /// the schedule, its breakers and the two distinct authorities —
+    /// injected into every run's config. `None` when the factory has
+    /// no `[runbook.scheduled]`: the envelope carries nothing new and
+    /// agents read exactly the context they read before #231.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runbook_scheduled: Option<crate::runbook::ScheduledRunbookNote>,
 }
 
 /// One acceptance criterion as the body carries it (issue #136): the
@@ -302,6 +309,10 @@ pub struct ContextPropagationConfig {
     pub frozen_paths: Vec<String>,
     /// The capability modes the envelope's config carries.
     pub capability_modes: BTreeMap<String, String>,
+    /// The `[runbook.scheduled]` recipe's constraints the envelope's
+    /// config carries (issue #231); `None` — no injection — when the
+    /// factory has no scheduled recipe.
+    pub runbook_scheduled: Option<crate::runbook::ScheduledRunbookNote>,
 }
 
 /// The default envelope's fields an override expression may name:

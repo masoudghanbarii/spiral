@@ -146,7 +146,7 @@ fn the_run_record_snapshots_the_resolved_model() {
     let item = ITEM.parse::<ItemRef>().expect("parses");
     let chain = vec!["alpha".to_string(), "beta".to_string()];
     let span = run_started_span(
-        &item, 1, "issues", "opened", &chain, "run.log", TS, VERSION, None, None, None,
+        &item, 1, "issues", "opened", &chain, "run.log", TS, VERSION, None, None, None, None,
     );
     assert_eq!(
         span.attrs.get("model").and_then(Value::as_str),
@@ -174,7 +174,7 @@ fn the_snapshot_survives_a_later_model_default_change() {
     let item = ITEM.parse::<ItemRef>().expect("parses");
     let original = vec!["alpha".to_string()];
     let span = run_started_span(
-        &item, 1, "issues", "opened", &original, "run.log", TS, VERSION, None, None, None,
+        &item, 1, "issues", "opened", &original, "run.log", TS, VERSION, None, None, None, None,
     );
     let snapshot_at_start = span
         .attrs
@@ -188,7 +188,7 @@ fn the_snapshot_survives_a_later_model_default_change() {
     // entry — the config genuinely moved.
     let changed = vec!["gamma".to_string()];
     let substitute = run_started_span(
-        &item, 2, "issues", "opened", &changed, "run2.log", TS, VERSION, None, None, None,
+        &item, 2, "issues", "opened", &changed, "run2.log", TS, VERSION, None, None, None, None,
     );
     assert_eq!(
         substitute.attrs.get("model").and_then(Value::as_str),
@@ -202,7 +202,7 @@ fn the_snapshot_survives_a_later_model_default_change() {
     assert_eq!(view.runs, vec![1], "the fold reads the same records");
     assert_eq!(state_of(&view), Some(ItemState::Building));
     let record_after_change = run_started_span(
-        &item, 1, "issues", "opened", &original, "run.log", TS, VERSION, None, None, None,
+        &item, 1, "issues", "opened", &original, "run.log", TS, VERSION, None, None, None, None,
     );
     assert_eq!(
         record_after_change
@@ -228,6 +228,7 @@ fn an_empty_chain_snapshots_the_default_model_entry() {
         "run.log",
         TS,
         VERSION,
+        None,
         None,
         None,
         None,

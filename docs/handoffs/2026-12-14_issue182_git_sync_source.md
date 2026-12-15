@@ -1,9 +1,20 @@
 # Issue #182 — durable Git sync source storage with reconciliation of open PR rows
 
 Issue: https://github.com/masoudghanbarii/spiral/issues/182 · handoff 2026-12-14 ·
-evidence below. Slice: the `sync/` store artifact + the pure sync model + the
-reconciliation pass, following the `triggers/` artifact precedent (issue #131)
-and the pure-core/store/CLI split of ADR-0001 D2.
+Status: SHIPPED as PR #527 — the merge is `fced6ae`, released as `v2026.12.59`
+(the `deployed` marker rides it); the same slice carries the implementation
+(`spiral-store/src/sync.rs`, `spiral-core/src/sync.rs`,
+`spiral-exec/src/sync_reconcile.rs`, the `spiral sync` command, the intake and
+reactor wiring), the ten regression tests of the handoff (a–j) and the
+runtime soak evidence (a wedged row converged against the real host, the
+scorecard and the JSON API reconciling).
+
+One build-shape amendment (recorded so the doc reads like what shipped): the
+durable inbox's rows live **inside** the binding's versioned source record
+(one document per binding — every mutation one atomic commit, the transaction
+discipline the issue asks for with no cross-file dance), not as a separate
+`inbox/` JSONL; the locks are `sync/locks/{binding, source/<owner>__<repo>.lock,
+reconcile}`.
 
 ## Verified current state (code evidence)
 

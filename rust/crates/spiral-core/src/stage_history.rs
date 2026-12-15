@@ -41,8 +41,11 @@ pub const CHAIN_DEPTH: usize = 8;
 
 /// The status of one run as a stage-scoped view needs it: derived from
 /// the run's `run_finished` spans (the latest by timestamp, then id)
-/// — `success` on an `attrs.status` of `success`, `failed` on any other
-/// readable finish, and [`RunStatus::InFlight`] while the run has none.
+/// — `success` on an `attrs.status` of `success`, the non-failure
+/// stops on their own spellings (issue #217: `interrupted` — the
+/// `timeout` spelling reads the same — `split`, `no_change_needed`),
+/// `failed` on any other readable finish, and [`RunStatus::InFlight`]
+/// while the run has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
@@ -50,17 +53,31 @@ pub enum RunStatus {
     InFlight,
     /// The latest `run_finished` says `attrs.status == "success"`.
     Success,
+    /// The latest `run_finished` says the run was killed (timeout or
+    /// signal) — the legacy `timeout` spelling reads the same.
+    Interrupted,
+    /// The latest `run_finished` names the agent's partial mark
+    /// (issue #217): the run published only its portion of a split.
+    Split,
+    /// The latest `run_finished` names the agent's no-change-needed
+    /// determination (issue #217).
+    NoChangeNeeded,
     /// The latest `run_finished` readable status is anything else.
     Failed,
 }
 
 impl RunStatus {
     /// The query-string spelling of a status filter: `in_flight` (the
-    /// `in-flight` alias accepted), `success`, `failed`.
+    /// `in-flight` alias accepted), `success`, and the non-failure
+    /// stops (`interrupted` — the legacy `timeout` alias accepted,
+    /// `split`, `no_change_needed`), `failed`.
     pub fn parse(text: &str) -> Option<RunStatus> {
         match text.trim() {
             "in_flight" | "in-flight" => Some(RunStatus::InFlight),
             "success" => Some(RunStatus::Success),
+            "interrupted" | "timeout" => Some(RunStatus::Interrupted),
+            "split" => Some(RunStatus::Split),
+            "no_change_needed" => Some(RunStatus::NoChangeNeeded),
             "failed" => Some(RunStatus::Failed),
             _ => None,
         }
@@ -174,9 +191,11 @@ pub fn parse_stage(text: &str) -> Option<Stage> {
 
 /// The status of one run from its spans, any stage: the `run_finished`
 /// span with the greatest (timestamp key, id) decides — `attrs.status`
-/// of `success` is [`RunStatus::Success`], any other finish (readable
-/// status or none) is [`RunStatus::Failed`] — and no finish at all is
-/// [`RunStatus::InFlight`].
+/// of `success` is [`RunStatus::Success`], the non-failure stops on
+/// their own spellings (issue #217: `interrupted` — the legacy
+/// `timeout` spelling reads the same — `split`, `no_change_needed`),
+/// any other finish (readable status or none) is [`RunStatus::Failed`]
+/// — and no finish at all is [`RunStatus::InFlight`].
 pub fn run_status(spans: &[&Span]) -> RunStatus {
     let mut winner: Option<&Span> = None;
     for span in spans {
@@ -201,6 +220,9 @@ pub fn run_status(spans: &[&Span]) -> RunStatus {
     match winner {
         Some(span) => match span.attrs.get("status").and_then(Value::as_str) {
             Some("success") => RunStatus::Success,
+            Some("interrupted") | Some("timeout") => RunStatus::Interrupted,
+            Some("split") => RunStatus::Split,
+            Some("no_change_needed") => RunStatus::NoChangeNeeded,
             _ => RunStatus::Failed,
         },
         None => RunStatus::InFlight,
@@ -629,5 +651,56 @@ mod tests {
         assert_eq!(failed[0].run, 2);
         let latest = latest_run_status(&rows);
         assert_eq!(latest, Some((3, RunStatus::InFlight)));
+    }
+
+    /// The issue #217 statuses: the query filter parses them (the
+    /// legacy `timeout` alias included) and `run_status` reads them off
+    /// the finish attrs in the same vocabulary the runner spells.
+    #[test]
+    fn the_stop_statuses_parse_and_fold_from_the_finish() {
+        assert_eq!(
+            RunStatus::parse("interrupted"),
+            Some(RunStatus::Interrupted)
+        );
+        assert_eq!(RunStatus::parse("timeout"), Some(RunStatus::Interrupted));
+        assert_eq!(RunStatus::parse("split"), Some(RunStatus::Split));
+        assert_eq!(
+            RunStatus::parse("no_change_needed"),
+            Some(RunStatus::NoChangeNeeded)
+        );
+        assert_eq!(RunStatus::parse("in-flight"), Some(RunStatus::InFlight));
+        assert_eq!(RunStatus::parse("nope"), None);
+
+        let item = "masoudghanbarii/spiral#217";
+        for (spelling, expected) in [
+            ("success", RunStatus::Success),
+            ("interrupted", RunStatus::Interrupted),
+            ("timeout", RunStatus::Interrupted),
+            ("split", RunStatus::Split),
+            ("no_change_needed", RunStatus::NoChangeNeeded),
+            ("failed", RunStatus::Failed),
+        ] {
+            let mut finish = span(
+                item,
+                20,
+                Stage::Build,
+                "2026-12-13T10:00:03Z",
+                "run_finished",
+            );
+            let mut attrs = Map::new();
+            attrs.insert("status".into(), json!(spelling));
+            finish.attrs = attrs;
+            let statuses = run_statuses(&[
+                span(
+                    item,
+                    20,
+                    Stage::Build,
+                    "2026-12-13T10:00:00Z",
+                    "run_started",
+                ),
+                finish,
+            ]);
+            assert_eq!(statuses.get(&20), Some(&expected), "{spelling}");
+        }
     }
 }

@@ -398,3 +398,5 @@ The rest of the code in this repository — the `spiral-app` desktop app and the
 
 Bundled fonts under `rust/crates/spiral-app/assets/fonts/` ship under the SIL
 Open Font License; their `*-OFL.txt` files are kept alongside them.
+
+<!-- guard-verification marker 2026-12-14 (PR proves the static-runs-on fix; safe to close without merge) -->

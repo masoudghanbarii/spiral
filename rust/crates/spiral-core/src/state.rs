@@ -48,6 +48,17 @@ pub enum ItemState {
     Failed,
     Parked,
     RolledBack,
+    /// A run stopped without failing (issue #217): the harness killed
+    /// it at its timeout or by signal — the `run_finished` status
+    /// `interrupted` (or the legacy `timeout` spelling). Not a failure:
+    /// the fold raises the item here only from `Building`, and the
+    /// metrics and retry paths treat it as a non-failure stop.
+    Interrupted,
+    /// A run the agent explicitly marked partial (issue #217): the
+    /// `run_finished` status `split` — work divided across multiple
+    /// runs, this run published only its portion. Not a failure; the
+    /// item waits for the rest.
+    Partial,
 }
 
 /// The computed view of one work item (ADR-0001 D5): everything a decision
@@ -76,6 +87,12 @@ pub struct ItemView {
     /// D7): a `Merged` item whose latest verdict is not passing holds
     /// the release.
     pub verdict: Option<Overall>,
+    /// The commit SHA the newest `verdict` span judged (issue #237):
+    /// `attrs.sha` riding with the verdict, the reviewed SHA the merge
+    /// gate holds a merge against — a later push moves `head_sha` while
+    /// this one stays, and the mismatch is exactly a stale verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_sha: Option<String>,
     /// The state is `Merged` and no `release_published` span followed the
     /// merge.
     pub unreleased: bool,
@@ -133,6 +150,25 @@ pub struct ItemView {
     /// identifier. `None` when the trace carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_url: Option<String>,
+    /// The base branch the item's run context works from (issue #224):
+    /// the latest `run_started`'s `attrs.base_branch`, kept current by
+    /// `base_branch_changed` spans — the branch a rerun builds on.
+    /// `None` when no run carried one (an unreadable checkout reports
+    /// nothing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    /// Count of `base_branch_changed` spans (issue #224): the branches
+    /// the run context moved between while the daemon stayed up.
+    pub branch_changes: usize,
+    /// Count of `contention` spans (issue #224): rerun or reply events
+    /// the contention guard resolved while the item's run was queued or
+    /// in flight.
+    pub contentions: usize,
+    /// The resolution the newest `contention` span took (issue #224):
+    /// `rejected`, `deferred`, `replaced` or `elevated`. `None` when the
+    /// item never contended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_contention: Option<String>,
     /// The item's accountable owner (issue #126): the email the intake
     /// queued it under — the first span's non-empty `attrs.owner`
     /// (`owners::first_in`, read the way `attribution::first_in` reads
@@ -157,11 +193,35 @@ pub struct ItemView {
     /// later round's conclusion supersedes the earlier one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci_conclusion: Option<String>,
+    /// The queued event's label names (issue #242): `attrs.labels` of
+    /// the newest `queued` span that carried a non-empty list — the
+    /// labels the item was admitted under. The scheduler's priority,
+    /// group membership and retry overrides read these. A pre-#242
+    /// item (or a label-less admission) serialises exactly as before:
+    /// the empty list never serialises.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
 }
 
 /// Chronological sort key of a span timestamp (the tuple [`Span::ts_key`]
 /// returns); an alias for the fold's bookkeeping.
 type TsKey = (u64, u64, u64, u64, u64, u64, u64);
+
+/// The queued event's label names (issue #242): `attrs.labels` as a
+/// string list. `None` when the span carries none — only a non-empty,
+/// all-string list reads.
+fn labels_of(span: &crate::span::Span) -> Option<Vec<String>> {
+    let labels = span.attrs.get("labels")?.as_array()?;
+    let names: Vec<String> = labels
+        .iter()
+        .filter_map(|label| label.as_str().map(str::to_string))
+        .collect();
+    if names.is_empty() {
+        None
+    } else {
+        Some(names)
+    }
+}
 
 /// Fold one item's spans (in `ts` order) into its [`ItemView`]. Spans are
 /// applied in order: each kind sets the state per the ADR-0001 F4 table,
@@ -239,6 +299,13 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 ) {
                     state = Some(ItemState::Queued);
                 }
+                // The queued event's labels (issue #242): the newest
+                // `queued` span carrying a non-empty list wins — the
+                // admission's read of the issue. Absent or empty keeps
+                // the last-carried set.
+                if let Some(labels) = labels_of(span) {
+                    view.labels = labels;
+                }
             }
             // The drain re-queue (issue #155): a waiting job handed to
             // the fresh queue after a definition reload. The same guard
@@ -305,8 +372,31 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 if let Some(url) = attr_url(span) {
                     view.issue_url = Some(url);
                 }
+                // The run's base branch (issue #224): the checkout's
+                // branch at dispatch — what a rerun builds on, until a
+                // later change span moves it.
+                if let Some(branch) = attr_str(&span.attrs, "base_branch") {
+                    view.base_branch = Some(branch);
+                }
                 in_run_action_failed = false;
                 in_run_action_ambiguous = false;
+            }
+            "contention" => {
+                // The contention guard's verdict (issue #224): the span
+                // itself speaks in the timeline; the fold keeps the
+                // count and the newest resolution on the item.
+                view.contentions += 1;
+                if let Some(resolution) = attr_str(&span.attrs, "resolution") {
+                    view.last_contention = Some(resolution);
+                }
+            }
+            "base_branch_changed" => {
+                // A run-context branch move (issue #224): the new branch
+                // is what the context works from now.
+                view.branch_changes += 1;
+                if let Some(branch) = attr_str(&span.attrs, "new") {
+                    view.base_branch = Some(branch);
+                }
             }
             "ci_completed" => {
                 if let Some(sha) = attr_sha(span) {
@@ -340,6 +430,12 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 if let Some(verdict) = verdict_from_span(span) {
                     view.verdict = Some(verdict.overall);
                 }
+                // The reviewed commit (issue #237): the SHA the verdict
+                // judged, folded alongside the verdict itself — the
+                // merge gate's mismatch guard reads it back.
+                if let Some(sha) = attr_sha(span) {
+                    view.verified_sha = Some(sha);
+                }
                 if overall_fail {
                     view.retries += 1;
                     state = Some(ItemState::Building);
@@ -353,8 +449,43 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 // mask for the ambiguous half (an empty change list is
                 // surfaced for review, never marked completed). A retried
                 // round re-arms the mask at its own `run_started`.
+                //
+                // The non-failure stops (issue #217): the finish's own
+                // status names the stop the runner judged — `split` (the
+                // agent's explicit partial mark), `interrupted` (or the
+                // legacy `timeout` spelling — a timeout or signal kill),
+                // `no_change_needed` (the agent's explicit no-change
+                // determination). Each folds to its own item state, only
+                // from `Building` — the same one-gate precedent every
+                // status flip follows; anything else (a finish off
+                // `Building`, the unmasked success-with-PR case) leaves
+                // the state unchanged.
+                let status = span.attrs.get("status").and_then(Value::as_str);
                 if status_success && !pr_seen && !in_run_action_failed && !in_run_action_ambiguous {
                     state = Some(ItemState::Answered);
+                } else if status == Some("split")
+                    && !in_run_action_failed
+                    && !in_run_action_ambiguous
+                    && state == Some(ItemState::Building)
+                {
+                    // The split mask matches the scorecard's: the
+                    // agent's mark is honored only when the run's
+                    // discrete actions did not fail or end ambiguously
+                    // — a marked run that still failed its actions is
+                    // a failure (the mask falls through to `Failed`).
+                    state = Some(ItemState::Partial);
+                } else if (status == Some("interrupted") || status == Some("timeout"))
+                    && state == Some(ItemState::Building)
+                {
+                    // The kill is the stop reason: no negative mask —
+                    // the harness ended the run whatever it was doing.
+                    state = Some(ItemState::Interrupted);
+                } else if status == Some("no_change_needed")
+                    && !in_run_action_failed
+                    && !in_run_action_ambiguous
+                    && state == Some(ItemState::Building)
+                {
+                    state = Some(ItemState::Closed);
                 } else if !status_success && state == Some(ItemState::Building) {
                     state = Some(ItemState::Failed);
                 }
@@ -378,6 +509,17 @@ pub fn fold(spans: &[Span]) -> ItemView {
             // precedent. Only a `Building` item flips, for the same
             // reason the empty-run gate only flips one.
             "anti_churn" => {
+                if state == Some(ItemState::Building) {
+                    state = Some(ItemState::Failed);
+                }
+            }
+            // The diff-size guard (issue #243): a run whose changeset
+            // exceeds the configured `max_diff_lines` fails — the
+            // empty-run and anti-churn precedent. Only a `Building`
+            // item flips, for the same reason every gate only flips
+            // one: an item already verifying carries an earlier
+            // round's real work.
+            "diff_size_exceeded" => {
                 if state == Some(ItemState::Building) {
                     state = Some(ItemState::Failed);
                 }
@@ -548,5 +690,17 @@ fn attr_url(span: &Span) -> Option<String> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|url| !url.is_empty())
+        .map(str::to_string)
+}
+
+/// A span's `attrs.<key>` as a non-empty string: the plain read the
+/// run-context fields (issue #224) share (the branch names, the
+/// resolution word).
+fn attr_str(attrs: &Map<String, Value>, key: &str) -> Option<String> {
+    attrs
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
         .map(str::to_string)
 }

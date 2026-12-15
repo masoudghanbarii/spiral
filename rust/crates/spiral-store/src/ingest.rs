@@ -28,6 +28,16 @@
 //! (issue #82: reads outside its own area are what trip macOS's privacy
 //! prompts). Every pass therefore mirrors them with
 //! [`sync_run_logs`]: a best-effort copy that can never fail the pass.
+//!
+//! Hardening (issue #220): each log read is bounded — a pass reads at
+//! most [`LOG_PASS_CAP`] bytes past its cursor and consumes complete
+//! lines only, so a runaway daemon log can never exhaust the pass's
+//! memory (a single line bigger than the cap is skipped as one lost
+//! record, and the pass keeps making progress); the cursor file is
+//! written atomically (temporary file, fsync, rename — a crash
+//! mid-write leaves the previous cursors whole); and only a *missing*
+//! cursor file reads as an empty cursor — any other read error is
+//! propagated instead of silently resetting the positions.
 
 use crate::run_logs::RUNS;
 use crate::trace::{AppendStatus, TraceStore};
@@ -35,7 +45,7 @@ use serde_json::{json, Map, Value};
 use spiral_core::ingest_daemon::{daemon_line_to_span, ledger_run_to_span};
 use spiral_core::span::Span;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -49,6 +59,14 @@ pub const CURSOR_FILE: &str = "daemon.json";
 /// and the v2 id for a closed line differs from the v1 id), so the bump
 /// costs one pass of `duplicates` and heals the store retroactively.
 pub const CURSOR_SCHEMA: u64 = 2;
+
+/// The most bytes one pass reads past its cursor from one daemon JSONL
+/// file (issue #220's bounded-read pitfall): the live log grows forever
+/// and the agents' output rides inside it, so a read-to-end from a stale
+/// cursor could allocate unboundedly. A pass consumes complete lines up
+/// to this cap; the rest waits for the next pass (the store's duplicate
+/// drop makes any harmless overlap safe).
+pub const LOG_PASS_CAP: u64 = 32 * 1024 * 1024;
 
 /// Relative daemon-dir paths, in read order (rotated file first).
 const LOG_ROTATED: &str = "logs/daemon.jsonl.1";
@@ -78,8 +96,23 @@ pub fn ingest_daemon(
     daemon_dir: &Path,
     factory_version: &str,
 ) -> io::Result<IngestReport> {
+    ingest_daemon_capped(store, daemon_dir, factory_version, LOG_PASS_CAP)
+}
+
+/// One ingest pass with an explicit per-file byte cap on the JSONL log
+/// reads (issue #220): [`ingest_daemon`] runs this with
+/// [`LOG_PASS_CAP`]; tests drive a small cap to prove the bound.
+pub fn ingest_daemon_capped(
+    store: &TraceStore,
+    daemon_dir: &Path,
+    factory_version: &str,
+    log_pass_cap: u64,
+) -> io::Result<IngestReport> {
     let mut report = IngestReport::default();
-    let cursors = load_cursors(&cursor_path(store));
+    // Only a missing cursor file is an empty cursor (a fresh store);
+    // every other read error is surfaced instead of resetting the
+    // positions (issue #220's error-differentiation pitfall).
+    let cursors = load_cursors(&cursor_path(store))?;
     // Schema bump: a stored schema below CURSOR_SCHEMA re-reads both logs
     // from 0 once (duplicate-safe; see CURSOR_SCHEMA). Writes stamp the
     // new schema so the bump is one-shot.
@@ -106,8 +139,8 @@ pub fn ingest_daemon(
         ),
     ] {
         let path = daemon_dir.join(rel);
-        let content = match fs::read_to_string(&path) {
-            Ok(content) => content,
+        let mut file = match fs::File::open(&path) {
+            Ok(file) => file,
             // A missing file is zero records. Restart from 0 next time:
             // re-reading is always safe, the store drops the duplicates.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -124,26 +157,63 @@ pub fn ingest_daemon(
             }
         };
         // Rotation: a file shorter than its cursor (re)starts reading at 0.
-        let start = if (content.len() as u64) < prior {
-            0
-        } else {
-            prior
-        };
-        // Guard the resume boundary (must be a char boundary after a
-        // '\n'); a bogus cursor falls back to the whole file, which the
-        // store's dedup makes safe.
-        let tail = content.get(start as usize..).unwrap_or(&content);
-        let mut consumed = 0usize;
-        for line in tail.split_inclusive('\n') {
-            if !line.ends_with('\n') {
-                // The last line is still being written; it is read on a
-                // later pass once it has its newline.
-                break;
+        let len = match file.metadata() {
+            Ok(len) => len.len(),
+            Err(_) => {
+                report.parse_errors += 1;
+                offsets.insert(rel.to_string(), json!(prior));
+                continue;
             }
-            consumed += line.len();
-            ingest_line(&mut report, store, line, factory_version)?;
+        };
+        let start = if len < prior { 0 } else { prior };
+        // Bound the pass's read (issue #220): at most `log_pass_cap`
+        // bytes past the cursor, complete lines only.
+        let (window, eof) = match read_log_window(&mut file, start, log_pass_cap) {
+            Ok(pair) => pair,
+            // A seek or mid-read I/O failure: one counted error, the old
+            // cursor stands, the next pass retries the same window whole
+            // (the store's dedup makes the overlap safe).
+            Err(_) => {
+                report.parse_errors += 1;
+                offsets.insert(rel.to_string(), json!(prior));
+                continue;
+            }
+        };
+        // Where the window's complete lines end, and whether that prefix
+        // carries lines to parse at all.
+        let mut parse_prefix = true;
+        let complete = match window.iter().rposition(|&byte| byte == b'\n') {
+            Some(last) => last + 1,
+            None if eof => {
+                // The window ends with one open, partial line: it is
+                // left for a later pass once the writer closes it with
+                // its newline — the same boundary the reads always
+                // respected.
+                parse_prefix = false;
+                0
+            }
+            None => {
+                // The cap cut inside one line (issue #220): the
+                // oversized segment counts as one lost record and is
+                // skipped wholesale — bounded memory, and the cursor
+                // still moves, so the pass cannot stall on a
+                // pathological log. Any remainder of that line parses as
+                // one further error next pass and the following lines
+                // recover.
+                parse_prefix = false;
+                report.parse_errors += 1;
+                window.len()
+            }
+        };
+        if complete > 0 && parse_prefix {
+            // Cut at a newline: always a UTF-8 boundary, so the lossy
+            // decode only repairs bytes the daemon already wrote broken.
+            let segment = String::from_utf8_lossy(&window[..complete]).into_owned();
+            for line in segment.split_inclusive('\n') {
+                ingest_line(&mut report, store, line, factory_version)?;
+            }
         }
-        offsets.insert(rel.to_string(), json!(start + consumed as u64));
+        offsets.insert(rel.to_string(), json!(start + complete as u64));
     }
 
     // -- the ledger: a rewritten document, re-read whole every pass -------
@@ -208,7 +278,15 @@ pub fn sync_run_logs(store: &TraceStore, daemon_dir: &Path) -> usize {
     // The snapshot stamp (issue #117): after this pass's copy decision,
     // how far each mirrored log has landed — the one store-side truth
     // the dashboard and the desktop app read for the finished-run gate.
-    let mut stamps = load_cursors(&run_log_stamp_path(store));
+    // Only a missing stamp file reads as empty (a fresh store); any
+    // other read error keeps the previous stamps untouched and skips
+    // this pass's stamping (issue #220's error-differentiation pitfall):
+    // writing from a blank map would silently reset the known stamps.
+    let mut stamps = match load_cursors(&run_log_stamp_path(store)) {
+        Ok(stamps) => stamps,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Map::new(),
+        Err(_) => return copied,
+    };
     for entry in entries.flatten() {
         let Ok(source) = entry.metadata() else {
             continue;
@@ -329,34 +407,95 @@ fn cursor_of(cursors: &Map<String, Value>, rel: &str) -> u64 {
     cursors.get(rel).and_then(Value::as_u64).unwrap_or(0)
 }
 
-/// The cursor file as a map, or an empty map when it is missing or
-/// malformed — a broken cursor never blocks ingest (ADR-0001 D4: readers
-/// never fail on one file they could still use).
-fn load_cursors(path: &Path) -> Map<String, Value> {
+/// Read at most `cap` bytes of one log file from byte `start` (a seek to
+/// `start` first, so a resumed pass never re-allocates the consumed
+/// prefix — issue #220's bounded-read pitfall). Returns the bytes read
+/// and whether the end of the file was reached inside the window; a seek
+/// or read I/O failure is the caller's count-one-error case.
+fn read_log_window(file: &mut fs::File, start: u64, cap: u64) -> io::Result<(Vec<u8>, bool)> {
+    use std::io::Seek;
+    if start > 0 {
+        let landed = file.seek(io::SeekFrom::Start(start))?;
+        if landed != start {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("seek landed at {} of {}", landed, start),
+            ));
+        }
+    }
+    let mut window: Vec<u8> = Vec::with_capacity(cap.min(64 * 1024) as usize);
+    let mut chunk = [0u8; 8192];
+    let mut eof = false;
+    while (window.len() as u64) < cap {
+        let want = ((cap - window.len() as u64) as usize).min(chunk.len());
+        match file.read(&mut chunk[..want]) {
+            Ok(0) => {
+                eof = true;
+                break;
+            }
+            Ok(n) => window.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((window, eof))
+}
+
+/// The cursor map from `path`, differentiating the read outcomes
+/// (issue #220's error-differentiation pitfall): a missing file is an
+/// empty cursor — the one reset condition; any other I/O error
+/// (permission denied, a failing device) is propagated so the caller
+/// never mistakes a genuine fault for a fresh store; and a malformed
+/// document is an `InvalidData` error, never a silent blanking.
+fn load_cursors(path: &Path) -> io::Result<Map<String, Value>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(_) => return Map::new(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(e),
     };
     match serde_json::from_str::<Value>(&text) {
-        Ok(value) => value.as_object().cloned().unwrap_or_default(),
-        Err(_) => Map::new(),
+        Ok(value) => Ok(value.as_object().cloned().unwrap_or_default()),
+        Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
     }
 }
 
-/// Write the cursor map back, owner-only (ADR-0001 D12: files 0600).
+/// Write the cursor map back, owner-only (ADR-0001 D12: files 0600) and
+/// atomically (issue #220's atomic-write pitfall): the bytes land in a
+/// uniquely named `0600` temporary sibling, are flushed and fsynced, then
+/// rename over the target — a crash mid-write leaves the previous
+/// cursors whole, and no reader ever sees a truncated document.
 fn write_cursors(path: &Path, offsets: &Map<String, Value>) -> io::Result<()> {
     use std::io::Write;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     let doc = serde_json::to_string(&Value::Object(offsets.clone()))
         .expect("cursor serialisation is infallible");
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(doc.as_bytes())?;
-    file.write_all(b"\n")?;
-    Ok(())
+    // Unique per call: two concurrent writers (`spiral ingest` while the
+    // daemon's pass runs) must never collide on one temp name.
+    static TEMP: AtomicU64 = AtomicU64::new(0);
+    let mut raw = path.as_os_str().to_os_string();
+    raw.push(format!(
+        ".tmp{}-{}",
+        std::process::id(),
+        TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temp = PathBuf::from(raw);
+    let result = (|| -> io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(doc.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 
 #[cfg(test)]

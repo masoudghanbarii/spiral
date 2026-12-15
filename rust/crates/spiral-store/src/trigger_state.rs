@@ -724,7 +724,12 @@ struct PassCursors {
 fn read_cursors(store_home: &Path) -> io::Result<PassCursors> {
     let path = store_home.join(DIR).join(CURSORS);
     match fs::read_to_string(&path) {
-        Ok(content) => Ok(serde_json::from_str(&content).unwrap_or_default()),
+        Ok(content) => serde_json::from_str(&content).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: {e}", path.display()),
+            )
+        }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(PassCursors {
             schema: TRIGGER_SCHEMA,
             items: BTreeMap::new(),
@@ -1676,5 +1681,42 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// A cursors file that fails to parse is an error, never a silent
+    /// rewind (issue #232): the former `unwrap_or_default` collapsed a
+    /// corrupt read to empty cursors — schema `0`, no items — which
+    /// rewound every item's newest-processed timestamp to the store's
+    /// dawn and re-read its whole history, silently. The same contract
+    /// the single-document artifacts already keep (`handoff_of`,
+    /// `stage_of`): corruption is `InvalidData` with the path named,
+    /// absence is the default.
+    #[test]
+    fn a_corrupt_cursors_file_errors_instead_of_silently_rewinding() {
+        let temp = TempHome::new("corrupt-cursors");
+        let store = temp.store();
+        assert!(migrate_up(&store).is_ok(), "migrate up");
+        assert!(
+            add_rule(
+                &temp.path,
+                &merge_rule("r1", "masoudghanbarii/spiral", Stage::Build)
+            )
+            .is_ok(),
+            "add rule"
+        );
+        // Corrupt the cursors file the bootstrap wrote.
+        let path = temp.path.join(DIR).join(CURSORS);
+        assert!(fs::write(&path, "{not json").is_ok(), "corrupt the cursors");
+        // The pass refuses to fold state on a cursors read it cannot
+        // trust, and names the file.
+        let err = evaluate_pass(&store).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert!(err.to_string().contains("cursors.json"), "{err}");
+        // A refresh fails the same way: it never reseeds silently
+        // through a read that collapsed to a zero value.
+        assert!(migrate_up(&store).is_err());
+        // No silent write-back of a default: the corruption is still
+        // the file's content.
+        assert_eq!(fs::read_to_string(&path).ok().as_deref(), Some("{not json"));
     }
 }

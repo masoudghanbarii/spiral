@@ -116,7 +116,7 @@ pub fn sync(home: &Path, flags: &[String]) -> i32 {
         i += 1;
     }
     let repository = match repo {
-        Some(value) if value.contains('/') => value,
+        Some(value) if spiral_core::repo_slug::is_valid(&value) => value,
         Some(value) => {
             eprintln!(
                 "spiral hooks: {value:?} is not an owner/repo pair; \

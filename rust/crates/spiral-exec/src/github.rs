@@ -81,6 +81,30 @@ impl fmt::Display for GhError {
 
 impl std::error::Error for GhError {}
 
+impl GhError {
+    /// Whether the failure reads as the status API refusing this
+    /// caller (issue #237): an HTTP 403 (permission denied) or 404
+    /// (the protected resource or the repo unreadable for these
+    /// credentials), or gh's own permissions wording ("resource not
+    /// accessible", "forbidden") when the status line is cut. A
+    /// refused status write is *the* permissions failure a fork's or
+    /// app-runner's token hits; the executor parks the item on it
+    /// instead of retrying a write that will never succeed.
+    pub fn is_permissions_error(&self) -> bool {
+        match self {
+            GhError::Failed { stderr } => {
+                let lower = stderr.to_lowercase();
+                lower.contains("http 403")
+                    || lower.contains("http 404")
+                    || lower.contains("resource not accessible")
+                    || lower.contains("forbidden")
+                    || lower.contains("not accessible by")
+            }
+            _ => false,
+        }
+    }
+}
+
 /// One pull request seen through the trait (ADR-0001 F6). `state` is gh's,
 /// lowercased (`open`, `closed`, `merged`); a merged PR carries `merged_at`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +296,10 @@ pub trait GitHub {
     /// app's release-hold and retrigger actions. Removing a label the
     /// issue does not carry is not an error for gh.
     fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), GhError>;
+    /// The labels of issue `number` of `repo` (issue #235): the
+    /// merge-gate tripwire's stale-label cleanup reads the labels the
+    /// pull request carries now before it drops the gate's stale ones.
+    fn issue_labels(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError>;
     /// Assign one login to issue `number` of `repo` (issue #41): the
     /// runner's in-flight visibility, the daemon's `assignment_apply`.
     fn add_assignee(&self, repo: &str, number: u64, login: &str) -> Result<(), GhError>;
@@ -284,6 +312,17 @@ pub trait GitHub {
     /// before it writes the done note — the daemon's `gh api …
     /// /comments?per_page=50` read. A missing body survives as no read.
     fn issue_comments(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError>;
+    /// The id of issue `number`'s first comment carrying `needle`
+    /// (issue #235): the merge-gate verdict's dedup needle — the HTML
+    /// marker naming the evaluated head and the fired rule ids. `None`
+    /// when no comment carries it, the post's green light.
+    fn comment_id_for(&self, repo: &str, number: u64, needle: &str)
+        -> Result<Option<u64>, GhError>;
+    /// Edit one comment's body (issue #235): `gh api -X PATCH
+    /// repos/<repo>/issues/comments/<id> -F body=<body>` — the same
+    /// comment the gate owns, updated in place instead of a second post
+    /// (the dedup contract, pitfall 3).
+    fn edit_comment(&self, repo: &str, comment_id: u64, body: &str) -> Result<(), GhError>;
     /// The daemon token's effective permissions (issue #246): the
     /// GitHub App installation endpoint (`gh api /installation`) and
     /// its `permissions` map, parsed — the introspection the merge
@@ -302,6 +341,13 @@ pub trait GitHub {
         state: &str,
         description: &str,
     ) -> Result<(), GhError>;
+    /// The branch-protection required status checks of `repo`'s `branch`
+    /// (issue #237): the configured contexts' names, the readiness read
+    /// the run pass warns from — the verifier's verdict holds a merge
+    /// only while branch protection requires `spiral/verify`. No
+    /// protection configured (or an unreadable one) is the caller's
+    /// warning case, its error carries gh's.
+    fn required_status_checks(&self, repo: &str, branch: &str) -> Result<Vec<String>, GhError>;
     /// The repository webhooks of `repo` (issue #108): the hooks' ids,
     /// activity and URLs as the hooks API answers them — the sync flow's
     /// "what already exists on the repository" read, and the readiness
@@ -357,6 +403,15 @@ pub trait GitHub {
         summary: &str,
         conclusion: Option<&str>,
     ) -> Result<CheckRun, GhError>;
+    /// Merge pull request `pr` on `repo` (issue #229): the standing
+    /// merge authorization's effect, a squash merge of the reviewed
+    /// head. `expected_sha` is the pinned commit the authorization was
+    /// granted for — the adapter re-reads the pull request's live head
+    /// and refuses the merge when it moved (`GhError::Failed` naming
+    /// the divergence), so a push after the review can never ride the
+    /// standing policy through. Only ever merged when `state` reads
+    /// `open`; a merged or closed pull request is refused.
+    fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError>;
 }
 
 /// Pull request builders, shared by [`FakeGitHub`] and tests.
@@ -732,6 +787,19 @@ pub struct PrCreateCall {
     pub number: u64,
 }
 
+/// One merge call, recorded by [`FakeGitHub`] (issue #229): the standing
+/// merge authorization's effect, in call order — repository, pull
+/// request number and the pinned head the call was granted for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeCall {
+    /// The repository the merge went to, `owner/name`.
+    pub repo: String,
+    /// The pull request the call merged.
+    pub pr: u64,
+    /// The pinned head the call expected and accepted.
+    pub sha: String,
+}
+
 /// One repository-hook call, recorded by [`FakeGitHub`] (issue #108):
 /// the hook effect the sync asked for, in call order. The secret is
 /// *never* recorded — a create call's shape is the url, never the
@@ -780,6 +848,12 @@ type PrCreateFlaws = std::cell::RefCell<
     std::collections::BTreeMap<(String, String), std::collections::VecDeque<Option<GhError>>>,
 >;
 
+/// The id the fake's first comment answers (issue #235): posted and
+/// preset comments alike number from 9500, clear of the created issues
+/// (1000+), the created hooks (9000+) and the created check runs
+/// (8000+).
+const FAKE_COMMENT_ID_BASE: u64 = 9500;
+
 /// The in-memory [`GitHub`] (ADR-0001 D2): the tests' fake. Everything
 /// unconfigured answers read-only defaults — no PR for a branch, no checks,
 /// no releases, an `unknown` branch CI, and a default open issue for any
@@ -820,6 +894,20 @@ pub struct FakeGitHub {
     /// plus what [`FakeGitHub::with_comments`] preset — the read side of
     /// [`GitHub::issue_comments`] (issue #41).
     texts: std::cell::RefCell<std::collections::BTreeMap<(String, u64), Vec<String>>>,
+    /// The comment bodies by id (issue #235): `(id → (repo, issue,
+    /// body))`, the read side of the gate's dedup needle
+    /// ([`GitHub::comment_id_for`]) and of [`GitHub::edit_comment`].
+    /// Every comment — preset or posted — gets an id from 9500.
+    comment_bodies: std::cell::RefCell<std::collections::BTreeMap<u64, (String, u64, String)>>,
+    /// The id the next comment answers (issue #235), from 9500 — clear
+    /// of both the created issues (1000+) and the created check runs
+    /// (8000+).
+    next_comment: std::cell::Cell<u64>,
+    /// The labels each `(repo, issue)` carries right now (issue #235):
+    /// the `add_label`/`remove_label` calls keep their call records AND
+    /// this state, so the gate's stale-label cleanup reads the labels
+    /// back the way the real `gh api …/labels` answers.
+    label_state: std::cell::RefCell<std::collections::BTreeMap<(String, u64), Vec<String>>>,
     releases_created: std::cell::RefCell<Vec<ReleaseCall>>,
     /// Every `run_workflow` call, in call order (issue #34).
     workflow_calls: std::cell::RefCell<Vec<WorkflowCall>>,
@@ -863,6 +951,10 @@ pub struct FakeGitHub {
     next_check_run: std::cell::Cell<u64>,
     /// Every `create_pull_request` call, in call order (issue #128).
     pr_creates: std::cell::RefCell<Vec<PrCreateCall>>,
+    /// Every `merge_pr` call, in call order (issue #229): the standing
+    /// merge authorization's effects, so a test asserts exactly what
+    /// the daemon asked GitHub to merge and at which pinned commit.
+    merges: std::cell::RefCell<Vec<MergeCall>>,
     /// The queued conflict responses per `(repo, head)` (issue #128):
     /// each creation attempt on that pair consumes one; an exhausted
     /// queue creates the PR. `None` on the attempt means success.
@@ -877,6 +969,19 @@ pub struct FakeGitHub {
     /// else; an exhausted queue lets the call through — the same shape
     /// the check-run calls' flaw queue has (issue #253).
     pr_read_flaws: std::cell::RefCell<std::collections::VecDeque<GhError>>,
+    /// The queued `set_status` flaws (issue #237): each `set_status`
+    /// call on `repo` consumes one queued error and fails with it
+    /// before recording anything; `None` = success. The permissions
+    /// failure a fork's or install-token's status write hits — the
+    /// executor's park path.
+    set_status_flaws:
+        std::cell::RefCell<std::collections::BTreeMap<String, std::collections::VecDeque<GhError>>>,
+    /// The branch-protection required status checks per `(repo, branch)`
+    /// (issue #237), as `gh api
+    /// repos/<repo>/branches/<branch>/protection/required_status_checks`
+    /// lists the contexts. Unconfigured means no protection: the read
+    /// fails with gh's 404, the warning case.
+    required_checks: std::collections::BTreeMap<(String, String), Vec<String>>,
     failing_repo: Option<String>,
     /// The token's introspection answer (issue #246): the canned `gh
     /// api /installation` JSON (`Some(Ok(..))`), or the canned
@@ -1034,6 +1139,28 @@ impl FakeGitHub {
         self
     }
 
+    /// Queue the failure responses of `set_status` per `repo`
+    /// (issue #237): the fake answers each call with the queue's next
+    /// error, then records freely once the queue is exhausted — the
+    /// refused status write (an HTTP 403/404, the permissions class).
+    pub fn with_set_status_failures(self, repo: &str, flaws: Vec<GhError>) -> Self {
+        self.set_status_flaws
+            .borrow_mut()
+            .entry(repo.into())
+            .or_default()
+            .extend(flaws);
+        self
+    }
+
+    /// Configure the branch-protection required status checks of one
+    /// branch (issue #237), as the protection read answers the
+    /// contexts' names.
+    pub fn with_required_checks(mut self, repo: &str, branch: &str, contexts: Vec<String>) -> Self {
+        self.required_checks
+            .insert((repo.into(), branch.into()), contexts);
+        self
+    }
+
     /// Configure the token's introspection answer (issue #246): the
     /// canned JSON the fake's `gh api /installation` read answers —
     /// the installation object's `permissions` map (or the bare map).
@@ -1091,6 +1218,12 @@ impl FakeGitHub {
         self.pr_creates.borrow().clone()
     }
 
+    /// The merge calls so far, in call order (issue #229): every
+    /// standing-merge authorization effect the runner asked for.
+    pub fn merges(&self) -> Vec<MergeCall> {
+        self.merges.borrow().clone()
+    }
+
     /// How many GitHub calls were made in total.
     pub fn calls(&self) -> u64 {
         self.calls.get()
@@ -1120,14 +1253,33 @@ impl FakeGitHub {
 
     /// Configure the issue's comment bodies `issue_comments` answers
     /// with (issue #41) — the agent's landed reporter comments a test
-    /// wants the runner's `· summary` scan to find.
+    /// wants the runner's `· summary` scan to find. Each preset body
+    /// also registers with an id the gate's dedup read addresses.
     pub fn with_comments(self, repo: &str, number: u64, bodies: Vec<String>) -> Self {
         let key = (repo.to_string(), number);
         self.texts
             .borrow_mut()
             .entry(key)
             .or_default()
-            .extend(bodies);
+            .extend(bodies.clone());
+        {
+            let mut posted = self.comment_bodies.borrow_mut();
+            for body in bodies {
+                let id = FAKE_COMMENT_ID_BASE + self.next_comment.get();
+                self.next_comment.set(self.next_comment.get() + 1);
+                posted.insert(id, (repo.into(), number, body));
+            }
+        }
+        self
+    }
+
+    /// Configure the labels one issue carries right now (issue #235):
+    /// the merge-gate re-run's stale-label cleanup reads them; the
+    /// `add_label`/`remove_label` calls keep the state fresh.
+    pub fn with_issue_labels(self, repo: &str, number: u64, labels: Vec<String>) -> Self {
+        self.label_state
+            .borrow_mut()
+            .insert((repo.into(), number), labels);
         self
     }
 
@@ -1321,6 +1473,14 @@ impl GitHub for FakeGitHub {
             .entry(key)
             .or_default()
             .push(body.into());
+        // The gate's dedup read (issue #235): every posted comment gets
+        // a stable id the `comment_id_for` scan and the `edit_comment`
+        // update address.
+        let id = FAKE_COMMENT_ID_BASE + self.next_comment.get();
+        self.next_comment.set(self.next_comment.get() + 1);
+        self.comment_bodies
+            .borrow_mut()
+            .insert(id, (repo.into(), number, body.into()));
         Ok(())
     }
 
@@ -1332,6 +1492,11 @@ impl GitHub for FakeGitHub {
             label: label.into(),
             added: true,
         });
+        let mut state = self.label_state.borrow_mut();
+        let labels = state.entry((repo.into(), number)).or_default();
+        if !labels.iter().any(|known| known == label) {
+            labels.push(label.into());
+        }
         Ok(())
     }
 
@@ -1343,6 +1508,13 @@ impl GitHub for FakeGitHub {
             label: label.into(),
             added: false,
         });
+        if let Some(labels) = self
+            .label_state
+            .borrow_mut()
+            .get_mut(&(repo.into(), number))
+        {
+            labels.retain(|known| known != label);
+        }
         Ok(())
     }
 
@@ -1374,6 +1546,61 @@ impl GitHub for FakeGitHub {
         Ok(self.texts.borrow().get(&key).cloned().unwrap_or_default())
     }
 
+    fn issue_labels(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError> {
+        self.fail(repo)?;
+        Ok(self
+            .label_state
+            .borrow()
+            .get(&(repo.to_string(), number))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn comment_id_for(
+        &self,
+        repo: &str,
+        number: u64,
+        needle: &str,
+    ) -> Result<Option<u64>, GhError> {
+        self.fail(repo)?;
+        for (id, (comment_repo, comment_issue, body)) in self.comment_bodies.borrow().iter() {
+            if comment_repo == repo && *comment_issue == number && body.contains(needle) {
+                return Ok(Some(*id));
+            }
+        }
+        Ok(None)
+    }
+
+    fn edit_comment(&self, repo: &str, comment_id: u64, body: &str) -> Result<(), GhError> {
+        self.fail(repo)?;
+        let (old, key) = {
+            let mut bodies = self.comment_bodies.borrow_mut();
+            let Some(entry) = bodies.get_mut(&comment_id) else {
+                return Err(GhError::Failed {
+                    stderr: format!("PATCH repos/…/issues/comments/{comment_id}: no such comment"),
+                });
+            };
+            if entry.0 != repo {
+                return Err(GhError::Failed {
+                    stderr: format!(
+                        "PATCH repos/…/issues/comments/{comment_id}: belongs to {}",
+                        entry.0
+                    ),
+                });
+            }
+            let old = std::mem::replace(&mut entry.2, body.to_string());
+            (old, (entry.0.clone(), entry.1))
+        };
+        // The texts map mirrors the comments API read: the edited body
+        // replaces the old one there, so `issue_comments` sees the edit.
+        if let Some(list) = self.texts.borrow_mut().get_mut(&key) {
+            if let Some(slot) = list.iter_mut().find(|text| **text == old) {
+                *slot = body.into();
+            }
+        }
+        Ok(())
+    }
+
     fn token_permissions(&self) -> Result<TokenPermissions, GhError> {
         match &self.token_answer {
             Some(Ok(answer)) => TokenPermissions::parse(answer).map_err(GhError::Json),
@@ -1400,6 +1627,16 @@ impl GitHub for FakeGitHub {
         description: &str,
     ) -> Result<(), GhError> {
         self.fail(repo)?;
+        // The queued flaw, before anything is recorded (issue #237): a
+        // refused write leaves no status behind.
+        if let Some(error) = self
+            .set_status_flaws
+            .borrow_mut()
+            .get_mut(repo)
+            .and_then(|flaws| flaws.pop_front())
+        {
+            return Err(error);
+        }
         self.statuses.borrow_mut().push(StatusCall {
             repo: repo.into(),
             sha: sha.into(),
@@ -1408,6 +1645,22 @@ impl GitHub for FakeGitHub {
             description: description.into(),
         });
         Ok(())
+    }
+
+    /// The branch protection of `(repo, branch)` (issue #237): the
+    /// configured contexts; unconfigured is GitHub's 404 — no
+    /// protection configured for the read to answer.
+    fn required_status_checks(&self, repo: &str, branch: &str) -> Result<Vec<String>, GhError> {
+        self.fail(repo)?;
+        match self
+            .required_checks
+            .get(&(repo.to_string(), branch.to_string()))
+        {
+            Some(contexts) => Ok(contexts.clone()),
+            None => Err(GhError::Failed {
+                stderr: "gh: Not Found (HTTP 404)".into(),
+            }),
+        }
     }
 
     /// The repo's configured hooks plus the ones this fake created
@@ -1717,6 +1970,47 @@ impl GitHub for FakeGitHub {
             number,
         });
         Ok(answer)
+    }
+
+    /// Merge the pull request (issue #229): the pinned-commit guard
+    /// first — the configured pull request's head and state answer for
+    /// the adapter's fresh read, a moved head or a non-open pull
+    /// request refuses — then the call records and the fake's PR
+    /// answers `merged` with the next ingest's `merged_at` unset (the
+    /// caller stamps it when the merge record needs one).
+    fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError> {
+        self.fail(repo)?;
+        // The fake's fresh read: the configured truth answers for the
+        // `pr view` the adapter issues (issue #182's by-number read).
+        // An unconfigured pull request has no head to compare, so the
+        // merge refuses (fail closed).
+        let Some(PullRequest {
+            state, head_sha, ..
+        }) = self.prs_by_number.get(&(repo.to_string(), pr)).cloned()
+        else {
+            return Err(GhError::Failed {
+                stderr: format!("pr merge: pr view {pr}: no such pull request"),
+            });
+        };
+        if state != "open" {
+            return Err(GhError::Failed {
+                stderr: format!("pr merge: pull request {pr} is {state}, not open"),
+            });
+        }
+        if head_sha != expected_sha {
+            return Err(GhError::Failed {
+                stderr: format!(
+                    "pr merge: the head moved after the review ({expected_sha} was pinned, \
+                     {head_sha} is live) — the standing merge authorization refuses"
+                ),
+            });
+        }
+        self.merges.borrow_mut().push(MergeCall {
+            repo: repo.into(),
+            pr,
+            sha: expected_sha.into(),
+        });
+        Ok(())
     }
 }
 
@@ -2062,6 +2356,36 @@ impl GitHub for GhCli {
             format!("description={description}"),
         ];
         self.gh_run(&args)
+    }
+
+    /// The branch protection's required checks (issue #237):
+    /// `gh api repos/<repo>/branches/<branch>/protection/required_status_checks`
+    /// — `{"contexts": [...]}` shape. GitHub removed the endpoint for
+    /// repos without branch protection (gh's 404) and answers
+    /// `contexts` as strings; a legacy object entry is read by its
+    /// `context` key and anything else is skipped. The unreadable read
+    /// is the caller's warning case, not a pass error.
+    fn required_status_checks(&self, repo: &str, branch: &str) -> Result<Vec<String>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/branches/{branch}/protection/required_status_checks"),
+        ];
+        let value = self.gh_json(&args)?;
+        let contexts = value
+            .get("contexts")
+            .and_then(Value::as_array)
+            .ok_or_else(|| GhError::Json("required status checks answered no contexts".into()))?;
+        Ok(contexts
+            .iter()
+            .filter_map(|entry| match entry {
+                Value::String(name) => Some(name.clone()),
+                Value::Object(object) => object
+                    .get("context")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                _ => None,
+            })
+            .collect())
     }
 
     /// The repo's hooks (issue #108): `gh api repos/<repo>/hooks` — a
@@ -2416,6 +2740,76 @@ impl GitHub for GhCli {
             .collect())
     }
 
+    /// The issue's labels (issue #235): `gh api
+    /// repos/<repo>/issues/<number>/labels?per_page=50` — the read the
+    /// gate's stale-label cleanup takes before it drops the prefix's
+    /// stale members.
+    fn issue_labels(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/issues/{number}/labels?per_page=50"),
+        ];
+        let value = self.gh_json(&args)?;
+        let Some(list) = value.as_array() else {
+            return Err(GhError::Json("issue labels: not a list".into()));
+        };
+        Ok(list
+            .iter()
+            .filter_map(|entry| entry.get("name").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// The id of the issue's first comment carrying the needle (issue
+    /// #235): the same comments read the bodies scan, but the `id` is
+    /// kept — the handle the gate's edit-addressed dedup needs.
+    fn comment_id_for(
+        &self,
+        repo: &str,
+        number: u64,
+        needle: &str,
+    ) -> Result<Option<u64>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/issues/{number}/comments?per_page=50"),
+        ];
+        let value = self.gh_json(&args)?;
+        let Some(list) = value.as_array() else {
+            return Err(GhError::Json("issue comments: not a list".into()));
+        };
+        for entry in list {
+            let body = entry
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if body.contains(needle) {
+                // The comments API answers an integer id; anything else
+                // is an unreadable answer, not a missing needle.
+                let id = entry
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| GhError::Json("issue comments: comment id missing".into()))?;
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Edit one comment's body (issue #235): `gh api -X PATCH
+    /// repos/<repo>/issues/comments/<id> -F body=<body>` — the dedup
+    /// contract's update in place.
+    fn edit_comment(&self, repo: &str, comment_id: u64, body: &str) -> Result<(), GhError> {
+        let args = vec![
+            "api".to_string(),
+            "-X".to_string(),
+            "PATCH".to_string(),
+            format!("repos/{repo}/issues/comments/{comment_id}"),
+            "-F".to_string(),
+            format!("body={body}"),
+        ];
+        self.gh_run(&args)
+    }
+
     /// The token's effective permissions (issue #246): `gh api
     /// /installation` — the installation endpoint's answer for the
     /// GitHub App the daemon authenticates as (`{"permissions":
@@ -2563,6 +2957,55 @@ impl GitHub for GhCli {
             created_at: String::new(),
             merged_at: None,
         })
+    }
+
+    /// Merge the pull request (issue #229): the standing merge
+    /// authorization's squash merge, under the pinned-commit guard. The
+    /// adapter re-reads the pull request's live head and state first —
+    /// `gh pr view <n> -R <repo> --json headRefOid,state` — and refuses
+    /// the merge when the head moved after the review or the request is
+    /// no longer open: the validation step that rejects an auto-merge
+    /// whose commit changed. Only then does `gh pr merge --squash` run.
+    fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError> {
+        let view_args = vec![
+            "pr".to_string(),
+            "view".to_string(),
+            pr.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--json".into(),
+            "headRefOid,state".into(),
+        ];
+        let value = self.gh_json(&view_args)?;
+        let state = value
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if state != "open" {
+            return Err(GhError::Failed {
+                stderr: format!("pr merge: pull request {pr} is {state:?}, not open"),
+            });
+        }
+        let head = value
+            .get("headRefOid")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if head != expected_sha {
+            return Err(GhError::Failed {
+                stderr: format!(
+                    "pr merge: the head moved after the review ({expected_sha} was pinned, \
+                     {head} is live) — the standing merge authorization refuses"
+                ),
+            });
+        }
+        self.gh_run(&[
+            "pr".to_string(),
+            "merge".to_string(),
+            pr.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--squash".into(),
+        ])
     }
 }
 
@@ -3198,6 +3641,102 @@ mod tests {
         assert!(gh.issue("octo/bad", 4).is_err());
         assert!(gh.checks("octo/good", 3).is_ok());
         assert!(gh.pr_for_branch("octo/good", "agent/issue-1").is_ok());
+    }
+
+    /// The permissions classifier (issue #237): GitHub's 403 (the
+    /// refused write), 404 (the protected resource), and gh's own
+    /// "not accessible" wording; any other failure is not.
+    #[test]
+    fn the_permissions_classifier_reads_the_refusal_wording() {
+        for stderr in [
+            "gh: HTTP 403: Resource not accessible by integration",
+            "gh: HTTP 404: Not Found",
+            "gh: Branch not protected: forbidden",
+            "HTTP 403: Resource not accessible by personal access token",
+        ] {
+            assert!(
+                GhError::Failed {
+                    stderr: stderr.into()
+                }
+                .is_permissions_error(),
+                "reads as refused: {stderr}"
+            );
+        }
+        for stderr in [
+            "gh: HTTP 502: Bad Gateway",
+            "gh: HTTP 500: Internal Server Error",
+            "gh: no pull requests found for branch",
+            "",
+        ] {
+            assert!(
+                !GhError::Failed {
+                    stderr: stderr.into()
+                }
+                .is_permissions_error(),
+                "not a refusal: {stderr}"
+            );
+        }
+        assert!(
+            !GhError::TimedOut { seconds: 30 }.is_permissions_error(),
+            "a timeout is a retry, never a refusal"
+        );
+    }
+
+    /// The fake's queued `set_status` failures (issue #237): every call
+    /// until the queue is exhausted fails with the next error and
+    /// records no status; then the status lands.
+    #[test]
+    fn the_fakes_set_status_failures_consume_and_then_release() {
+        let gh = FakeGitHub::new().with_set_status_failures(
+            "octo/sp",
+            vec![
+                GhError::Failed {
+                    stderr: "gh: HTTP 403: Resource not accessible".into(),
+                },
+                GhError::Failed {
+                    stderr: "gh: HTTP 404: Not Found".into(),
+                },
+            ],
+        );
+        let first = gh.set_status("octo/sp", "a", "spiral/verify", "pending", "d");
+        assert!(first.is_err(), "the first refused call fails");
+        assert!(gh.statuses().is_empty(), "a refused write leaves no status");
+        assert!(gh
+            .set_status("octo/sp", "a", "spiral/verify", "pending", "d")
+            .is_err());
+        assert!(gh
+            .set_status("octo/sp", "a", "spiral/verify", "success", "done")
+            .is_ok());
+        let recorded = gh.statuses();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].state, "success");
+        // The queue rides on `repo`: another repo fails from the start.
+        let untouched = FakeGitHub::new();
+        assert!(untouched
+            .set_status("octo/other", "b", "spiral/verify", "pending", "d")
+            .is_ok());
+    }
+
+    /// The fake's required-checks read (issue #237): the configured
+    /// branch answers its contexts, an unconfigured (or unprotected)
+    /// branch is GitHub's 404, and a failing repo fails the read.
+    #[test]
+    fn the_fakes_required_checks_answer_configured_and_404() {
+        let gh = FakeGitHub::new()
+            .with_required_checks(
+                "octo/sp",
+                "master",
+                vec!["spiral/verify".into(), "ci/full".into()],
+            )
+            .with_failing_repo("octo/bad");
+        assert_eq!(
+            gh.required_status_checks("octo/sp", "master")
+                .expect("the configured answer"),
+            vec!["spiral/verify".to_string(), "ci/full".to_string()]
+        );
+        let unprotected = gh.required_status_checks("octo/sp", "dev");
+        assert!(unprotected.is_err(), "no protection: the 404 case");
+        assert!(gh.required_status_checks("octo/bad", "master").is_err());
     }
 
     /// gh's `pr view --json files`, and the broken entries filtered out.

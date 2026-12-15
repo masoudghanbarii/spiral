@@ -77,6 +77,8 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// table at all — the gate inert).
 fn config_with_merge(table: Option<&str>) -> RunnerConfig {
     RunnerConfig {
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
@@ -94,6 +96,7 @@ fn config_with_merge(table: Option<&str>) -> RunnerConfig {
         rotation: None,
         context: Default::default(),
         skills: Default::default(),
+        diff_guard: Default::default(),
     }
 }
 

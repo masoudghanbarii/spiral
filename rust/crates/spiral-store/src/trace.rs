@@ -17,6 +17,10 @@
 //! per span; a span whose id is already in the target file is not written
 //! again, so ingest is idempotent (ADR-0001 D4). A full scan of a file is
 //! cheap at this volume (ADR-0001 D4), which is what dedup and reads do.
+//! Concurrent appends of one process are serialized by a per-store mutex
+//! (issue #220's log-write race pitfall): the dedup scan and the write
+//! happen under the lock, so two threads never interleave partial lines
+//! and never both miss the same span id.
 
 use spiral_core::span::{parse_line, to_line, ItemRef, Span};
 use std::env;
@@ -24,6 +28,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// Directory names under the store home (ADR-0001 D4).
 pub(crate) const TRACES: &str = "traces";
@@ -80,6 +85,9 @@ pub struct ItemTrace {
 #[derive(Debug, Clone)]
 pub struct TraceStore {
     home: PathBuf,
+    /// Serializes dedup-scan + append per store instance (issue #220).
+    /// An `Arc` so clones of one store — one home — share the lock.
+    append_lock: Arc<Mutex<()>>,
 }
 
 impl TraceStore {
@@ -101,7 +109,10 @@ impl TraceStore {
             }
             enforce_dir_mode(dir, 0o700)?;
         }
-        Ok(TraceStore { home })
+        Ok(TraceStore {
+            home,
+            append_lock: Arc::new(Mutex::new(())),
+        })
     }
 
     /// The store home, under which `traces/` and `cursors/` live.
@@ -149,6 +160,12 @@ impl TraceStore {
     /// as [`AppendStatus::Duplicate`] and nothing is written. The file is
     /// created with mode `0600` on first append, its directory with
     /// `0700` (ADR-0001 D12).
+    ///
+    /// The per-store append mutex (issue #220) is held for the dedup scan
+    /// and the write — never for validation, path resolution or line
+    /// formatting, which all run before it — so two threads appending the
+    /// same span or racing two `Appended` writes cannot interleave partial
+    /// lines in the JSONL file.
     pub fn append(&self, span: &Span) -> io::Result<AppendStatus> {
         // Nothing malformed may reach a file: a later read would count the
         // line as an error, so reject it here instead.
@@ -166,6 +183,16 @@ impl TraceStore {
             }
             enforce_dir_mode(parent, 0o700)?;
         }
+        // The line is formatted before the lock: serialization covers the
+        // filesystem calls only (issue #220).
+        let mut line = to_line(span);
+        line.push('\n');
+        let bytes = line.into_bytes();
+
+        // One writer at a time per store: the dedup scan and the append
+        // are one step, so a duplicated span is seen (dropped) by exactly
+        // one caller and the file's lines stay whole.
+        let _guard = self.append_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.has_id(&path, &span.id)? {
             return Ok(AppendStatus::Duplicate);
         }
@@ -178,8 +205,7 @@ impl TraceStore {
             .map_err(|e| {
                 io::Error::new(e.kind(), format!("could not open {}: {e}", path.display()))
             })?;
-        file.write_all(to_line(span).as_bytes())?;
-        file.write_all(b"\n")?;
+        file.write_all(&bytes)?;
         Ok(AppendStatus::Appended)
     }
 

@@ -43,6 +43,7 @@ fn card(
         duration_s,
         time_to_green_s: None,
         outcome,
+        classification: spiral_core::scorecard::classify_outcome(outcome),
         finished_ts: finished_ts.map(String::from),
         escaped,
         source_identity: None,
@@ -209,6 +210,7 @@ fn fleet_metrics_computes_every_field() {
             "fail_rate",
             "no_change_rate",
             "interrupted_rate",
+            "split_rate",
             "escaped_defect_rate",
             "runs_per_shipped_item",
             "median_duration_s",
@@ -230,6 +232,7 @@ fn empty_input_has_null_rates() {
     assert_eq!(metrics.fail_rate, None);
     assert_eq!(metrics.no_change_rate, None);
     assert_eq!(metrics.interrupted_rate, None);
+    assert_eq!(metrics.split_rate, None);
     assert_eq!(metrics.escaped_defect_rate, None);
     assert_eq!(metrics.runs_per_shipped_item, None);
     assert_eq!(metrics.median_duration_s, None);
@@ -357,6 +360,57 @@ fn interrupted_and_no_change_are_stops_never_failures() {
     assert_eq!(metrics.fail_rate, Some(0.0));
 }
 
+/// The split class (issue #217) mirrors the interrupted one: splits
+/// stay in the window, never count as failures, and bucket into their
+/// own `split_rate` beside the issue #257 rates.
+#[test]
+fn splits_are_stops_never_failures_and_rate_on_their_own() {
+    let cards = vec![
+        card(
+            "a/sp#1",
+            "F1",
+            Outcome::Split,
+            Some("2026-12-01T10:00:00Z"),
+            None,
+            0,
+            false,
+            Some(120.0),
+        ),
+        card(
+            "a/sp#2",
+            "F2",
+            Outcome::Split,
+            Some("2026-12-01T11:00:00Z"),
+            None,
+            0,
+            false,
+            Some(90.0),
+        ),
+        card(
+            "b/sp#3",
+            "F2",
+            Outcome::Failed,
+            Some("2026-12-01T12:00:00Z"),
+            Some(false),
+            1,
+            false,
+            Some(100.0),
+        ),
+    ];
+    let metrics = fleet_metrics(&cards);
+    assert_eq!(metrics.runs, 3, "the split stays a window member");
+    assert!(metrics.fail_rate.is_some_and(|r| near(r, 1.0 / 3.0)));
+    assert!(metrics.split_rate.is_some_and(|r| near(r, 2.0 / 3.0)));
+
+    // A split-only window is rated too — the rate never reads as the
+    // empty-input shape.
+    let only_split = vec![cards[0].clone()];
+    let metrics = fleet_metrics(&only_split);
+    assert_eq!(metrics.runs, 1);
+    assert_eq!(metrics.split_rate, Some(1.0));
+    assert_eq!(metrics.fail_rate, Some(0.0));
+}
+
 /// The median of an even number of values is the mean of the two middle
 /// ones; odd counts take the middle; unsorted input sorts.
 #[test]
@@ -412,6 +466,32 @@ fn missing_escaped_field_treated_as_false() {
     let metrics = fleet_metrics(&[card]);
     assert_eq!(metrics.escaped_defect_rate, Some(0.0));
     assert_eq!(metrics.items_shipped, 1);
+}
+
+/// A pre-#217 scorecard (no `classification` field) parses too (issue
+/// #217): the missing field deserialises as the neutral in-flight
+/// default — never a fabricated failure — while a re-folded card always
+/// writes the real one.
+#[test]
+fn missing_classification_field_treated_as_neutral() {
+    let without_classification = serde_json::json!({
+        "item": "a/sp#1", "run": 1, "factory": "F1", "model": null,
+        "fallbacks": 0, "ci_runs": 1, "ci_red": 0, "first_pass_ci": true,
+        "verdicts_failed": 0, "duration_s": 10.0, "time_to_green_s": 5.0,
+        "outcome": "shipped", "escaped": false,
+        "finished_ts": "2026-12-01T10:00:00Z",
+    });
+    let card: Scorecard = serde_json::from_str(without_classification.to_string().as_str())
+        .expect("the pre-#217 shape parses");
+    assert_eq!(
+        card.classification,
+        spiral_core::scorecard::OutcomeClassification {
+            is_failure: false,
+            is_terminal: false,
+            category: spiral_core::scorecard::OutcomeCategory::InProgress,
+        },
+        "the neutral default, never a fabricated failure"
+    );
 }
 
 /// `last_n_items` selects by item, not by run: every run of a selected
