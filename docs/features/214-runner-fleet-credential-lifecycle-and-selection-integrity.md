@@ -1,6 +1,6 @@
 ---
 issue: 214
-pr: 
+pr: 623
 area: fleet
 status: shipped
 date: 2026-12-15
