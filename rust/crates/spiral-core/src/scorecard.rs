@@ -226,6 +226,24 @@ pub struct Scorecard {
     /// (`item`, `run`, internal). `None` when the trail carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_url: Option<String>,
+    /// The granular failure reason (issue #212): the run's own stop in
+    /// the four-word vocabulary `real_failure` / `interrupted` /
+    /// `split` / `no_change_needed` — the same spelling the trace's
+    /// `run_finished` status and the state fold carry, read off the
+    /// decided outcome (never re-derived, so a card can never spell a
+    /// reason its outcome disagrees with). `None` while the run has no
+    /// stop to name (in-flight, shipped, parked, answered,
+    /// permission-denied): a reason without the stop behind it would be
+    /// an inference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<String>,
+    /// Which step of the run failed (issue #212), for a `real_failure`:
+    /// the finish's own `failed_step` attribute first, then the newest
+    /// failed action's step, then the gate that stopped it
+    /// (`failed_step::failed_step` over the run's own spans). `None`
+    /// for every other outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_step: Option<String>,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -357,6 +375,8 @@ fn score_run(
         escaped: false,
         source_identity: None,
         issue_url: None,
+        failure_reason: None,
+        failed_step: None,
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
@@ -388,7 +408,7 @@ fn score_run(
     let mut in_run_action_failed = false;
     let mut in_run_action_ambiguous = false;
 
-    for span in run_spans {
+    for span in &run_spans {
         if card.item.is_none() {
             card.item = span.item.clone();
         }
@@ -571,7 +591,39 @@ fn score_run(
     // outcome in the same fold, so a card can never carry a
     // classification its outcome disagrees with.
     card.classification = classify_outcome(card.outcome);
+    // The granular reason (issue #212): read off the decided outcome,
+    // never re-derived — the same fold that decided the outcome spells
+    // its vocabulary name, and a real failure names its step from the
+    // run's own spans. The non-failure outcomes that describe a
+    // carried work shape (shipped, parked, answered, permission-gated,
+    // in-flight) keep the fields unset: a reason without the stop
+    // behind it would be an inference.
+    card.failure_reason = match card.outcome {
+        Outcome::Failed => Some("real_failure".into()),
+        Outcome::Interrupted => Some("interrupted".into()),
+        Outcome::Split => Some("split".into()),
+        Outcome::NoChangeNeeded => Some("no_change_needed".into()),
+        _ => None,
+    };
+    if card.outcome == Outcome::Failed {
+        card.failed_step = crate::failed_step::failed_step(&run_spans);
+    }
     card
+}
+
+/// The failure reasons stopped runs carry (issue #212), counted: the
+/// aggregate the metrics expose — stopped runs grouped by why they
+/// stopped (`real_failure` / `interrupted` / `split` /
+/// `no_change_needed`), cards without a reason skipped. A BTreeMap of
+/// reason spelling to card count, in the vocabulary's order.
+pub fn failure_reason_breakdown(cards: &[Scorecard]) -> std::collections::BTreeMap<String, u64> {
+    let mut counts: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+    for card in cards {
+        if let Some(reason) = card.failure_reason.as_deref() {
+            *counts.entry(reason.to_string()).or_insert(0) += 1;
+        }
+    }
+    counts
 }
 
 /// An attribute as a non-empty string. Shared with `crate::app`, whose

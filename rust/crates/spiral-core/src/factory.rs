@@ -813,6 +813,13 @@ pub struct Factory {
     /// keeps the module defaults.
     #[serde(default)]
     pub stuck: Option<crate::stuck::StuckConfig>,
+    /// The `[ci_feedback]` table (issue #212): the CI failure feedback
+    /// loop's per-PR round limit and failing-log tail length. Absent
+    /// keeps the module defaults ([`crate::ci_feedback::DEFAULT_MAX_ROUNDS`]
+    /// rounds, [`crate::ci_feedback::DEFAULT_TAIL_LINES`] lines), so an
+    /// existing factory needs no edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_feedback: Option<crate::ci_feedback::CiFeedbackConfig>,
     /// The `[merge_gate]` table (issue #235): the deterministic
     /// merge-gate tripwire. Absent is `mode = "off"` with no rules.
     #[serde(default)]

@@ -449,3 +449,246 @@ fn the_ci_usage_names_the_poll_face() {
         "stderr was: {stderr}"
     );
 }
+
+// --------------------------------------------- `spiral ci feedback` (#212)
+
+use spiral_core::ci_feedback::{KIND_EXHAUSTED, KIND_RETRIED};
+use spiral_core::span::{span_id, ItemRef, Span, Stage};
+use spiral_store::trace::AppendStatus;
+
+/// Seed one red CI fact of the test item into a fresh store, the way
+/// the ingest would have appended it.
+fn seed_red_fact(store_dir: &Path) {
+    let store = TraceStore::open(store_dir).expect("fresh store opens");
+    let item: ItemRef = "octo/sp#212".parse().expect("item ref");
+    let opened = Span::new(
+        span_id("daemon", "seed:opened"),
+        "2026-12-14T09:00:00Z".into(),
+        Some(item.clone()),
+        Some(11),
+        Stage::Verify,
+        "pr_opened",
+        "daemon",
+        "3fa9c1e2b7d0",
+        serde_json::json!({"pr": 7, "sha": "abc123"})
+            .as_object()
+            .cloned()
+            .expect("object attrs"),
+    );
+    let red = Span::new(
+        span_id("daemon", "seed:red"),
+        "2026-12-14T09:05:00Z".into(),
+        Some(item),
+        Some(11),
+        Stage::Verify,
+        "ci_completed",
+        "daemon",
+        "3fa9c1e2b7d0",
+        serde_json::json!({"pr": 7, "sha": "abc123", "conclusion": "failure"})
+            .as_object()
+            .cloned()
+            .expect("object attrs"),
+    );
+    assert_eq!(
+        store.append(&opened).expect("append"),
+        AppendStatus::Appended
+    );
+    assert_eq!(store.append(&red).expect("append"), AppendStatus::Appended);
+}
+
+/// The loop decides from the store's red fact: a first `--record` run
+/// prints `retried` with the round and writes the span; a second run on
+/// the same store is the in-flight lock (`in_flight`, no second span);
+/// past the round limit the decision is `exhausted`, its line written
+/// exactly once.
+#[test]
+fn the_feedback_loop_retries_locks_and_exhausts() {
+    let store_dir = temp_dir("feedback-loop");
+    fs::create_dir_all(&store_dir).unwrap();
+    seed_red_fact(&store_dir);
+    let store_path = store_dir.to_string_lossy().to_string();
+
+    // Round 1: retried, recorded.
+    let (code, report) = report_of(run_ci(&[
+        "ci",
+        "feedback",
+        "--item",
+        "octo/sp#212",
+        "--record",
+        "--store",
+        &store_path,
+    ]));
+    assert_eq!(code, 0, "every decision reports");
+    assert_eq!(report["decision"], "retried");
+    assert_eq!(report["item"], "octo/sp#212");
+    assert_eq!(report["pr"], 7);
+    assert_eq!(report["sha"], "abc123");
+    assert_eq!(report["round"], 1);
+    assert_eq!(report["max_rounds"], 3);
+    assert_eq!(report["spans_recorded"], true);
+
+    // The store holds one retried span keyed to the SHA and the round.
+    let item: ItemRef = "octo/sp#212".parse().unwrap();
+    let store = TraceStore::open(&store_dir).unwrap();
+    let kinds: Vec<String> = store
+        .read_item(&item)
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect();
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| kind.as_str() == KIND_RETRIED)
+            .count(),
+        1,
+    );
+
+    // Immediately again: a queued-and-unanswered round is the lock —
+    // `in_flight` and nothing appended.
+    let (code, report) = report_of(run_ci(&[
+        "ci",
+        "feedback",
+        "--item",
+        "octo/sp#212",
+        "--record",
+        "--store",
+        &store_path,
+    ]));
+    assert_eq!(code, 0);
+    assert_eq!(report["decision"], "in_flight");
+    assert_eq!(report["retry_in_flight"], true);
+    assert_eq!(report["spans_recorded"], false);
+    let kinds: Vec<String> = store
+        .read_item(&item)
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect();
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| kind.as_str() == KIND_RETRIED)
+            .count(),
+        1,
+        "never a duplicate round span",
+    );
+
+    // The limit at 1: the SHA already spent it → exhausted, the line
+    // once — a repeated --record does not stack exhausted lines.
+    for expected_recorded in [true, false] {
+        let (code, report) = report_of(run_ci(&[
+            "ci",
+            "feedback",
+            "--item",
+            "octo/sp#212",
+            "--record",
+            "--max-rounds",
+            "1",
+            "--store",
+            &store_path,
+        ]));
+        assert_eq!(code, 0);
+        assert_eq!(report["decision"], "exhausted");
+        assert_eq!(report["spans_recorded"], expected_recorded);
+    }
+    let kinds: Vec<String> = store
+        .read_item(&item)
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect();
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| kind.as_str() == KIND_EXHAUSTED)
+            .count(),
+        1,
+        "the exhausted line is once per SHA",
+    );
+}
+
+/// `--check` evaluates without touching the store; a fresh item with no
+/// red fact reads `no_failure`; an unreadable store is exit 1 with the
+/// error on stderr; usage errors are exit 2 before any read.
+#[test]
+fn feedback_edges_check_no_failure_and_usage() {
+    // --check: read-only.
+    let store_dir = temp_dir("feedback-check");
+    fs::create_dir_all(&store_dir).unwrap();
+    seed_red_fact(&store_dir);
+    let store_path = store_dir.to_string_lossy().to_string();
+    let (code, report) = report_of(run_ci(&[
+        "ci",
+        "feedback",
+        "--item",
+        "octo/sp#212",
+        "--check",
+        "--store",
+        &store_path,
+    ]));
+    assert_eq!(code, 0);
+    assert_eq!(report["decision"], "retried");
+    assert_eq!(report["spans_recorded"], false);
+    let store = TraceStore::open(&store_dir).unwrap();
+    let kinds: Vec<String> = store
+        .read_item(&"octo/sp#212".parse().unwrap())
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect();
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| kind.as_str() == KIND_RETRIED)
+            .count(),
+        0,
+        "--check appended nothing",
+    );
+
+    // No red fact anywhere: `no_failure`, exit 0.
+    let (code, report) = report_of(run_ci(&[
+        "ci",
+        "feedback",
+        "--item",
+        "octo/sp#404",
+        "--store",
+        &store_path,
+    ]));
+    assert_eq!(code, 0);
+    assert_eq!(report["decision"], "no_failure");
+
+    // The strict read (issue #212): a failing store is exit 1, stderr
+    // says so.
+    let broken_dir = temp_dir("feedback-broken");
+    fs::create_dir_all(broken_dir.join("traces/octo__sp/5.jsonl")).unwrap();
+    let (code, report) = report_of(run_ci(&[
+        "ci",
+        "feedback",
+        "--item",
+        "octo/sp#5",
+        "--store",
+        &broken_dir.to_string_lossy(),
+    ]));
+    assert_eq!(code, 1);
+    assert_eq!(report, Value::Null, "no JSON line on a failed read");
+
+    // Usage: no item, an unknown flag, an out-of-range --max-rounds.
+    for argv in [
+        vec!["ci", "feedback"],
+        vec!["ci", "feedback", "--item", "octo/sp#212", "--nonsense"],
+        vec![
+            "ci",
+            "feedback",
+            "--item",
+            "octo/sp#212",
+            "--max-rounds",
+            "0",
+        ],
+        vec!["ci", "feedback", "--item", "not-a-ref"],
+    ] {
+        let output = run_ci(&argv);
+        assert_eq!(output.status.code(), Some(2), "{argv:?}");
+        assert!(output.stdout.is_empty(), "{argv:?} printed on stdout");
+    }
+}

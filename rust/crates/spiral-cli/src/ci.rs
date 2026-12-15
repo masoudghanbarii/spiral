@@ -24,6 +24,7 @@
 //! ADR-0001 D4).
 
 use spiral_core::ci as optimizer;
+use spiral_core::ci_feedback;
 use spiral_core::ci_poll::{self, CheckReport, CheckStatus};
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::span::ItemRef;
@@ -37,7 +38,7 @@ use crate::ingest::UNVERSIONED;
 use crate::run;
 
 /// The usage block for the three `spiral ci` subcommands.
-pub const USAGE: &str = "usage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nclassify a pull request's changed file paths with the committed [ci]\nrules and print one JSON line: {\"classification\", \"full_ci\",\n\"selected\", \"skipped\", \"post_merge_manifest_validation\",\n\"allowlist_hits\", \"mode\", \"spans_recorded\"}; with --item and --record\nthe ci_classified and ci_jobs_selected spans are appended to the trace\nstore (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nvalidate the tree's declared check identifiers (rust/Cargo.toml\nworkspace members and the factory definition's frozen paths) against\nthe files that exist; prints one JSON line: {\"ok\", \"declared\",\n\"unresolved\", \"mode\"} with exit 0/1, and with --item and --record\nappends the ci_postmerge_verified or ci_postmerge_failed span (only\nunder [modes] optimize != off)\n\nusage: spiral ci poll --repo <owner/repo> --pr <n> [--expected <name,...>]\n           [--grace-s <s>] [--elapsed-s <s>] [--interval-s <s>]\n           [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nthe CI check poll (issue #233), the CI-wait step the daemon calls\nevery interval after opening the pull request: one bounded gh read of\nthe PR's status rollup folded into the grace-rule verdict and one JSON\nline printed ({\"verdict\", \"grace_budget_s\", \"grace_elapsed_s\",\n\"expected\", \"missing\", \"running\", \"checks\", \"spans_recorded\"}). While\na prerequisite check is pending or in progress the grace clock is\nreset to zero (held), so an aggregator check whose prerequisite jobs\nare still running can never expire the window; the clock only burns\nonce everything registered is terminal, and an expiry marks the run\nfailed with the reason \"grace period expired while waiting for\ndependent check registration\". --expected names the aggregator or\ndependent checks the merge waits on (comma-separated, repeatable);\n--grace-s is the window (default 300), --elapsed-s the clock the\ncaller carries back in (default 0), --interval-s the interval this\ncall waited (default 30). Exits 0 when every check is ready to merge,\n1 when the run is marked failed (a concluded check failure, or the\ngrace expiry), 3 while the caller should keep polling (held, waiting,\nin_grace), 2 on a usage error or a failed gh read\n";
+pub const USAGE: &str = "usage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nclassify a pull request's changed file paths with the committed [ci]\nrules and print one JSON line: {\"classification\", \"full_ci\",\n\"selected\", \"skipped\", \"post_merge_manifest_validation\",\n\"allowlist_hits\", \"mode\", \"spans_recorded\"}; with --item and --record\nthe ci_classified and ci_jobs_selected spans are appended to the trace\nstore (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nvalidate the tree's declared check identifiers (rust/Cargo.toml\nworkspace members and the factory definition's frozen paths) against\nthe files that exist; prints one JSON line: {\"ok\", \"declared\",\n\"unresolved\", \"mode\"} with exit 0/1, and with --item and --record\nappends the ci_postmerge_verified or ci_postmerge_failed span (only\nunder [modes] optimize != off)\n\nusage: spiral ci poll --repo <owner/repo> --pr <n> [--expected <name,...>]\n           [--grace-s <s>] [--elapsed-s <s>] [--interval-s <s>]\n           [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nthe CI check poll (issue #233), the CI-wait step the daemon calls\nevery interval after opening the pull request: one bounded gh read of\nthe PR's status rollup folded into the grace-rule verdict and one JSON\nline printed ({\"verdict\", \"grace_budget_s\", \"grace_elapsed_s\",\n\"expected\", \"missing\", \"running\", \"checks\", \"spans_recorded\"}). While\na prerequisite check is pending or in progress the grace clock is\nreset to zero (held), so an aggregator check whose prerequisite jobs\nare still running can never expire the window; the clock only burns\nonce everything registered is terminal, and an expiry marks the run\nfailed with the reason \"grace period expired while waiting for\ndependent check registration\". --expected names the aggregator or\ndependent checks the merge waits on (comma-separated, repeatable);\n--grace-s is the window (default 300), --elapsed-s the clock the\ncaller carries back in (default 0), --interval-s the interval this\ncall waited (default 30). Exits 0 when every check is ready to merge,\n1 when the run is marked failed (a concluded check failure, or the\ngrace expiry), 3 while the caller should keep polling (held, waiting,\nin_grace), 2 on a usage error or a failed gh read\n\nusage: spiral ci feedback --item owner/repo#issue [--check] [--log-file <path>]\n           [--record] [--root <dir>] [--store <dir>] [--run <n>]\n           [--max-rounds <n>] [--tail-lines <n>]\n\nthe CI failure feedback loop (issue #212), the step the daemon and the\noperator call when a pull request's checks go red: the item's newest\nfailing ci_completed fact is evaluated against the feedback rounds\nalready spent on its head SHA, and one JSON line is printed —\n{\"decision\", \"item\", \"pr\", \"sha\", \"conclusion\", \"round\",\n\"retries_used\", \"max_rounds\", \"tail_lines\", \"retry_in_flight\",\n\"logs\", \"spans_recorded\"} — exit 0 for every decision (the caller\nreads the decision), 2 on a usage error, 1 on a failed store read or\nappend. decisions: \"no_failure\" (the store holds no failing CI fact\nfor the item), \"in_flight\" (a round for this SHA is already queued\nand unanswered — the per-PR lock, never a second round on top),\n\"retried\" (queue a revise round; the plan names the round and the\nbounded log tails), \"exhausted\" (the SHA spent its rounds; record the\nexhausted line once, escalate to a human). --check evaluates without\ntouching the store; --record appends the ci_feedback_retried span (or,\nonce, the ci_feedback_exhausted one) — the span-id dedup serializes\nconcurrent requeues per PR (ADR-0001 D4). --log-file names a failing\nlog to cut the tail from (the last tail-lines lines, then a hard\ncharacter ceiling, the most recent lines kept); without it the plan\ncarries no tails. The round limit and tail length come from the\nfactory's [ci_feedback] table; --max-rounds and --tail-lines override\n";
 
 /// The `spiral ci` entry point; `args` is everything after `ci`.
 pub fn run(args: &[String]) -> i32 {
@@ -45,8 +46,9 @@ pub fn run(args: &[String]) -> i32 {
         Some("plan") => plan(&args[1..]),
         Some("manifest") => manifest(&args[1..]),
         Some("poll") => poll(&args[1..]),
+        Some("feedback") => feedback(&args[1..]),
         _ => {
-            eprintln!("spiral ci: expected 'plan', 'manifest' or 'poll'\n\n{USAGE}");
+            eprintln!("spiral ci: expected 'plan', 'manifest', 'poll' or 'feedback'\n\n{USAGE}");
             2
         }
     }
@@ -635,4 +637,250 @@ fn poll(input: &[String]) -> i32 {
         _ if verdict.is_failed() => 1,
         _ => 3,
     }
+}
+
+// ------------------------------------------------- `ci feedback` (#212)
+
+/// The bytes of a `--log-file` the tail ever reads (`feedback`'s
+/// boundedness): the read seeks the file's end minus this window, so a
+/// multi-megabyte log is never pulled whole into the plan. One mebibyte
+/// is far past every character ceiling the tail keeps.
+const TAIL_READ_BYTES: u64 = 1 << 20;
+
+/// One parsed `feedback` flag set (issue #212).
+struct FeedbackFlags {
+    item: Option<ItemRef>,
+    check: bool,
+    record: bool,
+    log_file: Option<PathBuf>,
+    run: Option<u64>,
+    root: PathBuf,
+    store: Option<PathBuf>,
+    max_rounds: Option<u64>,
+    tail_lines: Option<usize>,
+}
+
+/// Parse the `feedback` flags. An unrecognized flag (or a missing or
+/// out-of-range value) prints and returns `None`.
+fn feedback_flags(input: &[String]) -> Option<FeedbackFlags> {
+    let mut flags = FeedbackFlags {
+        item: None,
+        check: false,
+        record: false,
+        log_file: None,
+        run: None,
+        root: PathBuf::from("."),
+        store: None,
+        max_rounds: None,
+        tail_lines: None,
+    };
+    let mut i = 0;
+    while i < input.len() {
+        match input[i].as_str() {
+            "--item" => {
+                let value = next_value(input, &mut i, "--item")?;
+                match ItemRef::parse(&value) {
+                    Ok(item) => flags.item = Some(item),
+                    Err(e) => {
+                        eprintln!("spiral ci: {e}");
+                        return None;
+                    }
+                }
+            }
+            "--check" => flags.check = true,
+            "--record" => flags.record = true,
+            "--log-file" => {
+                flags.log_file = Some(PathBuf::from(next_value(input, &mut i, "--log-file")?))
+            }
+            "--root" => flags.root = PathBuf::from(next_value(input, &mut i, "--root")?),
+            "--store" => flags.store = Some(PathBuf::from(next_value(input, &mut i, "--store")?)),
+            "--run" => {
+                let value = next_value(input, &mut i, "--run")?;
+                match value.parse::<u64>() {
+                    Ok(number) => flags.run = Some(number),
+                    Err(_) => {
+                        eprintln!("spiral ci: --run must be a run id");
+                        return None;
+                    }
+                }
+            }
+            "--max-rounds" => match next_value(input, &mut i, "--max-rounds")?.parse::<u64>() {
+                Ok(rounds @ 1..=100) => flags.max_rounds = Some(rounds),
+                _ => {
+                    eprintln!("spiral ci: --max-rounds must be 1..=100");
+                    return None;
+                }
+            },
+            "--tail-lines" => match next_value(input, &mut i, "--tail-lines")?.parse::<usize>() {
+                Ok(lines @ 0..=100_000) => flags.tail_lines = Some(lines),
+                _ => {
+                    eprintln!("spiral ci: --tail-lines must be 0..=100000");
+                    return None;
+                }
+            },
+            other => {
+                eprintln!("spiral ci: unrecognized flag {other}");
+                return None;
+            }
+        }
+        i += 1;
+    }
+    if flags.item.is_none() {
+        eprintln!("spiral ci: --item owner/repo#issue is required");
+        return None;
+    }
+    Some(flags)
+}
+
+/// The `--log-file` read (issue #212): the log's tail window decoded,
+/// or the named per-run error a read failure leaves — surfaced, never
+/// silence. The entry the plan carries for one local log source.
+fn log_of_file(path: &Path) -> ci_feedback::FeedbackLog {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "log-file".into());
+    match log_tail_file(path) {
+        Ok(tail) => ci_feedback::FeedbackLog {
+            run_id: 0,
+            name,
+            log_tail: Some(tail),
+            error: None,
+        },
+        Err(error) => ci_feedback::FeedbackLog {
+            run_id: 0,
+            name,
+            log_tail: None,
+            error: Some(error),
+        },
+    }
+}
+
+/// The bounded tail read: the file's last [`TAIL_READ_BYTES`] bytes,
+/// decoded lossily, cut back to a line boundary when the head clipped
+/// mid-line — a multi-megabyte log never rides the plan whole.
+fn log_tail_file(path: &Path) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("could not open {path:?}: {e}"))?;
+    let length = file
+        .metadata()
+        .map_err(|e| format!("could not size {path:?}: {e}"))?
+        .len();
+    let skip = length.saturating_sub(TAIL_READ_BYTES);
+    file.seek(SeekFrom::Start(skip))
+        .map_err(|e| format!("could not seek {path:?}: {e}"))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| format!("could not read {path:?}: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    if skip == 0 {
+        return Ok(text.to_string());
+    }
+    Ok(match text.find('\n') {
+        Some(line_break) => text[line_break + 1..].to_string(),
+        None => String::new(),
+    })
+}
+
+/// `spiral ci feedback` (issue #212): the newest failing CI fact of the
+/// item read, evaluated against the rounds its SHA already spent, one
+/// JSON line printed; with `--record` the round (or the once-only
+/// exhausted line) is appended. The evaluation itself never fails the
+/// command: every decision reports with exit 0, so a poller can run it
+/// on a clock and read `decision`.
+fn feedback(input: &[String]) -> i32 {
+    let Some(flags) = feedback_flags(input) else {
+        return 2;
+    };
+    let Some(item) = flags.item.clone() else {
+        return 2;
+    };
+    let store = match store_of(flags.store) {
+        Ok(store) => store,
+        Err(e) => {
+            eprintln!("spiral ci: {e}");
+            return 1;
+        }
+    };
+    // The strict read (issue #212): a failing store is not an empty item
+    // — a decision about requeueing fix rounds must see read errors.
+    let trace = match store.read_item_strict(&item) {
+        Ok(trace) => trace,
+        Err(e) => {
+            eprintln!("spiral ci: could not read {item}: {e}");
+            return 1;
+        }
+    };
+    // The configuration: the factory's `[ci_feedback]` table when the
+    // checkout carries a loadable factory; the flag overrides win.
+    let mut cfg = match load_factory(&flags.root) {
+        Ok((factory, _, _)) => factory.ci_feedback.unwrap_or_default(),
+        Err(_) => ci_feedback::CiFeedbackConfig::default(),
+    };
+    if let Some(max_rounds) = flags.max_rounds {
+        cfg.max_rounds = Some(max_rounds);
+    }
+    if let Some(tail_lines) = flags.tail_lines {
+        cfg.tail_lines = Some(tail_lines);
+    }
+    let logs = flags
+        .log_file
+        .as_deref()
+        .map(|path| vec![log_of_file(path)]);
+    let Some((decision, plan)) = ci_feedback::evaluate(&trace.spans, &cfg, logs) else {
+        println!(
+            "{}",
+            serde_json::json!({
+                "decision": "no_failure",
+                "item": item.to_string(),
+                "logs": [],
+                "spans_recorded": false,
+            })
+        );
+        return 0;
+    };
+    let mut spans_recorded = false;
+    if flags.record && !flags.check {
+        let ts = run::now_utc();
+        let version = version_stamped(&flags.root);
+        let span = match decision {
+            ci_feedback::Decision::Retried => {
+                Some(ci_feedback::retried_span(&item, &plan, &version, &ts))
+            }
+            ci_feedback::Decision::Exhausted => {
+                Some(ci_feedback::exhausted_span(&item, &plan, &version, &ts))
+            }
+            // The no-op decisions append nothing: nothing happened.
+            _ => None,
+        };
+        if let Some(span) = span {
+            match store.append(&span) {
+                Err(e) => {
+                    eprintln!("spiral ci: could not append the feedback span: {e}");
+                    return 1;
+                }
+                Ok(status) => spans_recorded = status == AppendStatus::Appended,
+            }
+        }
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "decision": decision.as_str(),
+            "item": item.to_string(),
+            "pr": plan.pr,
+            "sha": plan.sha,
+            "conclusion": plan.conclusion,
+            "round": plan.round,
+            "retries_used": plan.retries_used,
+            "max_rounds": plan.max_rounds,
+            "tail_lines": plan.tail_lines,
+            "retry_in_flight": plan.retry_in_flight,
+            "exhausted": plan.exhausted,
+            "logs": plan.logs,
+            "spans_recorded": spans_recorded,
+        })
+    );
+    0
 }

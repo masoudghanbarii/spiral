@@ -166,6 +166,7 @@ fn test_factory() -> Factory {
         merge_gate: Default::default(),
         flags: None,
         runbook: None,
+        ci_feedback: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,

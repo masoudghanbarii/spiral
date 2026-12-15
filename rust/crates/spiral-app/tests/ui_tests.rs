@@ -1358,6 +1358,8 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         escaped: false,
         source_identity: None,
         issue_url: None,
+        failure_reason: None,
+        failed_step: None,
     }
 }
 

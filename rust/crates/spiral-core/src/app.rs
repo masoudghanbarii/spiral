@@ -5409,6 +5409,8 @@ mod tests {
             escaped: false,
             source_identity: None,
             issue_url: None,
+            failure_reason: None,
+            failed_step: None,
         }
     }
 

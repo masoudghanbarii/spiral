@@ -268,6 +268,28 @@ impl TraceStore {
         }
     }
 
+    /// The item's trace, strict (issue #212): an item never written is
+    /// an empty trace (the same `NotFound` tolerance the tolerant
+    /// [`Self::read_item`], whose semantics must not change for the
+    /// fold), but any other read failure — a corrupted permission, a
+    /// vanished directory mid-walk — is propagated, never silently
+    /// folded to an empty item. The CI feedback loop's per-PR reads and
+    /// the CLI's `--check` edge go through this one: a decision that
+    /// requeues fix rounds must not be able to read an empty trace out
+    /// of a failing store and mistake it for "no failure recorded".
+    pub fn read_item_strict(&self, item: &ItemRef) -> io::Result<ItemTrace> {
+        read_file_strict(&self.item_path(item))
+    }
+
+    /// One fleet day, strict (issue #212): a day never read yet is an
+    /// empty trace; any other read failure propagates. Odd `date`
+    /// spellings stay the tolerant reader's empty answer — the caller's
+    /// contract, unchanged.
+    pub fn read_fleet_strict(&self, date: &str) -> io::Result<ItemTrace> {
+        let date = date_of(date)?;
+        read_file_strict(&self.fleet_path(date))
+    }
+
     /// Every fleet span the store holds — the item-less spans (issue
     /// #34's watch: probes, deploy runs, the item-less action spans),
     /// day by day, each day's spans in the usual order (`ts`, then
@@ -397,6 +419,42 @@ pub(crate) fn read_file(path: &Path) -> ItemTrace {
         .spans
         .sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
     trace
+}
+
+/// The strict reader (issue #212): one trace file into spans, the same
+/// line semantics as [`read_file`] (blank lines skipped, odd lines
+/// counted), the error contract changed where it matters — a missing
+/// file is an empty trace (the never-written item), any other read
+/// failure is propagated to the caller instead of reading as an empty
+/// item. Shared with the tolerant reader's shape so both readers
+/// cannot drift apart.
+pub(crate) fn read_file_strict(path: &Path) -> io::Result<ItemTrace> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        // A never-written file is an empty trace; a real failure (a
+        // permission, a vanished directory mid-walk, an I/O error) is
+        // the caller's to see — the strict decision paths must not be
+        // able to mistake a failing store for an empty one
+        // (ADR-0001 D4's appends-and-listing contract, read side).
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ItemTrace::default()),
+        Err(e) => return Err(e),
+    };
+    let mut trace = ItemTrace::default();
+    for line in content.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        match parse_line(line) {
+            Ok(span) => trace.spans.push(span),
+            Err(_) => trace.parse_errors += 1,
+        }
+    }
+    // By `ts`, then `id` (F2) — the same order the tolerant reader
+    // keeps.
+    trace
+        .spans
+        .sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
+    Ok(trace)
 }
 
 /// Keep a directory owner-only (ADR-0001 D12). Creation already happens

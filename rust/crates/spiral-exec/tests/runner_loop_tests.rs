@@ -3169,21 +3169,21 @@ fn an_idled_serve_turns_a_retry_span_into_a_rerun_of_the_same_item() {
     assert_eq!(served, 1, "the rerun ran off the idle pass");
     // No new work item: the trace names exactly the same one.
     assert_eq!(store.list_items().expect("items"), vec![item()]);
-    // The run count grew: a second `run_started` on the item's channel
-    // (a new run number — the store orders by ts, so select by run) —
+    // The run count grew: a second `run_started` on the item's channel,
     // and the steering rides it (the timeline reads what context the
-    // attempt got).
+    // attempt got). The rerun's start is the one carrying the steering —
+    // a `run != 7` find here races the process-wide run-id counter: a
+    // seeded 7 can coincide with the fresh id.
     let spans = store.read_item(&item()).spans;
     let starts: Vec<_> = spans
         .iter()
         .filter(|span| span.kind == "run_started")
         .collect();
     assert_eq!(starts.len(), 2, "the item's run count grew");
-    let rerun_start = starts
+    let rerun_start = *starts
         .iter()
-        .find(|span| span.run != Some(7))
+        .find(|span| span.attrs.get("follow_up").is_some())
         .expect("the rerun's start span");
-    let rerun_start = *rerun_start;
     let new_run = rerun_start.run.expect("the rerun numbered");
     assert_eq!(
         rerun_start.attrs.get("follow_up").and_then(|v| v.as_str()),

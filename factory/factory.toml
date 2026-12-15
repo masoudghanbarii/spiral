@@ -454,6 +454,13 @@ reviewers = []
 # (test verdicts only; the tooling's own src/ adds none — the pure
 # core functions answer Results). Every other limit is untouched.
 
+# issue #212: the ratchet moves for the CI failure feedback loop — the
+# failed-step reader, the feedback evaluate/spans and the PR-stall
+# suite's own regressions add 39 panicking calls, all test verdicts
+# (`.unwrap()`/expect over the seeded spans and store fixtures); the
+# production paths stay fail-soft (the core folds and the CLI edge
+# answer Options and Results, never a panic). Every other limit is
+# untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -462,7 +469,7 @@ limit = 41
 since = "2026-12-15T20:54:27Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3529
+limit = 3568
 since = "2026-12-15T20:54:27Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

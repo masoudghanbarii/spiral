@@ -201,6 +201,36 @@ pub struct ItemView {
     /// the empty list never serialises.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
+    /// The granular failure reason of the item's newest stop (issue
+    /// #212): `real_failure` for a failed run, `interrupted` for a
+    /// harness-killed one, `split` for a marked-partial one — the one
+    /// name the operator and the metrics read instead of inferring
+    /// from the state alone. `None` while the item's newest stop needs
+    /// no reason (in-flight, delivered, answered): a stale reason on a
+    /// later stop-less item would be an inference, and the field never
+    /// serialises with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<String>,
+    /// Which step of the failed run failed (issue #212), read off the
+    /// run's own spans (`failed_step::failed_step`): the finish's own
+    /// `failed_step` attribute, the newest failed action's step, or the
+    /// gate that stopped it. `None` unless the item's newest stop was a
+    /// real failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_step: Option<String>,
+    /// Count of `ci_feedback_retried` spans (issue #212): the CI
+    /// failure feedback loop's revise rounds this item's PRs have
+    /// spent. The per-PR round limit counts per SHA in
+    /// `ci_feedback`; the view count is the item-level sum every
+    /// listing shows.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub ci_feedback_rounds: usize,
+}
+
+/// `skip_serializing_if` for the CI feedback round counter (issue #212):
+/// a zero never serialises, so a pre-#212 view's JSON is unchanged.
+fn is_zero_usize(count: &usize) -> bool {
+    *count == 0
 }
 
 /// Chronological sort key of a span timestamp (the tuple [`Span::ts_key`]
@@ -536,6 +566,26 @@ pub fn fold(spans: &[Span]) -> ItemView {
                     state = Some(ItemState::Failed);
                 }
             }
+            // The CI failure feedback loop's revise round (issue #212):
+            // a failing check answered with a queued fix round for the
+            // PR's head SHA — the item is no longer verifying-and-
+            // waiting, the loop is running again. The same terminal-
+            // state gate as `run_started` (a delivered item never
+            // regresses; a late or replayed round span is inert), and
+            // the round count rides the view.
+            "ci_feedback_retried" => {
+                view.ci_feedback_rounds += 1;
+                if !matches!(
+                    state,
+                    Some(ItemState::Merged)
+                        | Some(ItemState::Released)
+                        | Some(ItemState::Closed)
+                        | Some(ItemState::Live)
+                        | Some(ItemState::RolledBack)
+                ) {
+                    state = Some(ItemState::Building);
+                }
+            }
             "pr_merged" => {
                 state = Some(ItemState::Merged);
                 released_after_merge = false;
@@ -635,6 +685,21 @@ pub fn fold(spans: &[Span]) -> ItemView {
     // first span that carried one — read after the span loop in the
     // same one place as its siblings (`owners::first_in`).
     view.owner = crate::owners::first_in(spans);
+    // The granular failure reason (issue #212): read once, after the
+    // span loop, from the item's newest stop — `Failed` is a real
+    // failure and names its step, `Interrupted` and `Partial` carry
+    // their own reasons without a step. An item whose newest stop is
+    // none of these keeps the field unset: a reason without that
+    // stop behind it would be an inference.
+    match state {
+        Some(ItemState::Failed) => {
+            view.failure_reason = Some("real_failure".into());
+            view.failed_step = crate::failed_step::failed_step(&spans.iter().collect::<Vec<_>>());
+        }
+        Some(ItemState::Interrupted) => view.failure_reason = Some("interrupted".into()),
+        Some(ItemState::Partial) => view.failure_reason = Some("split".into()),
+        _ => {}
+    }
     view.state = state;
     view
 }

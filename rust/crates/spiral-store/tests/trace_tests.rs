@@ -483,3 +483,74 @@ fn concurrent_appends_stay_whole_lines() {
     assert_eq!(trace.spans.len(), threads * per_thread);
     assert_eq!(trace.parse_errors, 0);
 }
+
+// ── issue #212: the strict readers ──────────────────────────────────────
+
+/// `read_item_strict`: a never-written item is an Ok empty trace (the
+/// same NotFound tolerance the fold depends on), and appended spans
+/// read back whole.
+#[test]
+fn strict_item_read_tolerates_a_missing_file_only() {
+    let home = TempHome::new("strict-item");
+    let store = home.store();
+    let item: ItemRef = "octo/sp#212".parse().unwrap();
+
+    // Never written: an Ok empty trace — the decision paths must treat
+    // an absent item as empty, not as an error to escalate.
+    let trace = store.read_item_strict(&item).expect("absent is Ok");
+    assert!(trace.spans.is_empty());
+    assert_eq!(trace.parse_errors, 0);
+
+    // Written: the spans read back, in ts order, strict and tolerant alike.
+    let two = span("2026-12-14T10:00:00Z", Some("octo/sp#212"), attrs("second"));
+    let one = span("2026-12-14T09:00:00Z", Some("octo/sp#212"), attrs("first"));
+    assert_eq!(store.append(&two).expect("append"), AppendStatus::Appended);
+    assert_eq!(store.append(&one).expect("append"), AppendStatus::Appended);
+    let strict = store.read_item_strict(&item).expect("written is Ok");
+    assert_eq!(strict.spans.len(), 2);
+    assert_eq!(strict.spans[0].ts, "2026-12-14T09:00:00Z");
+
+    // The reads agree: the tolerant answer equals the strict one.
+    let tolerant = store.read_item(&item);
+    assert_eq!(tolerant.spans.len(), strict.spans.len());
+}
+
+/// `read_item_strict` propagates a real read failure (the file path is
+/// not a file): the decision paths must not mistake a failing store
+/// for "no failure recorded". The tolerant reader still answers empty.
+#[test]
+fn strict_item_read_propagates_a_failing_store() {
+    let home = TempHome::new("strict-fail");
+    let store = home.store();
+    let item: ItemRef = "octo/sp#991".parse().unwrap();
+
+    // Make the item's trace path a directory → read_to_string fails.
+    let path = home.path.join("traces/octo__sp/991.jsonl");
+    fs::create_dir_all(&path).unwrap();
+
+    assert!(
+        store.read_item_strict(&item).is_err(),
+        "the failure propagates, never an empty item",
+    );
+    // The tolerant reader keeps its contract.
+    assert!(
+        store.read_item(&item).spans.is_empty(),
+        "the fold's tolerant read is unchanged",
+    );
+}
+
+/// `read_fleet_strict`: absent day → Ok empty; a malformed date, and a
+/// real read failure, propagate.
+#[test]
+fn strict_fleet_read_tolerates_absence_only() {
+    let home = TempHome::new("strict-fleet");
+    let store = home.store();
+
+    // A day never written.
+    let day = store.read_fleet_strict("2026-12-14").expect("absent is Ok");
+    assert!(day.spans.is_empty());
+
+    // A malformed date is the caller's error (the tolerant reader
+    // answers empty; the strict one names the problem).
+    assert!(store.read_fleet_strict("garbage").is_err());
+}

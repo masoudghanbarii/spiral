@@ -23,7 +23,7 @@
 //!     state and by duration bucket the JSON API exposes.
 
 use crate::factory::Factory;
-use crate::span::ItemRef;
+use crate::span::{span_id, ItemRef, Span, Stage};
 use crate::state::{fold, ItemState};
 use crate::watch::ts_epoch;
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,17 @@ pub const DEFAULT_STALENESS_MINUTES: u64 = 180;
 /// The default alert cooldown in minutes (issue #241): re-alerts on the
 /// same stuck item inside the window are suppressed by the emitter.
 pub const DEFAULT_COOLDOWN_MINUTES: u64 = 240;
+/// The default pull-request stall threshold in minutes (issue #212): a
+/// pull request that has been mergeable-but-unmerged this long is
+/// stalled — the CI is green and nobody merged it, or nobody even
+/// looked, and nothing in the item's spans says a fix loop or a review
+/// round is moving.
+pub const DEFAULT_PR_STALL_MINUTES: u64 = 30;
+/// The default transient grace in minutes (issue #212): movement inside
+/// this window past the mergeable moment — a CI re-run, a fresh review
+/// round, a fix loop round — reads as a transient stall, not a stuck
+/// one; the alert stays off while the movement is this fresh.
+pub const DEFAULT_PR_GRACE_MINUTES: u64 = 15;
 
 /// The buckets of the aggregate reporting (issue #241, handoff step 7):
 /// elapsed-since-threshold ranges the counts group into.
@@ -98,6 +109,16 @@ pub struct StuckConfig {
     /// The alert cooldown, in minutes (issue #241, handoff step 5).
     #[serde(default)]
     pub cooldown_minutes: Option<u64>,
+    /// The pull-request stall threshold, in minutes (issue #212): how
+    /// long a mergeable-but-unmerged pull request may sit before it
+    /// counts as stalled.
+    #[serde(default)]
+    pub pr_stall_minutes: Option<u64>,
+    /// The transient grace, in minutes (issue #212): how fresh the
+    /// fix-loop / re-run / review movement must be for a stalled pull
+    /// request to read as transient instead of stuck.
+    #[serde(default)]
+    pub pr_grace_minutes: Option<u64>,
 }
 
 impl StuckConfig {
@@ -121,6 +142,16 @@ impl StuckConfig {
     /// The alert cooldown in seconds.
     pub fn cooldown_seconds(&self) -> i64 {
         (self.cooldown_minutes.unwrap_or(DEFAULT_COOLDOWN_MINUTES) * 60) as i64
+    }
+
+    /// The pull-request stall threshold in seconds (issue #212).
+    pub fn pr_stall_seconds(&self) -> i64 {
+        (self.pr_stall_minutes.unwrap_or(DEFAULT_PR_STALL_MINUTES) * 60) as i64
+    }
+
+    /// The transient grace in seconds (issue #212).
+    pub fn pr_grace_seconds(&self) -> i64 {
+        (self.pr_grace_minutes.unwrap_or(DEFAULT_PR_GRACE_MINUTES) * 60) as i64
     }
 }
 
@@ -346,4 +377,219 @@ pub fn aggregate_json(report: &StuckReport) -> Value {
         "by_state": report.by_state,
         "by_bucket": report.by_bucket,
     })
+}
+
+// --------------------------------------- pull-request stall (issue #212)
+
+/// One flagged pull-request stall (issue #212, handoff 1): the PR that
+/// has been mergeable-but-unmerged past the threshold, how long it has
+/// sat there, the thresholds it is measured against, the
+/// [`StallVerdict`] and the newest post-mergeable movement signal the
+/// verdict read — the `Why` the operator sees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrStall {
+    /// The pull request number (the item's unresolved newest
+    /// `pr_opened`).
+    pub pr: u64,
+    /// The head SHA the item's facts last carried (the feedback loop's
+    /// round key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+    /// Seconds since the pull request turned mergeable (the newest
+    /// green check or passing verdict) and stayed unmerged.
+    pub elapsed_seconds: i64,
+    /// The stall threshold, in seconds, the PR crossed.
+    pub threshold_seconds: i64,
+    /// The transient grace, in seconds, the verdict read.
+    pub grace_seconds: i64,
+    /// Transient (being worked, no alert) or stuck (alert).
+    pub verdict: StallVerdict,
+    /// The newest post-mergeable movement signal, its kind and its age
+    /// in seconds — `None` when nothing in the spans moved the PR past
+    /// its mergeable moment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_signal: Option<(String, i64)>,
+}
+
+/// Whether a stalled pull request's stall is being worked (issue #212's
+/// transient half) or has dead-ended (the stuck half): the alert's
+/// verdict — a transient stall gets no alert, a stuck one does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StallVerdict {
+    /// Movement inside the grace window past the mergeable moment: a CI
+    /// re-run reported, a fresh review round opened, a fix-loop round
+    /// queued. The merge must wait for that work, so the wait is not a
+    /// stall the operator is paged for.
+    Transient,
+    /// Mergeable-but-unmerged past the threshold with no movement: the
+    /// fleet-level bottleneck the issue names.
+    Stuck,
+}
+
+impl StallVerdict {
+    /// The serialised name the alert span and the API read.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StallVerdict::Transient => "transient",
+            StallVerdict::Stuck => "stuck",
+        }
+    }
+}
+
+/// The span kinds that count as post-mergeable movement (issue #212):
+/// a fix-loop round, a fresh CI report, a review round moving.
+const PR_SIGNAL_KINDS: [&str; 6] = [
+    "run_started",
+    "run_finished",
+    "ci_completed",
+    "ci_feedback_retried",
+    "review_requested",
+    "review_rejected",
+];
+
+/// A non-empty string attribute.
+fn stall_attr(span: &Span, key: &str) -> Option<String> {
+    span.attrs
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+/// The item's still-open pull request: its newest `pr_opened` fact
+/// `(pr, sha, ts)` unless a later `pr_merged` / `pr_closed` fact
+/// resolved it — a resolved pull request is not a stall whatever its
+/// age. Chronological read, store order kept for ties.
+fn open_pr(spans: &[Span]) -> Option<(u64, Option<String>, String)> {
+    let mut opened: Option<(u64, Option<String>, String)> = None;
+    let mut resolved = false;
+    for span in spans {
+        match span.kind.as_str() {
+            "pr_opened" => {
+                opened = Some((
+                    span.attrs.get("pr").and_then(Value::as_u64).unwrap_or(0),
+                    stall_attr(span, "sha"),
+                    span.ts.clone(),
+                ));
+                resolved = false;
+            }
+            "pr_merged" | "pr_closed" => resolved = true,
+            _ => {}
+        }
+    }
+    if resolved {
+        return None;
+    }
+    opened.filter(|(pr, _, _)| *pr != 0)
+}
+
+/// The pull-request stall detector (issue #212, handoff 1): the item's
+/// spans, the stall threshold and grace (seconds), the current instant
+/// in; the flagged [`PrStall`] out, or `None` — no open PR, no
+/// mergeable moment, or an age still inside the threshold.
+///
+/// The mergeable clock starts at the newest green check (`ci_completed`
+/// with a `success` conclusion) or passing review verdict (`verdict`
+/// with `overall == "pass"`) that follows the PR-open fact: before that
+/// the PR is red-or-pending, a different stall the generic state
+/// thresholds already flag. Past the threshold, the verdict reads the
+/// newest post-clock movement signal inside the grace window; none
+/// (or one gone stale), `Stuck`. A `Stuck` verdict on a PR whose only
+/// movement is the movement that made it mergeable is exactly the
+/// silent wait this detector exists to surface.
+pub fn detect_pr_stall(
+    spans: &[Span],
+    stall_threshold_s: i64,
+    grace_s: i64,
+    now: &str,
+) -> Option<PrStall> {
+    let now_epoch = ts_epoch(now)?;
+    let (pr, sha, opened_ts) = open_pr(spans)?;
+    let _ = opened_ts;
+    // The mergeable moment: the newest green gate AFTER the PR opened
+    // (a green check on an earlier PR of the item does not start this
+    // clock). Newest-first read wins; the clock is one instant.
+    let green_gate = spans.iter().rev().find(|span| {
+        let green = match span.kind.as_str() {
+            "ci_completed" => stall_attr(span, "conclusion").as_deref() == Some("success"),
+            "verdict" => span.attrs.get("overall").and_then(Value::as_str) == Some("pass"),
+            _ => false,
+        };
+        green && ts_epoch(&span.ts).is_some_and(|ts| ts_epoch(&opened_ts).is_some_and(|o| ts >= o))
+    })?;
+    let clock = ts_epoch(&green_gate.ts)?;
+    let elapsed = now_epoch.saturating_sub(clock);
+    if elapsed < stall_threshold_s {
+        return None;
+    }
+    // The newest post-clock movement signal, whichever kind it is.
+    let newest_signal = spans
+        .iter()
+        .rev()
+        .find(|span| {
+            PR_SIGNAL_KINDS.contains(&span.kind.as_str())
+                && ts_epoch(&span.ts).is_some_and(|ts| ts >= clock)
+        })
+        .and_then(|span| {
+            ts_epoch(&span.ts).map(|ts| (span.kind.clone(), now_epoch.saturating_sub(ts)))
+        });
+    let verdict = match &newest_signal {
+        Some((_, age)) if *age <= grace_s => StallVerdict::Transient,
+        _ => StallVerdict::Stuck,
+    };
+    Some(PrStall {
+        pr,
+        sha,
+        elapsed_seconds: elapsed,
+        threshold_seconds: stall_threshold_s,
+        grace_seconds: grace_s,
+        verdict,
+        newest_signal,
+    })
+}
+
+/// The `pr_stall_alert` span constructor (issue #212, handoff 1): one
+/// span per emitted alert, its id bucketed by the same cooldown the
+/// stuck alert dedups on, so re-alerts inside the window collapse. The
+/// attrs carry the verdict and the signals, so the alert is
+/// diagnosable without opening the span log by hand.
+pub fn pr_stall_alert_span(
+    item: &ItemRef,
+    stall: &PrStall,
+    cooldown_s: i64,
+    now_epoch: i64,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let bucket_key = if cooldown_s > 0 {
+        now_epoch / cooldown_s
+    } else {
+        now_epoch
+    };
+    let mut attrs = Map::new();
+    attrs.insert("pr".into(), json!(stall.pr));
+    if let Some(sha) = &stall.sha {
+        attrs.insert("sha".into(), json!(sha));
+    }
+    attrs.insert("elapsed_s".into(), json!(stall.elapsed_seconds));
+    attrs.insert("threshold_s".into(), json!(stall.threshold_seconds));
+    attrs.insert("grace_s".into(), json!(stall.grace_seconds));
+    attrs.insert("verdict".into(), json!(stall.verdict.as_str()));
+    if let Some((kind, age)) = &stall.newest_signal {
+        attrs.insert("signal".into(), json!(kind));
+        attrs.insert("signal_age_s".into(), json!(age));
+    }
+    Span::new(
+        span_id("pr_stall", &format!("{item}:{}:{bucket_key}", stall.pr)),
+        ts.to_string(),
+        Some(item.clone()),
+        None,
+        Stage::Verify,
+        "pr_stall_alert",
+        "stuck",
+        factory_version,
+        attrs,
+    )
 }
