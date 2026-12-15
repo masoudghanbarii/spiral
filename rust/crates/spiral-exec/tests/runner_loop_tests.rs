@@ -3,11 +3,13 @@
 //! FakeGitHub's recorded comments/labels/assignees, the FakeAgentRunner's
 //! builder calls and the trace store's spans.
 
+use serde_json::json;
 use spiral_core::governance::DiffSummary;
-use spiral_core::intake::IntakeJob;
+use spiral_core::intake::{queued_span, IntakeJob};
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::{run_log_name, worktree_name};
-use spiral_core::span::ItemRef;
+use spiral_core::scheduler::SchedulingConfig;
+use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_exec::agent::{AgentError, FakeAgentRunner};
 use spiral_exec::github::{FakeGitHub, Issue};
 use spiral_exec::runner::{
@@ -44,6 +46,24 @@ fn temp_dir(label: &str) -> PathBuf {
     ))
 }
 
+/// One queued job for an issue number of the test repo, `payload`
+/// empty — the runner reads labels and assignees off it, but the
+/// fakes never look.
+fn job_for(number: u64, queued_epoch: f64) -> IntakeJob {
+    IntakeJob {
+        item: format!("{REPO}#{number}")
+            .parse()
+            .expect("owner/repo#issue"),
+        event: "issues".into(),
+        action: "opened".into(),
+        delivery: format!("del-{number}"),
+        queued_epoch,
+        payload: None,
+        owner: None,
+        force_start: false,
+    }
+}
+
 fn store(label: &str) -> TraceStore {
     TraceStore::open(temp_dir(label)).expect("temp store opens")
 }
@@ -71,6 +91,16 @@ fn job(queued_epoch: f64) -> IntakeJob {
     }
 }
 
+/// The queued span the production intake appends for one job (issue
+/// #242's wiring tests): the fold reads it as the item's Queued state,
+/// the same line the runner's pass plans. The `payload` is the empty
+/// read the queued event carries for a label-less issue.
+fn queued_onto(store: &TraceStore, job: &IntakeJob, ts: &str) {
+    store
+        .append(&queued_span(job, ts, "test-factory"))
+        .expect("the queued span appends");
+}
+
 /// The runner home of the tests: one checkout, assignment on, the
 /// default marker and label.
 fn home() -> spiral_core::runner::RunnerHome {
@@ -89,6 +119,7 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// `catalog` the issue #105 wiring the tests spell per case.
 fn config(chain: &[&str]) -> RunnerConfig {
     RunnerConfig {
+        scheduling: Default::default(),
         home: home(),
         chain: chain.iter().map(|m| m.to_string()).collect(),
         run_minutes: 40,
@@ -1196,6 +1227,7 @@ fn a_target_override_tightens_or_loosens_the_ceiling() {
     let mut overrides = BTreeMap::new();
     overrides.insert(REPO.to_string(), 100_u64);
     let cfg = RunnerConfig {
+        scheduling: Default::default(),
         diff_guard: spiral_core::diff_guard::GuardConfig {
             target_overrides: overrides,
             ..spiral_core::diff_guard::GuardConfig::default()
@@ -1964,6 +1996,149 @@ fn the_manual_run_dequeues_ahead_of_the_waiting_ones() {
     );
     assert_eq!(queue.try_pop().map(|(_, run)| run), Some(run2));
     assert!(queue.is_empty());
+}
+
+// ------------------------------------------------------------- scheduling
+
+/// The scheduling pass's decided spans of the fleet store.
+fn decided_spans(store: &TraceStore) -> Vec<Span> {
+    store
+        .fleet_spans()
+        .into_iter()
+        .filter(|span| span.kind == "scheduling_decided")
+        .collect()
+}
+
+/// The scheduler's line ordering (issue #242): the blocked item queued
+/// ahead of its blocker is deferred by the pass, the line reorders,
+/// and the pop runs the blocker — the arrival order never runs a
+/// dependency's dependent first, and the blocked job stays in place.
+#[test]
+fn the_scheduler_defers_the_blocked_item_and_orders_the_line() {
+    let queue = JobQueue::new();
+    // The dependency: #2 waits for #1.
+    let mut cfg = config(&["alpha"]);
+    cfg.scheduling = SchedulingConfig {
+        dependencies: BTreeMap::from([(format!("{REPO}#2"), vec![format!("{REPO}#1")])]),
+        ..SchedulingConfig::default()
+    };
+    let store = store("sched-dependency");
+    let ts = iso(Some(1.0)).expect("the stamp");
+    // The blocked job queues ahead of the blocker (arrival order);
+    // both fold Queued from the queued spans the intake appends.
+    let blocked = job_for(2, 1.0);
+    let blocker = job_for(1, 2.0);
+    queue.push(blocked.clone());
+    queue.push(blocker.clone());
+    queued_onto(&store, &blocked, &ts);
+    queued_onto(&store, &blocker, &ts);
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let served_count = Rc::new(RefCell::new(0u64));
+    let counter = Rc::clone(&served_count);
+    let mut stop = move || {
+        *counter.borrow_mut() += 1;
+        *counter.borrow() > 1
+    };
+    let mut now = clock(&[]);
+
+    let served = serve(
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+    );
+
+    // One run: the blocker's, in spite of the blocked job's earlier
+    // arrival.
+    assert_eq!(served, 1);
+    assert_eq!(agent.build_calls(), 1);
+    let calls = agent.builder_calls();
+    assert_eq!(
+        calls[0].context.issue, 1,
+        "the blocker ran, the pass reordered the line"
+    );
+    // The blocked job still waits in the line.
+    let (remaining, _) = queue.try_pop().expect("the blocked job still waits");
+    assert_eq!(remaining.item.to_string(), format!("{REPO}#2"));
+    assert!(queue.is_empty());
+    // The pass's decision is observable: one decided span names the
+    // dispatch (the blocker first) and the deferral (the blocked item,
+    // waiting for its blocker).
+    let decided = decided_spans(&store);
+    assert_eq!(decided.len(), 1, "one changed plan, one span");
+    assert_eq!(decided[0].attrs["dispatched"], json!([format!("{REPO}#1")]));
+    let deferred = decided[0].attrs["deferred"].as_array().expect("a list");
+    assert!(deferred
+        .iter()
+        .any(|entry| entry["item"] == json!(format!("{REPO}#2"))));
+}
+
+/// The scheduler's park (issue #242): a queued job on a spent retry
+/// budget parks on the pass — its `parked` span records the fold's
+/// retries against the limit, its job leaves the line, and nothing
+/// runs.
+#[test]
+fn the_scheduler_parks_the_retry_spent_item_and_empties_the_line() {
+    let queue = JobQueue::new();
+    let store = store("sched-park");
+    let ts = iso(Some(1.0)).expect("the stamp");
+    // Three failed verdicts: the fold's retries counter reads 3 — the
+    // default limit the configuration carries (armed with its own
+    // default: every table empty, the retry limit the factory's).
+    let mut cfg = config(&["alpha"]);
+    cfg.scheduling = SchedulingConfig {
+        retry_limit: Some(3),
+        ..SchedulingConfig::default()
+    };
+    for attempt in 0..3u64 {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("overall".into(), json!("fail"));
+        attrs.insert("attempt".into(), json!(attempt));
+        let span = Span::new(
+            span_id("spiral", &format!("verdict:park-test:{attempt}")),
+            ts.clone(),
+            Some(item()),
+            None,
+            Stage::Plan,
+            "verdict",
+            "spiral",
+            "test-factory",
+            attrs,
+        );
+        store.append(&span).expect("the verdict span appends");
+    }
+    queue.push(job(0.0));
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let served_count = Rc::new(RefCell::new(0u64));
+    let counter = Rc::clone(&served_count);
+    let mut stop = move || {
+        *counter.borrow_mut() += 1;
+        *counter.borrow() > 1
+    };
+    let mut now = clock(&[]);
+
+    let served = serve(
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+    );
+
+    assert_eq!(served, 0, "the spent job never runs");
+    assert_eq!(agent.build_calls(), 0);
+    assert!(queue.is_empty(), "the parked job left the waiting line");
+    // The park is in the trail, named with the fold's retries and the
+    // limit that spent them.
+    let parks = store
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .filter(|span| span.kind == "parked")
+        .collect::<Vec<_>>();
+    assert_eq!(parks.len(), 1);
+    assert_eq!(parks[0].attrs["retries"], json!(3));
+    assert_eq!(parks[0].attrs["limit"], json!(3));
+    // And the decision spans the same exclusion.
+    let decided = decided_spans(&store);
+    assert_eq!(decided.len(), 1);
+    let parked = decided[0].attrs["parked"].as_array().expect("a list");
+    assert_eq!(parked[0]["item"], json!(ITEM));
 }
 
 // ---------------------------------------------------------------- serve

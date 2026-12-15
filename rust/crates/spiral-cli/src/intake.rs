@@ -455,6 +455,11 @@ fn build_runner_wiring<'a>(
         template,
         factory_version: version.to_string(),
         proxy: None,
+        // The fleet scheduler's configuration (issue #242): the
+        // factory's `[scheduling]` table as the operator wrote it —
+        // absent is the default, the queue plans in arrival order and
+        // nothing is deferred, capped or parked.
+        scheduling: factory.scheduling.clone(),
         // The permission manifest (issue #157): the factory's
         // `[permissions]` table as the operator wrote it — absent is
         // the default, the gate resolves inert, the runs are exactly

@@ -157,11 +157,35 @@ pub struct ItemView {
     /// later round's conclusion supersedes the earlier one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci_conclusion: Option<String>,
+    /// The queued event's label names (issue #242): `attrs.labels` of
+    /// the newest `queued` span that carried a non-empty list — the
+    /// labels the item was admitted under. The scheduler's priority,
+    /// group membership and retry overrides read these. A pre-#242
+    /// item (or a label-less admission) serialises exactly as before:
+    /// the empty list never serialises.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
 }
 
 /// Chronological sort key of a span timestamp (the tuple [`Span::ts_key`]
 /// returns); an alias for the fold's bookkeeping.
 type TsKey = (u64, u64, u64, u64, u64, u64, u64);
+
+/// The queued event's label names (issue #242): `attrs.labels` as a
+/// string list. `None` when the span carries none — only a non-empty,
+/// all-string list reads.
+fn labels_of(span: &crate::span::Span) -> Option<Vec<String>> {
+    let labels = span.attrs.get("labels")?.as_array()?;
+    let names: Vec<String> = labels
+        .iter()
+        .filter_map(|label| label.as_str().map(str::to_string))
+        .collect();
+    if names.is_empty() {
+        None
+    } else {
+        Some(names)
+    }
+}
 
 /// Fold one item's spans (in `ts` order) into its [`ItemView`]. Spans are
 /// applied in order: each kind sets the state per the ADR-0001 F4 table,
@@ -238,6 +262,13 @@ pub fn fold(spans: &[Span]) -> ItemView {
                     Some(ItemState::Building) | Some(ItemState::Verifying)
                 ) {
                     state = Some(ItemState::Queued);
+                }
+                // The queued event's labels (issue #242): the newest
+                // `queued` span carrying a non-empty list wins — the
+                // admission's read of the issue. Absent or empty keeps
+                // the last-carried set.
+                if let Some(labels) = labels_of(span) {
+                    view.labels = labels;
                 }
             }
             // The drain re-queue (issue #155): a waiting job handed to

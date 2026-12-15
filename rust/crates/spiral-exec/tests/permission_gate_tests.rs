@@ -71,6 +71,7 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// `Permissions` is the `[permissions]` table itself).
 fn config_with_manifest(manifest_toml: &str) -> RunnerConfig {
     RunnerConfig {
+        scheduling: Default::default(),
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,

@@ -124,6 +124,7 @@ fn empty_factory() -> Factory {
         permissions: Default::default(),
         merge: None,
         diff_guard: Default::default(),
+        scheduling: Default::default(),
     }
 }
 

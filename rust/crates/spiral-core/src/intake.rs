@@ -1037,6 +1037,24 @@ fn event_attrs(event: &WebhookEvent) -> Map<String, Value> {
     .clone()
 }
 
+/// The issue's label names a webhook payload carries (`issue.labels`
+/// as `[{name: …}, …]`), or an empty list — the same read
+/// [`WebhookEvent::label_names`] makes, on the stored body of a job.
+pub fn payload_label_names(payload: Option<&Value>) -> Vec<String> {
+    let Some(labels) = payload
+        .and_then(|payload| payload.get("issue"))
+        .and_then(|issue| issue.get("labels"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    labels
+        .iter()
+        .filter_map(|label| label.get("name").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect()
+}
+
 /// `event_seen`: the event passed the transport's gates and is of a
 /// watched item — one per admitted-or-judged event, before the verdict.
 pub fn event_seen_span(event: &WebhookEvent, ts: &str, factory: &str) -> Span {
@@ -1070,6 +1088,14 @@ pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
     // surface. Absent for an owner-less target, never an empty string.
     if let Some(owner) = &job.owner {
         attrs.insert("owner".into(), json!(owner));
+    }
+    // The queued event's labels (issue #242): the issue's label names
+    // the payload carries — the scheduler's priority, group and
+    // retry reads ride the admission record. Absent when the payload
+    // names none, never an empty list.
+    let labels = payload_label_names(job.payload.as_ref());
+    if !labels.is_empty() {
+        attrs.insert("labels".into(), json!(labels));
     }
     let mut span = intake_span(
         format!("queued|{}", job.delivery),

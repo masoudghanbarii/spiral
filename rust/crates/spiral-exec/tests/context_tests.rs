@@ -85,6 +85,7 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// A config with `chain` and the loop tests' template.
 fn config(chain: &[&str]) -> RunnerConfig {
     RunnerConfig {
+        scheduling: Default::default(),
         home: home(),
         chain: chain.iter().map(|m| m.to_string()).collect(),
         run_minutes: 40,

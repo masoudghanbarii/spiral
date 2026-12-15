@@ -703,6 +703,16 @@ pub struct Factory {
     /// default — 2000 lines, the module's lock/snapshot patterns.
     #[serde(default, skip_serializing_if = "DiffGuard::is_absent")]
     pub diff_guard: DiffGuard,
+    /// The `[scheduling]` table (issue #242): the fleet scheduler's
+    /// priority weights, dependency declarations, per-group concurrency
+    /// caps and retry limits. Absent is exactly the pre-scheduler
+    /// fleet: the queue runs in arrival order and nothing is deferred,
+    /// capped or parked.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::scheduler::SchedulingConfig::is_absent"
+    )]
+    pub scheduling: crate::scheduler::SchedulingConfig,
 }
 
 impl Factory {
@@ -1167,6 +1177,18 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         factory.merge.as_ref(),
     ));
 
+    // The [scheduling] table (issue #242): the scheduler's own hygiene
+    // — reference shapes, no self-dependency, group caps and retry
+    // limits inside the invariants ceiling. The absent table has
+    // nothing to check here.
+    if !factory.scheduling.is_absent() {
+        errors.extend(
+            factory
+                .scheduling
+                .validation_errors(invariants.ceilings.retries_per_item),
+        );
+    }
+
     if errors.is_empty() {
         Ok(())
     } else {
@@ -1204,6 +1226,13 @@ pub fn warnings(factory: &Factory) -> Vec<String> {
              budget is never enforced (e.g. set modes.delivery = \"shadow\", or drop the table)"
                 .into(),
         );
+    }
+    if !factory.scheduling.is_absent() && factory.modes.intake != Mode::On {
+        warnings.push(format!(
+            "factory.toml: the [scheduling] table is set while modes.intake is {} — the \
+             scheduler is never consulted (e.g. set modes.intake = \"on\", or drop the table)",
+            factory.modes.intake
+        ));
     }
     warnings
 }

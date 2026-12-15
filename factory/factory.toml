@@ -150,6 +150,21 @@ count_window_seconds = 3600
 [diff_guard]
 max_diff_lines = 2000
 
+# issue #242: the fleet scheduler's configuration — the priority
+# weights (label to weight, the highest dispatches first), the
+# dependency declarations (`owner/repo#n` waiting on their blockers,
+# resolved when the blocker turns terminal or parked), the per-group
+# concurrency caps (group name to max simultaneous runs) and the retry
+# limits (the default plus per-label overrides, at or under the
+# invariants ceiling). Absent the table the scheduler stays inert: the
+# queue plans in arrival order, nothing is deferred, capped or parked.
+# This example arms the pass with the ceiling-honest default limit and
+# a priority label the fleet's issues may carry; the per-item read is
+# exactly as before until labels, blockers or groups name real items.
+[scheduling]
+retry_limit = 3
+priorities = { urgent = 10 }
+
 [[target]]
 repo = "masoudghanbarii/spiral"
 default_branch = "master"
@@ -328,13 +343,23 @@ reviewers = []
 # suppressions limit is untouched (the guard needs none). Every other
 # limit is untouched.
 
+# issue #242: the ratchet moves for the fleet scheduler — the pure
+# `spiral_core::scheduler` module (the config's validation suite with
+# the cycle, cap and ceiling verdicts, the planner's regression suite
+# and the force-bypass verdict), the exec runner's scheduling wiring
+# tests (the dependency-ordered line, the park-and-exclude) and the
+# serve endpoint's fleet/plan-preview read tests add 28 panicking
+# calls (test verdicts and fixture appends only; the planner, the
+# validation and the reads answer words, data and Vec, never a panic —
+# production paths add none). Every other limit is untouched.
+
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 36
 since = "2026-12-14T23:09:49Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3127
+limit = 3155
 since = "2026-12-14T23:14:59Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
@@ -344,3 +369,21 @@ since = "2026-12-14T23:09:49Z"
 name = "unsafe_blocks"
 limit = 8
 since = "2026-12-14T23:09:49Z"
+
+[quality_budget]
+[[quality_budget.metrics]]
+name = "lint_suppressions"
+limit = 36
+since = "2026-12-15T03:27:03Z"
+[[quality_budget.metrics]]
+name = "panicking_calls"
+limit = 3155
+since = "2026-12-15T03:27:03Z"
+[[quality_budget.metrics]]
+name = "todo_marks"
+limit = 8
+since = "2026-12-15T03:27:03Z"
+[[quality_budget.metrics]]
+name = "unsafe_blocks"
+limit = 8
+since = "2026-12-15T03:27:03Z"

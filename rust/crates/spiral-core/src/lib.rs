@@ -47,6 +47,7 @@ pub mod retry;
 pub mod review;
 pub mod run_summary;
 pub mod runner;
+pub mod scheduler;
 pub mod scorecard;
 pub mod signatures;
 pub mod skills;

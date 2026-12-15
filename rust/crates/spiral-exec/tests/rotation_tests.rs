@@ -820,6 +820,7 @@ fn runner_home() -> spiral_core::runner::RunnerHome {
 /// The runner config under test: one model, the rotation carried.
 fn runner_config(rotation: RotationConfig) -> RunnerConfig {
     RunnerConfig {
+        scheduling: Default::default(),
         home: runner_home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,

@@ -31,6 +31,7 @@ use spiral_core::factory::MergeGateMode;
 use spiral_core::lifecycle;
 use spiral_core::merge_gate;
 use spiral_core::retry::Rejection;
+use spiral_core::scheduler::{self as scheduler, SchedItem, SchedulingConfig};
 use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
 use spiral_core::span::{span_id, ts_key, ItemRef, Span, Stage};
 use spiral_core::stage_history::{latest_run_status, parse_stage, RunStatus, CHAIN_DEPTH};
@@ -42,7 +43,7 @@ use spiral_store::trace::{spiral_home, TraceStore};
 use spiral_store::trigger_state;
 
 use crate::batch;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -2615,6 +2616,122 @@ fn gate_row(span: &Span) -> Value {
     })
 }
 
+/// GET /api/scheduling (issue #242): the fleet scheduler's read — the
+/// loadable factory's `[scheduling]` configuration (absent = the inert
+/// default), its rule validation against the invariants ceiling, the
+/// folded fleet's scheduling snapshots, and the plan preview the pure
+/// scheduler produces over that fleet: every non-terminal,
+/// non-in-flight item reads as waiting, nothing reads as running (the
+/// runner's queue lives in its own process — the preview reads the
+/// same fold the runner's pass does). Fail-soft like the merge-gate
+/// read: a store that cannot open or a factory that cannot load
+/// answers with the pieces it still knows, never a 500.
+fn api_scheduling(options: &Options) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let home = resolve_home(options);
+    let payload = match std::panic::catch_unwind(|| scheduling_payload(&home)) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({"config": null, "validation_errors": [],
+            "load_errors": [], "fleet": [], "plan": null,
+            "error": "RuntimeError: scheduling read panicked"}),
+    };
+    json(200, payload)
+}
+
+/// The GET /api/scheduling read (fail-soft, issue #242): the
+/// configuration, its validation, the fleet snapshots and the plan
+/// preview in one bounded answer.
+fn scheduling_payload(home: &PathBuf) -> Value {
+    let on_error = |message: String| {
+        serde_json::json!({
+            "config": null,
+            "validation_errors": [],
+            "load_errors": [],
+            "fleet": [],
+            "plan": null,
+            "error": message.chars().take(200).collect::<String>(),
+        })
+    };
+    // The loadable definition: the `[scheduling]` table as the
+    // operator wrote it and the invariants ceiling the validation
+    // reads. A definition that loads not carries its problems in
+    // `load_errors` (the same collect `factory check` reports) — the
+    // configuration reads honestly absent, the preview plans with the
+    // inert default, never a guess.
+    let (config, validation, load_errors) =
+        match spiral_store::factory_files::load_factory(std::path::Path::new(".")) {
+            Ok((factory, invariants, _version)) => {
+                let config = factory.scheduling;
+                let validation = if config.is_absent() {
+                    Vec::new()
+                } else {
+                    config.validation_errors(invariants.ceilings.retries_per_item)
+                };
+                (Some(config), validation, Vec::new())
+            }
+            Err(load) => (None, Vec::new(), load.errors),
+        };
+    let effective = config.clone().unwrap_or_else(SchedulingConfig::default);
+    // The fleet read: the same batch fetch + fold the runner's pass
+    // does, one store query; each item's scheduling snapshot and
+    // whether the preview plans it as waiting (no state, queued, or a
+    // failed item still inside its budget — the planner parks the
+    // spent ones itself).
+    let store = match TraceStore::open(home) {
+        Ok(store) => store,
+        Err(e) => return on_error(format!("trace store: {e}")),
+    };
+    let views = match spiral_exec::ingest_github::views_from_store(&store) {
+        Ok(views) => views,
+        Err(e) => return on_error(format!("trace store read: {e}")),
+    };
+    let waiting_state = |view: &ItemView| {
+        matches!(
+            view.state,
+            None | Some(state::ItemState::Queued) | Some(state::ItemState::Failed)
+        )
+    };
+    let fleet: BTreeMap<String, SchedItem> = views
+        .iter()
+        .map(|(item, view)| (item.to_string(), SchedItem::of_view(item, view)))
+        .collect();
+    let waiting: Vec<SchedItem> = views
+        .iter()
+        .filter(|(_, view)| waiting_state(view))
+        .map(|(item, view)| SchedItem::of_view(item, view))
+        .collect();
+    let plan = scheduler::plan(&waiting, &fleet, &[], &effective);
+    let fleet_rows: Vec<Value> = views
+        .iter()
+        .map(|(item, view)| {
+            serde_json::json!({
+                "item": item.to_string(),
+                "labels": view.labels,
+                "retries": view.retries,
+                "state": view
+                    .state
+                    .map(|s| serde_json::to_value(s).unwrap_or(Value::Null)),
+                "waiting": waiting_state(view),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "config": config
+            .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
+            .unwrap_or(Value::Null),
+        "validation_errors": validation,
+        "load_errors": load_errors,
+        "fleet": fleet_rows,
+        "plan": serde_json::to_value(&plan).unwrap_or(Value::Null),
+    })
+}
+
 /// One item's review row: the current round (token, SHA, reviewer,
 /// requested stamp), the fold state, the merge verdict when the factory
 /// gates the repo, and the item's recorded decisions.
@@ -3615,7 +3732,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// The loopback console's scopes: every read of the shipped dashboard
 /// plus its retry button, the real-time stream, and the provenance
 /// fields the work-item cards render.
-pub const DASHBOARD_SCOPES: [&str; 20] = [
+pub const DASHBOARD_SCOPES: [&str; 21] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -3646,6 +3763,9 @@ pub const DASHBOARD_SCOPES: [&str; 20] = [
     // submits batches and polls their status / JSONL export.
     "read:batch",
     "write:batch",
+    // The scheduling console (issue #242): the dashboard reads the
+    // fleet scheduler's configuration and the current plan preview.
+    "read:scheduling",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -3706,6 +3826,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/triggers") => resource_route("triggers"), // issue #131
         ("GET", "/api/reviews") => resource_route("reviews"),   // issue #129
         ("GET", "/api/merge_gate") => resource_route("merge_gate"), // issue #235
+        ("GET", "/api/scheduling") => resource_route("scheduling"), // issue #242
         ("GET", "/api/sessions") => resource_route("sessions"), // issue #149
         ("GET", "/api/batch") => resource_route("batch"),       // issue #264
         // The stream upgrade: `?item=` narrows the subscription (and
@@ -4618,6 +4739,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_reviews(options) // issue #129
     } else if path == "/api/merge_gate" {
         api_merge_gate(options) // issue #235
+    } else if path == "/api/scheduling" {
+        api_scheduling(options) // issue #242
     } else if path == "/api/sessions" {
         // The session list (issue #149): the field gate rides the
         // caller's credential; `?item=` narrows one work item's

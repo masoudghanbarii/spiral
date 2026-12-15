@@ -36,10 +36,11 @@ use spiral_core::runner::{
     run_log_name, run_started_span, worktree_name, BuilderJob, Phase, RunnerHome,
     RUNNER_PROMPT_MAX_CHARS,
 };
+use spiral_core::scheduler::{self as scheduler, SchedItem};
 use spiral_core::skills::SkillSet;
 use spiral_core::span::ItemRef;
 use spiral_store::trace::TraceStore;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -146,6 +147,12 @@ pub struct RunnerConfig {
     /// lock/snapshot exclusions, no overrides) arms every run with
     /// exactly the default posture.
     pub diff_guard: GuardConfig,
+    /// The fleet scheduler's configuration (issue #242): the factory's
+    /// `[scheduling]` table — priority weights, dependency
+    /// declarations, per-group caps, retry limits. The default (every
+    /// table empty) schedules exactly as before: arrival order, no
+    /// deferrals, no caps, no parks.
+    pub scheduling: spiral_core::scheduler::SchedulingConfig,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -259,6 +266,11 @@ struct QueueInner {
     /// runs (an in-flight run always completes first), and the parked
     /// empty-queue wait is woken by [`JobQueue::begin_drain`].
     draining: Mutex<bool>,
+    /// The push flag (issue #242): set by every enqueue and requeue,
+    /// taken by the runner loop's scheduling pass gate — a push
+    /// re-plans the waiting line at once, without waiting out the
+    /// scheduler's interval.
+    pushed: Mutex<bool>,
 }
 
 /// The run in flight (issue #41): the queue-ack comment's `current`
@@ -294,6 +306,7 @@ impl JobQueue {
             Err(poisoned) => poisoned.into_inner(),
         };
         jobs.push_back((job, run));
+        self.mark_pushed();
         self.inner.available.notify_one();
         (run, jobs.len())
     }
@@ -312,6 +325,7 @@ impl JobQueue {
             Err(poisoned) => poisoned.into_inner(),
         };
         jobs.push_front((job, run));
+        self.mark_pushed();
         self.inner.available.notify_one();
         (run, jobs.len())
     }
@@ -367,6 +381,17 @@ impl JobQueue {
         self.len() == 0
     }
 
+    /// Set the push flag: every enqueue and requeue marks the line
+    /// dirty for the scheduling pass's gate (issue #242).
+    fn mark_pushed(&self) {
+        let mut pushed = self
+            .inner
+            .pushed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *pushed = true;
+    }
+
     /// The next job, or `None` when the queue is empty.
     pub fn try_pop(&self) -> Option<(IntakeJob, u64)> {
         let mut jobs = self
@@ -389,6 +414,7 @@ impl JobQueue {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         jobs.push_front((job, run));
+        self.mark_pushed();
         self.inner.available.notify_one();
         jobs.len()
     }
@@ -463,6 +489,122 @@ impl JobQueue {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         jobs.drain(..).collect()
+    }
+
+    // ------------------------------------------------ the scheduling
+    // The scheduler's reads and edits of the waiting line (issue #242).
+    // The pass runs on the runner thread; the intake thread pushes. The
+    // jobs mutex is the one gate both threads pass through, the same
+    // lock every existing method holds.
+
+    /// Take the push flag: `true` once when an enqueue or requeue
+    /// happened since the last take — the loop's re-plan trigger.
+    pub fn take_pushed(&self) -> bool {
+        let mut pushed = self
+            .inner
+            .pushed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::replace(&mut *pushed, false)
+    }
+
+    /// The waiting line's item references, in queue order, deduplicated
+    /// (one item may wait in several admission rounds — the planner
+    /// plans the item once).
+    pub fn waiting_items(&self) -> Vec<String> {
+        let jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut items: Vec<String> = Vec::new();
+        for (job, _) in jobs.iter() {
+            let item = job.item.to_string();
+            if !items.contains(&item) {
+                items.push(item);
+            }
+        }
+        items
+    }
+
+    /// Remove every waiting job whose item is in `parked` — the plan's
+    /// spent-budget verdicts leave the line. Returns the references
+    /// actually removed (a parked item with no waiting job — its park
+    /// is already recorded — is simply not named).
+    pub fn remove_parked(&self, parked: &BTreeSet<String>) -> Vec<String> {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut removed = BTreeSet::new();
+        jobs.retain(|(job, _)| {
+            let item = job.item.to_string();
+            if parked.contains(&item) {
+                removed.insert(item);
+                false
+            } else {
+                true
+            }
+        });
+        removed.into_iter().collect()
+    }
+
+    /// Reorder the waiting line into the plan's dispatch order: the
+    /// scheduled items first in rank order, everything else — the
+    /// deferred and the unplanned — keeping its relative order behind
+    /// them. Rust's stable sort keeps equal ranks (every
+    /// `usize::MAX`) in arrival order.
+    pub fn reorder_by_rank(&self, rank: &BTreeMap<String, usize>) {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut indexed: Vec<(usize, (IntakeJob, u64))> = jobs
+            .drain(..)
+            .map(|(job, run)| {
+                let reference = job.item.to_string();
+                let key = rank.get(&reference).copied().unwrap_or(usize::MAX);
+                (key, (job, run))
+            })
+            .collect();
+        indexed.sort_by_key(|(key, _)| *key);
+        jobs.extend(indexed.into_iter().map(|(_, job)| job));
+    }
+
+    /// Pop the first job the plan dispatches — the waiting line's front
+    /// not named in `deferred` (issue #242). A deferred job stays in
+    /// place: its blocker may resolve by the next pass, and popping it
+    /// would either run it anyway or lose it. `None` when the line is
+    /// empty or every waiting job is deferred.
+    pub fn pop_scheduled(&self, deferred: &BTreeSet<String>) -> Option<(IntakeJob, u64)> {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let index = jobs
+            .iter()
+            .position(|(job, _)| !deferred.contains(&job.item.to_string()))?;
+        jobs.remove(index)
+    }
+
+    /// A bounded wait for the next push that pops nothing (issue #242):
+    /// the all-deferred line's park. A pop here would run a job the
+    /// plan holds; the wait only sleeps the bound and wakes on a push
+    /// (or the timeout) for the next pass. Returns at once when jobs
+    /// wait.
+    pub fn wait_for_push(&self, timeout: std::time::Duration) {
+        let jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !jobs.is_empty() {
+            return;
+        }
+        let _ = self.inner.available.wait_timeout(jobs, timeout);
     }
 }
 
@@ -1828,6 +1970,120 @@ fn append(store: &TraceStore, span: &spiral_core::span::Span) {
 /// idle window.
 pub const FORCE_START_RECONCILE_INTERVAL_S: f64 = 30.0;
 
+/// How often the scheduling pass re-plans without a push (issue #242):
+/// the interval resolved blockers (a PR merges, a release ships) and
+/// freed group caps (a run finishes) read into the line. The same
+/// bound the other idle passes use, so an idle fleet re-plans at most
+/// once per idle window.
+pub const SCHEDULING_PASS_INTERVAL_S: f64 = 30.0;
+
+/// The all-deferred line's park bound (issue #242), in milliseconds:
+/// nothing pops, nothing runs — the park only bounds the loop's spin
+/// while blockers hold, caps bind or budgets are spent. A push wakes
+/// the line at once (`wait_for_push`).
+pub const ALL_DEFERRED_PARK_MS: u64 = 250;
+
+/// One scheduling pass (issue #242): fold the store's fleet, plan the
+/// waiting line against the configuration, remove the parked items
+/// from the queue (their park spans recorded), reorder the line into
+/// the plan's dispatch order, and record the one `scheduling_decided`
+/// span a *changed* plan names — an identical re-plan stamps the same
+/// span id, the store's dedupe keeps it single, and the pass skips the
+/// append when the id already landed. `last_span_id` is the previous
+/// pass's decision span id; `deferred` (cleared and refilled) is the
+/// plan's deferral set, the pop gate's skip list. Returns the new
+/// decision span id (the next pass's compare), `None` when the plan
+/// recorded nothing new.
+fn scheduling_pass(
+    queue: &JobQueue,
+    store: &TraceStore,
+    config: &RunnerConfig,
+    tick: f64,
+    last_span_id: Option<String>,
+    deferred: &mut BTreeSet<String>,
+) -> Option<String> {
+    let views = match crate::ingest_github::views_from_store(store) {
+        Ok(views) => views,
+        Err(e) => {
+            eprintln!("spiral runner: the scheduling pass could not read the store: {e}");
+            return None;
+        }
+    };
+    // The plan's inputs: the waiting line's items (in queue order,
+    // deduplicated), the folded fleet, the in-flight read (the current
+    // job the queue carries — the fold's own in-flight items join
+    // inside the planner) and the configuration.
+    let waiting_refs = queue.waiting_items();
+    let fleet: BTreeMap<String, SchedItem> = views
+        .iter()
+        .map(|(item, view)| (item.to_string(), SchedItem::of_view(item, view)))
+        .collect();
+    let waiting: Vec<SchedItem> = waiting_refs
+        .iter()
+        .filter_map(|reference| {
+            views
+                .iter()
+                .find(|(item, _)| &item.to_string() == reference)
+                .map(|(item, view)| SchedItem::of_view(item, view))
+        })
+        .collect();
+    let mut running: Vec<String> = Vec::new();
+    if let Some(current) = queue.current() {
+        // The `Current.repo` is the owner/name the run started with.
+        running.push(format!("{}#{}", current.repo, current.issue));
+    }
+    let plan = scheduler::plan(&waiting, &fleet, &running, &config.scheduling);
+
+    // The parks leave the line, each recording its park span (issue
+    // #242) — the fold's `parked` kind, so the item's state table
+    // shows the exclusion. Only items whose job actually left record:
+    // an earlier pass's park is already in the store.
+    let parked_refs: BTreeSet<String> = plan.park.iter().map(|p| p.item.clone()).collect();
+    let removed = queue.remove_parked(&parked_refs);
+    let ts = iso(Some(tick)).unwrap_or_default();
+    for park in &plan.park {
+        if !removed.contains(&park.item) {
+            continue;
+        }
+        if let Ok(item) = park.item.parse::<ItemRef>() {
+            append(
+                store,
+                &scheduler::parked_span(
+                    &item,
+                    park.retries,
+                    park.limit,
+                    &ts,
+                    &config.factory_version,
+                ),
+            );
+        }
+    }
+
+    // The line reorders into the plan's dispatch order: scheduled
+    // items first in rank order, the deferrals keeping their relative
+    // order behind — the pop takes the plan's front.
+    let rank: BTreeMap<String, usize> = plan
+        .dispatch
+        .iter()
+        .enumerate()
+        .map(|(index, dispatch)| (dispatch.item.clone(), index))
+        .collect();
+    queue.reorder_by_rank(&rank);
+
+    // The pop gate's skip list: this pass's deferrals.
+    *deferred = plan.deferred();
+
+    // The decision span: only a *changed* plan appends (issue #242) —
+    // the span id is the plan's content, so the same decisions on a
+    // quiet queue do not spam the trail.
+    let span = scheduler::decided_span(&plan, &ts, &config.factory_version);
+    if last_span_id.as_deref() == Some(span.id.as_str()) {
+        return None;
+    }
+    append(store, &span);
+    Some(span.id)
+}
+
 /// The force-start reconcile (issue #141): the runner queue lives in
 /// this process, while the manual-run invocations — the JSON API, the
 /// desktop button, a later CLI — only ever append the `force_started`
@@ -1924,6 +2180,13 @@ pub fn serve(
     // The manual-run reconcile's last look (issue #141): bounded like
     // the empty-queue wait, so an idle loop never spins on the store.
     let mut last_reconcile = f64::NEG_INFINITY;
+    // The scheduling pass's clock (issue #242): the pass re-plans on a
+    // push or once per interval — and only when the factory arms it;
+    // the default configuration runs the loop exactly as before.
+    let scheduling_on = !config.scheduling.is_absent();
+    let mut last_pass = f64::NEG_INFINITY;
+    let mut last_plan_span: Option<String> = None;
+    let mut deferred: BTreeSet<String> = BTreeSet::new();
     loop {
         if stop() {
             return served;
@@ -1937,18 +2200,51 @@ pub fn serve(
         if queue.is_draining() {
             return served;
         }
-        let Some((job, run)) = queue.try_pop() else {
-            // The queue is empty: the force-start reconcile looks once
-            // per idle window (issue #141) — the manual-run spans land
-            // in the store while nothing runs, and this pass turns
-            // them into elevated entries the next pop takes.
+        // The scheduling pass (issue #242): before the pop, when the
+        // configuration arms it. A push re-plans at once; the interval
+        // re-plans so resolved blockers and spent group caps reach the
+        // line even when nothing was pushed. The pass reorders the
+        // waiting line, removes the parked items and records the one
+        // decision span a changed plan names.
+        if scheduling_on {
+            let tick = now();
+            if queue.take_pushed() || tick >= last_pass + SCHEDULING_PASS_INTERVAL_S {
+                last_pass = tick;
+                last_plan_span =
+                    scheduling_pass(queue, store, config, tick, last_plan_span, &mut deferred);
+            }
+        }
+        // The pop: the scheduler's line skips the plan's deferrals in
+        // place (issue #242); without the configuration the pop is
+        // exactly the shipped first-in-first-out one.
+        let popped = if scheduling_on {
+            queue.pop_scheduled(&deferred)
+        } else {
+            queue.try_pop()
+        };
+        let Some((job, run)) = popped else {
+            // The queue is empty (or every waiting job is deferred):
+            // the force-start reconcile looks once per idle window
+            // (issue #141) — the manual-run spans land in the store
+            // while nothing runs, and this pass turns them into
+            // elevated entries the next pop takes. A fully deferred
+            // line parks briefly (issue #242): bounded — a push or the
+            // next pass's re-plan wakes the line, and a pop here would
+            // run a job the plan holds.
             let tick = now();
             if tick >= last_reconcile + FORCE_START_RECONCILE_INTERVAL_S {
                 last_reconcile = tick;
                 reconcile_manual_runs(queue, github, store, config, tick);
             }
             if park_idle {
-                let _ = queue.pop_wait(std::time::Duration::from_secs(30));
+                if scheduling_on && !queue.is_empty() {
+                    // A fully deferred line (issue #242): a bounded
+                    // park that pops nothing — a push or the next
+                    // interval's re-plan wakes the line.
+                    queue.wait_for_push(std::time::Duration::from_millis(ALL_DEFERRED_PARK_MS));
+                } else {
+                    let _ = queue.pop_wait(std::time::Duration::from_secs(30));
+                }
             }
             continue;
         };
