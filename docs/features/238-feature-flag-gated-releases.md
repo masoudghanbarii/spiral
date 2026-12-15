@@ -1,6 +1,6 @@
 ---
 issue: 238
-pr: 0
+pr: 534
 area: factory
 status: shipped
 date: 2026-12-15
