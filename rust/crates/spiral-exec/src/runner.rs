@@ -379,6 +379,40 @@ impl JobQueue {
         jobs.iter().any(|(job, _)| job.item == *item)
     }
 
+    /// The run id of the oldest waiting job for one item (issue #224):
+    /// the contention guard's read — the span names the contender's
+    /// run, and a `replace` retires it by id. `None` when the item
+    /// waits not (the in-flight slot is the `current`'s, again not
+    /// here).
+    pub fn waiting_run(&self, item: &ItemRef) -> Option<u64> {
+        let jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.iter()
+            .find(|(job, _)| job.item == *item)
+            .map(|(_, run)| *run)
+    }
+
+    /// Retire one item's oldest waiting job (issue #224): the
+    /// `replace` resolution — a rerun event arrives while the item's
+    /// previous run still waits, the previous wait dies and the new
+    /// event takes the queue. The retired job's run id comes back (its
+    /// queue-ack promised a run; the contention span names what became
+    /// of it). The in-flight slot is never touched here: the queue is
+    /// the runner's waiting line, not a preemption.
+    pub fn remove_item(&self, item: &ItemRef) -> Option<u64> {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let index = jobs.iter().position(|(job, _)| job.item == *item)?;
+        let (_, run) = jobs.remove(index)?;
+        Some(run)
+    }
+
     /// The run id of `current`, the queue's length, and whether the
     /// runner is busy — the queue-ack comment's facts.
     pub fn current(&self) -> Option<Current> {
@@ -811,6 +845,29 @@ pub fn queued_ack_comment(run: u64, chain: &[String], message: &str, marker: &st
 
 // ------------------------------------------------------------ the loop
 
+/// The checkout's current branch (issue #224): `git -C <dir> rev-parse
+/// --abbrev-ref HEAD`, trimmed. `None` on any failure — a missing
+/// checkout, a git that reads not, a detached oddity that answers
+/// nothing — so the run's start span and the branch watch both degrade
+/// to branchless rather than to noise. Fail-soft, never a run blocker:
+/// the branch is reported context, not the run's requirement.
+pub fn checkout_base_branch(repo_dir: &str) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .args(["-C", repo_dir, "rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let branch = text.trim();
+    if branch.is_empty() {
+        None
+    } else {
+        Some(branch.to_string())
+    }
+}
+
 /// Run one queued job end to end (issue #41): the run-started span, the
 /// label and assignee on, the start comment, the model chain with its
 /// fallbacks, the run-finished span, the done or fail comment, the
@@ -842,6 +899,11 @@ pub fn run_one(
     let Some(repo_dir) = config.home.repos.get(&repo_full) else {
         return RunOutcome::NoCheckout { repo: repo_full };
     };
+    // The run's base branch (issue #224): the checkout's current branch
+    // at dispatch — the start span reports it and the branch watch
+    // compares against it. A check that reads not runs branchless (the
+    // span's attr is simply absent), never blocked.
+    let base_branch = checkout_base_branch(repo_dir);
 
     // The credential lease (issue #102): each agent run requests a
     // lease before starting. A refused lease never starts the run —
@@ -982,6 +1044,7 @@ pub fn run_one(
             pinned.map(|p| p.agent_id.as_str()),
             material.issue_url.as_deref(),
             job.owner.as_deref(),
+            base_branch.as_deref(),
         ),
     );
 

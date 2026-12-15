@@ -635,6 +635,38 @@ pub fn summary(span: &Span) -> String {
         "action_done" => attr_str(&span.attrs, "capability")
             .map(|capability| format!("{capability} done"))
             .unwrap_or_else(|| "action done".to_string()),
+        "contention" => {
+            // The guard's verdict (issue #224): one line names the
+            // resolution, the contender and the state it was seen in —
+            // the facts the item view folds too.
+            let resolution = attr_str(&span.attrs, "resolution").unwrap_or_else(|| "?".into());
+            let state = attr_str(&span.attrs, "existing_state");
+            let contender = match span.attrs.get("existing_run").and_then(Value::as_u64) {
+                Some(run) => match state.as_deref() {
+                    Some(state) => format!("run {run} ({state})"),
+                    None => format!("run {run}"),
+                },
+                None => match state.as_deref() {
+                    Some(state) => state.to_string(),
+                    None => "the active run".to_string(),
+                },
+            };
+            match span.attrs.get("retired_run").and_then(Value::as_u64) {
+                Some(retired) => {
+                    format!("rerun contended: {resolution} · retired run {retired} · {contender}")
+                }
+                None => format!("rerun contended: {resolution} · {contender}"),
+            }
+        }
+        "base_branch_changed" => {
+            // The context's branch move (issue #224): the old branch and
+            // the new one, beside the run it will affect.
+            match (attr_str(&span.attrs, "old"), attr_str(&span.attrs, "new")) {
+                (Some(old), Some(new)) => format!("base branch {old} → {new}"),
+                (Some(old), None) | (None, Some(old)) => format!("base branch · {old}"),
+                (None, None) => "base branch changed".to_string(),
+            }
+        }
         // The permission gate's two verdicts (issue #157): the
         // structured diagnostic reads as words — the capability, the
         // scope it would have carried, the setting that enables it.

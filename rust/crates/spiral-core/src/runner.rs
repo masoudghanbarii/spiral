@@ -585,6 +585,7 @@ pub fn run_started_span(
     agent: Option<&str>,
     issue_url: Option<&str>,
     owner: Option<&str>,
+    base_branch: Option<&str>,
 ) -> Span {
     let mut attrs = Map::new();
     attrs.insert("event".into(), json!(event));
@@ -623,6 +624,16 @@ pub fn run_started_span(
             attrs.insert("owner".into(), json!(trimmed));
         }
     }
+    // The run's base branch (issue #224): the checkout's current branch
+    // at dispatch — the context the run starts from, and the value the
+    // base-branch change watch compares against. None (the checkout
+    // read not), no attribute; an empty one never lands.
+    if let Some(branch) = base_branch {
+        let trimmed = branch.trim();
+        if !trimmed.is_empty() {
+            attrs.insert("base_branch".into(), json!(trimmed));
+        }
+    }
     let mut span = runner_span(
         format!("run_started:{}:{run}", item_key(item)),
         ts,
@@ -634,6 +645,40 @@ pub fn run_started_span(
     );
     span.cost_scope = Some(crate::cost::COST_SCOPE_WORKSPACE.to_string());
     span
+}
+
+/// `base_branch_changed` (issue #224): the branch of one work item's
+/// run context moved while the daemon stayed up — a live reload of the
+/// checkout the runner works from. `old` is the branch the context
+/// worked from before, `new` the one it works from now, `repo` the
+/// checkout the observation names; the item (and, when a run is in
+/// flight on that checkout, its run id) routes the span to the item's
+/// trail, so the change shows beside the run it will affect.
+pub fn base_branch_changed_span(
+    item: &ItemRef,
+    run: Option<u64>,
+    repo: &str,
+    old: &str,
+    new: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("repo".into(), json!(repo));
+    attrs.insert("old".into(), json!(old));
+    attrs.insert("new".into(), json!(new));
+    runner_span(
+        // The observation's ts in the id: a checkout may change twice in
+        // its daemon's life (A→B→A) and every change is its own span —
+        // the store drops a repeated id (ADR-0001 D12).
+        format!("base_branch_changed:{}:{ts}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        run,
+        "base_branch_changed",
+        attrs,
+        factory_version,
+    )
 }
 
 /// `model_retry` (issue #41): one model exited non-zero (or could not
@@ -1201,6 +1246,7 @@ mod tests {
             None,
             Some("https://github.com/octo/spiral/issues/17"),
             None,
+            None,
         );
         let internal = span.attrs.get("log").and_then(Value::as_str).unwrap();
         let external = span.attrs.get("issue_url").and_then(Value::as_str).unwrap();
@@ -1230,6 +1276,7 @@ mod tests {
                 "v0.2.0",
                 None,
                 url,
+                None,
                 None,
             );
             assert!(span.attrs.get("issue_url").is_none(), "no attr for {url:?}");
@@ -1384,6 +1431,7 @@ mod tests {
             "20261210T205655Z-run12-spiral-i41.log",
             "2026-12-10T20:56:55Z",
             "v0.2.0",
+            None,
             None,
             None,
             None,

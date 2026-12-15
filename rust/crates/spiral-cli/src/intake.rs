@@ -41,14 +41,14 @@
 //! keeps working on its current wiring.
 
 use spiral_core::error_classification::classify_transport;
-use spiral_core::factory::{Factory, Mode};
+use spiral_core::factory::{ContentionPolicy, Factory, Mode};
 use spiral_core::intake::{
-    admit, claimed_elsewhere_span, drain_cleanup_span, drain_started_span, event_seen_span,
-    factory_reload_rejected_span, factory_reloaded_span, loop_guard_rejection_span,
-    notify_only_span, parse_sse, queue_full_drop_span, queued_span, run_requeued_span,
-    skipped_span, stream_error_classified_span, stream_open_span, stream_recovered_span,
-    unmatched_webhook_span, verify_signature_relayed, Admit, IntakeJob, IntakeState, SkipReason,
-    SseEvent, WebhookEvent,
+    admit, claimed_elsewhere_span, contention_span, drain_cleanup_span, drain_started_span,
+    event_seen_span, factory_reload_rejected_span, factory_reloaded_span,
+    loop_guard_rejection_span, notify_only_span, parse_sse, queue_full_drop_span, queued_span,
+    run_requeued_span, skipped_span, stream_error_classified_span, stream_open_span,
+    stream_recovered_span, unmatched_webhook_span, verify_signature_relayed, Admit, IntakeJob,
+    IntakeState, SkipReason, SseEvent, WebhookEvent,
 };
 use spiral_core::intake_registry::{
     intake_event_key, overlap_warnings, ClaimOutcome, IntakeDefinition,
@@ -602,6 +602,23 @@ fn build_runner_wiring<'a>(
         eprintln!("spiral intake: the runner thread would not start");
         return None;
     };
+    // The base-branch watch (issue #224): a quiet thread beside the
+    // runner — each tick reads the current branch of every checkout a
+    // queued or in-flight run works from, and a branch that moved while
+    // the daemon stayed up lands as a `base_branch_changed` span on the
+    // affected item's trail. Fail-soft on both ends: a checkout that
+    // reads not and a store that writes not leave the watch silent —
+    // reported context, never a run blocker. The first sight of a repo
+    // is its baseline, not a change.
+    {
+        let watch_queue = queue.clone();
+        let watch_store = store.clone();
+        let watch_home = config.home.clone();
+        let watch_version = config.factory_version.clone();
+        let _ = std::thread::Builder::new()
+            .name("spiral-branch-watch".into())
+            .spawn(move || base_branch_watch(watch_queue, watch_store, watch_home, watch_version));
+    }
     Some(RunnerWiring {
         queue,
         chain: config.chain.clone(),
@@ -610,6 +627,107 @@ fn build_runner_wiring<'a>(
         github: Some(github),
         runner: Some(runner),
     })
+}
+
+/// The base-branch watch's tick interval (issue #224): the same steady
+/// cadence the runner's reconcile pass beats at (issue #141).
+const BASE_BRANCH_WATCH_INTERVAL_S: u64 = 30;
+
+/// The base-branch watch loop (issue #224): [`base_branch_tick`] every
+/// [`BASE_BRANCH_WATCH_INTERVAL_S`] seconds, for the daemon's life — the
+/// runner's thread keeps the same posture (it does not outlive the
+/// process; nothing signals it either).
+fn base_branch_watch(
+    queue: builder_runner::JobQueue,
+    store: TraceStore,
+    home: spiral_core::runner::RunnerHome,
+    version: String,
+) {
+    let mut known: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    loop {
+        let _ = base_branch_tick(&queue, &store, &home, &version, &mut known);
+        std::thread::sleep(std::time::Duration::from_secs(BASE_BRANCH_WATCH_INTERVAL_S));
+    }
+}
+
+/// One tick of the base-branch watch (issue #224): every repo a queued
+/// or in-flight run works from gets its checkout's current branch read
+/// (`git -C ... rev-parse --abbrev-ref HEAD`, the run-start path's own
+/// read) and compared against the last-known one —
+///
+///   - first sight is the baseline: remembered, never spanned,
+///   - unchanged is silence,
+///   - changed is one `base_branch_changed` span on the affected
+///     item's trail (the in-flight run's number on it, when one runs),
+///     the old and new branch named. A store write that fails keeps the
+///     old memory so the next tick retries the same change.
+///
+/// Returns the number of changes spanned. In-memory bookkeeping only:
+/// the map dies with the thread, and the next daemon re-baselines.
+pub fn base_branch_tick(
+    queue: &builder_runner::JobQueue,
+    store: &TraceStore,
+    home: &spiral_core::runner::RunnerHome,
+    version: &str,
+    known: &mut std::collections::HashMap<String, String>,
+) -> usize {
+    // Repo → (the item to route the span to, the in-flight run or
+    // None): the current run anchors its repo when one runs, else the
+    // first waiting job.
+    let mut anchors: std::collections::BTreeMap<String, (spiral_core::span::ItemRef, Option<u64>)> =
+        std::collections::BTreeMap::new();
+    if let Some(current) = queue.current() {
+        let repo = current.repo.clone();
+        if let Some((owner, name)) = repo.split_once('/') {
+            let item = spiral_core::span::ItemRef {
+                owner: owner.to_string(),
+                repo: name.to_string(),
+                issue: current.issue,
+            };
+            anchors.insert(repo, (item, Some(current.run)));
+        }
+    }
+    for item_text in queue.waiting_items() {
+        let Ok(item) = spiral_core::span::ItemRef::parse(&item_text) else {
+            continue;
+        };
+        let repo = format!("{}/{}", item.owner, item.repo);
+        anchors.entry(repo).or_insert((item, None));
+    }
+    let mut changes = 0;
+    for (repo, (item, run)) in anchors {
+        let Some(dir) = home.repos.get(&repo) else {
+            continue;
+        };
+        let Some(branch) = builder_runner::checkout_base_branch(dir) else {
+            continue;
+        };
+        match known.get(&repo) {
+            None => {
+                known.insert(repo, branch);
+            }
+            Some(prev) if *prev == branch => {}
+            Some(prev) => {
+                let ts = stamp(serve::system_now_f64());
+                let span = spiral_core::runner::base_branch_changed_span(
+                    &item, run, &repo, prev, &branch, &ts, version,
+                );
+                match store.append(&span) {
+                    Ok(_) => {
+                        known.insert(repo, branch);
+                        changes += 1;
+                    }
+                    Err(e) => {
+                        // The memory stays: the next tick retries this
+                        // same change, so it is never lost, never
+                        // doubled either (the store dedupes by span id).
+                        eprintln!("spiral intake: the base-branch change span writes not: {e}");
+                    }
+                }
+            }
+        }
+    }
+    changes
 }
 
 /// The definition watcher (issue #155): polls `factory/` under the
@@ -1609,6 +1727,86 @@ fn judge_signed(
                         return;
                     }
                 }
+                // The contention guard (issue #224): a rerun or reply
+                // event for an item whose run is already queued or
+                // in flight is a contention, resolved by the factory's
+                // `[contention]` `policy` — `reject`, `defer` or
+                // `replace`. Nothing guards where no runner exists
+                // (with nothing to run the queue, nothing can contend),
+                // and the verdict lands as its own `contention` span
+                // whatever the policy: under the default `defer` the
+                // behavior is exactly the pre-#224 queueing, its
+                // contention visible now.
+                let contention = runner.and_then(|wiring| {
+                    // The in-flight slot first: the run the runner is
+                    // making right now, same item. Otherwise the
+                    // waiting line: the job the item already holds.
+                    let in_flight = wiring
+                        .queue
+                        .current()
+                        .filter(|current| {
+                            current.repo == repo_full && current.issue == job.item.issue
+                        })
+                        .map(|current| (current.run, "in_flight"));
+                    let waiting = if in_flight.is_some() {
+                        None
+                    } else {
+                        wiring
+                            .queue
+                            .waiting_run(&job.item)
+                            .map(|run| (run, "queued"))
+                    };
+                    in_flight.or(waiting)
+                });
+                let mut elevated = false;
+                if let Some((existing_run, existing_state)) = contention {
+                    let policy = factory.contention.policy;
+                    // `replace` upgrades to the newest event: the
+                    // waiting run retires (the promise its queue-ack
+                    // made dies, named in the span's `retired_run`) and
+                    // the new job takes the queue's head. An in-flight
+                    // run is never torn down mid-flight — the queue is
+                    // the runner's waiting line, not a preemption — so
+                    // there replace means the new job is elevated to
+                    // start the moment the active one exits.
+                    let retired = match policy {
+                        ContentionPolicy::Replace => {
+                            runner.and_then(|wiring| wiring.queue.remove_item(&job.item))
+                        }
+                        _ => None,
+                    };
+                    let resolution = match (policy, retired) {
+                        (ContentionPolicy::Reject, _) => "rejected",
+                        (ContentionPolicy::Defer, _) => "deferred",
+                        (ContentionPolicy::Replace, Some(_)) => "replaced",
+                        (ContentionPolicy::Replace, None) => "elevated",
+                    };
+                    append(
+                        store,
+                        &contention_span(
+                            webhook,
+                            &spiral_core::intake::ContentionVerdict {
+                                policy: policy.as_str(),
+                                resolution,
+                                existing_run,
+                                existing_state,
+                                retired_run: retired,
+                            },
+                            &stamp(epoch),
+                            version,
+                        ),
+                    );
+                    match policy {
+                        // The contender carries on alone; the new event
+                        // is seen, spanned and gone.
+                        ContentionPolicy::Reject => {
+                            state.record_seen(&webhook.delivery, epoch);
+                            return;
+                        }
+                        ContentionPolicy::Replace => elevated = true,
+                        ContentionPolicy::Defer => {}
+                    }
+                }
                 // The queue carries the bookkeeping with it (the seen
                 // record, the item's last-enqueue time, the hourly cap
                 // window).
@@ -1625,9 +1823,15 @@ fn judge_signed(
                 // now — assigned at enqueue time, the daemon's id fix —
                 // and the ack comment names its position and the
                 // current run. Warn-only: a failed comment never
-                // unqueues a job.
+                // unqueues a job. The contention guard's `replace`
+                // resolution (issue #224) takes the queue's head: the
+                // newest event is the run the runner dequeues first.
                 if let Some(wiring) = runner {
-                    let (run, position) = wiring.queue.push(job.clone());
+                    let (run, position) = if elevated {
+                        wiring.queue.push_elevated(job.clone())
+                    } else {
+                        wiring.queue.push(job.clone())
+                    };
                     if let Some(github) = wiring.github {
                         let current = wiring.queue.current();
                         let message = builder_runner::queue_ack_message(

@@ -1,7 +1,9 @@
 //! spiral-exec::runner's loop tests (issue #41): fakes only — no test
-//! spawns a process or touches the network. The assertions read the
-//! FakeGitHub's recorded comments/labels/assignees, the FakeAgentRunner's
-//! builder calls and the trace store's spans.
+//! spawns a process or touches the network, save the issue #224 base-
+//! branch fixtures that run `git` itself against their own tempdir
+//! checkouts. The assertions read the FakeGitHub's recorded
+//! comments/labels/assignees, the FakeAgentRunner's builder calls and
+//! the trace store's spans.
 
 use serde_json::json;
 use spiral_core::governance::DiffSummary;
@@ -283,6 +285,77 @@ fn a_success_runs_one_attempt_and_reports_done() {
     assert_eq!(attr(finished[0], "status"), &serde_json::json!("success"));
     assert_eq!(attr(finished[0], "model"), &serde_json::json!("alpha"));
     assert_eq!(attr(finished[0], "duration_s"), &serde_json::json!(107.0));
+}
+
+/// One git command inside `dir`, hard-failing on a non-zero exit — the
+/// issue #224 fixtures build their own checkouts (`git init`, a branch
+/// switch); nothing else a test runs leaves the fakes.
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn the_start_span_reports_the_checkouts_base_branch() {
+    // A real checkout under `[repos]`: the branch its HEAD names is the
+    // base the run's start span reports (issue #224) — the run context
+    // the branch-watch compares later changes against. Fail-soft in the
+    // product (an unreadable checkout reports nothing); here the read
+    // is sound and the attr is there.
+    let checkout = temp_dir("checkout-base");
+    std::fs::create_dir_all(&checkout).unwrap();
+    git(&checkout, &["init", "-b", "trunk"]);
+    git(&checkout, &["config", "user.email", "agent@example.com"]);
+    git(&checkout, &["config", "user.name", "spiral-test"]);
+    git(&checkout, &["commit", "--allow-empty", "-m", "fixture"]);
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("start-branch");
+    let mut cfg = config(&["alpha"]);
+    cfg.home
+        .repos
+        .insert(REPO.to_string(), checkout.to_string_lossy().into_owned());
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+
+    // The start span names the checkout's branch — nothing else changed
+    // about the run's trail.
+    let trail = store.read_item(&item());
+    assert_eq!(trail.spans[0].kind, "run_started");
+    assert_eq!(
+        trail.spans[0].attrs.get("base_branch"),
+        Some(&serde_json::json!("trunk"))
+    );
+
+    std::fs::remove_dir_all(checkout).unwrap();
 }
 
 #[test]

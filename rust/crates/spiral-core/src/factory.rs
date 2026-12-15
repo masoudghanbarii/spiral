@@ -488,6 +488,80 @@ fn default_count_window_seconds() -> u64 {
     3600
 }
 
+/// The `[contention]` policy (issue #224): what a rerun or reply event
+/// does when its item's run is already queued or in flight. The words
+/// are the issue's — `reject` drops the event, `defer` queues it
+/// behind the active one, `replace` retires the waiting run and takes
+/// the queue's head for the new event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContentionPolicy {
+    /// The contending event never queues — the trace records the
+    /// contention and the item's active run carries on.
+    Reject,
+    /// The contending event queues behind the active run, exactly the
+    /// pre-#224 behavior — the span is the only change (the default:
+    /// the least destructive resolution, so an unedited factory
+    /// behaves as before, its contention just visible now).
+    Defer,
+    /// The newest event wins: a waiting run the item already holds is
+    /// retired (its id dies, recorded in the span) and the new event
+    /// takes the queue's head. An in-flight run is never torn down
+    /// mid-flight (the runner's no-preemption rule) — there, replace
+    /// means the new run is elevated to start the moment the active
+    /// one exits.
+    Replace,
+}
+
+impl ContentionPolicy {
+    /// The lowercase spelling the `factory.toml` key and the
+    /// `contention` span's attrs carry.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ContentionPolicy::Reject => "reject",
+            ContentionPolicy::Defer => "defer",
+            ContentionPolicy::Replace => "replace",
+        }
+    }
+
+    /// The policy from its lowercase spelling; `None` is anything else
+    /// (the toml parse names the valid words in its error path).
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "reject" => Some(ContentionPolicy::Reject),
+            "defer" => Some(ContentionPolicy::Defer),
+            "replace" => Some(ContentionPolicy::Replace),
+            _ => None,
+        }
+    }
+}
+
+/// The `[contention]` table of `factory.toml` (issue #224): the guard's
+/// resolution policy. The single key defaults to `defer`, so an
+/// unedited factory needs no edit — today's queueing behavior, its
+/// contention now spanned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContentionConfig {
+    /// The resolution policy. `defer` by default.
+    #[serde(default = "default_contention_policy")]
+    pub policy: ContentionPolicy,
+}
+
+/// The default of the optional `[contention]` `policy` (issue #224).
+fn default_contention_policy() -> ContentionPolicy {
+    ContentionPolicy::Defer
+}
+
+impl Default for ContentionConfig {
+    /// `defer`: the least destructive resolution (issue #224).
+    fn default() -> Self {
+        Self {
+            policy: default_contention_policy(),
+        }
+    }
+}
+
 /// The merge-gate tripwire's mode (issue #235), parsed from the
 /// lowercase strings of `factory.toml`'s `[merge_gate]` table:
 /// `"off"`, `"observe"`, `"enforce"`.
@@ -729,6 +803,11 @@ pub struct Factory {
     /// enqueues per item inside the count window.
     #[serde(default)]
     pub loop_guard: LoopGuardConfig,
+    /// The `[contention]` table (issue #224): the rerun/reply
+    /// contention guard's resolution policy. Absent is `defer` — the
+    /// pre-#224 queueing behavior, its contention now spanned.
+    #[serde(default)]
+    pub contention: ContentionConfig,
     /// The `[stuck]` table (issue #241): the stuck-work-item detector's
     /// per-state thresholds, staleness window and alert cooldown. Absent
     /// keeps the module defaults.

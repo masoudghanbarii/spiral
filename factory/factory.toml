@@ -154,6 +154,13 @@ count_window_seconds = 3600
 # agent_account_id = 424242
 # bot_account_ids = [111111, 222222]
 
+# The contention guard (issue #224): a rerun or reply event arriving
+# while its run is already queued or in flight. reject drops the event,
+# defer queues it behind the active one (the pre-#224 behavior, the
+# default), replace retires the waiting run and takes the queue's head.
+[contention]
+policy = "defer"
+
 # issue #243: the diff-size guardrail — the changed-line ceiling a
 # run's changeset may measure before the runner refuses it, stated
 # here so the default posture is visible and tunable. The exclusions
@@ -414,6 +421,16 @@ reviewers = []
 # layer (the help module, the dispatcher, the page additions) adds
 # none. Every other limit is untouched.
 
+# issue #224: the ratchet moves for the rerun-contention guard and the
+# base-branch watch — the CLI loop's contention regressions (the three
+# policies' verdict spans over the contender's run and state, the
+# elevated push, the fold's count/resolution reads), the branch-watch
+# regressions (the in-flight and waiting anchors, the old/new span) and
+# the runner-loop's real-checkout fixtures add 35 panicking calls (test
+# verdicts and git fixtures only; the guard and the watch are
+# fail-soft, the production paths answer words and Option, never a
+# panic). Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -421,7 +438,7 @@ limit = 41
 since = "2026-12-15T08:23:57Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3248
+limit = 3283
 since = "2026-12-15T08:23:57Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

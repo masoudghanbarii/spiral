@@ -1209,6 +1209,51 @@ pub fn claimed_elsewhere_span(
     span
 }
 
+/// The guard's verdict (issue #224): what the configured `policy`
+/// decided about an event whose item already had a run queued or in
+/// flight, and which runs were involved — the contender's id with the
+/// state it was seen in (`existing_state`: `in_flight` or `queued`)
+/// and, when `replace` retired a waiting run, that run's id.
+pub struct ContentionVerdict {
+    pub policy: &'static str,
+    pub resolution: &'static str,
+    pub existing_run: u64,
+    pub existing_state: &'static str,
+    pub retired_run: Option<u64>,
+}
+
+/// `contention` (issue #224): a rerun or reply event arrived while its
+/// item's run was already queued or in flight — the guard's verdict
+/// span. The configured `policy` and the resolution actually taken are
+/// named apart (a `replace` with nothing waiting resolves as
+/// `elevated`), and absent run ids are absent attrs — never empty
+/// strings.
+pub fn contention_span(
+    event: &WebhookEvent,
+    verdict: &ContentionVerdict,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = event_attrs(event);
+    attrs.insert("policy".into(), json!(verdict.policy));
+    attrs.insert("resolution".into(), json!(verdict.resolution));
+    attrs.insert("existing_state".into(), json!(verdict.existing_state));
+    attrs.insert("existing_run".into(), json!(verdict.existing_run));
+    if let Some(run) = verdict.retired_run {
+        attrs.insert("retired_run".into(), json!(run));
+    }
+    let mut span = intake_span(
+        format!("contention|{}|{}", event.delivery, verdict.resolution),
+        ts,
+        event.item(),
+        "contention",
+        attrs,
+        factory,
+    );
+    crate::attribution::from_webhook(event).apply_to(&mut span);
+    span
+}
+
 /// `loop_guard_rejection`: the loop guard said no (issue #139) — its own
 /// kind, so the anti-loop verdict reads apart from the ordinary gate
 /// skips. The `reason` names the verdict; the author's **stable

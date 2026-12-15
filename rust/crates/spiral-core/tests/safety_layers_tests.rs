@@ -85,6 +85,7 @@ fn test_factory() -> Factory {
         merge_policy: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
+        contention: spiral_core::factory::ContentionConfig::default(),
         stuck: None,
         merge_gate: Default::default(),
         flags: None,

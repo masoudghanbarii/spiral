@@ -139,6 +139,25 @@ pub struct ItemView {
     /// identifier. `None` when the trace carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_url: Option<String>,
+    /// The base branch the item's run context works from (issue #224):
+    /// the latest `run_started`'s `attrs.base_branch`, kept current by
+    /// `base_branch_changed` spans — the branch a rerun builds on.
+    /// `None` when no run carried one (an unreadable checkout reports
+    /// nothing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    /// Count of `base_branch_changed` spans (issue #224): the branches
+    /// the run context moved between while the daemon stayed up.
+    pub branch_changes: usize,
+    /// Count of `contention` spans (issue #224): rerun or reply events
+    /// the contention guard resolved while the item's run was queued or
+    /// in flight.
+    pub contentions: usize,
+    /// The resolution the newest `contention` span took (issue #224):
+    /// `rejected`, `deferred`, `replaced` or `elevated`. `None` when the
+    /// item never contended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_contention: Option<String>,
     /// The item's accountable owner (issue #126): the email the intake
     /// queued it under — the first span's non-empty `attrs.owner`
     /// (`owners::first_in`, read the way `attribution::first_in` reads
@@ -342,8 +361,31 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 if let Some(url) = attr_url(span) {
                     view.issue_url = Some(url);
                 }
+                // The run's base branch (issue #224): the checkout's
+                // branch at dispatch — what a rerun builds on, until a
+                // later change span moves it.
+                if let Some(branch) = attr_str(&span.attrs, "base_branch") {
+                    view.base_branch = Some(branch);
+                }
                 in_run_action_failed = false;
                 in_run_action_ambiguous = false;
+            }
+            "contention" => {
+                // The contention guard's verdict (issue #224): the span
+                // itself speaks in the timeline; the fold keeps the
+                // count and the newest resolution on the item.
+                view.contentions += 1;
+                if let Some(resolution) = attr_str(&span.attrs, "resolution") {
+                    view.last_contention = Some(resolution);
+                }
+            }
+            "base_branch_changed" => {
+                // A run-context branch move (issue #224): the new branch
+                // is what the context works from now.
+                view.branch_changes += 1;
+                if let Some(branch) = attr_str(&span.attrs, "new") {
+                    view.base_branch = Some(branch);
+                }
             }
             "ci_completed" => {
                 if let Some(sha) = attr_sha(span) {
@@ -602,5 +644,17 @@ fn attr_url(span: &Span) -> Option<String> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|url| !url.is_empty())
+        .map(str::to_string)
+}
+
+/// A span's `attrs.<key>` as a non-empty string: the plain read the
+/// run-context fields (issue #224) share (the branch names, the
+/// resolution word).
+fn attr_str(attrs: &Map<String, Value>, key: &str) -> Option<String> {
+    attrs
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
         .map(str::to_string)
 }
