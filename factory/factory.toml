@@ -440,6 +440,13 @@ reviewers = []
 # fail-soft, the production paths answer words and Option, never a
 # panic). Every other limit is untouched.
 
+# issue #215: the ratchet moves for the pipeline-definition tooling —
+# the upgrade-diff and merge test suites (the core tree tests over
+# inline TOML and the CLI contract tests running the real binary's
+# validate/diff/merge) add 88 panicking calls, all in tests/ fixtures
+# (test verdicts only; the tooling's own src/ adds none — the pure
+# core functions answer Results). Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -447,8 +454,8 @@ limit = 41
 since = "2026-12-15T08:23:57Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3331
-since = "2026-12-15T13:02:12Z"
+limit = 3419
+since = "2026-12-15T13:21:09Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

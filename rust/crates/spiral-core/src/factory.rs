@@ -943,19 +943,23 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
 
     if factory.schema != SCHEMA_VERSION {
         errors.push(format!(
-            "factory.toml: schema is {}, must be {SCHEMA_VERSION}",
+            "factory.toml: schema is {}, must be {SCHEMA_VERSION} (e.g. schema = {SCHEMA_VERSION})",
             factory.schema
         ));
     }
     if invariants.schema != SCHEMA_VERSION {
         errors.push(format!(
-            "invariants.toml: schema is {}, must be {SCHEMA_VERSION}",
+            "invariants.toml: schema is {}, must be {SCHEMA_VERSION} (e.g. schema = {SCHEMA_VERSION})",
             invariants.schema
         ));
     }
 
     if factory.trusted_authors.is_empty() {
-        errors.push("factory.toml: trusted_authors must not be empty".into());
+        errors.push(
+            "factory.toml: trusted_authors must not be empty (e.g. trusted_authors = \
+             [\"your-github-login\"])"
+                .into(),
+        );
     }
 
     // The `[builder]` context override (issue #136): a mode always
@@ -986,36 +990,47 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             "budgets.retries_per_item",
             factory.budgets.retries_per_item,
             invariants.ceilings.retries_per_item,
+            3,
         ),
         (
             "budgets.run_minutes",
             factory.budgets.run_minutes,
             invariants.ceilings.run_minutes,
+            60,
         ),
         (
             "budgets.runs_per_hour",
             factory.budgets.runs_per_hour,
             invariants.ceilings.runs_per_hour,
+            10,
         ),
         (
             "improve.max_open",
             factory.improve.max_open,
             invariants.ceilings.improve_max_open,
+            3,
         ),
     ];
-    for (name, value, ceiling) in budgets {
+    for (name, value, ceiling, example) in budgets {
         if value == 0 {
-            errors.push(format!("factory.toml: {name} must be greater than 0"));
+            errors.push(format!(
+                "factory.toml: {name} must be greater than 0 (e.g. {name} = {example})"
+            ));
         }
         if value > ceiling {
             errors.push(format!(
-                "factory.toml: {name} is {value}, above the invariants.toml ceiling {ceiling}"
+                "factory.toml: {name} is {value}, above the invariants.toml ceiling {ceiling} \
+                 (e.g. a value at or below {ceiling})"
             ));
         }
     }
 
     if factory.models.chain.is_empty() {
-        errors.push("factory.toml: models.chain must not be empty".into());
+        errors.push(
+            "factory.toml: models.chain must not be empty (e.g. models.chain = \
+             [\"provider/model\"])"
+                .into(),
+        );
     }
 
     // The requested efforts (issue #105): every key must name a chain
@@ -1207,7 +1222,9 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
         if factory.ci.security_paths.is_empty() {
             errors.push(
-                "factory.toml: ci.security_paths (the security allowlist) must not be empty".into(),
+                "factory.toml: ci.security_paths (the security allowlist) must not be empty \
+                 (e.g. security_paths = [\".github/workflows/**\"])"
+                    .into(),
             );
         }
     }
