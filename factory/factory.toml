@@ -353,6 +353,7 @@ reviewers = []
 # validation and the reads answer words, data and Vec, never a panic —
 # production paths add none). Every other limit is untouched.
 
+[quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 36
@@ -369,21 +370,3 @@ since = "2026-12-14T23:09:49Z"
 name = "unsafe_blocks"
 limit = 8
 since = "2026-12-14T23:09:49Z"
-
-[quality_budget]
-[[quality_budget.metrics]]
-name = "lint_suppressions"
-limit = 36
-since = "2026-12-15T03:27:03Z"
-[[quality_budget.metrics]]
-name = "panicking_calls"
-limit = 3155
-since = "2026-12-15T03:27:03Z"
-[[quality_budget.metrics]]
-name = "todo_marks"
-limit = 8
-since = "2026-12-15T03:27:03Z"
-[[quality_budget.metrics]]
-name = "unsafe_blocks"
-limit = 8
-since = "2026-12-15T03:27:03Z"
