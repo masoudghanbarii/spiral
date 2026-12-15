@@ -538,6 +538,18 @@ fn build_runner_wiring<'a>(
                     .map(|level| (model.clone(), level))
             })
             .collect(),
+        // The pipeline-level tuning (issue #213): the default effort
+        // parsed to the level vocabulary (the same belt and braces as
+        // `efforts` — validation already rejected unparseable names)
+        // and the advisor ladder as written — the pipeline default and
+        // the per-step overrides keyed by the chain-entry text.
+        effort: factory
+            .models
+            .effort
+            .as_deref()
+            .and_then(spiral_core::capabilities::EffortLevel::parse_name),
+        advisor: factory.models.advisor.clone(),
+        advisors: factory.models.advisors.clone(),
         // The agent-assignment rotation (issue #107): the runner pins
         // every dequeued run to the rotation's next eligible agent and
         // leases that agent's credential. An unconfigured (member-less)

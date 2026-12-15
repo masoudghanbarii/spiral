@@ -82,8 +82,11 @@ if(r.seen_iso)parts.push('seen '+shortIso(r.seen_iso));
 if(r.queued_iso)parts.push('queued'+(r.queue_position!=null?' #'+esc(r.queue_position):'')+' '+shortIso(r.queued_iso));
 if(r.started_iso)parts.push('<b>started</b> '+shortIso(r.started_iso));
 (r.model_retries||[]).forEach(m=>parts.push('retry '+esc(m.model||'?')+' exit '+esc(m.exit_code)));
-(r.exits||[]).forEach(x=>parts.push('agent_exit '+shortIso(x.ts)+' code '+esc(x.exit_code)));
-if(r.finished_iso)parts.push('<b>finished</b> '+shortIso(r.finished_iso)+' '+fmtS(r.duration_s));
+(r.exits||[]).forEach(x=>parts.push('agent_exit '+shortIso(x.ts)+' code '+esc(x.exit_code)
+ +(x.effort?' effort '+esc(x.effort):'')+(x.advisor?' advisor '+esc(x.advisor):'')));
+if(r.finished_iso)parts.push('<b>finished</b> '+shortIso(r.finished_iso)+' '+fmtS(r.duration_s)
+ +(r.effort||r.advisor?' <span class="dim">'+(r.effort?'effort '+esc(r.effort):'')
+ +(r.effort&&r.advisor?' ':'')+(r.advisor?'advisor '+esc(r.advisor):'')+'</span>':''));
 const models=(r.models||[]).join(' → ');
 if(models)parts.push('<span class="dim">chain '+esc(models)+'</span>');
 if(!parts.length)parts.push('<span class="dim">(no timeline)</span>');

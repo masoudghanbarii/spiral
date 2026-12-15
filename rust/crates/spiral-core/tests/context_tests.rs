@@ -92,6 +92,7 @@ fn trail() -> Vec<Span> {
             None,
             None,
             None,
+            None,
             "2026-12-10T20:57:10Z",
             VERSION,
         ),

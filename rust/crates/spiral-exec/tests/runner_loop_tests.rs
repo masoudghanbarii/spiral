@@ -12,7 +12,7 @@ use spiral_core::lifecycle::iso;
 use spiral_core::runner::{run_log_name, worktree_name};
 use spiral_core::scheduler::SchedulingConfig;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
-use spiral_exec::agent::{AgentError, FakeAgentRunner};
+use spiral_exec::agent::{AgentError, AgentExit, AgentRunner, FakeAgentRunner};
 use spiral_exec::github::{FakeGitHub, Issue};
 use spiral_exec::runner::{
     queue_ack_message, queued_ack_comment, reconcile_manual_runs, reconcile_retries, run_one,
@@ -133,6 +133,9 @@ fn config(chain: &[&str]) -> RunnerConfig {
         merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        effort: None,
+        advisor: None,
+        advisors: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
@@ -681,12 +684,323 @@ fn a_level_free_run_stamps_no_effort_attr() {
     let spans = store.read_item(&item()).spans;
     let exit = spans.iter().find(|span| span.kind == "agent_exit").unwrap();
     assert!(!exit.attrs.contains_key("effort"));
+    assert!(!exit.attrs.contains_key("advisor"));
     let fleet = store.fleet_spans();
     let finished: Vec<_> = fleet
         .iter()
         .filter(|span| span.kind == "run_finished")
         .collect();
     assert!(!finished[0].attrs.contains_key("effort"));
+    // The invocation params (issue #213) carry the same absence: no
+    // level, no advisor — nothing reaches the harness call at all.
+    let calls = agent.builder_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].effort, None);
+    assert_eq!(calls[0].advisor, None);
+}
+
+// ------------------------------------ the resolved step tuning (issue #213)
+
+/// A second, differently-shaped harness (issue #213): one recording the
+/// tuning parameters each build call carries. A settings-survive-a-
+/// harness-switch run is observable by handing the same pipeline
+/// definition to this and to [`FakeAgentRunner`] — the switched-in
+/// harness receives the pair the first one did, or the record is wrong.
+/// `fail_once` names the models whose first call here exits 1 — the
+/// step that fails and falls back, mirroring the first harness's walk.
+struct TuneRecordingHarness {
+    /// The models that fail once (their first call), then succeed.
+    fail_once: Vec<String>,
+    /// One `(model, effort, advisor)` per build call, in call order.
+    calls: RefCell<Vec<(String, Option<String>, Option<String>)>>,
+}
+
+impl TuneRecordingHarness {
+    fn calls(&self) -> Vec<(String, Option<String>, Option<String>)> {
+        self.calls.borrow().clone()
+    }
+}
+
+impl AgentRunner for TuneRecordingHarness {
+    fn complete(&self, _prompt: &str, _model: &str, _timeout_s: u64) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    fn run_build(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+        model: &str,
+        _prompt: &str,
+        _timeout_s: u64,
+        effort: Option<&str>,
+        advisor: Option<&str>,
+    ) -> Result<AgentExit, AgentError> {
+        self.calls.borrow_mut().push((
+            model.to_string(),
+            effort.map(str::to_string),
+            advisor.map(str::to_string),
+        ));
+        // The named model fails on its first call here — the same
+        // fail-then-fallback walk the first harness put the chain
+        // through, so the switched-in harness records the same order.
+        let tried = self
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(name, _, _)| name == model)
+            .count();
+        let code = if self.fail_once.iter().any(|name| name == model) && tried <= 1 {
+            1
+        } else {
+            0
+        };
+        Ok(AgentExit {
+            code,
+            terminating_signal: None,
+            terminator: None,
+            session: None,
+            log: "tuned-harness.log".into(),
+            duration_s: 1.0,
+        })
+    }
+}
+
+#[test]
+fn each_step_dispatches_at_its_own_resolved_effort_and_advisor() {
+    // Issue #213: the pipeline definition names default effort and
+    // advisor fields, the steps override either per chain entry, and
+    // every attempt's resolved pair rides run_build's explicit
+    // parameters. Two steps at different efforts receive different
+    // invocation parameters out of the one definition. alpha names its
+    // own step-level pair; beta falls through both ladders to the
+    // pipeline defaults.
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("test/alpha", 1)
+        .with_build_exit("test/beta", 0);
+    let store = store("tuning-ladder");
+    let mut cfg = config(&["test/alpha", "test/beta"]);
+    let mut catalog = spiral_core::capabilities::ModelCatalog::new();
+    catalog.merge_insert(spiral_core::capabilities::ModelEntry {
+        efforts: spiral_core::capabilities::Presence::Value(vec![
+            spiral_core::capabilities::EffortLevel::High,
+        ]),
+        ..spiral_core::capabilities::ModelEntry::new("test", "alpha")
+    });
+    catalog.merge_insert(spiral_core::capabilities::ModelEntry {
+        efforts: spiral_core::capabilities::Presence::Value(vec![
+            spiral_core::capabilities::EffortLevel::Low,
+        ]),
+        ..spiral_core::capabilities::ModelEntry::new("test", "beta")
+    });
+    cfg.catalog = Some(catalog);
+    cfg.efforts.insert(
+        "test/alpha".to_string(),
+        spiral_core::capabilities::EffortLevel::High,
+    );
+    // The pipeline default is one beta proves (its catalog lists low):
+    // the run stays without an effort warn — alpha's step-level high is
+    // its own proven override.
+    cfg.effort = Some(spiral_core::capabilities::EffortLevel::Low);
+    cfg.advisors
+        .insert("test/alpha".to_string(), "advisor/special".to_string());
+    cfg.advisor = Some("advisor/base".to_string());
+    // t0, the context stamp, attempt 1 start, its exit ts, the retry
+    // ts, the next context stamp, attempt 2 start, its exit ts, t_end.
+    let mut now = clock(&[
+        1000.0, 1001.0, 1000.0, 1002.0, 1003.0, 1004.0, 1005.0, 1005.0, 1006.0,
+    ]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    // Both levels are catalog-proven, so no effort warn: the run's
+    // only comments are start, the model-failed warn and done.
+    assert_eq!(gh.comments().len(), 3, "no effort warn when proven");
+    // The invocation params differ per step, resolved by the one
+    // definition — never env vars, never settings files.
+    let calls = agent.builder_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].model, "test/alpha");
+    assert_eq!(
+        calls[0].effort.as_deref(),
+        Some("high"),
+        "the step override"
+    );
+    assert_eq!(calls[0].advisor.as_deref(), Some("advisor/special"));
+    assert_eq!(calls[1].model, "test/beta");
+    assert_eq!(
+        calls[1].effort.as_deref(),
+        Some("low"),
+        "the pipeline default"
+    );
+    assert_eq!(calls[1].advisor.as_deref(), Some("advisor/base"));
+    // Each attempt's exit span records its own resolved pair…
+    let spans = store.read_item(&item()).spans;
+    let exits: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == "agent_exit")
+        .collect();
+    assert_eq!(exits.len(), 2);
+    assert_eq!(attr(exits[0], "effort"), &serde_json::json!("high"));
+    assert_eq!(
+        attr(exits[0], "advisor"),
+        &serde_json::json!("advisor/special")
+    );
+    assert_eq!(attr(exits[1], "effort"), &serde_json::json!("low"));
+    assert_eq!(
+        attr(exits[1], "advisor"),
+        &serde_json::json!("advisor/base")
+    );
+    // …and the run's finish carries the producing (fallback) step's.
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(attr(finished[0], "effort"), &serde_json::json!("low"));
+    assert_eq!(
+        attr(finished[0], "advisor"),
+        &serde_json::json!("advisor/base")
+    );
+}
+
+#[test]
+fn the_resolved_tuning_survives_a_switch_of_harnesses() {
+    // Issue #213: the settings live in the pipeline definition and
+    // ride run_build's explicit parameters — never either harness's
+    // own configuration — so the pair a switched-in harness receives
+    // is the pair the first one did.
+    let mut cfg = config(&["test/alpha", "test/beta"]);
+    let mut catalog = spiral_core::capabilities::ModelCatalog::new();
+    catalog.merge_insert(spiral_core::capabilities::ModelEntry {
+        efforts: spiral_core::capabilities::Presence::Value(vec![
+            spiral_core::capabilities::EffortLevel::Low,
+        ]),
+        ..spiral_core::capabilities::ModelEntry::new("test", "alpha")
+    });
+    catalog.merge_insert(spiral_core::capabilities::ModelEntry {
+        efforts: spiral_core::capabilities::Presence::Value(vec![
+            spiral_core::capabilities::EffortLevel::Medium,
+        ]),
+        ..spiral_core::capabilities::ModelEntry::new("test", "beta")
+    });
+    cfg.catalog = Some(catalog);
+    cfg.efforts.insert(
+        "test/alpha".to_string(),
+        spiral_core::capabilities::EffortLevel::Low,
+    );
+    cfg.effort = Some(spiral_core::capabilities::EffortLevel::Medium);
+    cfg.advisors
+        .insert("test/alpha".to_string(), "advisor/one".to_string());
+    cfg.advisor = Some("advisor/base".to_string());
+
+    // The first harness dispatches at its resolved pairs…
+    let gh_first = FakeGitHub::new();
+    let first = FakeAgentRunner::new()
+        .with_build_exit("test/alpha", 1)
+        .with_build_exit("test/beta", 0);
+    let first_store = store("tuning-harness-one");
+    let mut now_first = clock(&[
+        1000.0, 1001.0, 1000.0, 1002.0, 1003.0, 1004.0, 1005.0, 1005.0, 1006.0,
+    ]);
+    let first_outcome = run_one(
+        &gh_first,
+        &first,
+        &first_store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        4,
+        None,
+        &mut now_first,
+    );
+    assert_eq!(
+        first_outcome,
+        RunOutcome::Finished {
+            run: 4,
+            status: "success".into()
+        }
+    );
+
+    // …then the definition is handed to a different harness: the same
+    // resolved pairs, in the same order. Its alpha fails its first
+    // call here — the same fail-then-fallback walk the first harness
+    // drove, so the switched-in harness records every pair.
+    let gh_second = FakeGitHub::new();
+    let second = TuneRecordingHarness {
+        fail_once: vec!["test/alpha".to_string()],
+        calls: RefCell::new(Vec::new()),
+    };
+    let second_store = store("tuning-harness-two");
+    let mut now_second = clock(&[
+        2000.0, 2001.0, 2000.0, 2002.0, 2003.0, 2004.0, 2005.0, 2005.0, 2006.0,
+    ]);
+    let second_outcome = run_one(
+        &gh_second,
+        &second,
+        &second_store,
+        &cfg,
+        None,
+        None,
+        &job(997.0),
+        5,
+        None,
+        &mut now_second,
+    );
+    assert_eq!(
+        second_outcome,
+        RunOutcome::Finished {
+            run: 5,
+            status: "success".into()
+        }
+    );
+
+    let first_pairs: Vec<_> = first
+        .builder_calls()
+        .into_iter()
+        .map(|call| (call.model, call.effort, call.advisor))
+        .collect();
+    assert_eq!(
+        second.calls(),
+        first_pairs,
+        "the switched-in harness receives the identical resolved pairs"
+    );
+    assert_eq!(
+        first_pairs,
+        vec![
+            (
+                "test/alpha".to_string(),
+                Some("low".to_string()),
+                Some("advisor/one".to_string()),
+            ),
+            (
+                "test/beta".to_string(),
+                Some("medium".to_string()),
+                Some("advisor/base".to_string()),
+            ),
+        ],
+        "both runs resolved the whole ladder, override then default"
+    );
 }
 
 #[test]
@@ -3170,9 +3484,10 @@ fn an_idled_serve_turns_a_retry_span_into_a_rerun_of_the_same_item() {
     // No new work item: the trace names exactly the same one.
     assert_eq!(store.list_items().expect("items"), vec![item()]);
     // The run count grew: a second `run_started` on the item's channel
-    // (a new run number — the store orders by ts, so select by run) —
-    // and the steering rides it (the timeline reads what context the
-    // attempt got).
+    // (a new run number — the rerun names its steering on the start
+    // span, which is what distinguishes it: run ids come off the
+    // runner's own counter, a collision with the failed run's number
+    // stays a possibility the trail folds by content).
     let spans = store.read_item(&item()).spans;
     let starts: Vec<_> = spans
         .iter()
@@ -3181,7 +3496,7 @@ fn an_idled_serve_turns_a_retry_span_into_a_rerun_of_the_same_item() {
     assert_eq!(starts.len(), 2, "the item's run count grew");
     let rerun_start = starts
         .iter()
-        .find(|span| span.run != Some(7))
+        .find(|span| span.attrs.contains_key("follow_up"))
         .expect("the rerun's start span");
     let rerun_start = *rerun_start;
     let new_run = rerun_start.run.expect("the rerun numbered");

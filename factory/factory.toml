@@ -454,6 +454,14 @@ reviewers = []
 # (test verdicts only; the tooling's own src/ adds none — the pure
 # core functions answer Results). Every other limit is untouched.
 
+# issue #213: the ratchet moves for the step-tuning contract — the
+# factory-definition, lifecycle-fold and harness-invocation regressions
+# (the tuned-definition fixtures, the resolved-ladder and argv-capture
+# verdicts) add 11 panicking calls, all in tests/ fixtures (test
+# verdicts only; the resolution path's src/ adds none — the ladder
+# helpers answer Options, the invocations carry what they resolved).
+# Every other limit is untouched.
+
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -462,7 +470,7 @@ limit = 41
 since = "2026-12-15T20:54:27Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3529
+limit = 3540
 since = "2026-12-15T20:54:27Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

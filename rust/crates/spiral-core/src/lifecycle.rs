@@ -967,6 +967,8 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                     "exit_code": entry.get("exit_code").cloned().unwrap_or(Value::Null),
                     "duration_s": entry.get("duration_s").cloned().unwrap_or(Value::Null),
                     "session": entry.get("session").cloned().unwrap_or(Value::Null),
+                    "effort": entry.get("effort").cloned().unwrap_or(Value::Null),
+                    "advisor": entry.get("advisor").cloned().unwrap_or(Value::Null),
                     "ts": entry.get("ts").cloned().unwrap_or(Value::Null),
                 });
                 let o = runs[ri].as_object_mut().unwrap();
@@ -1049,6 +1051,22 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                         o.insert(
                             "model".into(),
                             entry.get("model").cloned().unwrap_or(Value::Null),
+                        );
+                    }
+                    // The producing step's resolved tuning (issue #213)
+                    // backfills the run row's headline, the model and
+                    // session's shape: what dispatched is legible on
+                    // every surface that shows the run.
+                    if truthy(entry.get("effort").unwrap_or(&Value::Null)) {
+                        o.insert(
+                            "effort".into(),
+                            entry.get("effort").cloned().unwrap_or(Value::Null),
+                        );
+                    }
+                    if truthy(entry.get("advisor").unwrap_or(&Value::Null)) {
+                        o.insert(
+                            "advisor".into(),
+                            entry.get("advisor").cloned().unwrap_or(Value::Null),
                         );
                     }
                     // The finish's own metadata (issue #117) backfills a

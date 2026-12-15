@@ -476,6 +476,9 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         models: Models {
             chain: vec!["claude/six".to_string()],
             efforts: Default::default(),
+            effort: None,
+            advisor: None,
+            advisors: Default::default(),
             routes: Default::default(),
             aliases: Default::default(),
         },

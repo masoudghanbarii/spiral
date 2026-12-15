@@ -113,16 +113,39 @@ fn default_max_pending() -> u64 {
 /// The `[models]` table of `factory.toml`: the model chain, first usable
 /// first (ADR-0001 D9), the requested reasoning effort per model
 /// (issue #105) — keyed by the chain-entry text (`provider/model`),
-/// the level's name as the value — plus the funding routes
-/// (issue #254) and the legacy aliases. A level the catalog cannot prove
-/// for the model is never sent as named: the runner downgrades it, with
-/// the warning logged (the documented posture).
+/// the level's name as the value — the effort and advisor defaults the
+/// whole pipeline runs at with their per-step overrides (issue #213),
+/// plus the funding routes (issue #254) and the legacy aliases. A level
+/// the catalog cannot prove for the model is never sent as named: the
+/// runner downgrades it, with the warning logged (the documented
+/// posture).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Models {
     pub chain: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub efforts: BTreeMap<String, String>,
+    /// The pipeline-level default reasoning effort (issue #213): the
+    /// level every agent step runs at when its chain entry names no
+    /// override in `efforts`. Absent means no default — the run falls
+    /// through to the harness's own default. One of
+    /// `minimal`/`low`/`medium`/`high` (checked by [`validate`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The pipeline-level default advisor model (issue #213): the model
+    /// identifier every agent step's harness invocation carries as its
+    /// advisor when the step names no override in `advisors`. Absent
+    /// means no advisor — the step runs without one. An open
+    /// string identifier (never empty; checked by [`validate`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisor: Option<String>,
+    /// The per-step advisor overrides (issue #213), keyed by the
+    /// chain-entry text, spell-wise the map `efforts` is: the step's
+    /// harness invocation consults this one when present, the pipeline
+    /// default otherwise. A key must name a `models.chain` entry
+    /// (checked by [`validate`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub advisors: BTreeMap<String, String>,
     /// The providers' funding routes (issue #254), keyed by the
     /// `provider/model` ref's provider part, one of
     /// `subscription`/`hosted`/`byok` (case-insensitive) as the value.
@@ -138,6 +161,35 @@ pub struct Models {
     /// explicit selection and a tolerated legacy entry for the chain.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub aliases: BTreeMap<String, String>,
+}
+
+impl Models {
+    /// The resolved reasoning effort of one agent step, the chain entry
+    /// the step dispatches as (issue #213): the step-level override
+    /// (`efforts[entry]`) wins, the pipeline default (`effort`) fills
+    /// the gap, and neither naming one is the harness's own default.
+    /// The parse is strict — a name the vocabulary does not carry would
+    /// have failed [`validate`] already; this parses again belt and
+    /// braces and answers `None` for an unparseable default, never a
+    /// silently invented level.
+    pub fn resolved_effort(&self, entry: &str) -> Option<crate::capabilities::EffortLevel> {
+        self.efforts
+            .get(entry)
+            .map(String::as_str)
+            .or(self.effort.as_deref())
+            .and_then(crate::capabilities::EffortLevel::parse_name)
+    }
+
+    /// The resolved advisor model of one agent step, the chain entry the
+    /// step dispatches as (issue #213): the step-level override
+    /// (`advisors[entry]`) wins, the pipeline default (`advisor`) fills
+    /// the gap, and neither naming one is no advisor at all.
+    pub fn resolved_advisor(&self, entry: &str) -> Option<&str> {
+        self.advisors
+            .get(entry)
+            .map(String::as_str)
+            .or(self.advisor.as_deref())
+    }
 }
 
 /// The `[release]` table of `factory.toml`.
@@ -1048,6 +1100,42 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             errors.push(format!(
                 "factory.toml: models.efforts for {model:?} is {effort:?} — one of \
                  minimal/low/medium/high"
+            ));
+        }
+    }
+
+    // The pipeline-level effort and advisor defaults with the per-step
+    // advisor overrides (issue #213), spelled the same way their
+    // per-model cousins are: the default effort must be a level name
+    // the vocabulary carries, the advisor identifiers — pipeline
+    // default and per-step override alike — are never empty (an empty
+    // string is a config typo, not "no advisor"; omitting the field is
+    // how a step says none), and an advisor override must name a chain
+    // entry the way an effort override does. Fields absent stand: the
+    // harness default is every step's level, no advisor every step's
+    // company.
+    if let Some(effort) = factory.models.effort.as_deref() {
+        if crate::capabilities::EffortLevel::parse_name(effort).is_none() {
+            errors.push(format!(
+                "factory.toml: models.effort is {effort:?} — one of minimal/low/medium/high"
+            ));
+        }
+    }
+    if factory.models.advisor.as_deref().map(str::trim) == Some("") {
+        errors.push(
+            "factory.toml: models.advisor is empty — name the model or drop the field".into(),
+        );
+    }
+    for (model, advisor) in &factory.models.advisors {
+        if !factory.models.chain.contains(model) {
+            errors.push(format!(
+                "factory.toml: models.advisors key {model:?} is not a models.chain entry"
+            ));
+        }
+        if advisor.trim().is_empty() {
+            errors.push(format!(
+                "factory.toml: models.advisors for {model:?} is empty — name the model or \
+                 drop the field"
             ));
         }
     }

@@ -200,6 +200,9 @@ fn factory() -> Factory {
         models: spiral_core::factory::Models {
             chain: vec!["model/one".into(), "model/two".into()],
             efforts: std::collections::BTreeMap::new(),
+            effort: None,
+            advisor: None,
+            advisors: std::collections::BTreeMap::new(),
             routes: std::collections::BTreeMap::new(),
             aliases: std::collections::BTreeMap::new(),
         },

@@ -190,6 +190,9 @@ fn test_factory() -> Factory {
         models: Models {
             chain: vec![],
             efforts: Default::default(),
+            effort: None,
+            advisor: None,
+            advisors: Default::default(),
             routes: Default::default(),
             aliases: Default::default(),
         },

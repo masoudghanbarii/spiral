@@ -100,6 +100,9 @@ fn empty_factory() -> Factory {
         models: spiral_core::factory::Models {
             chain: vec!["test/model".into()],
             efforts: std::collections::BTreeMap::new(),
+            effort: None,
+            advisor: None,
+            advisors: std::collections::BTreeMap::new(),
             routes: std::collections::BTreeMap::new(),
             aliases: std::collections::BTreeMap::new(),
         },
