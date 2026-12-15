@@ -1352,6 +1352,7 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         duration_s: None,
         time_to_green_s: None,
         outcome: Outcome::Shipped,
+        classification: spiral_core::scorecard::classify_outcome(Outcome::Shipped),
         finished_ts: Some(finished_ts.to_string()),
         escaped: false,
         source_identity: None,

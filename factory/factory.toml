@@ -376,6 +376,15 @@ reviewers = []
 # suppressions limit is untouched (the guard needs none). Every other
 # limit is untouched.
 
+# issue #217: the ratchet moves for the run-outcome classification —
+# the runner loop's stop-mark regressions (the signal-kill verdict,
+# the split and no-change-needed publish/refuse fixtures' worktree
+# stand-ins), the classifier's own table test and the old-shape
+# deserialisation compat test add 10 panicking calls (test verdicts and
+# fixtures only; the classifier, the runner's status decision and the
+# folds answer words and enums, never a panic — production src/ adds
+# none). Every other limit is untouched.
+
 # issue #242: the ratchet moves for the fleet scheduler — the pure
 # `spiral_core::scheduler` module (the config's validation suite with
 # the cycle, cap and ceiling verdicts, the planner's regression suite
@@ -438,8 +447,8 @@ limit = 41
 since = "2026-12-15T08:23:57Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3283
-since = "2026-12-15T08:23:57Z"
+limit = 3293
+since = "2026-12-15T11:54:39Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

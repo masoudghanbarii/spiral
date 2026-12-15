@@ -25,6 +25,7 @@
 //! edge concern (`spiral-cli::serve` owns it); the core only sees the
 //! spans.
 
+use crate::scorecard::{classify_outcome, Outcome};
 use crate::span::Span;
 use crate::stage_history::{run_statuses, RunStatus};
 use crate::state::{fold, ItemState};
@@ -37,6 +38,36 @@ pub const RETRY_KIND: &str = "retry_initiated";
 
 /// The `attrs` key carrying the failed run the retry restarts.
 pub const OF_RUN_ATTR: &str = "of_run";
+
+/// The scorecard outcome one run status reads as (issue #217): the
+/// same class vocabulary spelled at the run-status layer, so the retry
+/// decision consults `classify_outcome` — the single source of truth —
+/// instead of string-comparing a bare `failed`. The mapping is exact
+/// per status: a `success` finish the classifier answers is a success
+/// (it never names an outcome class, and a success never retries
+/// anyway), a `failed` finish is [`Outcome::Failed`], and the
+/// non-failure stops map to their own outcomes (`interrupted`,
+/// `split`, `no_change_needed`) the classifier refuses to call
+/// failures.
+fn outcome_of(status: RunStatus) -> Outcome {
+    match status {
+        RunStatus::InFlight => Outcome::InFlight,
+        RunStatus::Success => Outcome::Answered,
+        RunStatus::Interrupted => Outcome::Interrupted,
+        RunStatus::Split => Outcome::Split,
+        RunStatus::NoChangeNeeded => Outcome::NoChangeNeeded,
+        RunStatus::Failed => Outcome::Failed,
+    }
+}
+
+/// Whether a run status is a real failure — the retry path's
+/// production call site of the classifier (issue #217): a failed run
+/// may restart, a non-failure stop (interrupted, split, no-change
+/// needed) may not — "did a run fail?" is the classifier's answer, and
+/// the retry decision is exactly a consumer of it.
+fn is_failure_status(status: RunStatus) -> bool {
+    classify_outcome(outcome_of(status)).is_failure
+}
 
 /// Why a retry may not start right now (issue #115's known pitfalls).
 /// The codes are the API's `reason` spellings.
@@ -150,7 +181,10 @@ pub fn plan(spans: &[Span]) -> Result<RetryPlan, Rejection> {
     for span in spans {
         if span.kind == "run_finished" {
             if let Some(run) = span.run {
-                if statuses.get(&run) == Some(&RunStatus::Failed) {
+                // The classifier (issue #217): the candidate must be a
+                // real failure — the non-failure stops (interrupted,
+                // split, no-change-needed) never restart.
+                if is_failure_status(statuses.get(&run).copied().unwrap_or(RunStatus::InFlight)) {
                     last_failed = Some((run, Some(span.ts.clone())));
                 }
             }
@@ -248,7 +282,9 @@ fn last_failed_run(spans: &[Span]) -> Option<u64> {
     let mut last: Option<u64> = None;
     for span in spans {
         if let Some(run) = span.run {
-            if statuses.get(&run) == Some(&RunStatus::Failed) {
+            // The classifier (issue #217): same call site shape as
+            // `plan` — only a real failure is the retry's target run.
+            if is_failure_status(statuses.get(&run).copied().unwrap_or(RunStatus::InFlight)) {
                 last = Some(run);
             }
         }

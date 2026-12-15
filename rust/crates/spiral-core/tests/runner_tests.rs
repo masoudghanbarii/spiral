@@ -247,5 +247,9 @@ fn the_fixture_folds_to_the_states_the_daemon_led() {
     assert_eq!(run2.run, 2);
     assert_eq!(run2.fallbacks, 1);
     assert_eq!(run2.model.as_deref(), Some("alpha"));
-    assert_eq!(run2.outcome, spiral_core::scorecard::Outcome::Failed);
+    // Issue #217: run 2 hit its timeout limit — the finish spells
+    // `timeout`, and the classifier reads the kill as the interrupted
+    // stop it is: a non-failure stop, never a build failure.
+    assert_eq!(run2.outcome, spiral_core::scorecard::Outcome::Interrupted);
+    assert!(!run2.classification.is_failure);
 }

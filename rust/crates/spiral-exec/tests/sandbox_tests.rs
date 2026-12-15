@@ -853,7 +853,8 @@ fn a_timed_out_run_still_reclaims_its_sandbox() {
         outcome,
         spiral_exec::runner::RunOutcome::Finished {
             run: 9,
-            status: "timeout".into()
+            // The limit kill reads as the interrupted stop (issue #217).
+            status: "interrupted".into()
         }
     );
     assert_eq!(
@@ -862,7 +863,9 @@ fn a_timed_out_run_still_reclaims_its_sandbox() {
             "begin".to_string(),
             "lease:sb-fake-1".to_string(),
             "heartbeat".to_string(),
-            "teardown:timeout".to_string()
+            // The teardown key follows the finish's status spelling —
+            // the limit kill is the interrupted stop (issue #217).
+            "teardown:interrupted".to_string()
         ],
         "reclaim in every outcome"
     );

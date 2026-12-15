@@ -195,6 +195,100 @@ fn table_row_unsuccessful_run_finished_from_building_is_failed() {
     assert_eq!(state_of(&view), Some(ItemState::Failed));
 }
 
+/// `run_finished` with the runner's `split` spelling (issue #217) from
+/// `Building` → `Partial`: the agent marked the work a deliberate
+/// split — the item waits for the rest, never failed.
+#[test]
+fn table_row_split_run_finished_from_building_is_partial() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "split"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Partial));
+}
+
+/// The split fold is masked by the run's own negative facts (issue
+/// #217): a marked run whose discrete action failed is a failure —
+/// the agent's word never hides one.
+#[test]
+fn table_row_split_run_finished_with_a_failed_action_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "action_failed",
+            Some(11),
+            json!({"name": "verify", "status": "failed"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "split"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// `run_finished` with the runner's `interrupted` spelling (issue
+/// #217) — and the legacy `timeout` spelling — from `Building` →
+/// `Interrupted`: the harness ended the run, the item waits to be
+/// retried, never failed.
+#[test]
+fn table_row_interrupted_run_finished_from_building_is_interrupted() {
+    for status in ["interrupted", "timeout"] {
+        let view = fold(&[
+            sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+            sp(
+                "2026-12-10T21:01:00Z",
+                "run_finished",
+                Some(11),
+                json!({"status": status}),
+            ),
+        ]);
+        assert_eq!(state_of(&view), Some(ItemState::Interrupted), "{status}");
+    }
+}
+
+/// `run_finished` with the runner's `no_change_needed` spelling (issue
+/// #217) from `Building` → `Closed`: the agent's mark agreed with the
+/// measured no-op — the item closes without a failure.
+#[test]
+fn table_row_no_change_needed_run_finished_from_building_is_closed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "no_change_needed"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Closed));
+}
+
+/// A silent empty run (no mark, issue #217) stays a failure: the
+/// `empty_run` gate span folds `Failed` even when the agreeing finish
+/// never carries the mark.
+#[test]
+fn table_row_silent_empty_run_stays_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "empty_run",
+            Some(11),
+            json!({"reason": "empty-run"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
 /// `pr_merged` → `Merged`.
 #[test]
 fn table_row_pr_merged_is_merged() {

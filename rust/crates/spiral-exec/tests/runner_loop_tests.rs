@@ -690,10 +690,10 @@ fn a_level_free_run_stamps_no_effort_attr() {
 }
 
 #[test]
-fn the_last_attempt_failing_is_a_timeout_on_a_limit_kill() {
+fn the_last_attempt_killed_at_its_limit_is_interrupted() {
     let gh = FakeGitHub::new();
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 124);
-    let store = store("timeout");
+    let store = store("interrupted");
     let cfg = config(&["alpha"]);
     let mut now = clock(&[EPOCH, 1001.0, EPOCH, 1002.0, 1003.0]);
 
@@ -710,11 +710,14 @@ fn the_last_attempt_failing_is_a_timeout_on_a_limit_kill() {
         &mut now,
     );
 
+    // The interrupted stop (issue #217): a limit kill ends the run
+    // without it ever failing — the retired `timeout` spelling read
+    // the same stop.
     assert_eq!(
         outcome,
         RunOutcome::Finished {
             run: 9,
-            status: "timeout".into()
+            status: "interrupted".into()
         }
     );
     // The trail: run_started → skill_decision → context_assembled →
@@ -747,8 +750,317 @@ fn the_last_attempt_failing_is_a_timeout_on_a_limit_kill() {
         .iter()
         .filter(|span| span.kind == "run_finished")
         .collect();
-    assert_eq!(attr(finished[0], "status"), &serde_json::json!("timeout"));
+    assert_eq!(
+        attr(finished[0], "status"),
+        &serde_json::json!("interrupted")
+    );
     assert_eq!(attr(finished[0], "model"), &serde_json::Value::Null);
+}
+
+// ---------------------------------------------- the agent's stop marks
+// --------------------------------------------------------- (issue #217)
+
+/// The signal-death shape of a killed attempt (code `-1`, the
+/// terminating signal and the terminator's evidence) is an interrupted
+/// stop, exactly the class a limit kill's `124` answers: the agent
+/// never finished, the harness ended it.
+#[test]
+fn a_signal_killed_attempt_is_interrupted() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", -1)
+        .with_build_kill("alpha", 9, "runner");
+    let store = store("signal-kill");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[EPOCH, 1001.0, EPOCH, 1002.0, 1003.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        9,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 9,
+            status: "interrupted".into()
+        }
+    );
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(
+        attr(finished[0], "status"),
+        &serde_json::json!("interrupted")
+    );
+    // The exit record keeps its forensic halves (issue #145): the
+    // signal and the terminator ride the agent_exit span.
+    let spans = store.read_item(&item()).spans;
+    let exit = spans.iter().find(|span| span.kind == "agent_exit").unwrap();
+    assert_eq!(attr(exit, "terminating_signal"), &json!(9));
+    assert_eq!(attr(exit, "terminator"), &json!("runner"));
+}
+
+/// The agent's explicit split mark turns a committing run into the
+/// `split` stop: the finish spells it, the item folds `Partial`, and
+/// the done comment reads the split note — never a failure.
+#[test]
+fn a_split_mark_publishes_a_partial_run() {
+    use spiral_core::runner::STATUS_FILE;
+    use spiral_core::state::{fold, ItemState};
+
+    let dir = std::env::temp_dir().join(format!(
+        "spiral-mark-split-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("the worktree stand-in");
+    std::fs::write(dir.join(STATUS_FILE), "split\n").expect("the mark file");
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_worktree_path(&dir);
+    let store = store("split-mark");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "split".into()
+        }
+    );
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(attr(finished[0], "status"), &serde_json::json!("split"));
+    // The item folds `Partial`: not failed, not closed — waiting for
+    // the rest of the split work. The finish is a fleet-level record,
+    // so the fold runs over the item trail plus this run's finish, in
+    // ledger order (the finish is the newest span of the run).
+    let mut spans: Vec<Span> = store.read_item(&item()).spans.to_vec();
+    spans.extend(
+        store
+            .fleet_spans()
+            .into_iter()
+            .filter(|span| span.kind == "run_finished" && span.run == Some(7)),
+    );
+    assert_eq!(fold(&spans).state, Some(ItemState::Partial));
+    // The done comment names the split; the done note still fired (the
+    // run did its work).
+    let comments = gh.comments();
+    assert!(comments
+        .last()
+        .expect("the done comment")
+        .body
+        .contains("the work is split: this run delivered only its portion"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The agent's explicit no-change-needed mark — agreeing with the
+/// measured empty run — closes the item: the finish spells
+/// `no_change_needed`, the gate's failure flip never lands, the fold
+/// says `Closed`, and the comment names the stop instead of a
+/// failure.
+#[test]
+fn a_no_change_needed_mark_closes_the_item() {
+    use spiral_core::runner::STATUS_FILE;
+    use spiral_core::state::{fold, ItemState};
+
+    let dir = std::env::temp_dir().join(format!(
+        "spiral-mark-nochange-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("the worktree stand-in");
+    std::fs::write(dir.join(STATUS_FILE), "no_change_needed").expect("the mark file");
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(0)
+        .with_worktree_path(&dir);
+    let store = store("no-change-mark");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "no_change_needed".into()
+        }
+    );
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(
+        attr(finished[0], "status"),
+        &serde_json::json!("no_change_needed")
+    );
+    // The gate's span never lands behind the agreeing mark: the fold
+    // closes the item at the finish, never a failure anywhere. The
+    // finish is a fleet-level record, so the fold runs over the item
+    // trail plus this run's finish, in ledger order.
+    assert!(!item_kinds(&store).contains(&"empty_run".to_string()));
+    let mut spans: Vec<Span> = store.read_item(&item()).spans.to_vec();
+    spans.extend(
+        store
+            .fleet_spans()
+            .into_iter()
+            .filter(|span| span.kind == "run_finished" && span.run == Some(7)),
+    );
+    assert_eq!(fold(&spans).state, Some(ItemState::Closed));
+    let comments = gh.comments();
+    assert!(comments
+        .last()
+        .expect("the stop comment")
+        .body
+        .contains("no code change needed (issue #217)"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The mark never outranks the measurement: a `split` claim on a run
+/// with no commits is the empty-run failure (issue #177) — the silent
+/// no-op's punishment stands.
+#[test]
+fn a_split_mark_with_no_commits_is_the_empty_run_failure() {
+    use spiral_core::runner::STATUS_FILE;
+
+    let dir = std::env::temp_dir().join(format!(
+        "spiral-mark-empty-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("the worktree stand-in");
+    std::fs::write(dir.join(STATUS_FILE), "split").expect("the mark file");
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(0)
+        .with_worktree_path(&dir);
+    let store = store("split-no-commits");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "failed".into()
+        }
+    );
+    assert!(item_kinds(&store).contains(&"empty_run".to_string()));
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(attr(finished[0], "status"), &json!("failed"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A gate refusal outranks any mark: the anti-churn gate's rejected
+/// diff is a failure whatever the agent wrote in the status file.
+#[test]
+fn a_gate_refusal_outranks_an_agent_mark() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(3)
+        .with_diff_summary(DiffSummary {
+            files_changed: 6,
+            lines_added: 4,
+            ..DiffSummary::default()
+        });
+    let store = store("mark-after-gate");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "failed".into()
+        }
+    );
+    assert!(item_kinds(&store).contains(&"anti_churn".to_string()));
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(attr(finished[0], "status"), &json!("failed"));
 }
 
 #[test]

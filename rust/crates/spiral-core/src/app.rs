@@ -149,13 +149,23 @@ pub fn group_of(state: ItemState) -> StateGroup {
     match state {
         ItemState::Building | ItemState::Verifying => StateGroup::Running,
         // The review gate (issue #129): waiting on a human, not moving.
-        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending => StateGroup::Waiting,
+        // A split (issue #217) waits for the rest of the work the same
+        // way — a partial run is not done and not failed.
+        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending | ItemState::Partial => {
+            StateGroup::Waiting
+        }
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
         | ItemState::Closed
         | ItemState::Answered => StateGroup::Done,
-        ItemState::Failed | ItemState::Parked | ItemState::RolledBack => StateGroup::Attention,
+        // An interrupted run (issue #217) is a non-failure stop, but it
+        // did stop mid-flight with nothing queued after it — the
+        // operator decides whether to rerun. Attention, distinct from
+        // `Failed` everywhere the state spells itself out.
+        ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Interrupted => {
+            StateGroup::Attention
+        }
     }
 }
 
@@ -828,6 +838,7 @@ fn outcome_word(outcome: Outcome) -> &'static str {
         Outcome::Answered => "answered",
         Outcome::PermissionDenied => "permission denied",
         Outcome::Interrupted => "interrupted",
+        Outcome::Split => "split",
         Outcome::NoChangeNeeded => "no changes needed",
         Outcome::Failed => "failed",
     }
@@ -2983,13 +2994,17 @@ fn step_selection(state: &mut AppState, direction: isize) {
 pub fn glyph(state: ItemState) -> &'static str {
     match state {
         ItemState::Building | ItemState::Verifying => "●",
-        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending => "○",
+        // A split (issue #217) waits for the rest of its work.
+        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending | ItemState::Partial => "○",
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
         | ItemState::Closed
         | ItemState::Answered => "✓",
-        ItemState::Failed | ItemState::Parked | ItemState::RolledBack => "⚡",
+        // An interrupted run (issue #217) needs the operator.
+        ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Interrupted => {
+            "⚡"
+        }
     }
 }
 
@@ -4184,7 +4199,7 @@ mod tests {
             Outcome::Parked => "parked",
             Outcome::Answered => "answered",
             Outcome::PermissionDenied => "permission denied",
-            Outcome::Interrupted | Outcome::NoChangeNeeded => {
+            Outcome::Interrupted | Outcome::NoChangeNeeded | Outcome::Split => {
                 unreachable!("the folded run below is failed")
             }
             Outcome::Failed => "failed",
@@ -4280,7 +4295,7 @@ mod tests {
                     Outcome::Parked => "parked",
                     Outcome::Answered => "answered",
                     Outcome::PermissionDenied => "permission denied",
-                    Outcome::Interrupted | Outcome::NoChangeNeeded => {
+                    Outcome::Interrupted | Outcome::NoChangeNeeded | Outcome::Split => {
                         unreachable!("the folded run below is failed")
                     }
                     Outcome::Failed => "failed",
@@ -5214,6 +5229,11 @@ mod tests {
             } else {
                 Outcome::InFlight
             },
+            classification: crate::scorecard::classify_outcome(if shipped {
+                Outcome::Shipped
+            } else {
+                Outcome::InFlight
+            }),
             finished_ts: Some(finished_ts.to_string()),
             escaped: false,
             source_identity: None,

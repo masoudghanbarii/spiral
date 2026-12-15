@@ -57,6 +57,7 @@ fn card(
         duration_s,
         time_to_green_s: None,
         outcome,
+        classification: spiral_core::scorecard::classify_outcome(outcome),
         finished_ts: finished_ts.map(String::from),
         escaped,
         source_identity: None,

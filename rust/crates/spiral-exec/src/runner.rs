@@ -1393,12 +1393,16 @@ pub fn run_one(
 
     // The chain walk. `attempts` counts what was tried; `tried` keeps
     // each attempt's display name and exit code, the fail comment's
-    // list; `started` is the successful attempt.
+    // list; `started` is the successful attempt. `was_killed` is the
+    // interrupted-stop evidence (issue #217): an attempt the harness
+    // ended (its own limit, rc 124) or one killed to a signal / by an
+    // outside terminator — a run the agent never got to finish.
     let mut attempts = 0usize;
     let mut tried: Vec<(String, i64)> = Vec::new();
     let mut started: Option<(String, Option<String>)> = None;
     let mut started_effort: Option<EffortLevel> = None;
     let mut warned_minutes = 0u64;
+    let mut was_killed = false;
     while let Some(model) = next_model(&config.chain, attempts) {
         attempts += 1;
         // The renewal checkpoint (issue #114): the token is renewed at
@@ -1646,6 +1650,13 @@ pub fn run_one(
             ),
         );
         tried.push((display.clone(), code));
+        // The interrupted-stop evidence (issue #217): this attempt was
+        // ended by its limit (the harness rc 124) or killed to a
+        // signal / by an outside terminator — the runner or someone
+        // else ended the agent, the run never finished on its own.
+        if code != 0 && (code == 124 || terminating_signal.is_some() || terminator.is_some()) {
+            was_killed = true;
+        }
 
         // The soft watchdog, at the whole ten-minute marks the attempt
         // crossed — stamps backdated to the moment each mark came due,
@@ -1772,9 +1783,51 @@ pub fn run_one(
     } else {
         size_reject.map(Reject::Size)
     };
+    // The agent's own stop mark (issue #217): the `.spiral-status`
+    // file the builder prompt names, read off the worktree checkout —
+    // only after the chain ended with a started attempt, so a killed
+    // attempt's leftover never speaks, and fail-open (an unreadable
+    // worktree or file marks nothing). The measured gates outrank it
+    // below: a refused diff and a committed-work mark with no commits
+    // are the failures they always were.
+    let agent_mark = if started.is_some() {
+        agent
+            .worktree_path(std::path::Path::new(repo_dir), &wt)
+            .and_then(|path| {
+                std::fs::read_to_string(path.join(spiral_core::runner::STATUS_FILE)).ok()
+            })
+            .map(|text| text.trim().to_string())
+            .filter(|mark| {
+                mark == spiral_core::runner::STATUS_SPLIT
+                    || mark == spiral_core::runner::STATUS_NO_CHANGE_NEEDED
+            })
+    } else {
+        None
+    };
     let (status, model, session): (&str, Option<&str>, Option<&str>) = match &started {
         Some((model, session)) => {
-            let verdict = if empty_run || rejection.is_some() {
+            let verdict = if rejection.is_some() {
+                // The measured gates (issues #180/#243) outrank any
+                // mark: a diff they refuse is a failure whatever the
+                // file said.
+                "failed"
+            } else if empty_run
+                && agent_mark.as_deref() == Some(spiral_core::runner::STATUS_NO_CHANGE_NEEDED)
+            {
+                // The explicit no-change-needed (issue #217): the
+                // agent's mark and the measured no-op agree — the run
+                // stopped because there was nothing to change.
+                "no_change_needed"
+            } else if !empty_run && agent_mark.as_deref() == Some(spiral_core::runner::STATUS_SPLIT)
+            {
+                // The explicit partial mark (issue #217): the agent
+                // committed its portion and named the work a split.
+                "split"
+            } else if empty_run {
+                // The measured no-op without the agreeing mark is the
+                // empty-run failure (issue #177): a silent no-op, and
+                // a `split` mark with no commits, never reads as a
+                // successful stop.
                 "failed"
             } else {
                 "success"
@@ -1782,10 +1835,16 @@ pub fn run_one(
             (verdict, Some(model.as_str()), session.as_deref())
         }
         None => {
-            // The last attempt's code decides: a limit kill is a
-            // timeout, everything else a plain failure.
-            let timed_out = tried.last().map(|(_, code)| *code == 124).unwrap_or(false);
-            (if timed_out { "timeout" } else { "failed" }, None, None)
+            // The run never started an attempt: a timeout or signal
+            // kill is the runner ending the run — an interrupted stop
+            // (issue #217), never a plain failure. (The legacy
+            // `timeout` spelling stays readable at every consumer; the
+            // new status is what the runner writes from here on.)
+            (
+                if was_killed { "interrupted" } else { "failed" },
+                None,
+                None,
+            )
         }
     };
 
@@ -1800,13 +1859,24 @@ pub fn run_one(
 
     match (&started, empty_run, rejection.as_ref()) {
         (Some((model, session)), false, None) => {
+            // A split mark (issue #217) reads beside the done note:
+            // this run delivered its portion of a deliberate split —
+            // the run finished, the work continues in later runs.
+            let split_note = if agent_mark.as_deref() == Some(spiral_core::runner::STATUS_SPLIT) {
+                " · the work is split: this run delivered only its portion \
+                 (`.spiral-status` mark), later runs deliver the rest."
+                    .to_string()
+            } else {
+                String::new()
+            };
             let note = match summary_posted(github, &repo_full, item.issue, run) {
                 Ok(true) => {
                     "the agent's full analysis is in its `· summary` comment above.".to_string()
                 }
                 _ => "⚠️ agent exited without a summary comment — inspect the transcript."
                     .to_string(),
-            } + &issue_closed_note(github, &repo_full, item.issue);
+            } + &issue_closed_note(github, &repo_full, item.issue)
+                + &split_note;
             let display = display_model(model);
             let queued = round1(t0 - job.queued_epoch).0;
             let ran = round1(t_end - t0).0;
@@ -1821,6 +1891,34 @@ pub fn run_one(
                     &format!(
                         "Run finished · queued {queued}s, ran {ran}s · \
                          session `{session_text}`. {note}"
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+        (Some((model, session)), true, _)
+            if agent_mark.as_deref() == Some(spiral_core::runner::STATUS_NO_CHANGE_NEEDED) =>
+        {
+            // The explicit no-change-needed stop (issue #217): the
+            // agent's mark and the empty-run measurement agree — the
+            // run stopped because the issue required no code change.
+            // Never reads as a failure: the done note and the issue
+            // close never fire, but the wording names the stop, not a
+            // gate failure.
+            let display = display_model(model);
+            let session_text = session.as_deref().unwrap_or("unknown");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Done,
+                    run,
+                    display,
+                    &format!(
+                        "Run stopped · no code change needed (issue #217): the agent \
+                         determined the issue requires no code change (the \
+                         `.spiral-status` mark agrees with the run's measured no-op). \
+                         Session `{session_text}`, transcript `{transcript}` (local).",
                     ),
                     &config.home.marker,
                 ),
@@ -1932,8 +2030,13 @@ pub fn run_one(
     // fold reads it and flips the item `Failed`, so the ingest pass
     // never opens, verifies or merges on an empty branch. An unreadable
     // worktree (the gate's fail-open) leaves no span: only a measured
-    // verdict is recorded.
-    if empty_run {
+    // verdict is recorded. The agent's own no-change-needed mark
+    // (issue #217) outranks the flip: when the mark agrees with the
+    // measurement, the run is spelled `no_change_needed` (above) and
+    // the item closes at its finish — the gate's failure flip is the
+    // silent no-op's punishment (the mark is the agent speaking), so
+    // the span never lands behind a marked stop.
+    if empty_run && agent_mark.as_deref() != Some(spiral_core::runner::STATUS_NO_CHANGE_NEEDED) {
         append(
             store,
             &empty_run_span(

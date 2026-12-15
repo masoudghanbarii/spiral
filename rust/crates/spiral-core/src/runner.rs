@@ -916,6 +916,26 @@ pub fn empty_run_span(
 /// signature the gate, the fold and the analysis engine all spell.
 pub const EMPTY_RUN_REASON: &str = "empty-run";
 
+/// The agent's own stop mark (issue #217): the file the builder prompt
+/// names, `.spiral-status` in the run's worktree checkout root, whose
+/// trimmed content may read `split` (the agent delivered only its
+/// portion of work divided across runs) or `no_change_needed` (the
+/// agent determined the issue required no code change). The runner
+/// reads it only once an attempt exited zero — a killed attempt's
+/// leftover never speaks — and the measured gates outrank it: a diff
+/// the anti-churn or diff-size gates refuse is a failure whatever the
+/// file says, and a `split` mark with no commits is the empty-run
+/// failure (issue #177) as before.
+pub const STATUS_FILE: &str = ".spiral-status";
+
+/// The mark's spellings (issue #217): the only contents of
+/// [`STATUS_FILE`] the runner honors — a `split` (the run delivered
+/// only its portion of work divided across runs) or a
+/// `no_change_needed` (the issue needed no code change). Anything else
+/// in the file reads as no mark at all.
+pub const STATUS_SPLIT: &str = "split";
+pub const STATUS_NO_CHANGE_NEEDED: &str = "no_change_needed";
+
 // -------------------------------------------------- the fleet sandbox
 // ------------------------------------------------------- configuration
 

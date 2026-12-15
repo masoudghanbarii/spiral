@@ -1274,7 +1274,9 @@ fn api_experiments(options: &Options) -> Vec<u8> {
 /// Read every work item out of the trace store, score it and return the
 /// finished runs' scorecards (ADR-0001 F7): `{"scorecards": [...]}`,
 /// newest `finished_ts` first (ties by item, then run), at most 100 —
-/// exactly the spec shape, no extra keys.
+/// exactly the spec shape, no extra keys; each card carries its
+/// outcome's structured `classification` (issue #217), folded in the
+/// scorecard itself.
 pub fn scorecards_payload(home: &str) -> Value {
     let home = if home.is_empty() {
         spiral_home()
@@ -1856,7 +1858,7 @@ pub fn stage_history_payload(home: &str, query: &str) -> Value {
                 "runs": [],
                 "total": 0,
                 "next_cursor": Value::Null,
-                "error": format!("unknown status filter {text:?} — one of in_flight, success, failed"),
+                "error": format!("unknown status filter {text:?} — one of in_flight, success, interrupted, split, no_change_needed, failed"),
             })
         }
         None => None,

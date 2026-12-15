@@ -52,7 +52,7 @@ timeline{font-size:11px}
 <div id="stageBox" class="panel" style="display:none;margin-top:6px" role="dialog" aria-modal="true"
 aria-labelledby="stageTitle" aria-describedby="stageMeta" tabindex="-1">
 <div><b id="stageTitle"></b> <span class="dim" id="stageMeta"></span>
-<select id="stageStatus" aria-label="stage status filter"><option value="">all</option><option value="in_flight">in flight</option><option value="success">success</option><option value="failed">failed</option></select>
+<select id="stageStatus" aria-label="stage status filter"><option value="">all</option><option value="in_flight">in flight</option><option value="success">success</option><option value="interrupted">interrupted</option><option value="split">split</option><option value="no_change_needed">no change needed</option><option value="failed">failed</option></select>
 <input id="stageFilter" placeholder="filter item or run" style="margin-left:4px" aria-label="filter the stage history by item or run" aria-describedby="stageError">
 <span id="stageError" role="alert" style="margin-left:4px"></span>
 <button id="stageClose" type="button" class="lens">✕ close</button></div>
@@ -69,6 +69,10 @@ const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt
 const fmtS=s=>s==null?'—':(s<90?s+'s':(s<5400?(s/60).toFixed(1)+'m':(s/3600).toFixed(1)+'h'));
 const shortIso=s=>s?esc(String(s).replace('T',' ').slice(0,19)):'—';
 function pill(cls,txt){return '<span class="pill '+cls+'">'+esc(txt)+'</span>';}
+// The run pill of the in-flight/queue tables (issue #217): ok=success,
+// bad=failed, warn=the non-failure stops (`interrupted`, `split`,
+// `no_change_needed`) — visibly distinct from a failure, like the
+// stage drawer's runStatusPill.
 function runPill(r){if(r.status)return pill(r.status==='success'?'ok':(r.status==='failed'?'bad':'warn'),r.status);
 if(r.in_flight)return pill('ok','in-flight');
 if(r.flagged)return pill('warn',r.flagged);
@@ -179,6 +183,11 @@ document.getElementById('sources').innerHTML='ledger: '+(ls||'<span class="dim">
 'daemon log: '+(lgs||'<span class="dim">none discovered</span>')+
 ' <span class="dim">| loopback-only local tool; no deployment target</span>';
 document.title='issue-agent · '+(d.in_flight.length?d.in_flight.length+' in flight':'idle');}
+// The work-item state pill: bad = the failure states, ok = the
+// moving/success states, warn = everything waiting or needing the
+// operator — the non-failure stops included (issue #217):
+// `interrupted` needs the operator, `partial` waits for the rest of
+// its work; neither ever reads as `failed`.
 function itemStatePill(s){if(!s)return pill('dim','—');
 const cls=(s==='failed'||s==='rolled_back')?'bad':((s==='building'||s==='verifying'||s==='released'||s==='live'||s==='answered')?'ok':'warn');
 return pill(cls,esc(String(s).replace('_',' ')));}
@@ -238,6 +247,11 @@ const BOARD=['intake','plan','build','verify','merge','release','deploy','failed
 const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'verify',review_pending:'verify',merged:'merge',released:'release',live:'deploy',failed:'failed',parked:'failed',rolled_back:'failed',closed:'improve',answered:'improve'};
 const STAGE_DEBOUNCE_MS=300;
 function debounce(fn,ms){let timer=null;return function(){clearTimeout(timer);const self=this,args=arguments;timer=setTimeout(function(){fn.apply(self,args);},ms);};}
+// The run-status pill (issue #217): ok = success, bad = failed, warn =
+// everything else — deliberately the non-failure stops' class:
+// `interrupted` (a timeout or signal kill), `split` and
+// `no_change_needed` (the agent's own stop marks) render warn, visibly
+// distinct from a failure's bad. `in flight` stays warn too.
 function runStatusPill(s){const cls=s==='success'?'ok':(s==='failed'?'bad':'warn');return pill(cls,esc(s==null?'in flight':String(s).replace('_',' ')));}
 function stageRunRow(r){return '<div class="card" tabindex="0" data-row="1">'+runStatusPill(r.status)+' <b>run '+esc(r.run)+'</b>'+
 (r.item?' <code>'+esc(r.item)+'</code>':'')+' <span class="dim">'+shortIso(r.first_ts)+' → '+
@@ -350,13 +364,24 @@ async function pollItems(){try{const res=await fetch('/api/workitems',{cache:'no
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderItems(await res.json());}catch(e){document.getElementById('workitems').innerHTML=
 '<span class="dim">work items fetch failed: '+esc(String(e))+'</span>';}}
-function cardOutcomePill(o){const cls=(o==='shipped'||o==='answered'||o==='no_change_needed')?'ok':((o==='failed')?'bad':'warn');
+// The outcome pill (issue #217): the class comes from the card's own
+// `classification` when the API spells one — `failure` bad, `success`
+// ok, `non_failure_stop` and `in_progress` warn — falling back to the
+// outcome word for payloads older than the classifier. Also takes a
+// bare outcome word (the work-item card's `last_outcome`). The
+// non-failure stops (interrupted, split, no-change-needed) render
+// warn: never a failure's red.
+function cardOutcomePill(c){const card=(c&&typeof c==='object')?c:null;
+const o=card?(card.outcome||null):c;const cl=card?(card.classification||{}):{};
+const cls=cl.category==='failure'?'bad':(cl.category==='success'?'ok':
+(cl.category==='non_failure_stop'||cl.category==='in_progress')?'warn':
+(o==='shipped'||o==='answered'||o==='no_change_needed')?'ok':((o==='failed')?'bad':'warn'));
 return pill(cls,esc(String(o||'—').replace('_',' ')));}
 function renderScorecards(d){const el=document.getElementById('scorecards');
 const cards=d.scorecards||[];
 if(!cards.length){el.innerHTML='<span class="dim">no finished runs in the trace store yet (run `spiral score`)</span>';return;}
 rows='';cards.forEach(c=>{rows+='<tr><td><code>'+esc(c.item)+'</code></td><td>'+esc(c.run)+'</td>'+
-'<td>'+cardOutcomePill(c.outcome)+'</td><td>'+esc(c.ci_red||0)+'</td><td>'+esc(c.fallbacks||0)+'</td>'+
+'<td>'+cardOutcomePill(c)+'</td><td>'+esc(c.ci_red||0)+'</td><td>'+esc(c.fallbacks||0)+'</td>'+
 '<td>'+fmtS(c.duration_s)+'</td><td>'+esc(c.ci_runs||0)+'</td><td>'+shortIso(c.finished_ts)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>run</th><th>outcome</th><th>ci red</th><th>fallbacks</th><th>duration</th><th>ci runs</th><th>finished</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">'+esc(cards.length)+' finished runs, newest first · in-flight runs score without a span until they finish</div>';}

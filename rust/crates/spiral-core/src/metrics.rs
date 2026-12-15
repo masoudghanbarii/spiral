@@ -69,6 +69,11 @@ pub struct FleetMetrics {
     /// `stale_restart` population the run-record view flags — shown so
     /// a restart's loss is visible instead of silently excluded.
     pub interrupted_rate: Option<f64>,
+    /// Finished runs with outcome `split` over the finished runs
+    /// (issue #217): the agent-marked partial runs — work divided
+    /// across multiple runs — a stop bucket of their own, never
+    /// failures.
+    pub split_rate: Option<f64>,
     /// Shipped runs with `escaped == true` over the shipped runs. A
     /// missing `escaped` field deserialises as false (the scorecard
     /// carries `serde(default)`), so old scorecards rate as unescaped.
@@ -117,6 +122,7 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
     let mut failed = 0usize;
     let mut no_change = 0usize;
     let mut interrupted = 0usize;
+    let mut split = 0usize;
     let mut verifier_ok = 0usize;
     let mut escaped = 0usize;
     let mut durations: Vec<f64> = Vec::new();
@@ -132,10 +138,12 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
         if card.outcome == Outcome::Parked {
             parked += 1;
         }
-        // The classifier (issue #257): only a real failure counts — the
-        // non-failure stops (interrupted, no-change-needed) bucket into
-        // their own rates instead.
-        if card.outcome.is_failure() {
+        // The classifier (issue #257, called through its #217
+        // `classify_outcome` form): only a real failure counts — the
+        // non-failure stops (interrupted, split, no-change-needed)
+        // bucket into their own rates instead. This is the metrics
+        // aggregation path's production call site of the classifier.
+        if crate::scorecard::classify_outcome(card.outcome).is_failure {
             failed += 1;
         }
         if card.outcome == Outcome::NoChangeNeeded {
@@ -143,6 +151,9 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
         }
         if card.outcome == Outcome::Interrupted {
             interrupted += 1;
+        }
+        if card.outcome == Outcome::Split {
+            split += 1;
         }
     }
     for card in &shipped {
@@ -170,6 +181,7 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
         // (`runs` already is), so an interrupted share never hides
         // behind an empty finished-run window.
         interrupted_rate: rate(interrupted, runs),
+        split_rate: rate(split, runs),
         escaped_defect_rate: rate(escaped, shipped.len()),
         runs_per_shipped_item: rate(runs, shipped_items.len()),
         median_duration_s: median(&mut durations),

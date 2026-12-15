@@ -1153,6 +1153,15 @@ pub struct FakeAgentRunner {
     /// The rows `worktree_numstat` answers with (issue #243); `None`
     /// is the unreadable diff the gate fails open on.
     numstat: Option<Vec<spiral_core::diff_guard::ChangeRow>>,
+    /// The per-model kill evidence (`terminating_signal`, `terminator`)
+    /// the exit record carries (issue #217): the signal-death shape —
+    /// code `-1`, a signal, a terminator — a limit kill's `124`
+    /// sibling. Unconfigured models carry none.
+    build_kills: std::collections::BTreeMap<String, (Option<i32>, Option<String>)>,
+    /// The directory `worktree_path` answers with (issue #217): the
+    /// worktree checkout the status-file read lands in; `None` is the
+    /// unreadable worktree the read fails open on.
+    worktree_dir: Option<std::path::PathBuf>,
 }
 
 impl FakeAgentRunner {
@@ -1212,6 +1221,24 @@ impl FakeAgentRunner {
     /// `None` — the unreadable worktree the gate fails open on.
     pub fn with_worktree_commits(mut self, count: u64) -> Self {
         self.worktree_commits = Some(count);
+        self
+    }
+
+    /// Configure the kill evidence of one model (issue #217): the
+    /// signal-death shape of an attempt's end — a code `-1`, the
+    /// terminating signal and the terminator (`"runner"` or
+    /// `"external"`). `124` via [`Self::with_build_exit`] simulates
+    /// the limit kill.
+    pub fn with_build_kill(mut self, model: &str, signal: i32, terminator: &str) -> Self {
+        self.build_kills
+            .insert(model.into(), (Some(signal), Some(terminator.into())));
+        self
+    }
+
+    /// Configure the directory `worktree_path` answers (issue #217):
+    /// the worktree checkout the status-file read reads.
+    pub fn with_worktree_path(mut self, path: &std::path::Path) -> Self {
+        self.worktree_dir = Some(path.to_path_buf());
         self
     }
 
@@ -1275,17 +1302,28 @@ impl AgentRunner for FakeAgentRunner {
             return Err(error.clone());
         }
         let code = self.build_exits.get(model).copied().unwrap_or(0);
+        let (terminating_signal, terminator) =
+            self.build_kills.get(model).cloned().unwrap_or((None, None));
         Ok(AgentExit {
             code,
             session: (code == 0).then(|| format!("ses_fake-{model}")),
             log: "fake-run.log".into(),
             duration_s: 0.0,
-            ..Default::default()
+            terminating_signal,
+            terminator,
         })
     }
 
     fn worktree_commit_count(&self, _repo_dir: &std::path::Path, _worktree: &str) -> Option<u64> {
         self.worktree_commits
+    }
+
+    fn worktree_path(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+    ) -> Option<std::path::PathBuf> {
+        self.worktree_dir.clone()
     }
 
     fn worktree_diff_summary(

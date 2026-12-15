@@ -48,6 +48,17 @@ pub enum ItemState {
     Failed,
     Parked,
     RolledBack,
+    /// A run stopped without failing (issue #217): the harness killed
+    /// it at its timeout or by signal — the `run_finished` status
+    /// `interrupted` (or the legacy `timeout` spelling). Not a failure:
+    /// the fold raises the item here only from `Building`, and the
+    /// metrics and retry paths treat it as a non-failure stop.
+    Interrupted,
+    /// A run the agent explicitly marked partial (issue #217): the
+    /// `run_finished` status `split` — work divided across multiple
+    /// runs, this run published only its portion. Not a failure; the
+    /// item waits for the rest.
+    Partial,
 }
 
 /// The computed view of one work item (ADR-0001 D5): everything a decision
@@ -438,8 +449,43 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 // mask for the ambiguous half (an empty change list is
                 // surfaced for review, never marked completed). A retried
                 // round re-arms the mask at its own `run_started`.
+                //
+                // The non-failure stops (issue #217): the finish's own
+                // status names the stop the runner judged — `split` (the
+                // agent's explicit partial mark), `interrupted` (or the
+                // legacy `timeout` spelling — a timeout or signal kill),
+                // `no_change_needed` (the agent's explicit no-change
+                // determination). Each folds to its own item state, only
+                // from `Building` — the same one-gate precedent every
+                // status flip follows; anything else (a finish off
+                // `Building`, the unmasked success-with-PR case) leaves
+                // the state unchanged.
+                let status = span.attrs.get("status").and_then(Value::as_str);
                 if status_success && !pr_seen && !in_run_action_failed && !in_run_action_ambiguous {
                     state = Some(ItemState::Answered);
+                } else if status == Some("split")
+                    && !in_run_action_failed
+                    && !in_run_action_ambiguous
+                    && state == Some(ItemState::Building)
+                {
+                    // The split mask matches the scorecard's: the
+                    // agent's mark is honored only when the run's
+                    // discrete actions did not fail or end ambiguously
+                    // — a marked run that still failed its actions is
+                    // a failure (the mask falls through to `Failed`).
+                    state = Some(ItemState::Partial);
+                } else if (status == Some("interrupted") || status == Some("timeout"))
+                    && state == Some(ItemState::Building)
+                {
+                    // The kill is the stop reason: no negative mask —
+                    // the harness ended the run whatever it was doing.
+                    state = Some(ItemState::Interrupted);
+                } else if status == Some("no_change_needed")
+                    && !in_run_action_failed
+                    && !in_run_action_ambiguous
+                    && state == Some(ItemState::Building)
+                {
+                    state = Some(ItemState::Closed);
                 } else if !status_success && state == Some(ItemState::Building) {
                     state = Some(ItemState::Failed);
                 }

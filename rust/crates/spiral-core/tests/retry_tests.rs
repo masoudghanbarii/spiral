@@ -141,6 +141,50 @@ fn test_plan_refuses_an_item_that_is_not_failed() {
     assert!(matches!(plan(&succeeded), Err(Rejection::NotFailed { .. })));
 }
 
+/// The issue #217 stops are not failures: a `split` run folds `Partial`
+/// and an `interrupted` run folds `Interrupted` — neither restarts, and
+/// the refusal names the state the item actually sits in.
+#[test]
+fn test_plan_refuses_the_non_failure_stops_by_their_state() {
+    let item = "masoudghanbarii/spiral#217";
+    for (finish_status, state_word) in [
+        ("split", "partial"),
+        ("timeout", "interrupted"),
+        ("interrupted", "interrupted"),
+        ("no_change_needed", "closed"),
+    ] {
+        let mut spans = vec![span(
+            item,
+            Some(9),
+            "2026-12-10T21:00:00Z",
+            "run_started",
+            serde_json::json!({}),
+        )];
+        spans.push(span(
+            item,
+            Some(9),
+            "2026-12-10T21:10:00Z",
+            "run_finished",
+            serde_json::json!({"status": finish_status}),
+        ));
+        let err = plan(&spans).expect_err("a stop never retries");
+        assert!(
+            matches!(err, Rejection::NotFailed { .. }),
+            "{finish_status}: the stop is not a failure"
+        );
+        let Rejection::NotFailed { state } = err else {
+            unreachable!()
+        };
+        assert_eq!(
+            state.as_deref(),
+            Some(state_word),
+            "{finish_status}: the refusal spells the folded state"
+        );
+        // And the button agrees.
+        assert_eq!(status(&spans).reason, "not_failed");
+    }
+}
+
 /// Pitfall: the root event missing. The failed run's `run_started`
 /// span must still be on file — a restart issued without its source
 /// event fails silently. An empty trace has no root event at all, and a
