@@ -385,3 +385,64 @@ fn a_bad_invocation_exits_2() {
     ));
     assert_eq!(code, 1);
 }
+
+// -------------------------------------------------------- `spiral ci poll`
+
+/// `spiral ci poll` gates usage before any gh read (issue #233): a
+/// missing PR number, a repo without an owner, an unknown flag and
+/// `--record` without `--item` all exit 2 with no stdout line and no
+/// network call.
+#[test]
+fn poll_rejects_usage_before_the_gh_read() {
+    for args in [
+        vec!["ci", "poll", "--repo", "owner/repo"],
+        vec!["ci", "poll", "--pr", "7"],
+        vec!["ci", "poll", "--repo", "noslash", "--pr", "7"],
+        vec![
+            "ci",
+            "poll",
+            "--repo",
+            "owner/repo",
+            "--pr",
+            "7",
+            "--nonsense",
+        ],
+        vec![
+            "ci",
+            "poll",
+            "--repo",
+            "owner/repo",
+            "--pr",
+            "7",
+            "--record",
+        ],
+        vec![
+            "ci",
+            "poll",
+            "--repo",
+            "owner/repo",
+            "--pr",
+            "7",
+            "--grace-s",
+            "abc",
+        ],
+    ] {
+        let output = run_ci(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.stdout.is_empty(), "{args:?} printed {stdout}");
+    }
+}
+
+/// The usage block names the poll face (issue #233): a bad `spiral ci`
+/// invocation prints the three subcommands including `poll`.
+#[test]
+fn the_ci_usage_names_the_poll_face() {
+    let output = run_ci(&["ci"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("usage: spiral ci poll --repo"),
+        "stderr was: {stderr}"
+    );
+}

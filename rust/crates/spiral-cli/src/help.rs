@@ -184,8 +184,8 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
         &[
             e(
                 "ci",
-                "spiral ci plan|manifest [...]",
-                "the CI pipeline optimizer: classify paths, validate manifests",
+                "spiral ci plan|manifest|poll [...]",
+                "the CI pipeline optimizer: classify paths, validate manifests, poll checks",
             ),
             e(
                 "automation",

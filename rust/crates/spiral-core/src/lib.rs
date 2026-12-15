@@ -14,6 +14,7 @@ pub mod batch;
 pub mod capabilities;
 pub mod chat;
 pub mod ci;
+pub mod ci_poll;
 pub mod context;
 pub mod cost;
 pub mod decide;

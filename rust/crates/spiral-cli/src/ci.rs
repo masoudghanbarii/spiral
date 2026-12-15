@@ -24,8 +24,10 @@
 //! ADR-0001 D4).
 
 use spiral_core::ci as optimizer;
+use spiral_core::ci_poll::{self, CheckReport, CheckStatus};
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::span::ItemRef;
+use spiral_exec::github::{GhCli, GitHub};
 use spiral_store::factory_files::load_factory;
 use spiral_store::trace::{spiral_home, AppendStatus, TraceStore};
 use std::collections::BTreeSet;
@@ -34,16 +36,17 @@ use std::path::{Path, PathBuf};
 use crate::ingest::UNVERSIONED;
 use crate::run;
 
-/// The usage block for the two `spiral ci` subcommands.
-pub const USAGE: &str = "usage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nclassify a pull request's changed file paths with the committed [ci]\nrules and print one JSON line: {\"classification\", \"full_ci\",\n\"selected\", \"skipped\", \"post_merge_manifest_validation\",\n\"allowlist_hits\", \"mode\", \"spans_recorded\"}; with --item and --record\nthe ci_classified and ci_jobs_selected spans are appended to the trace\nstore (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nvalidate the tree's declared check identifiers (rust/Cargo.toml\nworkspace members and the factory definition's frozen paths) against\nthe files that exist; prints one JSON line: {\"ok\", \"declared\",\n\"unresolved\", \"mode\"} with exit 0/1, and with --item and --record\nappends the ci_postmerge_verified or ci_postmerge_failed span (only\nunder [modes] optimize != off)\n";
+/// The usage block for the three `spiral ci` subcommands.
+pub const USAGE: &str = "usage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nclassify a pull request's changed file paths with the committed [ci]\nrules and print one JSON line: {\"classification\", \"full_ci\",\n\"selected\", \"skipped\", \"post_merge_manifest_validation\",\n\"allowlist_hits\", \"mode\", \"spans_recorded\"}; with --item and --record\nthe ci_classified and ci_jobs_selected spans are appended to the trace\nstore (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nvalidate the tree's declared check identifiers (rust/Cargo.toml\nworkspace members and the factory definition's frozen paths) against\nthe files that exist; prints one JSON line: {\"ok\", \"declared\",\n\"unresolved\", \"mode\"} with exit 0/1, and with --item and --record\nappends the ci_postmerge_verified or ci_postmerge_failed span (only\nunder [modes] optimize != off)\n\nusage: spiral ci poll --repo <owner/repo> --pr <n> [--expected <name,...>]\n           [--grace-s <s>] [--elapsed-s <s>] [--interval-s <s>]\n           [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nthe CI check poll (issue #233), the CI-wait step the daemon calls\nevery interval after opening the pull request: one bounded gh read of\nthe PR's status rollup folded into the grace-rule verdict and one JSON\nline printed ({\"verdict\", \"grace_budget_s\", \"grace_elapsed_s\",\n\"expected\", \"missing\", \"running\", \"checks\", \"spans_recorded\"}). While\na prerequisite check is pending or in progress the grace clock is\nreset to zero (held), so an aggregator check whose prerequisite jobs\nare still running can never expire the window; the clock only burns\nonce everything registered is terminal, and an expiry marks the run\nfailed with the reason \"grace period expired while waiting for\ndependent check registration\". --expected names the aggregator or\ndependent checks the merge waits on (comma-separated, repeatable);\n--grace-s is the window (default 300), --elapsed-s the clock the\ncaller carries back in (default 0), --interval-s the interval this\ncall waited (default 30). Exits 0 when every check is ready to merge,\n1 when the run is marked failed (a concluded check failure, or the\ngrace expiry), 3 while the caller should keep polling (held, waiting,\nin_grace), 2 on a usage error or a failed gh read\n";
 
 /// The `spiral ci` entry point; `args` is everything after `ci`.
 pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("plan") => plan(&args[1..]),
         Some("manifest") => manifest(&args[1..]),
+        Some("poll") => poll(&args[1..]),
         _ => {
-            eprintln!("spiral ci: expected 'plan' or 'manifest'\n\n{USAGE}");
+            eprintln!("spiral ci: expected 'plan', 'manifest' or 'poll'\n\n{USAGE}");
             2
         }
     }
@@ -395,5 +398,241 @@ fn manifest(input: &[String]) -> i32 {
         0
     } else {
         1
+    }
+}
+
+// ------------------------------------------------------------- #233: poll
+
+/// One parsed `spiral ci poll` flag set: the PR to poll, the expected
+/// dependent checks and the grace parameters, plus the shared record
+/// flags the other two subcommands parse.
+struct PollFlags {
+    repo: String,
+    pr: u64,
+    expected: Vec<String>,
+    grace_s: u64,
+    elapsed_s: u64,
+    interval_s: u64,
+    item: Option<ItemRef>,
+    record: bool,
+    run: Option<u64>,
+    root: PathBuf,
+    store: Option<PathBuf>,
+}
+
+fn parse_u64(raw: &str, name: &str) -> Option<u64> {
+    match raw.parse::<u64>() {
+        Ok(value) => Some(value),
+        Err(_) => {
+            eprintln!("spiral ci: {name} must be a number, got {raw}");
+            None
+        }
+    }
+}
+
+/// Parse the poll's flags; an unrecognized flag (or a missing value)
+/// prints and returns `None`.
+fn poll_flags(input: &[String]) -> Option<PollFlags> {
+    let mut flags = PollFlags {
+        repo: String::new(),
+        pr: 0,
+        expected: Vec::new(),
+        grace_s: 300,
+        elapsed_s: 0,
+        interval_s: 30,
+        item: None,
+        record: false,
+        run: None,
+        root: PathBuf::from("."),
+        store: None,
+    };
+    let mut i = 0;
+    while i < input.len() {
+        match input[i].as_str() {
+            "--repo" => {
+                i += 1;
+                match input.get(i) {
+                    Some(repo) => flags.repo = repo.clone(),
+                    None => {
+                        eprintln!("spiral: --repo requires a value");
+                        return None;
+                    }
+                }
+            }
+            "--pr" => {
+                let value = next_value(input, &mut i, "--pr")?;
+                flags.pr = parse_u64(&value, "--pr")?;
+            }
+            "--grace-s" | "--grace" => {
+                let value = next_value(input, &mut i, "--grace-s")?;
+                flags.grace_s = parse_u64(&value, "--grace-s")?;
+            }
+            "--elapsed-s" | "--elapsed" => {
+                let value = next_value(input, &mut i, "--elapsed-s")?;
+                flags.elapsed_s = parse_u64(&value, "--elapsed-s")?;
+            }
+            "--interval-s" | "--interval" => {
+                let value = next_value(input, &mut i, "--interval-s")?;
+                flags.interval_s = parse_u64(&value, "--interval-s")?;
+            }
+            "--expected" | "--expect" => {
+                let value = next_value(input, &mut i, "--expected")?;
+                flags.expected.extend(split_paths(&value));
+            }
+            "--item" | "--item=" => {
+                let value = next_value(input, &mut i, "--item")?;
+                match ItemRef::parse(&value) {
+                    Ok(item) => flags.item = Some(item),
+                    Err(e) => {
+                        eprintln!("spiral ci: {e}");
+                        return None;
+                    }
+                }
+            }
+            "--record" => flags.record = true,
+            "--root" => flags.root = PathBuf::from(next_value(input, &mut i, "--root")?),
+            "--store" => {
+                flags.store = Some(PathBuf::from(next_value(input, &mut i, "--store")?));
+            }
+            "--run" => {
+                let value = next_value(input, &mut i, "--run")?;
+                match value.parse::<u64>() {
+                    Ok(run_id) => flags.run = Some(run_id),
+                    Err(_) => {
+                        eprintln!("spiral ci: --run must be a run id");
+                        return None;
+                    }
+                }
+            }
+            other => {
+                if let Some(expected) = other.strip_prefix("--expected=") {
+                    flags.expected.extend(split_paths(expected));
+                } else if let Some(repo) = other.strip_prefix("--repo=") {
+                    flags.repo = repo.to_string();
+                } else {
+                    eprintln!("spiral ci: unrecognized flag {other}");
+                    return None;
+                }
+            }
+        }
+        i += 1;
+    }
+    if !flags.repo.contains('/') {
+        eprintln!("spiral ci: --repo must be owner/name, got {}", flags.repo);
+        return None;
+    }
+    if flags.pr == 0 {
+        eprintln!("spiral ci: --pr <number> is required");
+        return None;
+    }
+    Some(flags)
+}
+
+/// The rollup read (issue #233 handoff 4: "the daemon enters a CI-wait
+/// state that invokes the poller at a configurable interval" — the edge
+/// owns the one bounded gh read, the core owns the verdict): each gh
+/// check folded to the poll report, its dependency flag set from the
+/// expected names.
+fn checks_of(repo: &str, pr: u64, expected: &[String]) -> Result<Vec<CheckReport>, String> {
+    let github = GhCli::new();
+    let checks = github
+        .checks(repo, pr)
+        .map_err(|e| format!("the status rollup could not be read: {e}"))?;
+    Ok(checks
+        .iter()
+        .map(|check| CheckReport {
+            name: check.name.clone(),
+            status: CheckStatus::from_gh(&check.status, check.conclusion.as_deref()),
+            dependent: expected.contains(&check.name),
+        })
+        .collect())
+}
+
+/// `spiral ci poll` — the CI-wait step (issue #233): read the PR's
+/// status rollup through gh, evaluate the grace rule, print one JSON
+/// line, and return the exit code the daemon's loop acts on.
+fn poll(input: &[String]) -> i32 {
+    let Some(flags) = poll_flags(input) else {
+        return 2;
+    };
+    if flags.record && flags.item.is_none() {
+        eprintln!("spiral ci: --record requires --item owner/repo#issue");
+        return 2;
+    }
+
+    let reports = match checks_of(&flags.repo, flags.pr, &flags.expected) {
+        Ok(reports) => reports,
+        Err(e) => {
+            eprintln!("spiral ci: {e}");
+            return 2;
+        }
+    };
+    let rolled = ci_poll::poll(&reports, &flags.expected);
+    let grace = ci_poll::Grace::new(flags.grace_s);
+    let verdict = ci_poll::evaluate(&grace, flags.elapsed_s, flags.interval_s, &rolled);
+
+    let mut spans_recorded = false;
+    if flags.record {
+        let ts = run::now_utc();
+        let version = version_stamped(&flags.root);
+        let store = match store_of(flags.store.clone()) {
+            Ok(store) => store,
+            Err(e) => {
+                eprintln!("spiral ci: {e}");
+                return 1;
+            }
+        };
+        let span = ci_poll::poll_span(
+            flags.item.clone(),
+            flags.run,
+            &ts,
+            &version,
+            &grace,
+            &rolled,
+            &verdict,
+        );
+        if let Err(e) = store.append(&span) {
+            eprintln!("spiral ci: could not append the poll span: {e}");
+            return 1;
+        }
+        if let ci_poll::Verdict::Expired { missing, .. } = &verdict {
+            let span = ci_poll::expired_span(flags.item, flags.run, &ts, &version, missing);
+            if let Err(e) = store.append(&span) {
+                eprintln!("spiral ci: could not append the grace span: {e}");
+                return 1;
+            }
+        }
+        spans_recorded = true;
+    }
+
+    println!(
+        "{}",
+        serde_json::json!({
+            "verdict": verdict.name(),
+            "repo": flags.repo,
+            "pr": flags.pr,
+            "grace_budget_s": flags.grace_s,
+            "grace_elapsed_s": verdict.grace_elapsed_s(),
+            "grace_interval_s": flags.interval_s,
+            "expected": flags.expected,
+            "missing": rolled.missing,
+            "running": rolled.running,
+            "checks": rolled
+                .checks
+                .iter()
+                .map(|check| serde_json::json!({
+                    "name": check.name,
+                    "status": check.status.as_str(),
+                    "dependent": check.dependent,
+                }))
+                .collect::<Vec<_>>(),
+            "spans_recorded": spans_recorded,
+        })
+    );
+
+    match &verdict {
+        ci_poll::Verdict::Ready => 0,
+        _ if verdict.is_failed() => 1,
+        _ => 3,
     }
 }
