@@ -19,6 +19,7 @@ pub mod dora;
 pub mod experiment;
 pub mod factory;
 pub mod gate;
+pub mod help;
 pub mod hooks;
 pub mod ingest;
 pub mod intake;

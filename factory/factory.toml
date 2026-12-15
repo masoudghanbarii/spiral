@@ -390,23 +390,29 @@ reviewers = []
 # test verdicts and fixtures (the publish-gate, merge-block and
 # required-check suites). Every other limit is untouched.
 
+# issue #236: the ratchet moves for the CLI's grouped help and the
+# dashboard's accessibility contracts — the two new contract suites'
+# `.expect()`/unwrap-free verdicts (the help edge, the page
+# accessibility static contract) add 4 panicking calls; the production
+# layer (the help module, the dispatcher, the page additions) adds
+# none. Every other limit is untouched.
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 37
-since = "2026-12-15T06:31:00Z"
+since = "2026-12-15T07:04:00Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3213
-since = "2026-12-15T06:31:00Z"
+limit = 3217
+since = "2026-12-15T07:04:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-15T06:31:00Z"
+since = "2026-12-15T07:04:00Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-15T06:31:00Z"
+since = "2026-12-15T07:04:00Z"
 [flags]
 user_paths = ["rust/**", "factory/**"]
 exempt_paths = ["docs/**", "rust/**/*.md"]

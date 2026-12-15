@@ -32,6 +32,8 @@ padding:5px 6px;margin:3px 2px;font-size:11px}
 .lens{cursor:pointer}
 .lens:hover{color:var(--acc)}
 #refreshed{color:var(--dim);font-size:10px}
+button.lens{cursor:pointer;background:none;border:none;color:var(--acc);font:inherit;font-size:11px;padding:0}
+[aria-selected="true"]{outline:1px solid var(--acc)}
 .warnbar{border:1px solid var(--warn);border-radius:8px;padding:6px 10px;margin-bottom:10px;color:var(--warn)}
 a{color:var(--acc);text-decoration:none}
 button.rbtn{cursor:pointer;background:var(--panel);color:var(--acc);border:1px solid var(--line);
@@ -40,19 +42,22 @@ button.rbtn:disabled{cursor:not-allowed;color:var(--dim);opacity:.55}
 timeline{font-size:11px}
 </style></head><body>
 <h1>issue-agent — lifecycle</h1>
-<div class="sub">local · loopback 127.0.0.1 only · 5s while runs are active, backoff while idle · <span id="refreshed">—</span></div>
+<div class="sub">local · loopback 127.0.0.1 only · 5s while runs are active, backoff while idle · <span id="refreshed" aria-live="polite">—</span></div>
 <div id="warnbar"></div>
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
 <h2>Work items</h2><div class="panel" id="workitems"></div>
+<div id="retryAlert" role="alert" aria-live="assertive"></div>
 <h2>Pipeline board</h2><div class="panel" id="board"></div>
-<div id="stageBox" class="panel" style="display:none;margin-top:6px">
+<div id="stageBox" class="panel" style="display:none;margin-top:6px" role="dialog" aria-modal="true"
+aria-labelledby="stageTitle" aria-describedby="stageMeta" tabindex="-1">
 <div><b id="stageTitle"></b> <span class="dim" id="stageMeta"></span>
-<select id="stageStatus"><option value="">all</option><option value="in_flight">in flight</option><option value="success">success</option><option value="failed">failed</option></select>
-<input id="stageFilter" placeholder="filter item or run" style="margin-left:4px">
-<span class="lens" id="stageClose">✕ close</span></div>
+<select id="stageStatus" aria-label="stage status filter"><option value="">all</option><option value="in_flight">in flight</option><option value="success">success</option><option value="failed">failed</option></select>
+<input id="stageFilter" placeholder="filter item or run" style="margin-left:4px" aria-label="filter the stage history by item or run" aria-describedby="stageError">
+<span id="stageError" role="alert" style="margin-left:4px"></span>
+<button id="stageClose" type="button" class="lens">✕ close</button></div>
 <div id="stageRows" style="margin-top:4px"></div>
-<div class="lens" id="stageMore" style="display:none;margin-top:4px">load more…</div></div>
+<button id="stageMore" type="button" class="lens" style="display:none;margin-top:4px">load more…</button></div>
 <h2>Run scorecards</h2><div class="panel" id="scorecards"></div>
 <h2>Factory metrics</h2><div class="panel" id="metrics"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
@@ -98,7 +103,7 @@ if(r.snapshot==='complete')return '<code>'+esc(name)+'</code>'+
 return '';}
 function runRow(r,live){const el=r.total_run_s!=null?r.total_run_s:(r.duration_s!=null?r.duration_s:r.exit_duration_s);
 const phases=(r.queue_s!=null&&r.execution_s!=null)?'queue '+fmtS(r.queue_s)+' · execution '+fmtS(r.execution_s)+(r.wait_s?' · wait '+fmtS(r.wait_s):''):'';
-return '<tr><td>'+runPill(r)+'</td><td>#'+esc(r.issue)+'</td><td class="dim">'+
+return '<tr tabindex="0" data-row="1" aria-label="run of #'+esc(r.issue)+'"><td>'+runPill(r)+'</td><td>#'+esc(r.issue)+'</td><td class="dim">'+
 esc(String(r.repo||'').split('/')[1]||r.repo||'—')+'</td>'+
 '<td>'+esc(runLabel(r))+'</td><td>'+esc(r.run_id==null?'—':r.run_id)+'</td>'+
 '<td>'+shortIso(r.started_iso)+'</td><td title="'+esc((phases?'total run time — '+phases:'').trim())+'">'+(live?'<span class="dim">total '+fmtS(el)+'</span>':fmtS(el))+'</td>'+
@@ -129,11 +134,11 @@ function render(d){
 document.getElementById('refreshed').textContent='updated '+shortIso(d.generated_ts)+
 ' · parse_errors='+esc(d.parse_errors);
 const bars=[];
-if(d.error)bars.push('<div class="warnbar">⚠ lifecycle build failed: '+esc(d.error)+'</div>');
-if(d.parse_errors>0)bars.push('<div class="warnbar">⚠ '+esc(d.parse_errors)+
+if(d.error)bars.push('<div class="warnbar" role="alert">⚠ lifecycle build failed: '+esc(d.error)+'</div>');
+if(d.parse_errors>0)bars.push('<div class="warnbar" role="alert">⚠ '+esc(d.parse_errors)+
 ' malformed daemon-log lines were skipped (parse_errors>0)</div>');
 const s=d.stream||{};
-if(s.health==='down')bars.push('<div class="warnbar">⚠ smee stream down — gap '+(fmtS(s.gap_s))+
+if(s.health==='down')bars.push('<div class="warnbar" role="alert">⚠ smee stream down — gap '+(fmtS(s.gap_s))+
 (s.last_error?' (last error '+shortIso(s.last_error)+')':'')+'</div>');
 document.getElementById('warnbar').innerHTML=bars.join('');
 const inf=document.getElementById('inflight');
@@ -199,10 +204,15 @@ function retryCell(it){const r=it.retry||{};
  if(retryBusy===it.item)return pill('warn','retrying…');
  if(r.pending)return pill('warn','restarting…');
  if(it.state!=='failed')return '<span class="dim">—</span>';
- return '<button class="rbtn" data-item="'+esc(it.item)+'"'+
+ return '<button type="button" class="rbtn" data-item="'+esc(it.item)+'"'+
  (r.allowed===false?' disabled':'')+
  ' title="'+esc(r.allowed===false?'retry unavailable: '+String(r.reason||'').replace(/_/g,' '):'retry the last failed run')+
  '">retry</button>';}
+// The retry refusal message renders into the #retryAlert region
+// (role="alert", aria-live="assertive") so a screen reader announces it;
+// the native dialog stays for sighted operators (issue #236).
+function retryAlert(msg){document.getElementById('retryAlert').innerHTML=
+ '<div class="warnbar" role="alert">retry: '+esc(String(msg))+'</div>';}
 async function retryItem(item){if(retryBusy)return;
  if(!confirm('retry the last failed run of '+item+'?'))return;
  retryBusy=item;pollItems();
@@ -210,8 +220,8 @@ async function retryItem(item){if(retryBusy)return;
   {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
   const data=await res.json().catch(function(){return null;});
   if(!res.ok){const msg=(data&&(data.message||data.error))||('HTTP '+res.status);
-   alert('retry refused ('+res.status+'): '+msg);}
- }catch(e){alert('retry failed: '+e);}
+   retryAlert('refused ('+res.status+'): '+msg);}
+ }catch(e){retryAlert('failed: '+e);}
  finally{retryBusy=null;pollItems();}}
 function initRetryEvents(){const el=document.getElementById('workitems');
  el.addEventListener('click',function(e){const t=e.target;const btn=t&&t.closest?t.closest('button.rbtn'):null;
@@ -219,7 +229,7 @@ function initRetryEvents(){const el=document.getElementById('workitems');
 function renderItems(d){const el=document.getElementById('workitems');
 const items=d.items||[];
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
-rows='';items.forEach(it=>{rows+='<tr><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+
+rows='';items.forEach(it=>{rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+
 '</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'—')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';
@@ -229,7 +239,7 @@ const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'ve
 const STAGE_DEBOUNCE_MS=300;
 function debounce(fn,ms){let timer=null;return function(){clearTimeout(timer);const self=this,args=arguments;timer=setTimeout(function(){fn.apply(self,args);},ms);};}
 function runStatusPill(s){const cls=s==='success'?'ok':(s==='failed'?'bad':'warn');return pill(cls,esc(s==null?'in flight':String(s).replace('_',' ')));}
-function stageRunRow(r){return '<div class="card">'+runStatusPill(r.status)+' <b>run '+esc(r.run)+'</b>'+
+function stageRunRow(r){return '<div class="card" tabindex="0" data-row="1">'+runStatusPill(r.status)+' <b>run '+esc(r.run)+'</b>'+
 (r.item?' <code>'+esc(r.item)+'</code>':'')+' <span class="dim">'+shortIso(r.first_ts)+' → '+
 shortIso(r.last_ts)+' · '+esc(r.touches)+' span(s) · kind '+esc(r.last_kind||'')+
 ' · chain '+(r.chain&&r.chain.length?esc(r.chain.join(', ')):'—')+
@@ -245,8 +255,12 @@ try{const res=await fetch('/api/stage_history?'+stageParams(reset),{cache:'no-st
 if(!res.ok)throw new Error('HTTP '+res.status);const d=await res.json();
 if(reset)stageState.items=[];
 stageState.items=stageState.items.concat(d.runs||[]);
-stageState.cursor=d.next_cursor||null;renderStage(d);}catch(e){
-document.getElementById('stageRows').innerHTML='<span class="dim">stage history fetch failed: '+esc(String(e))+'</span>';}}
+stageState.cursor=d.next_cursor||null;renderStage(d);
+const err=document.getElementById('stageError');err.textContent='';
+document.getElementById('stageFilter').removeAttribute('aria-invalid');}catch(e){
+const err=document.getElementById('stageError');
+err.textContent='stage history fetch failed: '+esc(String(e));
+document.getElementById('stageFilter').setAttribute('aria-invalid','true');}}
 function renderStage(d){document.getElementById('stageMeta').textContent=
 (d.total==null?'—':d.total)+' run(s)'+(d.parse_errors?', parse_errors='+d.parse_errors:'');
 document.getElementById('stageRows').innerHTML=stageState.items.map(stageRunRow).join('')||
@@ -258,23 +272,70 @@ document.getElementById('stageFilter').value='';document.getElementById('stageSt
 document.getElementById('stageTitle').textContent='stage · '+stage;
 document.getElementById('stageRows').innerHTML='<span class="dim">loading…</span>';
 document.getElementById('stageMore').style.display='none';
-document.getElementById('stageBox').style.display='';loadStage(true);}
+const box=document.getElementById('stageBox');
+stageLastFocus=document.activeElement;box.style.display='';loadStage(true);
+issueFocus(box);}
+function issueFocus(box){const target=focusablesIn(box)[0]||box;target.focus();}
+function focusablesIn(box){return Array.prototype.slice.call(
+ box.querySelectorAll('button,select,input,[tabindex]')).filter(function(el){
+ return el.offsetParent!==null&&el.tabIndex>=0&&!el.disabled;});}
+function stopStage(){document.getElementById('stageBox').style.display='none';
+ stageState.stage=null;stageState.items=[];
+ restore();const err=document.getElementById('stageError');
+ err.textContent='';document.getElementById('stageFilter').removeAttribute('aria-invalid');}
+function restore(){if(stageLastFocus){stageLastFocus.focus();stageLastFocus=null;}}
+// The focus trap of the stage drawer (issue #236): while the drawer is
+// open, Tab and Shift+Tab cycle within it and Escape dismisses it —
+// keyboard focus never reaches the background content.
+function stageTrap(ev){const box=document.getElementById('stageBox');
+ if(box.style.display==='none')return;
+ if(ev.key==='Escape'){stopStage();return;}
+ if(ev.key!=='Tab')return;
+ const els=focusablesIn(box);if(!els.length)return;
+ const first=els[0],last=els[els.length-1];
+ if(ev.shiftKey&&document.activeElement===first){ev.preventDefault();last.focus();}
+ else if(!ev.shiftKey&&document.activeElement===last){ev.preventDefault();first.focus();}
+ else if(!box.contains(document.activeElement)){ev.preventDefault();first.focus();}}
+let stageLastFocus=null;
 const stageFilterChanged=debounce(function(){stageState.cursor=null;stageState.items=[];loadStage(true);},STAGE_DEBOUNCE_MS);
+// The list keyboard navigation (issue #236): ArrowUp/ArrowDown walk a
+// rendered list's focusable rows (roving highlight with aria-selected),
+// Home/End jump to the ends; Escape is the drawer's dismissal. Tab keeps
+// its browser semantics (the next control), so the lists stay composable
+// with the rest of the page's tab order.
+const NAV_KEYS={'ArrowDown':1,'ArrowUp':1,'Home':1,'End':1};
+function makeListNavigable(id,sel){const el=document.getElementById(id);
+ el.addEventListener('keydown',function(ev){if(!NAV_KEYS[ev.key])return;
+  const items=Array.prototype.slice.call(el.querySelectorAll(sel));if(!items.length)return;
+  let i=items.indexOf(document.activeElement);
+  if(ev.key==='ArrowDown')i=i<0?0:Math.min(items.length-1,i+1);
+  else if(ev.key==='ArrowUp')i=i<0?0:Math.max(0,i-1);
+  else if(ev.key==='Home')i=0;else i=items.length-1;
+  ev.preventDefault();
+  items.forEach(function(n){n.setAttribute('aria-selected',n===items[i]?'true':'false');});
+  items[i].focus();});}
 function initStageEvents(){
 const input=document.getElementById('stageFilter');
 input.addEventListener('input',function(){stageState.filter=input.value.trim();stageFilterChanged();});
 const select=document.getElementById('stageStatus');
 select.addEventListener('change',function(){stageState.status=select.value;stageState.cursor=null;stageState.items=[];loadStage(true);});
-document.getElementById('stageClose').addEventListener('click',function(){
-document.getElementById('stageBox').style.display='none';stageState.stage=null;stageState.items=[];});
-document.getElementById('stageMore').addEventListener('click',function(){loadStage(false);});}
+const box=document.getElementById('stageBox');
+box.addEventListener('keydown',stageTrap);
+document.getElementById('stageClose').addEventListener('click',stopStage);
+document.getElementById('stageMore').addEventListener('click',function(){loadStage(false);});
+document.getElementById('board').addEventListener('click',function(e){const b=e.target&&e.target.closest?e.target.closest('button.lbtn[data-stage]'):null;
+ if(b)openStageDrawer(b.getAttribute('data-stage'),'');});
+makeListNavigable('workitems','tr[data-row]');
+makeListNavigable('stageRows','[data-row]');}
 function renderBoard(d){const items=d.items||[];const cols={};
 BOARD.forEach(function(stage){cols[stage]=[];});
 items.forEach(function(it){cols[STATE_TO_STAGE[String(it.state||'')]||'intake'].push(it);});
 let out='<table style="table-layout:fixed"><tr>';
 BOARD.forEach(function(stage){const clickable=stage!=='failed';
-out+='<th'+(clickable?' class="lens" onclick="openStageDrawer(\''+stage+'\')" title="open stage history"':'')+'>'+
-stage+' <span class="dim">'+cols[stage].length+'</span></th>';});
+const count='<span class="dim">'+cols[stage].length+'</span>';
+out+=clickable?('<th><button type="button" class="lens lbtn" data-stage="'+stage+
+ '" title="open stage history">'+stage+' '+count+'</button></th>')
+:('<th>'+stage+' '+count+'</th>');});
 out+='</tr></table><table style="table-layout:fixed"><tr>';
 BOARD.forEach(function(stage){out+='<td style="vertical-align:top">';
 cols[stage].forEach(function(it){out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+
