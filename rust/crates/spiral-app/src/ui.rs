@@ -73,6 +73,7 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             Screen::Factory => factory_screen(state, ui),
             Screen::Triggers => triggers_screen(state, ui),
             Screen::MergeGate => merge_gate_screen(state, ui),
+            Screen::Dora => dora_screen(state, ui),
         });
     });
 
@@ -289,6 +290,15 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         .clicked()
     {
         msgs.push(Msg::ShowScreen(Screen::MergeGate));
+    }
+    // The DORA metrics entry (issue #239): the delivery metrics panel,
+    // beside the merge gate's.
+    ui.add_space(2.0);
+    if ui
+        .selectable_label(state.screen == Screen::Dora, "DORA")
+        .clicked()
+    {
+        msgs.push(Msg::ShowScreen(Screen::Dora));
     }
 
     msgs
@@ -1158,6 +1168,73 @@ fn outcome_rows(id: &str, outcomes: &[MergeGateOutcome], ui: &mut Ui) {
             ui.end_row();
         }
     });
+}
+
+/// The DORA metrics screen (issue #239): the four delivery metrics for
+/// every repository-week the store folds — the panels paint what
+/// [`Msg::DoraLoaded`] delivered, nothing here folds.
+fn dora_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    ui.heading("DORA metrics");
+    let msgs = Vec::new();
+
+    let Some(report) = &state.dora else {
+        ui.label("No DORA report yet — the whole trace store folds on entry.");
+        return msgs;
+    };
+    if report.rows.is_empty() {
+        ui.label("No deployments or reverts in the traces yet — run `spiral ingest`.");
+        return msgs;
+    }
+
+    ScrollArea::vertical().show(ui, |ui| {
+        // One row per repository-week, core's sort order (repo, then
+        // ISO year, then week): the four metrics with the counts they
+        // mediate — rate and medians answer `n/a` through [`duration`]
+        // and `format_rate` on their empty populations.
+        ui.add_space(4.0);
+        ui.heading(format!("Weekly rows ({})", report.rows.len()));
+        egui::Grid::new("dora_rows").striped(true).show(ui, |ui| {
+            ui.strong("repo");
+            ui.strong("week");
+            ui.strong("deploys");
+            ui.strong("lead time");
+            ui.strong("failure rate");
+            ui.strong("restore time");
+            ui.strong("incomplete");
+            ui.end_row();
+            for row in &report.rows {
+                ui.label(&row.repo);
+                ui.label(&row.week);
+                ui.label(row.deployment_frequency.to_string());
+                ui.label(duration(row.lead_time_median_s));
+                ui.label(format_rate(row.change_failure_rate));
+                ui.label(duration(row.time_to_restore_median_s));
+                // The incompleteness bucket, one number: lead-time
+                // and restore incompletes plus the unlinked
+                // reverts — the screen links nothing through.
+                ui.label(
+                    (row.lead_time_incomplete
+                        + row.time_to_restore_incomplete
+                        + row.unlinked_reverts)
+                        .to_string(),
+                );
+                ui.end_row();
+            }
+        });
+
+        // The unlinked reverts: the fold's warnings, verbatim — the
+        // excluded-but-counted reverts the operator fixes at the
+        // emitter.
+        if !report.warnings.is_empty() {
+            ui.add_space(8.0);
+            ui.heading(format!("Warnings ({})", report.warnings.len()));
+            for warning in &report.warnings {
+                ui.label(format!("⚠️ {warning}"));
+            }
+        }
+    });
+
+    msgs
 }
 
 /// One draft field as its editable text — the key names the field.

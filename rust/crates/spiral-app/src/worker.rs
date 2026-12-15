@@ -73,6 +73,11 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             Effect::LoadMergeGate => {
                 let _ = out.send(Msg::MergeGateLoaded(read_merge_gate(&home, Path::new("."))));
             }
+            // The DORA report (issue #239): the whole store's spans
+            // folded into per-repository ISO-week rows — reads only.
+            Effect::LoadDora => {
+                let _ = out.send(Msg::DoraLoaded(read_dora(&home)));
+            }
             Effect::CreateTrigger(rule) => {
                 let _ = out.send(Msg::TriggersWritten(create_trigger(&home, &rule)));
             }
@@ -368,6 +373,24 @@ pub fn read_merge_gate(home: &Path, root: &Path) -> Result<MergeGateView, String
         observations,
         evaluations,
     })
+}
+
+/// The DORA report read (issue #239), the worker side of
+/// `Effect::LoadDora`: the whole trace store — every item's spans plus
+/// the fleet file's item-less ones (`attrs.repo`-attributed rollback
+/// records ride there) — folded by [`spiral_core::dora::dora_report`]
+/// into per-repository ISO-week rows. Fail-soft per the app's contract
+/// (ADR-0001 D15): a store that does not open is the error string the
+/// screen shows, never a panic.
+pub fn read_dora(home: &Path) -> Result<spiral_core::dora::DoraReport, String> {
+    let store = TraceStore::open(home).map_err(|e| e.to_string())?;
+    let (spans_by_item, _) = store
+        .read_all_items()
+        .map_err(|e| e.to_string())?
+        .into_spans();
+    let mut spans = spans_by_item.into_values().flatten().collect::<Vec<_>>();
+    spans.extend(store.fleet_spans());
+    Ok(spiral_core::dora::dora_report(&spans))
 }
 
 /// One recorded outcome: the span's item text (when it carried one),

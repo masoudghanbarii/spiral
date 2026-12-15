@@ -21,6 +21,7 @@ pub mod defects;
 pub mod delivery;
 pub mod delivery_gaps;
 pub mod diff_guard;
+pub mod dora;
 pub mod error_classification;
 pub mod experiment;
 pub mod factory;

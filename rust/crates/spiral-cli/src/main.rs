@@ -22,6 +22,7 @@ use spiral_cli::automation;
 use spiral_cli::batch;
 use spiral_cli::ci;
 use spiral_cli::credproxy;
+use spiral_cli::dora;
 use spiral_cli::experiment;
 use spiral_cli::factory;
 use spiral_cli::gate;
@@ -68,6 +69,7 @@ fn main() {
         Some("sync") => std::process::exit(sync::run(&argv[1..])),
         Some("triggers") => std::process::exit(triggers::run(&argv[1..])),
         Some("metrics") => std::process::exit(metrics::run(&argv[1..])),
+        Some("dora") => std::process::exit(dora::run(&argv[1..])),
         Some("models") => std::process::exit(models::run(&argv[1..])),
         Some("migrate") => std::process::exit(migrate::run(&argv[1..])),
         Some("owner") => std::process::exit(owner::run(&argv[1..])),

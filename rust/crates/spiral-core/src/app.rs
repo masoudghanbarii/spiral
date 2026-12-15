@@ -45,6 +45,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use crate::decide::{base_mode, effective_mode, Capability, ACTION_SHADOW, CONTRADICTION};
+use crate::dora::DoraReport;
 use crate::experiment::{experiments_from_spans, Experiment};
 use crate::factory::{Budgets, Factory, Mode};
 use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
@@ -1320,6 +1321,11 @@ pub enum Screen {
     /// and observation — the observe mode's read the operator promotes
     /// the gate from.
     MergeGate,
+    /// The DORA metrics view (issue #239): the four delivery metrics —
+    /// lead time, deployment frequency, change failure rate, time to
+    /// restore — folded per repository per ISO week, with the
+    /// incompleteness and unlinked-revert buckets beside them.
+    Dora,
 }
 
 /// The merge-gate screen's rule row (issue #235): core's copy of the
@@ -1488,6 +1494,9 @@ pub struct AppState {
     /// The merge-gate view (issue #235), once `Msg::MergeGateLoaded`
     /// delivered it; `None` until the first load — the screen says so.
     pub merge_gate: Option<MergeGateView>,
+    /// The DORA metrics report (issue #239), once `Msg::DoraLoaded`
+    /// delivered it; `None` until the first load — the screen says so.
+    pub dora: Option<DoraReport>,
     /// The selected item's manual-run press (issue #141), still in its
     /// brief confirmation window: the item pressed and the tick it was
     /// pressed at. The button pulses for [`FORCE_START_ACK_SECONDS`]
@@ -1602,6 +1611,9 @@ pub enum Msg {
     /// `Effect::LoadMergeGate` finished (issue #235): the tripwire's
     /// view, or the read error the screen shows.
     MergeGateLoaded(Result<MergeGateView, String>),
+    /// `Effect::LoadDora` finished (issue #239): the per-repository
+    /// weekly DORA report, or the read error the screen shows.
+    DoraLoaded(Result<DoraReport, String>),
     /// The operator typed into the triggers screen's create form: the
     /// whole draft, replaced.
     SetTriggerDraft(TriggerDraft),
@@ -1705,6 +1717,10 @@ pub enum Effect {
     /// gate's recorded outcomes off the traces, answered with
     /// `Msg::MergeGateLoaded`.
     LoadMergeGate,
+    /// Read the DORA metrics report (issue #239): the whole trace
+    /// store folded into per-repository ISO-week rows, answered with
+    /// `Msg::DoraLoaded`.
+    LoadDora,
     /// Create one trigger rule through the worker (issue #131): the
     /// rules are configuration, not spans — the app's read-only
     /// contract on the trace store (ADR-0001 D15) constrains the spans
@@ -2362,6 +2378,17 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // does not blank the screen.
             Vec::new()
         }
+        Msg::DoraLoaded(Ok(report)) => {
+            // A fresh report replaces everything the screen holds.
+            state.dora = Some(report);
+            Vec::new()
+        }
+        Msg::DoraLoaded(Err(_)) => {
+            // The report does not read: the screen shows the hint
+            // instead — keep the last good report so a transient read
+            // failure does not blank the screen.
+            Vec::new()
+        }
         Msg::SetTriggerDraft(draft) => {
             state.trigger_draft = draft;
             Vec::new()
@@ -2806,6 +2833,8 @@ fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
         vec![Effect::LoadTriggers]
     } else if screen == Screen::MergeGate {
         vec![Effect::LoadMergeGate]
+    } else if screen == Screen::Dora {
+        vec![Effect::LoadDora]
     } else {
         Vec::new()
     }

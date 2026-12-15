@@ -2291,6 +2291,17 @@ fn test_scheduling_route_is_read_only() {
     assert!(server::DASHBOARD_SCOPES.contains(&"read:scheduling"));
 }
 
+/// The DORA route is read-only (issue #239): the weekly metrics fold
+/// off the traces — a GET needs `read:dora`, and nothing writes.
+#[test]
+fn test_dora_route_is_read_only() {
+    let read = server::route_permission("GET", "/api/dora", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "dora");
+    assert!(server::route_permission("POST", "/api/dora", "").is_none());
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:dora"));
+}
+
 /// The scheduling endpoint reads the fleet's snapshots and the plan
 /// preview off the traces (issue #242): the queued item (its labels
 /// read from the queued span) waits and the pass dispatches it, the

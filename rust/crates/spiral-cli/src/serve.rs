@@ -20,6 +20,7 @@
 //! the port of the original Python dashboard that issue #56 removed
 //! once this server took over.
 
+use crate::dora::dora_payload;
 use crate::metrics::metrics_payload;
 use serde_json::json;
 use serde_json::Value;
@@ -2732,6 +2733,64 @@ fn scheduling_payload(home: &PathBuf) -> Value {
     })
 }
 
+// ------------------------------------------------------ the DORA read (#239)
+
+/// GET /api/dora (issue #239) — the DORA delivery metrics per
+/// repository and ISO week, fail-soft like every read here: a store
+/// that cannot open answers `{"rows": [], "warnings": [], "error": …}`,
+/// never a 500 and never a panic past the HTTP surface. The optional
+/// `?repo=owner/repo` narrows to one repository; `?from=YYYY-MM-DD&to=
+/// YYYY-MM-DD` narrows to a week-granular range (the bounds' boundary
+/// weeks included whole). An unreadable bound is no bound — the house
+/// rule `?last=` and `?fresh_s=` follow: a typo never hides the report
+/// behind an error.
+fn api_dora(options: &Options, query: &str) -> Vec<u8> {
+    let (repo, from, to) = parse_dora_query(query);
+    let home = resolve_home(options);
+    let payload = match std::panic::catch_unwind(|| {
+        dora_payload(
+            &home.to_string_lossy(),
+            repo.as_deref(),
+            from.as_deref(),
+            to.as_deref(),
+        )
+    }) {
+        Ok(Ok(payload)) => payload,
+        Ok(Err(e)) => serde_json::json!({
+            "rows": [],
+            "warnings": [],
+            "error": e.chars().take(200).collect::<String>(),
+        }),
+        Err(_) => serde_json::json!({
+            "rows": [],
+            "warnings": [],
+            "error": "RuntimeError: dora read panicked",
+        }),
+    };
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The `?repo=&from=&to=` query of the DORA read — the repository
+/// segment percent-decoded (the page links encode `owner/repo`), the
+/// date bounds taken verbatim for the strict `YYYY-MM-DD` parse.
+fn parse_dora_query(query: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let mut params = (None, None, None);
+    for pair in query.split('&') {
+        if let Some(value) = pair.strip_prefix("repo=") {
+            params.0 = (!value.is_empty()).then(|| percent_decode(value));
+        } else if let Some(value) = pair.strip_prefix("from=") {
+            params.1 = (!value.is_empty()).then(|| value.to_string());
+        } else if let Some(value) = pair.strip_prefix("to=") {
+            params.2 = (!value.is_empty()).then(|| value.to_string());
+        }
+    }
+    params
+}
+
 /// One item's review row: the current round (token, SHA, reviewer,
 /// requested stamp), the fold state, the merge verdict when the factory
 /// gates the repo, and the item's recorded decisions.
@@ -3732,7 +3791,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// The loopback console's scopes: every read of the shipped dashboard
 /// plus its retry button, the real-time stream, and the provenance
 /// fields the work-item cards render.
-pub const DASHBOARD_SCOPES: [&str; 21] = [
+pub const DASHBOARD_SCOPES: [&str; 22] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -3766,6 +3825,9 @@ pub const DASHBOARD_SCOPES: [&str; 21] = [
     // The scheduling console (issue #242): the dashboard reads the
     // fleet scheduler's configuration and the current plan preview.
     "read:scheduling",
+    // The DORA metrics console (issue #239): the dashboard reads the
+    // per-repository weekly delivery metrics for its fleet panel.
+    "read:dora",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -3827,6 +3889,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/reviews") => resource_route("reviews"),   // issue #129
         ("GET", "/api/merge_gate") => resource_route("merge_gate"), // issue #235
         ("GET", "/api/scheduling") => resource_route("scheduling"), // issue #242
+        ("GET", "/api/dora") => resource_route("dora"),         // issue #239
         ("GET", "/api/sessions") => resource_route("sessions"), // issue #149
         ("GET", "/api/batch") => resource_route("batch"),       // issue #264
         // The stream upgrade: `?item=` narrows the subscription (and
@@ -4741,6 +4804,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_merge_gate(options) // issue #235
     } else if path == "/api/scheduling" {
         api_scheduling(options) // issue #242
+    } else if path == "/api/dora" {
+        api_dora(options, &query) // issue #239
     } else if path == "/api/sessions" {
         // The session list (issue #149): the field gate rides the
         // caller's credential; `?item=` narrows one work item's
