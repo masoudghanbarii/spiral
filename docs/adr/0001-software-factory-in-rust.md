@@ -141,6 +141,7 @@ Work item states: `Seen`, `Queued`, `Building`, `Verifying`, `Merged`, `Released
   - every unreleased item has a passing verifier verdict,
   - no rollback inside `release.quiet_minutes`,
   - every unreleased change that touches a `soak_paths` entry has completed its soak.
+- **Merge gating.** Before a merge lands the feature-flag gate ([flags], D17) can hold a user-facing pull request behind a defaulted-off flag: merge is not release, and the flip is the auditable policy edit.
 - The executor ships with the target repo's own mechanism (a GitHub Release, or a tag for repos without CD). Existing gates in the target pipeline stay as they are.
 - **Post-release watch.** For targets with a deploy step, Spiral probes health for `watch.minutes` and compares against the pre-release baseline. On degradation it rolls back by re-releasing the previous tag through the same pipeline, records the event, and opens an issue that links the release and the items in it.
 - **Irreversible effects.** A rollback cannot undo side effects such as executed trades or destructive data changes. Paths that can cause them are listed per target in `soak_paths` and must pass an automated soak first. This is a rule the system enforces. It is not an approval.
@@ -341,7 +342,17 @@ A fast run on `master` is never accepted as proof. Agent pull requests are often
 
 **What this accepts.** A self-hosted runner executes pull-request code on the owner's machine as the owner's user. That is already true of the builder agents, which run there with the same access. The repository stays private, pull requests from forks are not accepted, and agents cannot change the workflows, `scripts/ci.sh` or the release gate.
 
-End to end, for one change: issue, builder run, pull request, `ci.yml` (full) and `guard.yml`, verifier status, merge, `ci.yml` (fast), release policy, GitHub Release, `release.yml` gate, build, publish, deliver, health check, `deployed` marker or rollback.
+End to end, for one change: issue, builder run, pull request, `ci.yml` (full) and `guard.yml`, verifier status, feature-flag gate (D17), merge, `ci.yml` (fast), release policy, GitHub Release, `release.yml` gate, build, publish, deliver, health check, `deployed` marker or rollback.
+
+### D17. Feature-flag gate: a merge is not a release (issue #238)
+
+A pull request that changes user-facing behavior is held behind a named, defaulted-off flag, so an agent merge can land green and still ship nothing users can see until the flag is deliberately flipped.
+
+- **The policy is factory code.** The gate's settings are the `[flags]` table of `factory.toml` (D9): the `user_paths` globs that make a diff user-facing, `exempt_paths` subtracted from them, the `naming` glob a flag name must match, `require` (off = observe, the same promotion shape as D10), and `enabled` — the single auditable site of every flip, one deliberate edit per release.
+- **The declaration is the pull request.** The builder declares its gates with one `Flags:` line in the pull-request body, comma-separated names. A user-facing diff that declares nothing, or names something off the convention, parks the run (issue #238): a `flag_gate_parked` span records the hold, no `pr_merged` fact follows, and the item never reaches the release — so the issue stays open, the same no-close path the daemon guarantees (#16).
+- **Flags evaluate strictly: absent means off.** The registry reads the policy's `enabled` list, `SPIRAL_FLAG_<NAME>` environment variables, or a `name = <bool>` config file; an empty registry (the default) keeps every feature dark, and a feature whose flag is configured nowhere can never become visible from its own merge.
+- **The darkness is audited.** A gated merge appends a `flag_evaluated` companion to its `pr_merged` fact recording the flag and whether it was dark at merge time. The release audit trail answers "when did this turn on?" with the trace's dark-merge record plus the `factory.toml` diff that flipped it. `auto_flip` only computes when a flip is due; no flip is ever automatic.
+- **The gate is opt-in per definition.** A factory with no `[flags]` table folds exactly as before, so existing definitions need no edit and the gate cannot appear uninvited.
 
 ## 3. Architecture
 

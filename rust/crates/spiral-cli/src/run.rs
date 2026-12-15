@@ -149,6 +149,7 @@ pub fn run(flags: &[String]) -> i32 {
                 &factory.trusted_authors,
                 &views,
                 &factory_version,
+                factory.flags.as_ref(),
                 &now,
             );
             if report.errors > 0 {

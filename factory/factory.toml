@@ -365,15 +365,23 @@ reviewers = []
 # holds) — so the whole raise is test verdicts and fixtures. Every
 # other limit is untouched.
 
+# issue #238: the ratchet moves for the feature-flag gate — merge is not
+# release. The pure gate (`spiral_core::flags`, the verdict and the two
+# span builders) carries zero panicking calls and no lint suppression in
+# production code; every raise is test verdicts plus the one
+# `too_many_arguments` allow the pub `ingest_github` signature shares
+# with its `ingest_item` sibling (the new `flags` policy rides beside
+# the existing parameters). Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 36
-since = "2026-12-14T23:09:49Z"
+limit = 37
+since = "2026-12-15T05:00:00Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3196
-since = "2026-12-15T03:00:00Z"
+limit = 3201
+since = "2026-12-15T04:30:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
@@ -382,3 +390,20 @@ since = "2026-12-14T23:09:49Z"
 name = "unsafe_blocks"
 limit = 8
 since = "2026-12-14T23:09:49Z"
+
+# ---- the feature-flag gate (issue #238) -------------------------------------
+# Merge is not release: a pull request that changes user-facing behavior
+# (rust/**, factory/** — the code the daemon runs and the policy the
+# daemon enforces) must name its gate with a `Flags:` line in the pull
+# request body. A flag with no configuration anywhere evaluates off, so
+# a gated merge ships dark: the behavior lands and stays invisible until
+# the name is added to `enabled` — the deliberate, auditable flip, one
+# edit of this file per release. `naming` holds the convention a flag
+# name must match (`spiral.`, the repo's own prefix); `auto_flip` stays
+# unset — flips are never automatic, only due-detected.
+[flags]
+user_paths = ["rust/**", "factory/**"]
+exempt_paths = ["docs/**", "rust/**/*.md"]
+naming = "spiral.*"
+enabled = []
+require = true

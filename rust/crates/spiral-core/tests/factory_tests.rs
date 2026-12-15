@@ -50,6 +50,117 @@ fn the_committed_factory_files_parse_and_validate() {
     assert!(factory.target("someone/else").is_none());
 }
 
+// ---------------------------------------------------------------------------
+// the feature-flag gate (issue #238)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_committed_flags_policy_is_the_issue_238_gate() {
+    let flags = committed_factory()
+        .flags
+        .expect("the committed factory declares the [flags] gate");
+    assert_eq!(flags.user_paths, vec!["rust/**", "factory/**"]);
+    assert_eq!(flags.exempt_paths, vec!["docs/**", "rust/**/*.md"]);
+    assert_eq!(flags.naming.as_deref(), Some("spiral.*"));
+    assert!(flags.enabled.is_empty(), "the flip is deliberate: none yet");
+    assert!(flags.require);
+    assert!(flags.auto_flip.is_none(), "flips are never automatic");
+}
+
+#[test]
+fn the_flags_table_parses_and_rejects_unknown_keys() {
+    use spiral_core::flags::FlagPolicy;
+    let parsed: FlagPolicy = toml::from_str(
+        "user_paths = [\"rust/**\"]\nnaming = \"spiral.*\"\nenabled = []\nrequire = true\n",
+    )
+    .expect("the [flags] table parses");
+    assert_eq!(parsed.user_paths, vec!["rust/**".to_string()]);
+    assert!(parsed.require);
+    // An entry of the table the policy does not know is a typo: the
+    // schema refuses it (the same denial the top level carries).
+    let parsed: Result<FlagPolicy, _> = toml::from_str("user_paths = []\nsurprise = true\n");
+    assert!(parsed.is_err(), "an unknown [flags] key is rejected");
+}
+
+#[test]
+fn a_flags_table_on_the_factory_round_trips_through_the_schema() {
+    // The canonical minimal factory plus the gate's table.
+    let text = format!(
+        "{}\n# issue #238\n\n[flags]\nuser_paths = [\"rust/**\"]\n\
+         exempt_paths = [\"docs/**\"]\nnaming = \"spiral.*\"\n\
+         enabled = []\nrequire = true\n\n[flags.auto_flip]\n\
+         after_release_minutes = 480\n",
+        owned_factory(None)
+    );
+    let factory = Factory::parse(&text).expect("the factory parses");
+    let flags = factory
+        .flags
+        .as_ref()
+        .expect("the [flags] table lands on the factory");
+    assert_eq!(flags.user_paths, vec!["rust/**".to_string()]);
+    assert_eq!(
+        flags.auto_flip.map(|rule| rule.after_release_minutes),
+        Some(480)
+    );
+    // The export keeps the table: a factory round trip is lossless.
+    let export = toml::to_string(&factory).expect("the factory exports");
+    assert!(export.contains("[flags]"), "the table survives the export");
+    assert!(
+        export.contains("user_paths = [\"rust/**\"]"),
+        "the policy survives the export"
+    );
+}
+
+#[test]
+fn the_flags_hygiene_errors_read_the_operators_way() {
+    use spiral_core::flags::FlagPolicy;
+    let factory = committed_factory();
+    let invariants = committed_invariants();
+    // require without user paths: a gate that can never name a
+    // user-facing change is a misconfiguration.
+    let mut bad = factory.clone();
+    bad.flags = Some(FlagPolicy {
+        user_paths: Vec::new(),
+        ..bad.flags.clone().unwrap_or_default()
+    });
+    let errors = validate(&bad, &invariants).err();
+    let errors = errors.as_deref().unwrap_or(&[]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("flags.require is true while flags.user_paths is empty")),
+        "the require-without-paths error is named: {errors:?}"
+    );
+    // `enabled` entries must satisfy the table's own naming convention.
+    let mut bad = factory.clone();
+    bad.flags = Some(FlagPolicy {
+        enabled: vec!["ship_fast_lol".to_string()],
+        ..bad.flags.clone().unwrap_or_default()
+    });
+    let errors = validate(&bad, &invariants).err();
+    let errors = errors.as_deref().unwrap_or(&[]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("does not satisfy")),
+        "the naming error is named: {errors:?}"
+    );
+    // And the same name may not repeat.
+    let mut bad = factory.clone();
+    bad.flags = Some(FlagPolicy {
+        enabled: vec!["spiral.a".to_string(), "spiral.a".to_string()],
+        ..bad.flags.clone().unwrap_or_default()
+    });
+    let errors = validate(&bad, &invariants).err();
+    let errors = errors.as_deref().unwrap_or(&[]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("repeats the flag")),
+        "the repeat error is named: {errors:?}"
+    );
+}
+
 #[test]
 fn an_unknown_key_in_either_file_is_rejected() {
     // A key the struct does not know, at top level and in a table.

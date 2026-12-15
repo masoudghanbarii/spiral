@@ -25,6 +25,7 @@ pub mod dora;
 pub mod error_classification;
 pub mod experiment;
 pub mod factory;
+pub mod flags;
 pub mod force_start;
 pub mod governance;
 pub mod hooks;

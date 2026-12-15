@@ -672,6 +672,12 @@ pub struct Factory {
     /// merge-gate tripwire. Absent is `mode = "off"` with no rules.
     #[serde(default)]
     pub merge_gate: crate::factory::MergeGate,
+    /// The `[flags]` table (issue #238): the feature-flag gate's
+    /// policy — user-facing path globs, the naming convention, the
+    /// flipped-on flags. Absent is the gate off: every merge records
+    /// exactly as before, so an existing factory needs no edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<crate::flags::FlagPolicy>,
     /// The `[quality_budget]` table (spiral #116): the ratcheting
     /// baseline of static quality metrics — `capture` measures the
     /// codebase into it, `factory check` (the CI gate) enforces it,
@@ -1129,6 +1135,39 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                      '-' — it prefixes the outcome labels the gate manages"
                 ));
             }
+        }
+    }
+
+    // The [flags] table (issue #238): the feature-flag gate's hygiene —
+    // a policy that requires gating names at least one user-facing
+    // glob, the flipped-on names satisfy the policy's own convention,
+    // and the enabled list never repeats. The absent table has nothing
+    // to check here.
+    if let Some(flags) = &factory.flags {
+        if flags.require && flags.user_paths.is_empty() {
+            errors.push(
+                "factory.toml: flags.require is true while flags.user_paths is empty — \
+                 a gate that can never name a user-facing change is a misconfiguration"
+                    .into(),
+            );
+        }
+        let mut seen: Vec<&String> = Vec::new();
+        for name in &flags.enabled {
+            if name.trim().is_empty() {
+                errors.push("factory.toml: flags.enabled holds an empty flag name".into());
+            }
+            if !crate::flags::name_matches_convention(flags, name) {
+                errors.push(format!(
+                    "factory.toml: flags.enabled names {name:?} — it does not satisfy \
+                     the [flags].naming convention the same table declares"
+                ));
+            }
+            if seen.contains(&name) {
+                errors.push(format!(
+                    "factory.toml: flags.enabled repeats the flag {name:?}"
+                ));
+            }
+            seen.push(name);
         }
     }
 
