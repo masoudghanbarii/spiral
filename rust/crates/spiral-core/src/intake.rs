@@ -869,22 +869,22 @@ impl IntakeState {
 /// 1. the repository slug itself is valid (issue #225: a refused slug —
 ///    traversal, all dots, an off-alphabet owner — gets its own reason
 ///    before anything else runs),
-/// 1b. the repo is a factory target and the payload names a work item,
-/// 1c. the event's source is inside the definition's intake routing
-///     (issue #127; an absent routing matches all),
-/// 2. the action is subscribed,
-/// 3. the delivery id was not seen before,
-/// 4. the loop guard's author identity (issue #139): the sender's
+/// 2. the repo is a factory target and the payload names a work item,
+/// 3. the event's source is inside the definition's intake routing
+///    (issue #127; an absent routing matches all),
+/// 4. the action is subscribed,
+/// 5. the delivery id was not seen before,
+/// 6. the loop guard's author identity (issue #139): the sender's
 ///    stable account id — a rename-proof identity, never the display
 ///    login — is neither the agent's own account nor a bot's (under
 ///    the conservative default, every `Bot`-typed sender),
-/// 5. the sender is in `trusted_authors`,
-/// 6. an issue comment does not carry the daemon marker,
-/// 7. the action is not notify-only,
-/// 8. the per-item run-count ceiling is not reached (issue #139),
-/// 9. the per-item cooldown has passed,
-/// 10. the hourly cap is not reached,
-/// 11. the queue is not full.
+/// 7. the sender is in `trusted_authors`,
+/// 8. an issue comment does not carry the daemon marker,
+/// 9. the action is not notify-only,
+/// 10. the per-item run-count ceiling is not reached (issue #139),
+/// 11. the per-item cooldown has passed,
+/// 12. the hourly cap is not reached,
+/// 13. the queue is not full.
 pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: f64) -> Admit {
     // 1. The repository slug (issue #225): a full name the one slug
     //    validator refuses — a traversal sequence, all dots, an
