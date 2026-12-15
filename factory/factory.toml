@@ -421,7 +421,7 @@ limit = 41
 since = "2026-12-15T08:23:57Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3247
+limit = 3248
 since = "2026-12-15T08:23:57Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
@@ -439,6 +439,11 @@ since = "2026-12-15T08:23:57Z"
 # standing_merge rule, the merge_pr adapters, the executor's merge arm)
 # adds none — every new path refuses with a typed error, never a panic.
 # Every other limit is untouched.
+#
+# issue #228: the ratchet moves for the dock-icon fix — the app_icon
+# module's decode test adds exactly 1 panicking call (the `.expect(` on
+# the icon decode); the production layer adds none (the icon path falls
+# back with a printed error, never a panic). Every other limit untouched.
 [flags]
 user_paths = ["rust/**", "factory/**"]
 exempt_paths = ["docs/**", "rust/**/*.md"]
