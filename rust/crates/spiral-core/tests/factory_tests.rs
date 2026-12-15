@@ -50,6 +50,117 @@ fn the_committed_factory_files_parse_and_validate() {
     assert!(factory.target("someone/else").is_none());
 }
 
+// ---------------------------------------------------------------------------
+// the feature-flag gate (issue #238)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_committed_flags_policy_is_the_issue_238_gate() {
+    let flags = committed_factory()
+        .flags
+        .expect("the committed factory declares the [flags] gate");
+    assert_eq!(flags.user_paths, vec!["rust/**", "factory/**"]);
+    assert_eq!(flags.exempt_paths, vec!["docs/**", "rust/**/*.md"]);
+    assert_eq!(flags.naming.as_deref(), Some("spiral.*"));
+    assert!(flags.enabled.is_empty(), "the flip is deliberate: none yet");
+    assert!(flags.require);
+    assert!(flags.auto_flip.is_none(), "flips are never automatic");
+}
+
+#[test]
+fn the_flags_table_parses_and_rejects_unknown_keys() {
+    use spiral_core::flags::FlagPolicy;
+    let parsed: FlagPolicy = toml::from_str(
+        "user_paths = [\"rust/**\"]\nnaming = \"spiral.*\"\nenabled = []\nrequire = true\n",
+    )
+    .expect("the [flags] table parses");
+    assert_eq!(parsed.user_paths, vec!["rust/**".to_string()]);
+    assert!(parsed.require);
+    // An entry of the table the policy does not know is a typo: the
+    // schema refuses it (the same denial the top level carries).
+    let parsed: Result<FlagPolicy, _> = toml::from_str("user_paths = []\nsurprise = true\n");
+    assert!(parsed.is_err(), "an unknown [flags] key is rejected");
+}
+
+#[test]
+fn a_flags_table_on_the_factory_round_trips_through_the_schema() {
+    // The canonical minimal factory plus the gate's table.
+    let text = format!(
+        "{}\n# issue #238\n\n[flags]\nuser_paths = [\"rust/**\"]\n\
+         exempt_paths = [\"docs/**\"]\nnaming = \"spiral.*\"\n\
+         enabled = []\nrequire = true\n\n[flags.auto_flip]\n\
+         after_release_minutes = 480\n",
+        owned_factory(None)
+    );
+    let factory = Factory::parse(&text).expect("the factory parses");
+    let flags = factory
+        .flags
+        .as_ref()
+        .expect("the [flags] table lands on the factory");
+    assert_eq!(flags.user_paths, vec!["rust/**".to_string()]);
+    assert_eq!(
+        flags.auto_flip.map(|rule| rule.after_release_minutes),
+        Some(480)
+    );
+    // The export keeps the table: a factory round trip is lossless.
+    let export = toml::to_string(&factory).expect("the factory exports");
+    assert!(export.contains("[flags]"), "the table survives the export");
+    assert!(
+        export.contains("user_paths = [\"rust/**\"]"),
+        "the policy survives the export"
+    );
+}
+
+#[test]
+fn the_flags_hygiene_errors_read_the_operators_way() {
+    use spiral_core::flags::FlagPolicy;
+    let factory = committed_factory();
+    let invariants = committed_invariants();
+    // require without user paths: a gate that can never name a
+    // user-facing change is a misconfiguration.
+    let mut bad = factory.clone();
+    bad.flags = Some(FlagPolicy {
+        user_paths: Vec::new(),
+        ..bad.flags.clone().unwrap_or_default()
+    });
+    let errors = validate(&bad, &invariants).err();
+    let errors = errors.as_deref().unwrap_or(&[]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("flags.require is true while flags.user_paths is empty")),
+        "the require-without-paths error is named: {errors:?}"
+    );
+    // `enabled` entries must satisfy the table's own naming convention.
+    let mut bad = factory.clone();
+    bad.flags = Some(FlagPolicy {
+        enabled: vec!["ship_fast_lol".to_string()],
+        ..bad.flags.clone().unwrap_or_default()
+    });
+    let errors = validate(&bad, &invariants).err();
+    let errors = errors.as_deref().unwrap_or(&[]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("does not satisfy")),
+        "the naming error is named: {errors:?}"
+    );
+    // And the same name may not repeat.
+    let mut bad = factory.clone();
+    bad.flags = Some(FlagPolicy {
+        enabled: vec!["spiral.a".to_string(), "spiral.a".to_string()],
+        ..bad.flags.clone().unwrap_or_default()
+    });
+    let errors = validate(&bad, &invariants).err();
+    let errors = errors.as_deref().unwrap_or(&[]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("repeats the flag")),
+        "the repeat error is named: {errors:?}"
+    );
+}
+
 #[test]
 fn an_unknown_key_in_either_file_is_rejected() {
     // A key the struct does not know, at top level and in a table.
@@ -273,6 +384,108 @@ fn the_loop_guard_table_rejects_an_unknown_key() {
         Factory::parse(&text).is_err(),
         "an unknown [loop_guard] key is rejected"
     );
+}
+
+// -------------------------------------------------- the diff guard (issue #243)
+
+/// A factory body with `[diff_guard]` inserted before `[[_target]]`
+/// — absent means no diff-guard table at all.
+fn size_guarded_factory(guard: &str) -> String {
+    factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace("[[target]]", &format!("{guard}\n[[target]]"))
+}
+
+#[test]
+fn the_diff_guard_defaults_when_absent_and_parses_when_explicit() {
+    // Absent: the module defaults — 2000 lines, the lock/snapshot
+    // exclusions, no per-target overrides; the runs keep the
+    // pre-#243 posture without an edit.
+    let factory = Factory::parse(&size_guarded_factory("")).expect("parses");
+    assert_eq!(factory.diff_guard.max_diff_lines, None);
+    assert_eq!(factory.diff_guard.exclude_paths, None);
+
+    // Explicit values parse through: a custom ceiling and a custom
+    // exclusion list.
+    let text = size_guarded_factory(
+        "[diff_guard]\nmax_diff_lines = 800\nexclude_paths = [\"Cargo.lock\", \"**/generated/**\"]\n",
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    assert_eq!(factory.diff_guard.max_diff_lines, Some(800));
+    assert_eq!(
+        factory.diff_guard.exclude_paths,
+        Some(vec![
+            "Cargo.lock".to_string(),
+            "**/generated/**".to_string()
+        ])
+    );
+
+    // An empty exclusion list is the kill switch for exclusions —
+    // every line counts.
+    let text = size_guarded_factory("[diff_guard]\nexclude_paths = []\n");
+    let factory = Factory::parse(&text).expect("parses");
+    assert_eq!(factory.diff_guard.exclude_paths, Some(Vec::new()));
+}
+
+#[test]
+fn the_diff_guard_table_rejects_an_unknown_key() {
+    let text = size_guarded_factory("").replace(
+        "[[target]]",
+        "[diff_guard]\nmax_characters = 99999\n\n[[target]]",
+    );
+    assert!(
+        Factory::parse(&text).is_err(),
+        "an unknown [diff_guard] key is rejected"
+    );
+}
+
+#[test]
+fn the_target_override_parses_and_rejects_an_unknown_key() {
+    // The per-target `max_diff_lines` override parses in a
+    // `[[target]]` table (issue #243 handoff 1).
+    let text = size_guarded_factory("").replace(
+        "default_branch = \"main\"",
+        "default_branch = \"main\"\nmax_diff_lines = 500",
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    assert_eq!(factory.target[0].max_diff_lines, Some(500));
+
+    // An unknown key in the target table is still refused.
+    let text = size_guarded_factory("").replace(
+        "default_branch = \"main\"",
+        "default_branch = \"main\"\nmax_chunks = 5",
+    );
+    assert!(
+        Factory::parse(&text).is_err(),
+        "an unknown [[target]] key is rejected"
+    );
+}
+
+#[test]
+fn the_diff_guard_validates_the_glob_hygiene() {
+    let invariants = Invariants::parse(INVARIANTS_OK).expect("parses");
+    // An empty glob in the exclusion list is refused.
+    let text = size_guarded_factory("[diff_guard]\nexclude_paths = [\"Cargo.lock\", \"\"]\n");
+    let err = validate(&Factory::parse(&text).expect("parses"), &invariants)
+        .expect_err("an empty exclusion glob is refused");
+    assert!(
+        err.join("\n")
+            .contains("diff_guard.exclude_paths holds an empty glob"),
+        "the error names the list: {err:?}"
+    );
+
+    // A repeated glob is refused.
+    let text =
+        size_guarded_factory("[diff_guard]\nexclude_paths = [\"Cargo.lock\", \"Cargo.lock\"]\n");
+    let err = validate(&Factory::parse(&text).expect("parses"), &invariants)
+        .expect_err("a repeated exclusion glob is refused");
+    assert!(
+        err.join("\n").contains("repeats the glob"),
+        "the error names the repetition: {err:?}"
+    );
+
+    // The absent table accepts — no hygiene to check.
+    let factory = Factory::parse(&size_guarded_factory("")).expect("parses");
+    validate(&factory, &invariants).expect("the absent table validates");
 }
 
 #[test]
@@ -817,4 +1030,188 @@ fn the_models_export_omits_absent_tables_and_round_trips() {
     );
     let reparsed = parse_factory(&text);
     assert_eq!(reparsed, plain, "the round-trip is lossless");
+}
+
+#[test]
+fn a_factory_without_runbook_sections_loads_and_validates() {
+    // Runbooks are optional (issue #231): a definition without any
+    // `[runbook]` table parses, validates and exports with no
+    // `runbook` key — every factory from before #231 behaves exactly
+    // as before.
+    let factory = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
+    assert!(factory.runbook.is_none(), "{factory:?}");
+    let invariants = Invariants::parse(INVARIANTS_OK).expect("parses");
+    assert!(validate(&factory, &invariants).is_ok());
+    let text = export(&factory);
+    assert!(
+        !text.contains("runbook"),
+        "the export names no runbook table: {text}"
+    );
+}
+
+#[test]
+fn the_runbook_table_round_trips_through_the_factory_export() {
+    // The `[runbook]` table the factory carries rides the export's
+    // round-trip: `parse(to_toml(f))` equals `f` with the runbook
+    // present, and the exported text keeps all three tables (issue
+    // #231).
+    let mut factory = committed_factory();
+    factory.runbook = Some(spiral_core::runbook::Runbook {
+        delivery: Some(spiral_core::runbook::DeliveryPlaybook {
+            steps: vec![
+                spiral_core::runbook::PlaybookStep {
+                    step_type: spiral_core::runbook::StepType::IndependentReview,
+                    context: spiral_core::runbook::StepContext::Fresh,
+                    gate: spiral_core::runbook::GatePolicy::Block,
+                    reviewer: None,
+                },
+                spiral_core::runbook::PlaybookStep {
+                    step_type: spiral_core::runbook::StepType::FormatCheck,
+                    context: spiral_core::runbook::StepContext::Same,
+                    gate: spiral_core::runbook::GatePolicy::Block,
+                    reviewer: None,
+                },
+            ],
+        }),
+        rsi: Some(spiral_core::runbook::RsIRunbook {
+            circuit_breakers: Some(spiral_core::runbook::CircuitBreakers {
+                max_consecutive_failures: 2,
+                budget_cap_minutes: 60,
+                cooldown_minutes: Some(30),
+            }),
+            distinct_reviewer: true,
+        }),
+        scheduled: Some(spiral_core::runbook::ScheduledRecipe {
+            schedule: "0 6 * * *".into(),
+            merge_authority: "merge-bot".into(),
+            deploy_authority: "deploy-bot".into(),
+            circuit_breakers: Some(spiral_core::runbook::CircuitBreakers {
+                max_consecutive_failures: 3,
+                budget_cap_minutes: 45,
+                cooldown_minutes: None,
+            }),
+        }),
+    });
+    let text = export(&factory);
+    assert!(
+        text.contains("[[runbook.delivery.steps]]") && text.contains("[runbook.rsi]"),
+        "the export keeps the runbook tables: {text}"
+    );
+    let reparsed = parse_factory(&text);
+    assert_eq!(reparsed, factory, "the round-trip is lossless");
+}
+
+// -------------------------------------------------- the merge policy (#229)
+
+/// The factory text with the whole `[merge_policy]` table dropped in
+/// before `[frozen]` (the anchor is stable: it is inside factory_text).
+fn merge_policy_factory_text(table: &str) -> String {
+    factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace("[frozen]", &format!("[merge_policy]\n{table}\n[frozen]"))
+}
+
+#[test]
+fn the_merge_policy_table_defaults_off_and_parses() {
+    // The absent table: the standing authorization is off, the pin is
+    // on, no modes ride — exactly the pre-#229 behaviour.
+    let factory = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
+    assert!(!factory.merge_policy.enabled, "absent means off");
+    assert!(
+        factory.merge_policy.require_pinned_commit,
+        "absent means pinned"
+    );
+    assert!(factory.merge_policy.allowed_capability_modes.is_empty());
+
+    // The armed table parses; the explicit pin parses away as true.
+    let factory = parse_factory(&merge_policy_factory_text(
+        "enabled = true\nrequire_pinned_commit = true\nallowed_capability_modes = [\"verify\"]",
+    ));
+    assert!(factory.merge_policy.enabled);
+    assert!(factory.merge_policy.require_pinned_commit);
+    assert_eq!(
+        factory.merge_policy.allowed_capability_modes,
+        vec!["verify"]
+    );
+}
+
+#[test]
+fn the_merge_policy_table_rejects_unknown_keys_and_missing_modes() {
+    // deny_unknown_fields: a typo'd key is a definition error, the
+    // factory's every-table rule (ADR-0001 D9).
+    if Factory::parse(&merge_policy_factory_text(
+        "enabled = true\nsurrprise = true",
+    ))
+    .is_ok()
+    {
+        panic!("an unknown key is caught, not passed");
+    }
+}
+
+#[test]
+fn the_merge_policy_export_round_trips() {
+    let factory = parse_factory(&merge_policy_factory_text(
+        "enabled = true\nallowed_capability_modes = [\"verify\"]",
+    ));
+    let text = export(&factory);
+    // The pin default (true) serializes away; the armed policy says
+    // `enabled` explicitly.
+    assert!(
+        text.contains("[merge_policy]\nenabled = true")
+            && text.contains("allowed_capability_modes = [\"verify\"]")
+            && !text.contains("require_pinned_commit"),
+        "the armed policy exports without the defaulted pin: {text}"
+    );
+    let reparsed = parse_factory(&text);
+    assert_eq!(reparsed.merge_policy, factory.merge_policy, "lossless");
+    // The disarmed default serializes too (an explicit `enabled = false`
+    // keeps the file honest about the switch's position).
+    let factory = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
+    let text = export(&factory);
+    let reparsed = parse_factory(&text);
+    assert_eq!(
+        reparsed, factory,
+        "the full-definition round-trip is lossless"
+    );
+}
+
+#[test]
+fn the_standing_merge_policy_validates() {
+    let invariants = invariants_ok();
+
+    // The armed, pinned, named-modes policy passes.
+    let factory = parse_factory(&merge_policy_factory_text(
+        "enabled = true\nallowed_capability_modes = [\"verify\"]",
+    ));
+    no_errors(&factory, &invariants);
+
+    // Enabled without the pin is refused (issue #229): an auto-merge
+    // that does not pin the reviewed commit merges unreviewed code.
+    one_error_matching(
+        &invariants,
+        &merge_policy_factory_text(
+            "enabled = true\nrequire_pinned_commit = false\nallowed_capability_modes = [\"verify\"]",
+        ),
+        "require_pinned_commit",
+    );
+
+    // Enabled with no modes: the authorization rides nothing.
+    one_error_matching(
+        &invariants,
+        &merge_policy_factory_text("enabled = true"),
+        "allowed_capability_modes",
+    );
+
+    // A mode name outside the capability vocabulary is caught — armed
+    // or not (a typo cannot pass silently, on or off).
+    one_error_matching(
+        &invariants,
+        &merge_policy_factory_text("allowed_capability_modes = [\"verifyit\"]"),
+        "verifyit",
+    );
+
+    // All four acting capabilities are accepted names.
+    let factory = parse_factory(&merge_policy_factory_text(
+        "enabled = true\nallowed_capability_modes = [\"verify\", \"release\", \"rollback\", \"improve\"]",
+    ));
+    no_errors(&factory, &invariants);
 }

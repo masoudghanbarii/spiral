@@ -82,9 +82,14 @@ fn test_factory() -> Factory {
         Budgets, Frozen, Improve, Mode, Models, Modes, Promotion, Release, Target, Watch,
     };
     Factory {
+        merge_policy: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
+        contention: spiral_core::factory::ContentionConfig::default(),
         stuck: None,
+        merge_gate: Default::default(),
+        flags: None,
+        runbook: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
@@ -131,6 +136,7 @@ fn test_factory() -> Factory {
         target: vec![Target {
             repo: "masoudghanbarii/spiral".into(),
             default_branch: "master".into(),
+            max_diff_lines: None,
             release: "tag".into(),
             cd: false,
             soak_paths: Vec::new(),
@@ -144,5 +150,8 @@ fn test_factory() -> Factory {
         // Issue #157: no manifest in the fixture — the permission
         // layer is inert, the runs behave exactly as before.
         permissions: Default::default(),
+        merge: None,
+        diff_guard: Default::default(),
+        scheduling: Default::default(),
     }
 }

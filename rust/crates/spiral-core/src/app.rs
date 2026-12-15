@@ -45,6 +45,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use crate::decide::{base_mode, effective_mode, Capability, ACTION_SHADOW, CONTRADICTION};
+use crate::dora::DoraReport;
 use crate::experiment::{experiments_from_spans, Experiment};
 use crate::factory::{Budgets, Factory, Mode};
 use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
@@ -148,13 +149,23 @@ pub fn group_of(state: ItemState) -> StateGroup {
     match state {
         ItemState::Building | ItemState::Verifying => StateGroup::Running,
         // The review gate (issue #129): waiting on a human, not moving.
-        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending => StateGroup::Waiting,
+        // A split (issue #217) waits for the rest of the work the same
+        // way — a partial run is not done and not failed.
+        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending | ItemState::Partial => {
+            StateGroup::Waiting
+        }
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
         | ItemState::Closed
         | ItemState::Answered => StateGroup::Done,
-        ItemState::Failed | ItemState::Parked | ItemState::RolledBack => StateGroup::Attention,
+        // An interrupted run (issue #217) is a non-failure stop, but it
+        // did stop mid-flight with nothing queued after it — the
+        // operator decides whether to rerun. Attention, distinct from
+        // `Failed` everywhere the state spells itself out.
+        ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Interrupted => {
+            StateGroup::Attention
+        }
     }
 }
 
@@ -634,6 +645,38 @@ pub fn summary(span: &Span) -> String {
         "action_done" => attr_str(&span.attrs, "capability")
             .map(|capability| format!("{capability} done"))
             .unwrap_or_else(|| "action done".to_string()),
+        "contention" => {
+            // The guard's verdict (issue #224): one line names the
+            // resolution, the contender and the state it was seen in —
+            // the facts the item view folds too.
+            let resolution = attr_str(&span.attrs, "resolution").unwrap_or_else(|| "?".into());
+            let state = attr_str(&span.attrs, "existing_state");
+            let contender = match span.attrs.get("existing_run").and_then(Value::as_u64) {
+                Some(run) => match state.as_deref() {
+                    Some(state) => format!("run {run} ({state})"),
+                    None => format!("run {run}"),
+                },
+                None => match state.as_deref() {
+                    Some(state) => state.to_string(),
+                    None => "the active run".to_string(),
+                },
+            };
+            match span.attrs.get("retired_run").and_then(Value::as_u64) {
+                Some(retired) => {
+                    format!("rerun contended: {resolution} · retired run {retired} · {contender}")
+                }
+                None => format!("rerun contended: {resolution} · {contender}"),
+            }
+        }
+        "base_branch_changed" => {
+            // The context's branch move (issue #224): the old branch and
+            // the new one, beside the run it will affect.
+            match (attr_str(&span.attrs, "old"), attr_str(&span.attrs, "new")) {
+                (Some(old), Some(new)) => format!("base branch {old} → {new}"),
+                (Some(old), None) | (None, Some(old)) => format!("base branch · {old}"),
+                (None, None) => "base branch changed".to_string(),
+            }
+        }
         // The permission gate's two verdicts (issue #157): the
         // structured diagnostic reads as words — the capability, the
         // scope it would have carried, the setting that enables it.
@@ -795,6 +838,7 @@ fn outcome_word(outcome: Outcome) -> &'static str {
         Outcome::Answered => "answered",
         Outcome::PermissionDenied => "permission denied",
         Outcome::Interrupted => "interrupted",
+        Outcome::Split => "split",
         Outcome::NoChangeNeeded => "no changes needed",
         Outcome::Failed => "failed",
     }
@@ -1315,6 +1359,70 @@ pub enum Screen {
     /// current handoff pointers, the stage and dispatch counts, and the
     /// rule-creation/deletion form the operator manages them with.
     Triggers,
+    /// The merge-gate tripwire view (issue #235): the committed rule
+    /// set and mode, the glob-gap warnings, and every recorded hold
+    /// and observation — the observe mode's read the operator promotes
+    /// the gate from.
+    MergeGate,
+    /// The DORA metrics view (issue #239): the four delivery metrics —
+    /// lead time, deployment frequency, change failure rate, time to
+    /// restore — folded per repository per ISO week, with the
+    /// incompleteness and unlinked-revert buckets beside them.
+    Dora,
+}
+
+/// The merge-gate screen's rule row (issue #235): core's copy of the
+/// definition's rule — the paint never names the factory types.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergeGateRuleView {
+    /// The rule's id.
+    pub id: String,
+    /// The rule's reason, verbatim.
+    pub reason: String,
+    /// The path globs (empty when the rule matches no paths).
+    pub path_globs: Vec<String>,
+    /// The keyword literals (empty when the rule matches no content).
+    pub content_patterns: Vec<String>,
+    /// The size thresholds, as `+N` / `-N` spellings; `None` when the
+    /// rule carries none.
+    pub max_added: Option<u64>,
+    pub max_removed: Option<u64>,
+    /// The exclude globs.
+    pub exclude_paths: Vec<String>,
+}
+
+/// One recorded gate outcome (issue #235): a hold or an observation —
+/// the item (when the span carried one), the evaluated head, the fired
+/// rule ids, the run and the stamp.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergeGateOutcome {
+    pub item: Option<String>,
+    pub sha: String,
+    pub rules: Vec<String>,
+    pub run: Option<u64>,
+    pub ts: String,
+}
+
+/// The merge-gate screen's data (issue #235): what a
+/// `Msg::MergeGateLoaded` delivered — the committed mode and rules,
+/// the glob-gap warnings of that rule set, and the gate's recorded
+/// outcomes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergeGateView {
+    /// The committed mode, lowercase: `off`, `observe` or `enforce`.
+    /// `off` with no rules is an absent tripwire — the screen says so.
+    pub mode: String,
+    /// The committed rules, in definition order.
+    pub rules: Vec<MergeGateRuleView>,
+    /// The glob-gap warnings (pitfall 7): the known sensitive paths no
+    /// rule's globs cover.
+    pub warnings: Vec<String>,
+    /// Every `merge_gate_held` span, oldest first.
+    pub holds: Vec<MergeGateOutcome>,
+    /// Every `merge_gate_observed` span, oldest first.
+    pub observations: Vec<MergeGateOutcome>,
+    /// How many `merge_gate_evaluated` spans the traces hold.
+    pub evaluations: usize,
 }
 
 /// The triggers screen's data (issue #131): what a `Msg::TriggersLoaded`
@@ -1426,6 +1534,12 @@ pub struct AppState {
     /// The trigger rules view (issue #131), once `Msg::TriggersLoaded`
     /// delivered it; `None` until the first load — the screen says so.
     pub triggers: Option<TriggersView>,
+    /// The merge-gate view (issue #235), once `Msg::MergeGateLoaded`
+    /// delivered it; `None` until the first load — the screen says so.
+    pub merge_gate: Option<MergeGateView>,
+    /// The DORA metrics report (issue #239), once `Msg::DoraLoaded`
+    /// delivered it; `None` until the first load — the screen says so.
+    pub dora: Option<DoraReport>,
     /// The selected item's manual-run press (issue #141), still in its
     /// brief confirmation window: the item pressed and the tick it was
     /// pressed at. The button pulses for [`FORCE_START_ACK_SECONDS`]
@@ -1537,6 +1651,12 @@ pub enum Msg {
     /// `Effect::LoadTriggers` finished: the rules view, or the read
     /// error the screen shows.
     TriggersLoaded(Result<TriggersView, String>),
+    /// `Effect::LoadMergeGate` finished (issue #235): the tripwire's
+    /// view, or the read error the screen shows.
+    MergeGateLoaded(Result<MergeGateView, String>),
+    /// `Effect::LoadDora` finished (issue #239): the per-repository
+    /// weekly DORA report, or the read error the screen shows.
+    DoraLoaded(Result<DoraReport, String>),
     /// The operator typed into the triggers screen's create form: the
     /// whole draft, replaced.
     SetTriggerDraft(TriggerDraft),
@@ -1635,6 +1755,15 @@ pub enum Effect {
     /// handoff pointers and the counts, answered with
     /// `Msg::TriggersLoaded`.
     LoadTriggers,
+    /// Read the merge-gate view (issue #235): the committed mode and
+    /// rules of the checkout's factory, the glob-gap warnings, and the
+    /// gate's recorded outcomes off the traces, answered with
+    /// `Msg::MergeGateLoaded`.
+    LoadMergeGate,
+    /// Read the DORA metrics report (issue #239): the whole trace
+    /// store folded into per-repository ISO-week rows, answered with
+    /// `Msg::DoraLoaded`.
+    LoadDora,
     /// Create one trigger rule through the worker (issue #131): the
     /// rules are configuration, not spans — the app's read-only
     /// contract on the trace store (ADR-0001 D15) constrains the spans
@@ -2281,6 +2410,28 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // the screen.
             Vec::new()
         }
+        Msg::MergeGateLoaded(Ok(view)) => {
+            // A fresh view replaces everything the screen holds.
+            state.merge_gate = Some(view);
+            Vec::new()
+        }
+        Msg::MergeGateLoaded(Err(_)) => {
+            // The view does not read: the screen shows the hint instead
+            // — keep the last good view so a transient read failure
+            // does not blank the screen.
+            Vec::new()
+        }
+        Msg::DoraLoaded(Ok(report)) => {
+            // A fresh report replaces everything the screen holds.
+            state.dora = Some(report);
+            Vec::new()
+        }
+        Msg::DoraLoaded(Err(_)) => {
+            // The report does not read: the screen shows the hint
+            // instead — keep the last good report so a transient read
+            // failure does not blank the screen.
+            Vec::new()
+        }
         Msg::SetTriggerDraft(draft) => {
             state.trigger_draft = draft;
             Vec::new()
@@ -2723,6 +2874,10 @@ fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
         vec![Effect::LoadFactory]
     } else if screen == Screen::Triggers {
         vec![Effect::LoadTriggers]
+    } else if screen == Screen::MergeGate {
+        vec![Effect::LoadMergeGate]
+    } else if screen == Screen::Dora {
+        vec![Effect::LoadDora]
     } else {
         Vec::new()
     }
@@ -2839,13 +2994,17 @@ fn step_selection(state: &mut AppState, direction: isize) {
 pub fn glyph(state: ItemState) -> &'static str {
     match state {
         ItemState::Building | ItemState::Verifying => "●",
-        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending => "○",
+        // A split (issue #217) waits for the rest of its work.
+        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending | ItemState::Partial => "○",
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
         | ItemState::Closed
         | ItemState::Answered => "✓",
-        ItemState::Failed | ItemState::Parked | ItemState::RolledBack => "⚡",
+        // An interrupted run (issue #217) needs the operator.
+        ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Interrupted => {
+            "⚡"
+        }
     }
 }
 
@@ -4040,7 +4199,7 @@ mod tests {
             Outcome::Parked => "parked",
             Outcome::Answered => "answered",
             Outcome::PermissionDenied => "permission denied",
-            Outcome::Interrupted | Outcome::NoChangeNeeded => {
+            Outcome::Interrupted | Outcome::NoChangeNeeded | Outcome::Split => {
                 unreachable!("the folded run below is failed")
             }
             Outcome::Failed => "failed",
@@ -4136,7 +4295,7 @@ mod tests {
                     Outcome::Parked => "parked",
                     Outcome::Answered => "answered",
                     Outcome::PermissionDenied => "permission denied",
-                    Outcome::Interrupted | Outcome::NoChangeNeeded => {
+                    Outcome::Interrupted | Outcome::NoChangeNeeded | Outcome::Split => {
                         unreachable!("the folded run below is failed")
                     }
                     Outcome::Failed => "failed",
@@ -5070,6 +5229,11 @@ mod tests {
             } else {
                 Outcome::InFlight
             },
+            classification: crate::scorecard::classify_outcome(if shipped {
+                Outcome::Shipped
+            } else {
+                Outcome::InFlight
+            }),
             finished_ts: Some(finished_ts.to_string()),
             escaped: false,
             source_identity: None,

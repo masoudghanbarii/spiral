@@ -5,7 +5,8 @@
 
 use serde_json::{json, Value};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
-use spiral_core::state::{fold, ItemState, ItemView};
+use spiral_core::state::{fold, fold_batch, ItemState, ItemView};
+use std::collections::BTreeMap;
 
 const ITEM: &str = "masoudghanbarii/spiral#14";
 
@@ -83,7 +84,11 @@ fn table_row_pr_opened_is_verifying() {
     assert_eq!(view.head_sha.as_deref(), Some("abc123"));
 }
 
-/// `verdict` with `attrs.overall == "fail"` → `Building`.
+/// `verdict` with `attrs.overall == "fail"` → `Building`, and the
+/// verdict's `attrs.sha` folds into `verified_sha` (issue #237): the
+/// reviewed commit the merge gate holds a merge against — a later push
+/// moves `head_sha` while this stays, and the mismatch is a stale
+/// verdict. The newest verdict's sha wins.
 #[test]
 fn table_row_failed_verdict_is_building() {
     let view = fold(&[
@@ -101,6 +106,66 @@ fn table_row_failed_verdict_is_building() {
         ),
     ]);
     assert_eq!(state_of(&view), Some(ItemState::Building));
+}
+
+/// The fold's `verified_sha` (issue #237): the newest `verdict` span's
+/// `attrs.sha` — the reviewed commit — riding with the verdict itself.
+#[test]
+fn verified_sha_follows_the_newest_verdict() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77, "sha": "aaa111"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "verdict",
+            Some(11),
+            json!({"overall": "pass", "sha": "aaa111"}),
+        ),
+        // The push moved the head; the next cycle's verdict covers the
+        // new commit and replaces the reviewed SHA.
+        sp(
+            "2026-12-10T21:02:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77, "sha": "bbb222"}),
+        ),
+        sp(
+            "2026-12-10T21:03:00Z",
+            "verdict",
+            Some(11),
+            json!({"overall": "pass", "sha": "bbb222"}),
+        ),
+    ]);
+    assert_eq!(view.head_sha.as_deref(), Some("bbb222"));
+    assert_eq!(view.verified_sha.as_deref(), Some("bbb222"));
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+/// A verdict without a readable sha leaves `verified_sha` at its
+/// default (`None` — no reviewed commit on record), while the verdict
+/// itself still folds.
+#[test]
+fn verified_sha_stays_none_without_a_verdict_sha() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77, "sha": "aaa111"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "verdict",
+            Some(11),
+            json!({"overall": "pass"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+    assert_eq!(view.verified_sha, None);
 }
 
 /// `run_finished` with `status == "success"` and no `pr_opened` so far →
@@ -125,6 +190,100 @@ fn table_row_unsuccessful_run_finished_from_building_is_failed() {
             "run_finished",
             Some(11),
             json!({"status": "failed"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// `run_finished` with the runner's `split` spelling (issue #217) from
+/// `Building` → `Partial`: the agent marked the work a deliberate
+/// split — the item waits for the rest, never failed.
+#[test]
+fn table_row_split_run_finished_from_building_is_partial() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "split"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Partial));
+}
+
+/// The split fold is masked by the run's own negative facts (issue
+/// #217): a marked run whose discrete action failed is a failure —
+/// the agent's word never hides one.
+#[test]
+fn table_row_split_run_finished_with_a_failed_action_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "action_failed",
+            Some(11),
+            json!({"name": "verify", "status": "failed"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "split"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// `run_finished` with the runner's `interrupted` spelling (issue
+/// #217) — and the legacy `timeout` spelling — from `Building` →
+/// `Interrupted`: the harness ended the run, the item waits to be
+/// retried, never failed.
+#[test]
+fn table_row_interrupted_run_finished_from_building_is_interrupted() {
+    for status in ["interrupted", "timeout"] {
+        let view = fold(&[
+            sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+            sp(
+                "2026-12-10T21:01:00Z",
+                "run_finished",
+                Some(11),
+                json!({"status": status}),
+            ),
+        ]);
+        assert_eq!(state_of(&view), Some(ItemState::Interrupted), "{status}");
+    }
+}
+
+/// `run_finished` with the runner's `no_change_needed` spelling (issue
+/// #217) from `Building` → `Closed`: the agent's mark agreed with the
+/// measured no-op — the item closes without a failure.
+#[test]
+fn table_row_no_change_needed_run_finished_from_building_is_closed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "no_change_needed"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Closed));
+}
+
+/// A silent empty run (no mark, issue #217) stays a failure: the
+/// `empty_run` gate span folds `Failed` even when the agreeing finish
+/// never carries the mark.
+#[test]
+fn table_row_silent_empty_run_stays_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "empty_run",
+            Some(11),
+            json!({"reason": "empty-run"}),
         ),
     ]);
     assert_eq!(state_of(&view), Some(ItemState::Failed));
@@ -176,6 +335,116 @@ fn table_row_empty_run_off_building_is_ignored() {
         ),
     ]);
     assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+/// `anti_churn` from `Building` → `Failed` (issue #180): the
+/// anti-churn gate's verdict terminates a run the gate rejected the
+/// same way the empty-run gate's does — the ingest pass never
+/// opens, verifies or merges on a churn branch.
+#[test]
+fn table_row_anti_churn_from_building_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "anti_churn",
+            Some(11),
+            json!({"reason": "anti-churn", "class": "cosmetic"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// An `anti_churn` while the state is not `Building` leaves it alone
+/// (issue #180): the churn-rejection precedent — an item already
+/// verifying carries an earlier round's real work.
+#[test]
+fn table_row_anti_churn_off_building_is_ignored() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "anti_churn",
+            Some(11),
+            json!({"reason": "anti-churn"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+/// `diff_size_exceeded` from `Building` → `Failed` (issue #243):
+/// the diff-size guardrail's verdict terminates an otherwise-clean
+/// run whose changeset overflowed the configured ceiling — the
+/// ingest pass never opens a pull request on it.
+#[test]
+fn table_row_diff_size_exceeded_from_building_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "diff_size_exceeded",
+            Some(11),
+            json!({"reason": "diff-size", "counted": 2500, "limit": 2000}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// A `diff_size_exceeded` while the state is not `Building` leaves
+/// it alone (issue #243): the empty-run and anti-churn precedent —
+/// an item already verifying carries an earlier round's real work.
+#[test]
+fn table_row_diff_size_exceeded_off_building_is_ignored() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "diff_size_exceeded",
+            Some(11),
+            json!({"reason": "diff-size"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+/// The stop rule's park span (issue #180): the fold's existing
+/// `parked` arm folds the item `Parked` — the empty-run path keeps
+/// the item `Failed`, the park ends the item's churn loop at `Parked`.
+#[test]
+fn the_park_span_folds_the_item_parked() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "anti_churn",
+            Some(11),
+            json!({"reason": "anti-churn", "class": "cosmetic"}),
+        ),
+        sp("2026-12-10T21:02:00Z", "run_started", Some(12), json!({})),
+        sp(
+            "2026-12-10T21:03:00Z",
+            "anti_churn",
+            Some(12),
+            json!({"reason": "anti-churn", "class": "megadiff"}),
+        ),
+        sp(
+            "2026-12-10T21:04:00Z",
+            "parked",
+            Some(12),
+            json!({"reason": "anti-churn-parked"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Parked));
 }
 
 /// `release_published` → `Released`, only from `Merged`.
@@ -1033,4 +1302,152 @@ fn the_newest_check_conclusion_is_surfaced_in_the_view() {
     let view = one("2026-12-10T21:00:00Z", "run_started", json!({}));
     let value: Value = serde_json::to_value(&view).unwrap();
     assert!(value.get("ci_conclusion").is_none(), "unset stays absent");
+}
+
+// ------------------------------------------------- the batch fold (#179)
+
+/// A span for an arbitrary item (the batch fold's map keys are items).
+fn sp_of(item: &ItemRef, ts: &str, kind: &str, run: Option<u64>, attrs: serde_json::Value) -> Span {
+    Span::new(
+        span_id("daemon", &format!("{ts}:{kind}:{}", item.issue)),
+        ts.into(),
+        Some(item.clone()),
+        run,
+        Stage::Intake,
+        kind,
+        "daemon",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+fn ref_of(n: u64) -> ItemRef {
+    ItemRef {
+        owner: "masoudghanbarii".into(),
+        repo: "spiral".into(),
+        issue: n,
+    }
+}
+
+/// The batch fold folds every item in one pass, per-item results exactly
+/// `fold`'s — the parity the listing rewires stand on.
+#[test]
+fn fold_batch_parity_with_per_item_fold() {
+    let a = ref_of(1);
+    let b = ref_of(2);
+    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    spans_by_item.insert(
+        a.clone(),
+        vec![
+            sp_of(
+                &a,
+                "2026-12-10T21:00:00Z",
+                "run_started",
+                Some(11),
+                json!({}),
+            ),
+            sp_of(
+                &a,
+                "2026-12-10T21:01:00Z",
+                "verdict",
+                Some(11),
+                json!({"overall": "fail"}),
+            ),
+        ],
+    );
+    spans_by_item.insert(
+        b.clone(),
+        vec![sp_of(
+            &b,
+            "2026-12-10T21:02:00Z",
+            "queued",
+            Some(12),
+            json!({}),
+        )],
+    );
+    let folded = fold_batch(&spans_by_item);
+    assert_eq!(folded.len(), 2);
+    assert_eq!(folded[&a], fold(&spans_by_item[&a]));
+    assert_eq!(folded[&b], fold(&spans_by_item[&b]));
+    // The fail verdict counts a retry and holds the item `Building` —
+    // per-item fold semantics carried through the batch map.
+    assert_eq!(folded[&a].state, Some(ItemState::Building));
+    assert_eq!(folded[&a].retries, 1);
+    assert_eq!(folded[&b].state, Some(ItemState::Queued));
+}
+
+/// A view the fold left item-less (nothing in the file carried a ref)
+/// adopts its map key — the store-file-authoritative fill rule every
+/// listing loop used to inline, now uniform in the one pass. A span's own
+/// ref still wins over the key where present (parity with per-item fold:
+/// the fill only ever fills, never overrides).
+#[test]
+fn fold_batch_fills_the_item_from_the_store_file_key() {
+    // The fill path: an empty file folds to the default view (`item`
+    // unset), and the batch fold fills it from the map key.
+    let mut empty_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    empty_by_item.insert(ref_of(9), vec![]);
+    let folded = fold_batch(&empty_by_item);
+    assert_eq!(folded[&ref_of(9)].item, Some(ref_of(9)));
+    assert_eq!(folded[&ref_of(9)].state, None);
+
+    // The no-override path: a span's own ref wins over the map key — a
+    // file of `key` holding a span that carries `other` folds to
+    // `view.item == other`, exactly what a per-item `fold` produced.
+    let key = ref_of(7);
+    let other = ref_of(8);
+    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    spans_by_item.insert(
+        key.clone(),
+        vec![sp_of(
+            &other,
+            "2026-12-10T21:00:00Z",
+            "queued",
+            Some(11),
+            json!({}),
+        )],
+    );
+    let folded = fold_batch(&spans_by_item);
+    assert_eq!(folded[&key].item, Some(other.clone()));
+}
+
+/// Order and emptiness of the batch fold: keys iterate in the map's
+/// canonical order; an empty map folds empty.
+#[test]
+fn fold_batch_order_and_empty_input() {
+    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    spans_by_item.insert(
+        ref_of(3),
+        vec![sp_of(
+            &ref_of(3),
+            "2026-12-10T21:00:00Z",
+            "queued",
+            Some(11),
+            json!({}),
+        )],
+    );
+    spans_by_item.insert(
+        ref_of(1),
+        vec![sp_of(
+            &ref_of(1),
+            "2026-12-10T21:00:00Z",
+            "queued",
+            Some(11),
+            json!({}),
+        )],
+    );
+    spans_by_item.insert(
+        ref_of(2),
+        vec![sp_of(
+            &ref_of(2),
+            "2026-12-10T21:00:00Z",
+            "queued",
+            Some(11),
+            json!({}),
+        )],
+    );
+    let folded = fold_batch(&spans_by_item);
+    let keys: Vec<u64> = folded.keys().map(|i| i.issue).collect();
+    assert_eq!(keys, vec![1, 2, 3], "canonical order, one pass");
+    assert!(fold_batch(&BTreeMap::new()).is_empty());
 }

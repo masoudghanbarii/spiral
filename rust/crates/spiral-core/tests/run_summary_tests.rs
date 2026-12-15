@@ -395,6 +395,7 @@ fn answered(run: u64) -> Scorecard {
         duration_s: None,
         time_to_green_s: None,
         outcome: Outcome::Answered,
+        classification: spiral_core::scorecard::classify_outcome(Outcome::Answered),
         finished_ts: None,
         escaped: false,
         source_identity: None,

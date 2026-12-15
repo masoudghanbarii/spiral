@@ -22,9 +22,12 @@
 
 use crate::agent::AgentRunner;
 use crate::github::GitHub;
+use serde_json::{json, Value};
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
 use spiral_core::context::ContextPropagationConfig;
+use spiral_core::diff_guard::{assess, diff_size_exceeded_span, Assessment, GuardConfig};
+use spiral_core::governance::{classify, stop_rule, ChurnClass};
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::{
@@ -33,10 +36,11 @@ use spiral_core::runner::{
     run_log_name, run_started_span, worktree_name, BuilderJob, Phase, RunnerHome,
     RUNNER_PROMPT_MAX_CHARS,
 };
+use spiral_core::scheduler::{self as scheduler, SchedItem};
 use spiral_core::skills::SkillSet;
-use spiral_core::span::ItemRef;
-use spiral_store::trace::TraceStore;
-use std::collections::{BTreeMap, VecDeque};
+use spiral_core::span::{ItemRef, Span};
+use spiral_store::trace::{AppendStatus, TraceStore};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -96,6 +100,13 @@ pub struct RunnerConfig {
     /// nothing: the runs behave exactly as before the manifest
     /// existed.
     pub permissions: spiral_core::permissions::Permissions,
+    /// The merge step's required-scope manifest (issue #246): the
+    /// factory's `[merge]` table, the token permissions the merge
+    /// mutation needs, as the operator's GitHub App installation
+    /// provides them. `None` (the table absent) is the default — the
+    /// gate runs nowhere and every run behaves exactly as before a
+    /// manifest existed; `Some` arms the pre-merge gate.
+    pub merge_manifest: Option<spiral_core::merge_permissions::MergeManifest>,
     /// The capability catalog the run validates against (issue #105):
     /// `None` is a cold cache — a configured level then reads unknown
     /// and, under the runner's downgrade posture, runs effortless.
@@ -130,6 +141,25 @@ pub struct RunnerConfig {
     /// envelope. The default (both registries empty) routes nothing
     /// and records the `none` decision the empty registry makes.
     pub skills: SkillSet,
+    /// The diff-size guardrail's configuration (issue #243): the
+    /// factory's `[diff_guard]` ceiling and exclusions plus the
+    /// per-target overrides. The default (2000 lines, the module's
+    /// lock/snapshot exclusions, no overrides) arms every run with
+    /// exactly the default posture.
+    pub diff_guard: GuardConfig,
+    /// The fleet scheduler's configuration (issue #242): the factory's
+    /// `[scheduling]` table — priority weights, dependency
+    /// declarations, per-group caps, retry limits. The default (every
+    /// table empty) schedules exactly as before: arrival order, no
+    /// deferrals, no caps, no parks.
+    pub scheduling: spiral_core::scheduler::SchedulingConfig,
+    /// The `[runbook.delivery]` playbook (issue #231): the ordered
+    /// steps a successful build records outcomes for — the format
+    /// check runs over the run's worktree (untracked files included)
+    /// and its outcome lands as a `runbook_step` span stamped with the
+    /// branch's head SHA. `None` (the table absent) runs exactly as
+    /// before: no extra steps, no extra spans.
+    pub runbook: Option<spiral_core::runbook::DeliveryPlaybook>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -197,6 +227,54 @@ pub enum RunOutcome {
         /// the item's trail).
         reason: String,
     },
+    /// The merge step's token-scope gate stopped the run (issue #246):
+    /// the merge mutation issues under the daemon token's scopes and
+    /// the gate proved them missing (`deny`) or unprovable
+    /// (`unverified`) before the chain walk. The run's own record
+    /// exists (the `run_started`, the `permission_check` verdict and
+    /// the failed `run_finished`, all attributable); nothing was
+    /// attempted — no agent, no worktree work, no push, no merge
+    /// mutation — and the run's lease, sandbox lease and in-flight
+    /// slot are all gone again.
+    MergePermissionDenied {
+        /// The repo full name the run was for.
+        repo: String,
+        /// The run's id.
+        run: u64,
+        /// The gate's verdict: `deny` or `unverified`.
+        verdict: String,
+        /// The first line of the human diagnostic (the full one is on
+        /// the item's trail).
+        reason: String,
+    },
+}
+
+impl RunOutcome {
+    /// The one-line summary of a run that left the daemon with no
+    /// evidence of itself: `NoCheckout`, `LeaseRefused` and
+    /// `TokenRefused` append no span, set no label, write no comment —
+    /// the loop's `let _ = run_one(...)` dropped them entirely, so a
+    /// refused lease or a missing checkout was invisible everywhere
+    /// but a running terminal. `Finished`, `PermissionDenied` and
+    /// `MergePermissionDenied` already recorded their chain in the
+    /// store (`None` here). The runner loop logs the line on stderr so
+    /// the daemon log names every never-started run.
+    pub fn never_started(&self) -> Option<String> {
+        match self {
+            RunOutcome::Finished { .. } => None,
+            RunOutcome::PermissionDenied { .. } => None,
+            RunOutcome::MergePermissionDenied { .. } => None,
+            RunOutcome::NoCheckout { repo } => Some(format!(
+                "{repo}: no checkout under [repos], the run never started"
+            )),
+            RunOutcome::LeaseRefused { repo, reason } => Some(format!(
+                "{repo}: the credential lease was refused ({reason}), the run never started"
+            )),
+            RunOutcome::TokenRefused { repo, reason } => Some(format!(
+                "{repo}: the scoped token was refused ({reason}), the run never started"
+            )),
+        }
+    }
 }
 
 // --------------------------------------------------------------- queue
@@ -223,6 +301,11 @@ struct QueueInner {
     /// runs (an in-flight run always completes first), and the parked
     /// empty-queue wait is woken by [`JobQueue::begin_drain`].
     draining: Mutex<bool>,
+    /// The push flag (issue #242): set by every enqueue and requeue,
+    /// taken by the runner loop's scheduling pass gate — a push
+    /// re-plans the waiting line at once, without waiting out the
+    /// scheduler's interval.
+    pushed: Mutex<bool>,
 }
 
 /// The run in flight (issue #41): the queue-ack comment's `current`
@@ -258,6 +341,7 @@ impl JobQueue {
             Err(poisoned) => poisoned.into_inner(),
         };
         jobs.push_back((job, run));
+        self.mark_pushed();
         self.inner.available.notify_one();
         (run, jobs.len())
     }
@@ -276,6 +360,7 @@ impl JobQueue {
             Err(poisoned) => poisoned.into_inner(),
         };
         jobs.push_front((job, run));
+        self.mark_pushed();
         self.inner.available.notify_one();
         (run, jobs.len())
     }
@@ -292,6 +377,40 @@ impl JobQueue {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         jobs.iter().any(|(job, _)| job.item == *item)
+    }
+
+    /// The run id of the oldest waiting job for one item (issue #224):
+    /// the contention guard's read — the span names the contender's
+    /// run, and a `replace` retires it by id. `None` when the item
+    /// waits not (the in-flight slot is the `current`'s, again not
+    /// here).
+    pub fn waiting_run(&self, item: &ItemRef) -> Option<u64> {
+        let jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.iter()
+            .find(|(job, _)| job.item == *item)
+            .map(|(_, run)| *run)
+    }
+
+    /// Retire one item's oldest waiting job (issue #224): the
+    /// `replace` resolution — a rerun event arrives while the item's
+    /// previous run still waits, the previous wait dies and the new
+    /// event takes the queue. The retired job's run id comes back (its
+    /// queue-ack promised a run; the contention span names what became
+    /// of it). The in-flight slot is never touched here: the queue is
+    /// the runner's waiting line, not a preemption.
+    pub fn remove_item(&self, item: &ItemRef) -> Option<u64> {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let index = jobs.iter().position(|(job, _)| job.item == *item)?;
+        let (_, run) = jobs.remove(index)?;
+        Some(run)
     }
 
     /// The run id of `current`, the queue's length, and whether the
@@ -331,6 +450,17 @@ impl JobQueue {
         self.len() == 0
     }
 
+    /// Set the push flag: every enqueue and requeue marks the line
+    /// dirty for the scheduling pass's gate (issue #242).
+    fn mark_pushed(&self) {
+        let mut pushed = self
+            .inner
+            .pushed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *pushed = true;
+    }
+
     /// The next job, or `None` when the queue is empty.
     pub fn try_pop(&self) -> Option<(IntakeJob, u64)> {
         let mut jobs = self
@@ -353,6 +483,7 @@ impl JobQueue {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         jobs.push_front((job, run));
+        self.mark_pushed();
         self.inner.available.notify_one();
         jobs.len()
     }
@@ -428,6 +559,122 @@ impl JobQueue {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         jobs.drain(..).collect()
     }
+
+    // ------------------------------------------------ the scheduling
+    // The scheduler's reads and edits of the waiting line (issue #242).
+    // The pass runs on the runner thread; the intake thread pushes. The
+    // jobs mutex is the one gate both threads pass through, the same
+    // lock every existing method holds.
+
+    /// Take the push flag: `true` once when an enqueue or requeue
+    /// happened since the last take — the loop's re-plan trigger.
+    pub fn take_pushed(&self) -> bool {
+        let mut pushed = self
+            .inner
+            .pushed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::replace(&mut *pushed, false)
+    }
+
+    /// The waiting line's item references, in queue order, deduplicated
+    /// (one item may wait in several admission rounds — the planner
+    /// plans the item once).
+    pub fn waiting_items(&self) -> Vec<String> {
+        let jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut items: Vec<String> = Vec::new();
+        for (job, _) in jobs.iter() {
+            let item = job.item.to_string();
+            if !items.contains(&item) {
+                items.push(item);
+            }
+        }
+        items
+    }
+
+    /// Remove every waiting job whose item is in `parked` — the plan's
+    /// spent-budget verdicts leave the line. Returns the references
+    /// actually removed (a parked item with no waiting job — its park
+    /// is already recorded — is simply not named).
+    pub fn remove_parked(&self, parked: &BTreeSet<String>) -> Vec<String> {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut removed = BTreeSet::new();
+        jobs.retain(|(job, _)| {
+            let item = job.item.to_string();
+            if parked.contains(&item) {
+                removed.insert(item);
+                false
+            } else {
+                true
+            }
+        });
+        removed.into_iter().collect()
+    }
+
+    /// Reorder the waiting line into the plan's dispatch order: the
+    /// scheduled items first in rank order, everything else — the
+    /// deferred and the unplanned — keeping its relative order behind
+    /// them. Rust's stable sort keeps equal ranks (every
+    /// `usize::MAX`) in arrival order.
+    pub fn reorder_by_rank(&self, rank: &BTreeMap<String, usize>) {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut indexed: Vec<(usize, (IntakeJob, u64))> = jobs
+            .drain(..)
+            .map(|(job, run)| {
+                let reference = job.item.to_string();
+                let key = rank.get(&reference).copied().unwrap_or(usize::MAX);
+                (key, (job, run))
+            })
+            .collect();
+        indexed.sort_by_key(|(key, _)| *key);
+        jobs.extend(indexed.into_iter().map(|(_, job)| job));
+    }
+
+    /// Pop the first job the plan dispatches — the waiting line's front
+    /// not named in `deferred` (issue #242). A deferred job stays in
+    /// place: its blocker may resolve by the next pass, and popping it
+    /// would either run it anyway or lose it. `None` when the line is
+    /// empty or every waiting job is deferred.
+    pub fn pop_scheduled(&self, deferred: &BTreeSet<String>) -> Option<(IntakeJob, u64)> {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let index = jobs
+            .iter()
+            .position(|(job, _)| !deferred.contains(&job.item.to_string()))?;
+        jobs.remove(index)
+    }
+
+    /// A bounded wait for the next push that pops nothing (issue #242):
+    /// the all-deferred line's park. A pop here would run a job the
+    /// plan holds; the wait only sleeps the bound and wakes on a push
+    /// (or the timeout) for the next pass. Returns at once when jobs
+    /// wait.
+    pub fn wait_for_push(&self, timeout: std::time::Duration) {
+        let jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !jobs.is_empty() {
+            return;
+        }
+        let _ = self.inner.available.wait_timeout(jobs, timeout);
+    }
 }
 
 /// A per-process counter for run ids, seeded at 1 (`run_started`
@@ -438,6 +685,117 @@ pub fn next_run_id() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::SeqCst)
+}
+
+/// The run's finish, stamped for the RSI runbook (issue #231): a run on
+/// an improvement item — its labels carry the engine's
+/// `factory-improvement` label — is an RSI run, and its `run_finished`
+/// span carries `runbook = "rsi"`, so the runbook's budget breaker
+/// measures the loop's consumed minutes straight off the trace without
+/// any other bookkeeping (see `spiral_core::runbook::rsi_state_from_spans`).
+#[allow(clippy::too_many_arguments)]
+fn run_finished_for(
+    labels: &[String],
+    run: u64,
+    status: &str,
+    model: Option<&str>,
+    session: Option<&str>,
+    effort: Option<&str>,
+    duration_s: f64,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut span = run_finished_span(
+        run,
+        status,
+        model,
+        session,
+        effort,
+        duration_s,
+        ts,
+        factory_version,
+    );
+    if labels
+        .iter()
+        .any(|label| label == spiral_core::signatures::IMPROVE_LABEL)
+    {
+        span.attrs.insert("runbook".into(), json!("rsi"));
+    }
+    span
+}
+
+/// The delivery playbook's build-time check steps (issue #231): a
+/// successful build executes the playbook's format check over the run's
+/// worktree — the full tree, git's untracked files included, the
+/// pitfall the walker exists for — and records one `runbook_step` span
+/// per step, stamped with the worktree branch's head SHA, so the
+/// verify stage's delivery gate reads a real outcome for this cycle's
+/// SHA. A failed check records its failure honestly — the gate, not
+/// the run's exit code, holds the transition.
+///
+/// Fail-open everywhere the gates fail open: a worktree or branch the
+/// reader cannot see, or an unreadable walk, records nothing — a
+/// recorded step is one that was actually judged.
+#[allow(clippy::too_many_arguments)]
+fn record_playbook_checks(
+    playbook: &spiral_core::runbook::DeliveryPlaybook,
+    agent: &dyn AgentRunner,
+    repo_dir: &std::path::Path,
+    worktree: &str,
+    item: &ItemRef,
+    run: u64,
+    store: &TraceStore,
+    ts: &str,
+    factory_version: &str,
+) {
+    if !playbook
+        .steps
+        .iter()
+        .any(|step| step.step_type == spiral_core::runbook::StepType::FormatCheck)
+    {
+        return;
+    }
+    let Some(wt_path) = agent.worktree_path(repo_dir, worktree) else {
+        return;
+    };
+    let Some(head) = agent.worktree_head_sha(repo_dir, worktree) else {
+        return;
+    };
+    let formatter = crate::format_check::RustFmt {
+        edition: crate::format_check::repo_rs_edition(&wt_path),
+    };
+    let passed = match crate::format_check::run(&wt_path, &formatter) {
+        Ok(()) => true,
+        Err(report) => {
+            eprintln!("spiral runner: runbook format check failed for {item}: {report}");
+            false
+        }
+    };
+    for (index, step) in playbook.steps.iter().enumerate() {
+        if step.step_type != spiral_core::runbook::StepType::FormatCheck {
+            continue;
+        }
+        let span = spiral_core::runbook::step_entry_span(
+            playbook,
+            index,
+            passed,
+            item,
+            Some(run),
+            spiral_core::span::Stage::Build,
+            &head,
+            ts,
+            factory_version,
+        );
+        let Some(span) = span else { continue };
+        match store.append(&span) {
+            Ok(AppendStatus::Appended) if passed => {}
+            Ok(AppendStatus::Appended) => {
+                eprintln!("spiral runner: runbook step {} failed ({item})", index)
+            }
+            Ok(AppendStatus::Duplicate) => {}
+            Err(e) => eprintln!("spiral runner: runbook step span: {e}"),
+        }
+    }
 }
 
 // ------------------------------------------------------------- wording
@@ -487,6 +845,29 @@ pub fn queued_ack_comment(run: u64, chain: &[String], message: &str, marker: &st
 
 // ------------------------------------------------------------ the loop
 
+/// The checkout's current branch (issue #224): `git -C <dir> rev-parse
+/// --abbrev-ref HEAD`, trimmed. `None` on any failure — a missing
+/// checkout, a git that reads not, a detached oddity that answers
+/// nothing — so the run's start span and the branch watch both degrade
+/// to branchless rather than to noise. Fail-soft, never a run blocker:
+/// the branch is reported context, not the run's requirement.
+pub fn checkout_base_branch(repo_dir: &str) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .args(["-C", repo_dir, "rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let branch = text.trim();
+    if branch.is_empty() {
+        None
+    } else {
+        Some(branch.to_string())
+    }
+}
+
 /// Run one queued job end to end (issue #41): the run-started span, the
 /// label and assignee on, the start comment, the model chain with its
 /// fallbacks, the run-finished span, the done or fail comment, the
@@ -518,6 +899,11 @@ pub fn run_one(
     let Some(repo_dir) = config.home.repos.get(&repo_full) else {
         return RunOutcome::NoCheckout { repo: repo_full };
     };
+    // The run's base branch (issue #224): the checkout's current branch
+    // at dispatch — the start span reports it and the branch watch
+    // compares against it. A check that reads not runs branchless (the
+    // span's attr is simply absent), never blocked.
+    let base_branch = checkout_base_branch(repo_dir);
 
     // The credential lease (issue #102): each agent run requests a
     // lease before starting. A refused lease never starts the run —
@@ -644,22 +1030,36 @@ pub fn run_one(
         None => &serde_json::Value::Object(empty),
     };
     let material = BuilderJob::from_payload(item, &job.event, payload);
-    append(
-        store,
-        &run_started_span(
-            item,
-            run,
-            &job.event,
-            &job.action,
-            &config.chain,
-            &transcript,
-            &ts0,
-            version,
-            pinned.map(|p| p.agent_id.as_str()),
-            material.issue_url.as_deref(),
-            job.owner.as_deref(),
-        ),
+    // The steering's own trace record (issue #174): a rerun that
+    // carries a follow-up names it on the `run_started` span, so the
+    // timeline shows what context the attempt received — read the same
+    // material the prompt renders, never the raw payload again.
+    let mut started = run_started_span(
+        item,
+        run,
+        &job.event,
+        &job.action,
+        &config.chain,
+        &transcript,
+        &ts0,
+        version,
+        pinned.map(|p| p.agent_id.as_str()),
+        material.issue_url.as_deref(),
+        job.owner.as_deref(),
+        base_branch.as_deref(),
     );
+    if let Some(text) = material
+        .follow_up
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        started.attrs.insert(
+            spiral_core::retry::FOLLOW_UP_ATTR.into(),
+            Value::String(text.into()),
+        );
+    }
+    append(store, &started);
 
     // In-flight visibility, warn-only like the daemon's apply.
     let _ = github.add_label(&repo_full, item.issue, &config.home.label);
@@ -706,6 +1106,7 @@ pub fn run_one(
         factory_version: version.to_string(),
         frozen_paths: config.context.frozen_paths.clone(),
         capability_modes: config.context.capability_modes.clone(),
+        runbook_scheduled: config.context.runbook_scheduled.clone(),
     };
 
     // The in-flight slot, for the queue-ack's `current` line, held for
@@ -786,7 +1187,8 @@ pub fn run_one(
             // verdict span, then the finish.
             append(
                 store,
-                &run_finished_span(
+                &run_finished_for(
+                    &material.labels,
                     run,
                     "failed",
                     None,
@@ -857,6 +1259,116 @@ pub fn run_one(
         _ => {}
     }
 
+    // The merge step's token-scope gate (issue #246): armed by the
+    // factory's `[merge]` table, the daemon token's effective
+    // permissions are introspected and compared against the
+    // required-scope manifest BEFORE the chain walk — the merge
+    // mutation is never issued by a token whose scopes are missing,
+    // or whose scopes cannot be proved (fail closed: "the merge
+    // worked before" is never a substitute for proof). Like the
+    // permission gate above, the check runs after the `run_started`
+    // span (the stopped run is attributable) and before any agent
+    // work: a stop is no attempt, no push, no mutation. The inert
+    // posture (the `[merge]` table absent) is no code path at all:
+    // the runs proceed exactly as before.
+    if let Some(manifest) = &config.merge_manifest {
+        // The manifest resolves once; the load-time factory check
+        // refuses an unparseable one, and this runner-side read is
+        // the belt-and-braces fail closed: the verdict is
+        // `unverified` and names the manifest, never a guess.
+        let (scopes, verdict) = match manifest.effective() {
+            Ok(scopes) => {
+                let verdict = match github.token_permissions() {
+                    Ok(permissions) => spiral_core::merge_permissions::check(&scopes, &permissions),
+                    Err(e) => spiral_core::merge_permissions::Check::Unverified {
+                        reason: e.to_string(),
+                    },
+                };
+                (scopes, verdict)
+            }
+            Err(e) => (
+                spiral_core::merge_permissions::MergeScopes::default(),
+                spiral_core::merge_permissions::Check::Unverified {
+                    reason: format!("factory.toml: merge.required_scopes: {e}"),
+                },
+            ),
+        };
+        let t_end = now();
+        let ts = iso(Some(t_end)).unwrap_or_default();
+        // The verdict span (issue #246): the merge-stage fact on the
+        // item's trail — the fold's, the scorecards' and the
+        // dashboard's distinct class, allow and stop alike.
+        append(
+            store,
+            &spiral_core::merge_permissions::permission_check_span(
+                item, run, &verdict, &scopes, &ts, version,
+            ),
+        );
+        if !verdict.is_allow() {
+            let diagnostic = verdict
+                .diagnostic()
+                .unwrap_or_else(|| "merge permission check failed".to_string());
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    "none",
+                    &format!("{diagnostic} See transcript `{transcript}` (local)."),
+                    &config.home.marker,
+                ),
+            );
+            // The run's failure record (the daemon's ledger order): the
+            // verdict span, then the finish.
+            append(
+                store,
+                &run_finished_for(
+                    &material.labels,
+                    run,
+                    "failed",
+                    None,
+                    None,
+                    None,
+                    t_end - job.queued_epoch,
+                    &ts,
+                    version,
+                ),
+            );
+            // The cleanup, in every outcome: the sandbox (the worktree
+            // went to work for nothing — the fleet takes it back), the
+            // in-flight visibility, the in-flight slot, the credential
+            // lease and the scoped token.
+            if let (Some(runtime), Some(lease)) = (sandbox, sandbox_lease.take()) {
+                runtime.teardown(lease, "failed", t_end);
+            }
+            let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
+            if !config.home.login.is_empty() {
+                let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
+            }
+            if let Some(queue) = queue {
+                queue.set_current(None);
+            }
+            if let Some(ticket) = lease.take() {
+                ticket.finish(t_end);
+            }
+            if let Some(ticket) = rotation.as_ref() {
+                ticket.finish();
+            }
+            eprintln!(
+                "spiral runner: merge permission denied for {repo_full}#{issue}: {}",
+                diagnostic,
+                issue = item.issue
+            );
+            return RunOutcome::MergePermissionDenied {
+                repo: repo_full,
+                run,
+                verdict: verdict.verdict().to_string(),
+                reason: diagnostic.lines().next().unwrap_or_default().to_string(),
+            };
+        }
+    }
+
     // The pre-run validation (issue #105): the configured effort of the
     // chain's first model is checked against the catalog before the run
     // dispatches — an adjusted level is warned here, and what was proven
@@ -894,12 +1406,16 @@ pub fn run_one(
 
     // The chain walk. `attempts` counts what was tried; `tried` keeps
     // each attempt's display name and exit code, the fail comment's
-    // list; `started` is the successful attempt.
+    // list; `started` is the successful attempt. `was_killed` is the
+    // interrupted-stop evidence (issue #217): an attempt the harness
+    // ended (its own limit, rc 124) or one killed to a signal / by an
+    // outside terminator — a run the agent never got to finish.
     let mut attempts = 0usize;
     let mut tried: Vec<(String, i64)> = Vec::new();
     let mut started: Option<(String, Option<String>)> = None;
     let mut started_effort: Option<EffortLevel> = None;
     let mut warned_minutes = 0u64;
+    let mut was_killed = false;
     while let Some(model) = next_model(&config.chain, attempts) {
         attempts += 1;
         // The renewal checkpoint (issue #114): the token is renewed at
@@ -1147,6 +1663,13 @@ pub fn run_one(
             ),
         );
         tried.push((display.clone(), code));
+        // The interrupted-stop evidence (issue #217): this attempt was
+        // ended by its limit (the harness rc 124) or killed to a
+        // signal / by an outside terminator — the runner or someone
+        // else ended the agent, the run never finished on its own.
+        if code != 0 && (code == 124 || terminating_signal.is_some() || terminator.is_some()) {
+            was_killed = true;
+        }
 
         // The soft watchdog, at the whole ten-minute marks the attempt
         // crossed — stamps backdated to the moment each mark came due,
@@ -1210,16 +1733,131 @@ pub fn run_one(
     } else {
         false
     };
+    // The anti-churn gate (issue #180): a run with commits but with a
+    // diff the gate labels churn — cosmetic, speculative,
+    // coverage-padding or megadiff — is a failure too. The gate runs
+    // after the empty-run gate (its measured diff assumes measured
+    // commits) and before any verdict is recorded, reads the agent's
+    // measured `DiffSummary` — never the agent's own answer — and
+    // fails open: a diff its reader could not measure never fails a
+    // run. The verdict travels as the `(class, reason)` pair the
+    // comment arm and the span append both read.
+    let churn = if started.is_some() && !empty_run {
+        agent
+            .worktree_diff_summary(std::path::Path::new(repo_dir), &wt)
+            .map(|summary| (summary, classify(&summary, &Default::default())))
+    } else {
+        None
+    };
+    let gate_reject = churn
+        .as_ref()
+        .and_then(|(_, verdict)| (!verdict.accepted).then_some((verdict.class, verdict.reason)));
+    // The diff-size guard (issue #243): a run whose changeset measures
+    // above the configured `max_diff_lines` fails too — an enormous
+    // changeset is unreviewable, expensive to CI, and the regressions
+    // it likely carries are exactly what review exists to catch. The
+    // gate runs after the build (the agent has exited) and after the
+    // churn gate (a diff already refused by class is not re-judged),
+    // before anything could publish; it reads the run's per-path
+    // numstat — never the agent's answer — counts added plus deleted
+    // lines behind the target's ceiling, and never counts the applied
+    // exclusions (lock and snapshot churn the factory tunes out). The
+    // guard fails open: a diff its reader could not measure never
+    // fails a run. The verdict travels as the assessment the comment
+    // arm and the span append both read.
+    let size = if started.is_some() && !empty_run && gate_reject.is_none() {
+        agent
+            .worktree_numstat(std::path::Path::new(repo_dir), &wt)
+            .map(|rows| {
+                assess(
+                    &rows,
+                    config
+                        .diff_guard
+                        .effective_max(&format!("{}/{}", item.owner, item.repo)),
+                    &config.diff_guard.exclude_paths,
+                )
+            })
+    } else {
+        None
+    };
+    let size_reject = size
+        .as_ref()
+        .and_then(|assessment| (!assessment.accepted).then_some(assessment));
+    // The run's rejection, if any: the churn gate's (issue #180) and
+    // the diff-size guard's (issue #243), mutually exclusive by
+    // construction — the size question is asked only of a diff the
+    // churn gate accepted, so one rejection decides the run.
+    enum Reject<'a> {
+        Churn(ChurnClass, &'a str),
+        Size(&'a Assessment),
+    }
+    let rejection = if let Some((class, reason)) = gate_reject {
+        Some(Reject::Churn(class, reason))
+    } else {
+        size_reject.map(Reject::Size)
+    };
+    // The agent's own stop mark (issue #217): the `.spiral-status`
+    // file the builder prompt names, read off the worktree checkout —
+    // only after the chain ended with a started attempt, so a killed
+    // attempt's leftover never speaks, and fail-open (an unreadable
+    // worktree or file marks nothing). The measured gates outrank it
+    // below: a refused diff and a committed-work mark with no commits
+    // are the failures they always were.
+    let agent_mark = if started.is_some() {
+        agent
+            .worktree_path(std::path::Path::new(repo_dir), &wt)
+            .and_then(|path| {
+                std::fs::read_to_string(path.join(spiral_core::runner::STATUS_FILE)).ok()
+            })
+            .map(|text| text.trim().to_string())
+            .filter(|mark| {
+                mark == spiral_core::runner::STATUS_SPLIT
+                    || mark == spiral_core::runner::STATUS_NO_CHANGE_NEEDED
+            })
+    } else {
+        None
+    };
     let (status, model, session): (&str, Option<&str>, Option<&str>) = match &started {
         Some((model, session)) => {
-            let verdict = if empty_run { "failed" } else { "success" };
+            let verdict = if rejection.is_some() {
+                // The measured gates (issues #180/#243) outrank any
+                // mark: a diff they refuse is a failure whatever the
+                // file said.
+                "failed"
+            } else if empty_run
+                && agent_mark.as_deref() == Some(spiral_core::runner::STATUS_NO_CHANGE_NEEDED)
+            {
+                // The explicit no-change-needed (issue #217): the
+                // agent's mark and the measured no-op agree — the run
+                // stopped because there was nothing to change.
+                "no_change_needed"
+            } else if !empty_run && agent_mark.as_deref() == Some(spiral_core::runner::STATUS_SPLIT)
+            {
+                // The explicit partial mark (issue #217): the agent
+                // committed its portion and named the work a split.
+                "split"
+            } else if empty_run {
+                // The measured no-op without the agreeing mark is the
+                // empty-run failure (issue #177): a silent no-op, and
+                // a `split` mark with no commits, never reads as a
+                // successful stop.
+                "failed"
+            } else {
+                "success"
+            };
             (verdict, Some(model.as_str()), session.as_deref())
         }
         None => {
-            // The last attempt's code decides: a limit kill is a
-            // timeout, everything else a plain failure.
-            let timed_out = tried.last().map(|(_, code)| *code == 124).unwrap_or(false);
-            (if timed_out { "timeout" } else { "failed" }, None, None)
+            // The run never started an attempt: a timeout or signal
+            // kill is the runner ending the run — an interrupted stop
+            // (issue #217), never a plain failure. (The legacy
+            // `timeout` spelling stays readable at every consumer; the
+            // new status is what the runner writes from here on.)
+            (
+                if was_killed { "interrupted" } else { "failed" },
+                None,
+                None,
+            )
         }
     };
 
@@ -1232,15 +1870,26 @@ pub fn run_one(
         session.map(str::to_string),
     );
 
-    match (&started, empty_run) {
-        (Some((model, session)), false) => {
+    match (&started, empty_run, rejection.as_ref()) {
+        (Some((model, session)), false, None) => {
+            // A split mark (issue #217) reads beside the done note:
+            // this run delivered its portion of a deliberate split —
+            // the run finished, the work continues in later runs.
+            let split_note = if agent_mark.as_deref() == Some(spiral_core::runner::STATUS_SPLIT) {
+                " · the work is split: this run delivered only its portion \
+                 (`.spiral-status` mark), later runs deliver the rest."
+                    .to_string()
+            } else {
+                String::new()
+            };
             let note = match summary_posted(github, &repo_full, item.issue, run) {
                 Ok(true) => {
                     "the agent's full analysis is in its `· summary` comment above.".to_string()
                 }
                 _ => "⚠️ agent exited without a summary comment — inspect the transcript."
                     .to_string(),
-            } + &issue_closed_note(github, &repo_full, item.issue);
+            } + &issue_closed_note(github, &repo_full, item.issue)
+                + &split_note;
             let display = display_model(model);
             let queued = round1(t0 - job.queued_epoch).0;
             let ran = round1(t_end - t0).0;
@@ -1260,7 +1909,35 @@ pub fn run_one(
                 ),
             );
         }
-        (Some((model, session)), true) => {
+        (Some((model, session)), true, _)
+            if agent_mark.as_deref() == Some(spiral_core::runner::STATUS_NO_CHANGE_NEEDED) =>
+        {
+            // The explicit no-change-needed stop (issue #217): the
+            // agent's mark and the empty-run measurement agree — the
+            // run stopped because the issue required no code change.
+            // Never reads as a failure: the done note and the issue
+            // close never fire, but the wording names the stop, not a
+            // gate failure.
+            let display = display_model(model);
+            let session_text = session.as_deref().unwrap_or("unknown");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Done,
+                    run,
+                    display,
+                    &format!(
+                        "Run stopped · no code change needed (issue #217): the agent \
+                         determined the issue requires no code change (the \
+                         `.spiral-status` mark agrees with the run's measured no-op). \
+                         Session `{session_text}`, transcript `{transcript}` (local).",
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+        (Some((model, session)), true, _) => {
             // The empty-run failure (issue #177): the done note and the
             // issue close never fire — there is no work to report and
             // nothing to close on. The reviewer-facing wording names
@@ -1284,7 +1961,61 @@ pub fn run_one(
                 ),
             );
         }
-        (None, _) => {
+        (Some((model, session)), false, Some(Reject::Churn(class, reason))) => {
+            // The churn failure (issue #180): the done note and the
+            // issue close never fire — a diff the anti-churn gate
+            // rejected is nothing to publish and never merges. The
+            // wording names the class and the gate, so a rejected
+            // no-op never reads as a success (the empty-run
+            // precedent).
+            let display = display_model(model);
+            let session_text = session.as_deref().unwrap_or("unknown");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    display,
+                    &format!(
+                        "The anti-churn gate rejected the run's diff — class `{}`, \
+                         {reason} (issue #180): nothing to publish, no PR, no merge. \
+                         Session `{session_text}`, transcript `{transcript}` (local).",
+                        class.as_str(),
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+        (Some((model, session)), false, Some(Reject::Size(assessment))) => {
+            // The diff-size refusal (issue #243): the done note and the
+            // issue close never fire — an oversized changeset is
+            // nothing to publish and never merges (the empty-run and
+            // anti-churn precedent). The wording carries the actual
+            // diff size, the configured threshold, the top
+            // contributors and the applied exclusions, so an operator
+            // reads why without digging through logs (not a generic
+            // error code).
+            let display = display_model(model);
+            let session_text = session.as_deref().unwrap_or("unknown");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    display,
+                    &format!(
+                        "The diff-size guardrail refused the run's changeset — \
+                         {} (issue #243): nothing to publish, no PR, no merge. \
+                         Session `{session_text}`, transcript `{transcript}` (local).",
+                        assessment.exceeding_note(),
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+        (None, _, _) => {
             let attempts_text = tried
                 .iter()
                 .map(|(model, code)| format!("{model} (exit {code})"))
@@ -1312,8 +2043,13 @@ pub fn run_one(
     // fold reads it and flips the item `Failed`, so the ingest pass
     // never opens, verifies or merges on an empty branch. An unreadable
     // worktree (the gate's fail-open) leaves no span: only a measured
-    // verdict is recorded.
-    if empty_run {
+    // verdict is recorded. The agent's own no-change-needed mark
+    // (issue #217) outranks the flip: when the mark agrees with the
+    // measurement, the run is spelled `no_change_needed` (above) and
+    // the item closes at its finish — the gate's failure flip is the
+    // silent no-op's punishment (the mark is the agent speaking), so
+    // the span never lands behind a marked stop.
+    if empty_run && agent_mark.as_deref() != Some(spiral_core::runner::STATUS_NO_CHANGE_NEEDED) {
         append(
             store,
             &empty_run_span(
@@ -1326,9 +2062,98 @@ pub fn run_one(
             ),
         );
     }
+    // The anti-churn gate's verdict span (issue #180): an item-side
+    // fact — the fold reads it and flips the item `Failed` (the
+    // empty-run precedent), so the ingest pass never opens, verifies,
+    // reviews or merges on a churn branch. An unmeasurable diff (the
+    // gate's fail-open) leaves no span: only a measured verdict is
+    // recorded. The span carries the class, the five measures and the
+    // worktree the gate read.
+    if let Some((summary, verdict)) = churn.as_ref().filter(|(_, verdict)| !verdict.accepted) {
+        append(
+            store,
+            &spiral_core::governance::anti_churn_span(
+                item, run, &wt, verdict, summary, &ts, version,
+            ),
+        );
+        // The stop rule (issue #180): the runner-loop's park decision,
+        // keyed on recent run classification — an item the gate keeps
+        // rejecting parks with the trail's `parked` span (the fold's
+        // existing arm), so no further run churns until its tail
+        // turns substantive. An unreadable trail is an empty
+        // history: the park only fires on evidence the trail tells.
+        let history = churn_history(store, item);
+        if stop_rule(&history, spiral_core::governance::DEFAULT_PARK_AFTER_RUNS) {
+            append(
+                store,
+                &spiral_core::governance::governance_parked_span(
+                    item, run, &wt, &history, &ts, version,
+                ),
+            );
+            // A park a human can see: the gate's comments said why
+            // each run failed; one Warn comment names the stop rule
+            // — a silent park would read as an agent that wandered
+            // off.
+            let park_display = started
+                .as_ref()
+                .map(|(model, _)| display_model(model))
+                .unwrap_or("none");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Warn,
+                    run,
+                    park_display,
+                    &format!(
+                        "Anti-churn stop rule: parked after {} churn-rejected \
+                         runs (issue #180) — no further run starts until a run \
+                         produces substantive work.",
+                        spiral_core::governance::rejected_tail(&history),
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+    }
+    // The diff-size guard's verdict span (issue #243): an item-side
+    // fact — the fold reads it and flips the item `Failed` (the
+    // empty-run and anti-churn precedent), so the ingest pass never
+    // opens, verifies, reviews or merges on an oversized branch. An
+    // unmeasurable diff (the guard's fail-open) leaves no span: only
+    // a measured verdict is recorded. The span carries the counted
+    // total, the limit judged against, the applied exclusions and the
+    // note the comment spelled.
+    if let Some(Reject::Size(assessment)) = rejection {
+        append(
+            store,
+            &diff_size_exceeded_span(item, run, &wt, assessment, &ts, version),
+        );
+    }
+    // The delivery playbook's build-time steps (issue #231): a
+    // successful build — commits on the branch, nothing the gates
+    // refuse — runs the playbook's format check over the worktree and
+    // records the outcomes, head SHA stamped, before the run's finish.
+    // A factory without a playbook records nothing.
+    if started.is_some() && !empty_run && rejection.is_none() {
+        if let Some(playbook) = &config.runbook {
+            record_playbook_checks(
+                playbook,
+                agent,
+                std::path::Path::new(repo_dir),
+                &wt,
+                item,
+                run,
+                store,
+                &ts,
+                version,
+            );
+        }
+    }
     append(
         store,
-        &run_finished_span(
+        &run_finished_for(
+            &material.labels,
             run,
             &status,
             model.as_deref(),
@@ -1378,6 +2203,71 @@ pub fn run_one(
     }
 }
 
+/// The item's churn history, oldest first (issue #180): the classes
+/// the trail tells, one per run, as the anti-churn gate's stop rule
+/// reads it.
+///
+///   - A run whose gate recorded an `anti_churn` span carries that
+///     class — the label the trail spells; a label the gate does not
+///     spell is no verdict.
+///   - A run whose fleet record ended `success` is an accepted run:
+///     the gate measured and said substantive.
+///   - Every other run — never started, a pre-gate failure, an
+///     empty-run failure, a timeout — is no verdict: skipped, neither
+///     churn nor substance, and the stop rule never counts it.
+///
+/// The runs considered are the `run_started` spans' run numbers; the
+/// accepted runs come from the fleet trail's `run_finished` records
+/// (the run's authoritative terminal status, keyed by run number).
+/// An unreadable trail reads as an empty history — the park only
+/// fires on evidence the trail tells.
+fn churn_history(store: &TraceStore, item: &ItemRef) -> Vec<ChurnClass> {
+    let started: Vec<u64> = store
+        .read_item(item)
+        .spans
+        .iter()
+        .filter(|span| span.kind == "run_started")
+        .filter_map(|span| span.run)
+        .collect();
+    let rejected: Vec<(u64, ChurnClass)> = store
+        .read_item(item)
+        .spans
+        .iter()
+        .filter(|span| span.kind == "anti_churn")
+        .filter_map(|span| {
+            let run = span.run?;
+            span.attrs
+                .get("class")
+                .and_then(Value::as_str)
+                .and_then(ChurnClass::from_label)
+                .map(|class| (run, class))
+        })
+        .collect();
+    let accepted: Vec<u64> = store
+        .fleet_spans()
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .filter(|span| span.attrs.get("status").and_then(Value::as_str) == Some("success"))
+        .filter_map(|span| span.run)
+        .collect();
+    started
+        .iter()
+        .filter_map(|run| {
+            let verdict = rejected
+                .iter()
+                .find(|(churn_run, _)| churn_run == run)
+                .map(|(_, class)| *class);
+            verdict.or_else(|| {
+                if accepted.contains(run) {
+                    Some(ChurnClass::Substantive)
+                } else {
+                    None
+                }
+            })
+        })
+        .collect()
+}
+
 /// The daemon's `round(x, 1)`, as `(text, number)` — the done comment's
 /// seconds text and the value behind it.
 fn round1(seconds: f64) -> (String, f64) {
@@ -1424,10 +2314,124 @@ fn append(store: &TraceStore, span: &spiral_core::span::Span) {
 // ------------------------------------------------------ the drive loop
 
 /// How often the drive loop re-reads the store for un-served manual-run
-/// tickets (issue #141) while the queue idles: the same bound the
-/// empty-queue wait uses, so a re-read costs one pass at most once per
-/// idle window.
+/// and retry tickets (issues #141, #174) while the queue idles: the
+/// same bound the empty-queue wait uses, so a re-read costs one pass at
+/// most once per idle window.
 pub const FORCE_START_RECONCILE_INTERVAL_S: f64 = 30.0;
+
+/// How often the scheduling pass re-plans without a push (issue #242):
+/// the interval resolved blockers (a PR merges, a release ships) and
+/// freed group caps (a run finishes) read into the line. The same
+/// bound the other idle passes use, so an idle fleet re-plans at most
+/// once per idle window.
+pub const SCHEDULING_PASS_INTERVAL_S: f64 = 30.0;
+
+/// The all-deferred line's park bound (issue #242), in milliseconds:
+/// nothing pops, nothing runs — the park only bounds the loop's spin
+/// while blockers hold, caps bind or budgets are spent. A push wakes
+/// the line at once (`wait_for_push`).
+pub const ALL_DEFERRED_PARK_MS: u64 = 250;
+
+/// One scheduling pass (issue #242): fold the store's fleet, plan the
+/// waiting line against the configuration, remove the parked items
+/// from the queue (their park spans recorded), reorder the line into
+/// the plan's dispatch order, and record the one `scheduling_decided`
+/// span a *changed* plan names — an identical re-plan stamps the same
+/// span id, the store's dedupe keeps it single, and the pass skips the
+/// append when the id already landed. `last_span_id` is the previous
+/// pass's decision span id; `deferred` (cleared and refilled) is the
+/// plan's deferral set, the pop gate's skip list. Returns the new
+/// decision span id (the next pass's compare), `None` when the plan
+/// recorded nothing new.
+fn scheduling_pass(
+    queue: &JobQueue,
+    store: &TraceStore,
+    config: &RunnerConfig,
+    tick: f64,
+    last_span_id: Option<String>,
+    deferred: &mut BTreeSet<String>,
+) -> Option<String> {
+    let views = match crate::ingest_github::views_from_store(store) {
+        Ok(views) => views,
+        Err(e) => {
+            eprintln!("spiral runner: the scheduling pass could not read the store: {e}");
+            return None;
+        }
+    };
+    // The plan's inputs: the waiting line's items (in queue order,
+    // deduplicated), the folded fleet, the in-flight read (the current
+    // job the queue carries — the fold's own in-flight items join
+    // inside the planner) and the configuration.
+    let waiting_refs = queue.waiting_items();
+    let fleet: BTreeMap<String, SchedItem> = views
+        .iter()
+        .map(|(item, view)| (item.to_string(), SchedItem::of_view(item, view)))
+        .collect();
+    let waiting: Vec<SchedItem> = waiting_refs
+        .iter()
+        .filter_map(|reference| {
+            views
+                .iter()
+                .find(|(item, _)| &item.to_string() == reference)
+                .map(|(item, view)| SchedItem::of_view(item, view))
+        })
+        .collect();
+    let mut running: Vec<String> = Vec::new();
+    if let Some(current) = queue.current() {
+        // The `Current.repo` is the owner/name the run started with.
+        running.push(format!("{}#{}", current.repo, current.issue));
+    }
+    let plan = scheduler::plan(&waiting, &fleet, &running, &config.scheduling);
+
+    // The parks leave the line, each recording its park span (issue
+    // #242) — the fold's `parked` kind, so the item's state table
+    // shows the exclusion. Only items whose job actually left record:
+    // an earlier pass's park is already in the store.
+    let parked_refs: BTreeSet<String> = plan.park.iter().map(|p| p.item.clone()).collect();
+    let removed = queue.remove_parked(&parked_refs);
+    let ts = iso(Some(tick)).unwrap_or_default();
+    for park in &plan.park {
+        if !removed.contains(&park.item) {
+            continue;
+        }
+        if let Ok(item) = park.item.parse::<ItemRef>() {
+            append(
+                store,
+                &scheduler::parked_span(
+                    &item,
+                    park.retries,
+                    park.limit,
+                    &ts,
+                    &config.factory_version,
+                ),
+            );
+        }
+    }
+
+    // The line reorders into the plan's dispatch order: scheduled
+    // items first in rank order, the deferrals keeping their relative
+    // order behind — the pop takes the plan's front.
+    let rank: BTreeMap<String, usize> = plan
+        .dispatch
+        .iter()
+        .enumerate()
+        .map(|(index, dispatch)| (dispatch.item.clone(), index))
+        .collect();
+    queue.reorder_by_rank(&rank);
+
+    // The pop gate's skip list: this pass's deferrals.
+    *deferred = plan.deferred();
+
+    // The decision span: only a *changed* plan appends (issue #242) —
+    // the span id is the plan's content, so the same decisions on a
+    // quiet queue do not spam the trail.
+    let span = scheduler::decided_span(&plan, &ts, &config.factory_version);
+    if last_span_id.as_deref() == Some(span.id.as_str()) {
+        return None;
+    }
+    append(store, &span);
+    Some(span.id)
+}
 
 /// The force-start reconcile (issue #141): the runner queue lives in
 /// this process, while the manual-run invocations — the JSON API, the
@@ -1504,6 +2508,123 @@ pub fn reconcile_manual_runs(
     enqueued
 }
 
+/// The prompt material of one rerun (issue #174): the issue's webhook
+/// shape, read live from the issue the work item names — a retry queues
+/// long after the original webhook is gone, so this serve-time read is
+/// the only moment the material can be rebuilt (the run itself still
+/// reads its prompt off the queued payload, issue #121's queued-data
+/// rule, because the material was queued). The `follow_up` rides the
+/// payload's own key when the retry span carries one. Labels and
+/// assignees the `Issue` shape does not carry fall to the render's
+/// `none`, the way a payload without them always has.
+fn retry_payload(
+    issue: &crate::github::Issue,
+    repo_full: &str,
+    follow_up: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "action": "retry",
+        "sender": {"login": issue.author},
+        "issue": {
+            "number": issue.number,
+            "title": issue.title,
+            "state": issue.state,
+            "body": issue.body.as_deref().unwrap_or(""),
+            "html_url": format!("https://github.com/{repo_full}/issues/{}", issue.number),
+        },
+        "follow_up": follow_up,
+    })
+}
+
+/// The retry reconcile (issue #174): the runner queue lives in this
+/// process, while the rerun invocations — the JSON API's retry endpoint,
+/// the dashboard button — only ever append the `retry_initiated` span
+/// with the failing run's facts and, since this issue, the operator's
+/// follow-up steering. The span is the cross-process queue ticket, and
+/// this read turns it into one normal-priority queue entry: an un-served
+/// span (`retry::pickup` — no later `run_started` or `queued` span names
+/// it served), whose item neither waits in this queue nor runs right
+/// now (an in-flight or queued attempt is the enqueue's own guard; the
+/// API's plan rejected the run-colliding submissions already). The
+/// enqueue mirrors the manual-run reconcile: the queue's `push` (a
+/// retry re-queues, it does not jump the line), the `queued` span that
+/// makes the ticket served forever, and the queue-ack comment —
+/// warn-only, exact [`queue_ack_message`]'s shape, so the operator sees
+/// the rerun's position. The serve reads the issue's material live
+/// (`retry_payload`); a failed read serves nothing this pass — the
+/// ticket stays un-served and the next pass retries the read, so a
+/// rerun never starts without the original context beside its
+/// follow-up. Each pass returns the entries it enqueued.
+pub fn reconcile_retries(
+    queue: &JobQueue,
+    github: &dyn GitHub,
+    store: &TraceStore,
+    config: &RunnerConfig,
+    now: f64,
+) -> usize {
+    let items = match store.list_items() {
+        Ok(items) => items,
+        Err(e) => {
+            eprintln!("spiral runner: could not list work items for retries: {e}");
+            return 0;
+        }
+    };
+    let mut enqueued = 0usize;
+    for item in items {
+        let spans = store.read_item(&item).spans;
+        let Some(retry_span) = spiral_core::retry::pickup(&spans) else {
+            continue;
+        };
+        // Already waiting in the queue: the ticket is being served; the
+        // run's spans answer the pickup from here.
+        if queue.contains_item(&item) {
+            continue;
+        }
+        // In flight right now: a second rerun would collide; the ticket
+        // waits for a later pass, when the queue is free.
+        if queue.current().is_some_and(|current| {
+            current.repo == format!("{}/{}", item.owner, item.repo) && current.issue == item.issue
+        }) {
+            continue;
+        }
+        // The material, before the enqueue: a rerun whose issue read
+        // fails serves nothing this pass (the steer-with-context
+        // contract) — stderr once per pass, the next pass re-reads.
+        let repo_full = format!("{}/{}", item.owner, item.repo);
+        let fetched = match github.issue(&repo_full, item.issue) {
+            Ok(issue) => issue,
+            Err(e) => {
+                eprintln!(
+                    "spiral runner: retry {item}: the issue read failed ({e}); \
+                     the rerun waits for the next pass"
+                );
+                continue;
+            }
+        };
+        let follow_up = spiral_core::retry::follow_up_of(retry_span);
+        let payload = retry_payload(&fetched, &repo_full, follow_up.as_deref());
+        let job = spiral_core::retry::job(&item, retry_span, Some(payload), now);
+        let (run, position) = queue.push(job.clone());
+        append(
+            store,
+            &spiral_core::retry::queued_span(&item, run, retry_span, now, &config.factory_version),
+        );
+        // The ack comment (issue #41's shape), warn-only: the operator
+        // sees the rerun's position and the current run, the run takes
+        // the queue's turn when the current one exits.
+        let current = queue.current();
+        let message = queue_ack_message(&job, position, current.as_ref(), now);
+        let _ = github.comment(
+            &repo_full,
+            job.item.issue,
+            &queued_ack_comment(run, &config.chain, &message, &config.home.marker),
+        );
+        enqueued += 1;
+        eprintln!("spiral runner: retry {item} enqueued (run {run}, position {position})");
+    }
+    enqueued
+}
+
 /// The runner thread's loop (issue #41): pop a job, run it, until
 /// `stop`. `now` is the injected clock; `park` is what an empty queue
 /// does — the shipped thread waits on the queue's condvar (bounded,
@@ -1522,9 +2643,16 @@ pub fn serve(
     park_idle: bool,
 ) -> u64 {
     let mut served = 0u64;
-    // The manual-run reconcile's last look (issue #141): bounded like
-    // the empty-queue wait, so an idle loop never spins on the store.
+    // The reconcile's last look (issues #141, #174): bounded like the
+    // empty-queue wait, so an idle loop never spins on the store.
     let mut last_reconcile = f64::NEG_INFINITY;
+    // The scheduling pass's clock (issue #242): the pass re-plans on a
+    // push or once per interval — and only when the factory arms it;
+    // the default configuration runs the loop exactly as before.
+    let scheduling_on = !config.scheduling.is_absent();
+    let mut last_pass = f64::NEG_INFINITY;
+    let mut last_plan_span: Option<String> = None;
+    let mut deferred: BTreeSet<String> = BTreeSet::new();
     loop {
         if stop() {
             return served;
@@ -1538,18 +2666,52 @@ pub fn serve(
         if queue.is_draining() {
             return served;
         }
-        let Some((job, run)) = queue.try_pop() else {
-            // The queue is empty: the force-start reconcile looks once
-            // per idle window (issue #141) — the manual-run spans land
-            // in the store while nothing runs, and this pass turns
-            // them into elevated entries the next pop takes.
+        // The scheduling pass (issue #242): before the pop, when the
+        // configuration arms it. A push re-plans at once; the interval
+        // re-plans so resolved blockers and spent group caps reach the
+        // line even when nothing was pushed. The pass reorders the
+        // waiting line, removes the parked items and records the one
+        // decision span a changed plan names.
+        if scheduling_on {
+            let tick = now();
+            if queue.take_pushed() || tick >= last_pass + SCHEDULING_PASS_INTERVAL_S {
+                last_pass = tick;
+                last_plan_span =
+                    scheduling_pass(queue, store, config, tick, last_plan_span, &mut deferred);
+            }
+        }
+        // The pop: the scheduler's line skips the plan's deferrals in
+        // place (issue #242); without the configuration the pop is
+        // exactly the shipped first-in-first-out one.
+        let popped = if scheduling_on {
+            queue.pop_scheduled(&deferred)
+        } else {
+            queue.try_pop()
+        };
+        let Some((job, run)) = popped else {
+            // The queue is empty (or every waiting job is deferred):
+            // the reconciles look once per idle window
+            // (issues #141 and #174) — the manual-run and retry
+            // spans land in the store while nothing runs, and this pass
+            // turns them into queue entries the next pop takes. A fully deferred
+            // line parks briefly (issue #242): bounded — a push or the
+            // next pass's re-plan wakes the line, and a pop here would
+            // run a job the plan holds.
             let tick = now();
             if tick >= last_reconcile + FORCE_START_RECONCILE_INTERVAL_S {
                 last_reconcile = tick;
                 reconcile_manual_runs(queue, github, store, config, tick);
+                reconcile_retries(queue, github, store, config, tick);
             }
             if park_idle {
-                let _ = queue.pop_wait(std::time::Duration::from_secs(30));
+                if scheduling_on && !queue.is_empty() {
+                    // A fully deferred line (issue #242): a bounded
+                    // park that pops nothing — a push or the next
+                    // interval's re-plan wakes the line.
+                    queue.wait_for_push(std::time::Duration::from_millis(ALL_DEFERRED_PARK_MS));
+                } else {
+                    let _ = queue.pop_wait(std::time::Duration::from_secs(30));
+                }
             }
             continue;
         };
@@ -1562,7 +2724,7 @@ pub fn serve(
             .assignment
             .as_ref()
             .and_then(|assignment| pinned_agent(assignment, &job.delivery));
-        let _ = run_one(
+        let outcome = run_one(
             github,
             agent,
             store,
@@ -1574,6 +2736,13 @@ pub fn serve(
             pinned.as_ref(),
             now,
         );
+        // The never-started outcomes (issue #232): a refused lease, a
+        // refused token and a missing checkout leave no span, no
+        // label, no comment — without the line the daemon log shows
+        // nothing but the loop's silence.
+        if let Some(reason) = outcome.never_started() {
+            eprintln!("spiral runner: run {run} never started: {reason}");
+        }
         served += 1;
     }
 }

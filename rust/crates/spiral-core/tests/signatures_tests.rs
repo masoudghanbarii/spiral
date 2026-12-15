@@ -200,6 +200,37 @@ fn every_failure_kind_carries_its_signature() {
         Some("build/empty_run/empty-run"),
         "a bare gate marker signs with its reason alone"
     );
+    // The anti-churn gate's verdict (issue #180): a build-stage fact
+    // whose detail is the class's reason — the rejection reads the
+    // same whatever the item or run number.
+    assert_eq!(
+        signature(&span(
+            Stage::Build,
+            "anti_churn",
+            Some("octo/sp#7"),
+            &[
+                ("reason", "anti-churn"),
+                ("class", "coverage-padding"),
+                (
+                    "note",
+                    "the diff deletes test assertions or test scaffolding"
+                )
+            ]
+        ))
+        .as_deref(),
+        Some("build/anti_churn/the diff deletes test assertions or test scaffolding")
+    );
+    assert_eq!(
+        signature(&span(
+            Stage::Build,
+            "anti_churn",
+            Some("octo/sp#8"),
+            &[("reason", "anti-churn")]
+        ))
+        .as_deref(),
+        Some("build/anti_churn/anti-churn"),
+        "a bare gate marker signs with its reason alone"
+    );
 }
 
 #[test]

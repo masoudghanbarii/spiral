@@ -444,9 +444,14 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         Budgets, Frozen, Improve, Mode, Models, Modes, Promotion, Release, Target, Watch,
     };
     spiral_core::factory::Factory {
+        merge_policy: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
+        contention: spiral_core::factory::ContentionConfig::default(),
         stuck: None,
+        merge_gate: Default::default(),
+        flags: None,
+        runbook: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
@@ -493,6 +498,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         target: vec![Target {
             repo: "masoudghanbarii/spiral".into(),
             default_branch: "master".into(),
+            max_diff_lines: None,
             release: "tag".into(),
             cd: false,
             soak_paths: Vec::new(),
@@ -504,6 +510,9 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         }],
         quality_budget: None,
         permissions,
+        merge: None,
+        diff_guard: Default::default(),
+        scheduling: Default::default(),
     }
 }
 

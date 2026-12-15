@@ -98,6 +98,8 @@ fn skill(name: &str, priority: i64, label: &str, rules: Vec<StopRule>) -> SkillD
 /// The config with the given registries.
 fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerConfig {
     RunnerConfig {
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
@@ -105,12 +107,14 @@ fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerCon
         factory_version: "test-factory".into(),
         proxy: None,
         permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
         skills: SkillSet { skills, principles },
+        diff_guard: Default::default(),
     }
 }
 

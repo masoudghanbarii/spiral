@@ -984,6 +984,12 @@ fn scorecard_serialises_snake_case_with_every_field() {
     let value: Value = serde_json::to_value(&scorecards(&flying)[0]).unwrap();
     assert_eq!(value["outcome"], json!("in_flight"));
     assert_eq!(value["first_pass_ci"], json!(false));
+    // The classification (issue #217): folded beside the outcome, the
+    // in-flight card's answers spelled out.
+    assert_eq!(
+        value["classification"],
+        json!({"is_failure": false, "is_terminal": false, "category": "in_progress"})
+    );
     for key in [
         "item",
         "run",
@@ -999,6 +1005,7 @@ fn scorecard_serialises_snake_case_with_every_field() {
         "duration_s",
         "time_to_green_s",
         "outcome",
+        "classification",
         "finished_ts",
     ] {
         assert!(value.get(key).is_some(), "missing key {key}");
@@ -1018,6 +1025,193 @@ fn scorecard_serialises_snake_case_with_every_field() {
 #[test]
 fn an_empty_trace_has_no_scorecards() {
     assert!(scorecards(&[]).is_empty());
+}
+
+// ------------------------------- the runner-spelled stop statuses (#217)
+
+/// The runner's own `interrupted` spelling (issue #217): the finish's
+/// status names the stop — a limit kill or a signal kill — and the
+/// outcome is the same non-failure stop the trace-proven class (issue
+/// #257) answers. The legacy `timeout` spelling reads the same.
+#[test]
+fn the_runners_interrupted_status_scores_interrupted() {
+    for status in ["interrupted", "timeout"] {
+        let cards = scorecards(&[
+            sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+            sp(
+                "2026-12-10T10:00:00Z",
+                "run_finished",
+                Some(5),
+                json!({"status": status}),
+            ),
+        ]);
+        assert_eq!(cards[0].outcome, Outcome::Interrupted, "{status}");
+        assert!(!cards[0].classification.is_failure, "{status}");
+        assert_eq!(cards[0].finished_ts, Some("2026-12-10T10:00:00Z".into()));
+    }
+}
+
+/// The kill outranks everything else in the window (a killed run's red
+/// CI or failed actions say nothing about the finish the harness
+/// wrote): `interrupted` is never masked into `Failed`.
+#[test]
+fn an_interrupted_status_is_never_masked_by_negative_facts() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "interrupted"}),
+        ),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::Interrupted);
+}
+
+/// The runner's `split` spelling (issue #217): the agent marked the
+/// work a deliberate split — a terminal non-failure stop the
+/// classifier never calls a failure.
+#[test]
+fn the_runners_split_status_scores_split() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "split"}),
+        ),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::Split);
+    assert!(!cards[0].outcome.is_failure());
+    assert!(cards[0].classification.is_terminal);
+    assert_eq!(
+        cards[0].classification.category,
+        spiral_core::scorecard::OutcomeCategory::NonFailureStop
+    );
+}
+
+/// The split mark is masked by the run's own negative facts: red CI on
+/// a marked run is a real failure — the agent's word never hides one.
+#[test]
+fn a_split_status_with_negative_facts_is_masked_failed() {
+    for mask in [
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "verdict",
+            json!({"overall": "fail"}),
+        ),
+    ] {
+        let mut spans = vec![sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(5),
+            json!({}),
+        )];
+        spans.push(mask);
+        spans.push(sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "split"}),
+        ));
+        let cards = scorecards(&spans);
+        assert_eq!(cards[0].outcome, Outcome::Failed);
+        assert!(cards[0].classification.is_failure);
+    }
+}
+
+/// The runner's `no_change_needed` spelling (issue #217): the agent's
+/// mark agreeing with the measured no-op scores the same stop the
+/// empty-run gate's own span (issue #257) answers.
+#[test]
+fn the_runners_no_change_needed_status_scores_no_change_needed() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "no_change_needed"}),
+        ),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::NoChangeNeeded);
+    assert!(!cards[0].outcome.is_failure());
+}
+
+/// And the no-change-needed mark is masked by negative facts, exactly
+/// like the split mark.
+#[test]
+fn a_no_change_needed_status_with_negative_facts_is_masked_failed() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "no_change_needed"}),
+        ),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::Failed);
+}
+
+/// The classifier's whole table (issue #217): one row per outcome, the
+/// four categories, `is_failure` true exactly for `failed`.
+#[test]
+fn classify_outcome_answers_the_whole_outcome_table() {
+    use spiral_core::scorecard::{classify_outcome, Outcome, OutcomeCategory};
+    let rows = [
+        (Outcome::InFlight, false, false, OutcomeCategory::InProgress),
+        (Outcome::Shipped, false, true, OutcomeCategory::Success),
+        (Outcome::Answered, false, true, OutcomeCategory::Success),
+        (
+            Outcome::Parked,
+            false,
+            true,
+            OutcomeCategory::NonFailureStop,
+        ),
+        (
+            Outcome::PermissionDenied,
+            false,
+            true,
+            OutcomeCategory::NonFailureStop,
+        ),
+        (
+            Outcome::Interrupted,
+            false,
+            true,
+            OutcomeCategory::NonFailureStop,
+        ),
+        (Outcome::Split, false, true, OutcomeCategory::NonFailureStop),
+        (
+            Outcome::NoChangeNeeded,
+            false,
+            true,
+            OutcomeCategory::NonFailureStop,
+        ),
+        (Outcome::Failed, true, true, OutcomeCategory::Failure),
+    ];
+    for (outcome, is_failure, is_terminal, category) in rows {
+        let classification = classify_outcome(outcome);
+        assert_eq!(classification.is_failure, is_failure, "{outcome:?}");
+        assert_eq!(classification.is_terminal, is_terminal, "{outcome:?}");
+        assert_eq!(classification.category, category, "{outcome:?}");
+    }
 }
 
 // --------------------------------------------------- the epoch helper

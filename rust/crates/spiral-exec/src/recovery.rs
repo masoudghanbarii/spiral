@@ -119,11 +119,13 @@ impl RefreshClass {
 /// produced an answer at all [`RefreshClass::ConnectionContended`].
 pub fn classify(error: &AuthorityError) -> RefreshClass {
     match error {
-        AuthorityError::Forbidden | AuthorityError::Malformed(_) => RefreshClass::GrantRejected,
-        AuthorityError::Down(0) => RefreshClass::ConnectionContended,
-        AuthorityError::Unauthorized | AuthorityError::Down(_) | AuthorityError::Redirected(_) => {
-            RefreshClass::RefreshUnavailable
+        AuthorityError::Forbidden { .. } | AuthorityError::Malformed(_) => {
+            RefreshClass::GrantRejected
         }
+        AuthorityError::Down { status: 0, .. } => RefreshClass::ConnectionContended,
+        AuthorityError::Unauthorized { .. }
+        | AuthorityError::Down { .. }
+        | AuthorityError::Redirected(_) => RefreshClass::RefreshUnavailable,
     }
 }
 
@@ -250,13 +252,24 @@ mod tests {
     /// pairwise apart.
     #[test]
     fn the_three_refresh_modes_are_distinct() {
-        assert_eq!(classify(&AuthorityError::Forbidden).code(), "invalid_grant");
         assert_eq!(
-            classify(&AuthorityError::Down(503)).code(),
+            classify(&AuthorityError::Forbidden { detail: None }).code(),
+            "invalid_grant"
+        );
+        assert_eq!(
+            classify(&AuthorityError::Down {
+                status: 503,
+                detail: None
+            })
+            .code(),
             "refresh_unavailable"
         );
         assert_eq!(
-            classify(&AuthorityError::Down(0)).code(),
+            classify(&AuthorityError::Down {
+                status: 0,
+                detail: None
+            })
+            .code(),
             "connection_contended"
         );
         let a = RefreshClass::GrantRejected.message();

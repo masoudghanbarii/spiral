@@ -81,6 +81,7 @@ fn envelope_for() -> ContextEnvelope {
         event: "issues".into(),
         action: "opened".into(),
         comment: None,
+        follow_up: None,
     };
     assemble(
         &job,
@@ -93,6 +94,7 @@ fn envelope_for() -> ContextEnvelope {
             factory_version: "factory-x".into(),
             frozen_paths: vec![],
             capability_modes: Default::default(),
+            runbook_scheduled: None,
         },
     )
 }

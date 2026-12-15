@@ -300,7 +300,13 @@ impl std::fmt::Display for RuleError {
                 f,
                 "rule id {text:?} is not a 1-64 character slug of a-z, 0-9, '.', '_' or '-'"
             ),
-            RuleError::BadRepo(text) => write!(f, "repo scope {text:?} is not owner/name"),
+            RuleError::BadRepo(text) => {
+                let reason = match crate::repo_slug::parse(text) {
+                    Err(e) => e.reason(),
+                    Ok(_) => "not owner/name",
+                };
+                write!(f, "repo scope {text:?} is not owner/name: {reason}")
+            }
             RuleError::BadItem(text) => write!(f, "item scope {text:?} is not owner/repo#issue"),
             RuleError::BadAction(reason) => write!(f, "{reason}"),
         }
@@ -337,7 +343,10 @@ impl TriggerRule {
             return Err(RuleError::BadId(id));
         }
         if let Some(repo) = &repo {
-            if repo.matches('/').count() != 1 || repo.split('/').any(str::is_empty) {
+            // The slug rules (issue #225): the scope is judged by the one
+            // repository-slug validator, the dot-prefixed special
+            // repositories included.
+            if crate::repo_slug::parse(repo).is_err() {
                 return Err(RuleError::BadRepo(repo.clone()));
             }
         }

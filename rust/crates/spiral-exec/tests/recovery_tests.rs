@@ -98,7 +98,10 @@ impl TokenAuthority for FakeAuthority {
             // One entry: it repeats — the fake never invents an answer
             // the test did not script, nor runs out silently.
             1 => script.front().expect("len checked").clone(),
-            0 => Err(AuthorityError::Down(0)),
+            0 => Err(AuthorityError::Down {
+                status: 0,
+                detail: None,
+            }),
         }
     }
 }
@@ -248,9 +251,24 @@ fn pit1_non_execution_events_do_not_arm_recovery_but_an_execution_does() {
 fn pit2_the_three_refresh_failure_modes_classify_distinctly() {
     // The classifications map the authority's refusals.
     let modes = [
-        (AuthorityError::Forbidden, RefreshClass::GrantRejected),
-        (AuthorityError::Down(503), RefreshClass::RefreshUnavailable),
-        (AuthorityError::Down(0), RefreshClass::ConnectionContended),
+        (
+            AuthorityError::Forbidden { detail: None },
+            RefreshClass::GrantRejected,
+        ),
+        (
+            AuthorityError::Down {
+                status: 503,
+                detail: None,
+            },
+            RefreshClass::RefreshUnavailable,
+        ),
+        (
+            AuthorityError::Down {
+                status: 0,
+                detail: None,
+            },
+            RefreshClass::ConnectionContended,
+        ),
     ];
     let mut codes = Vec::new();
     let mut messages = Vec::new();
@@ -283,11 +301,26 @@ fn pit2_the_three_refresh_failure_modes_classify_distinctly() {
     // And the classification rides the recovery path itself: each mode
     // injected into a fresh ticket's renewal comes back labelled.
     let injected = [
-        (AuthorityError::Forbidden, RefreshClass::GrantRejected),
-        (AuthorityError::Down(503), RefreshClass::RefreshUnavailable),
-        (AuthorityError::Down(0), RefreshClass::ConnectionContended),
         (
-            AuthorityError::Unauthorized,
+            AuthorityError::Forbidden { detail: None },
+            RefreshClass::GrantRejected,
+        ),
+        (
+            AuthorityError::Down {
+                status: 503,
+                detail: None,
+            },
+            RefreshClass::RefreshUnavailable,
+        ),
+        (
+            AuthorityError::Down {
+                status: 0,
+                detail: None,
+            },
+            RefreshClass::ConnectionContended,
+        ),
+        (
+            AuthorityError::Unauthorized { detail: None },
             RefreshClass::RefreshUnavailable,
         ),
     ];
@@ -313,8 +346,14 @@ fn pit2_the_three_refresh_failure_modes_classify_distinctly() {
 fn pit3_the_refresh_budget_is_the_refreshs_own_not_the_tasks() {
     let authority = FakeAuthority::new(vec![
         FakeAuthority::granted("s1", None),
-        Err(AuthorityError::Down(503)),
-        Err(AuthorityError::Down(503)),
+        Err(AuthorityError::Down {
+            status: 503,
+            detail: None,
+        }),
+        Err(AuthorityError::Down {
+            status: 503,
+            detail: None,
+        }),
         FakeAuthority::granted("s2", None),
     ]);
     let (ticket, dir) = renewed_ticket(authority.clone(), &[EPOCH]);
@@ -344,7 +383,10 @@ fn pit3_the_refresh_budget_is_the_refreshs_own_not_the_tasks() {
     // The window closes, too: a budget of three seconds against a
     // 2-4-8 backoff spends itself on the second wait — a third retry
     // is refused with the window spent, the budget honoured.
-    let authority = FakeAuthority::new(vec![Err(AuthorityError::Down(503))]);
+    let authority = FakeAuthority::new(vec![Err(AuthorityError::Down {
+        status: 503,
+        detail: None,
+    })]);
     let dir = temp_dir("budget-exhausted");
     std::fs::create_dir_all(&dir).expect("the dir creates");
     let mut cfg = config(&dir, authority.clone());
@@ -353,7 +395,10 @@ fn pit3_the_refresh_budget_is_the_refreshs_own_not_the_tasks() {
     let ticket = ticket.expect_err("the tiny budget spends itself on the acquisition");
     assert!(matches!(
         ticket,
-        RotationFail::Authority(AuthorityError::Down(503))
+        RotationFail::Authority(AuthorityError::Down {
+            status: 503,
+            detail: None,
+        })
     ));
     assert_eq!(
         authority.call_count(),

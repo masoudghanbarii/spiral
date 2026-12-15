@@ -33,7 +33,7 @@ use crate::prober::{ProbeOutcome, Prober};
 use serde_json::{json, Map, Value};
 use spiral_core::decide::{
     is_settled_kind, Action, Capability, ACTION_ABANDONED, ACTION_DONE, ACTION_FAILED,
-    ACTION_SHADOW, CONTRADICTION,
+    ACTION_SHADOW, CONTRADICTION, VERIFY_CONTEXT, VERIFY_STATUS_UNPUBLISHED,
 };
 use spiral_core::evidence;
 use spiral_core::factory::Mode;
@@ -147,8 +147,9 @@ pub fn execute(
                 }
                 Err(e) => {
                     // The attempt number is the count before this
-                    // failure, plus one; the third failure abandons the
-                    // key, and the marker counts the attempt it closes.
+                    // failure, plus one; the third failure abandons
+                    // the key, and the marker counts the attempt it
+                    // closes.
                     let failures = state.failures + 1;
                     append(
                         store,
@@ -161,6 +162,36 @@ pub fn execute(
                             factory_version,
                         ),
                     );
+                    // The refused status write (issue #237): GitHub
+                    // answered 403/404 — the credentials cannot publish
+                    // the commit status, so retrying would park the
+                    // loop without ever succeeding, and a merge with no
+                    // published verdict must never happen. The item
+                    // parks here (the side exit the fold reads), with
+                    // the note the merge gate reads back; the parked
+                    // state also stops the pass from re-deciding the
+                    // same write.
+                    if let (Action::SetStatus { item, sha, .. }, EffectError::Gh(error)) =
+                        (action, e)
+                    {
+                        if error.is_permissions_error() {
+                            append(
+                                store,
+                                parked_span(
+                                    item,
+                                    sha,
+                                    VERIFY_STATUS_UNPUBLISHED,
+                                    now,
+                                    factory_version,
+                                ),
+                            );
+                            eprintln!(
+                                "spiral run: the {VERIFY_CONTEXT} status for {item} at {sha} \
+                                 could not be published ({error}); the item parks, the merge \
+                                 stays blocked",
+                            );
+                        }
+                    }
                     if failures >= RETRY_LIMIT {
                         append(
                             store,
@@ -248,6 +279,14 @@ fn perform(
         Action::Park { item, sha, note } => {
             append(store, parked_span(item, sha, note, now, factory_version));
             Ok(())
+        }
+        // The standing merge authorization's effect (issue #229): the
+        // squash merge of the pinned head. No span is appended here —
+        // the `action_done` bookkeeping is generic above, and the
+        // `pr_merged` fact is the next ingest pass's read (the merge
+        // gate allowed it; the fold, not the executor, owns the state).
+        Action::MergePR { repo, pr, sha, .. } => {
+            gh.merge_pr(repo, *pr, sha).map_err(EffectError::Gh)
         }
         Action::RunVerifier {
             item,
@@ -774,7 +813,13 @@ fn run_verifier(
     let changed = gh.pr_files(repo, pr).map_err(EffectError::Gh)?;
     let paths: Vec<&str> = changed.iter().map(String::as_str).collect();
     let pr_view = gh.pr(repo, pr).map_err(EffectError::Gh)?;
-    let pr_body = pr_view.body.unwrap_or_default();
+    // A `None` read (the PR the host no longer carries) leaves the
+    // evidence assessment without a description — the same empty-body
+    // treatment, the gates answer on what is visible.
+    let pr_body = pr_view
+        .map(|view| view.body)
+        .unwrap_or(None)
+        .unwrap_or_default();
     let assessment = evidence::assess(&paths, &diff, &pr_body);
 
     let prompt = render_verifier_prompt(
@@ -1002,6 +1047,17 @@ fn action_span(
             attrs.insert("item".into(), json!(item));
             attrs.insert("sha".into(), json!(sha));
             attrs.insert("note".into(), json!(note));
+        }
+        Action::MergePR {
+            item,
+            repo,
+            pr,
+            sha,
+        } => {
+            attrs.insert("item".into(), json!(item));
+            attrs.insert("repo".into(), json!(repo));
+            attrs.insert("pr".into(), json!(pr));
+            attrs.insert("sha".into(), json!(sha));
         }
         Action::PublishRelease {
             repo,

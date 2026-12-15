@@ -96,6 +96,25 @@ pub fn daemon_line_to_span(
         }
         attrs.insert(key.clone(), redact_value(value));
     }
+    // The model snapshot (issue #256), derived exactly the way the
+    // runner derives it: a run record always declares the resolved
+    // chain entry its first attempt used (`chain[0]`, `""` = the
+    // default-model entry) and names where it came from. Whichever
+    // runner produced the line, the fold and every reader read the
+    // same snapshot fields off it.
+    if kind == "run_started" && !attrs.contains_key("model") {
+        let resolved = attrs
+            .get("models")
+            .and_then(Value::as_array)
+            .and_then(|chain| chain.first())
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        attrs.insert("model".into(), Value::String(resolved.to_string()));
+        attrs.insert(
+            "model_source".into(),
+            Value::String(crate::runner::MODEL_SOURCE_FACTORY_CHAIN.into()),
+        );
+    }
     let stage = if BUILD_KINDS.contains(&kind.as_str()) {
         Stage::Build
     } else {
