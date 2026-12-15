@@ -9,8 +9,12 @@
 # check (exit 4, version directory removed, current untouched), the
 # symlink switch, the rollback (and its exit 5 without a previous), the
 # --no-switch behaviour, the default-latest lookup through the fake gh,
-# and the pruning rule (five newest by age, never the current or the
-# previous one).
+# the pruning rule (five newest by age, never the current or the
+# previous one), the pre-flight checksum-tool check (issue #230, trap 1:
+# a PATH without sha256sum or shasum exits 1 before any download) and
+# the release-lookup failure modes (issue #230, trap 2: a rate limit, a
+# server error and a plain refusal each exit 1 with an actionable
+# message).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -51,6 +55,19 @@ cat > "$PATH_OVERLAY/gh" <<'FAKEGH'
 #!/usr/bin/env bash
 # fake gh: serves fixture release assets from $FAKE_RELEASES/<tag>/
 set -euo pipefail
+printf '%s\n' "$*" >> "${FAKE_GH_LOG:-/dev/null}"
+# the failure modes of the latest-release lookup (issue #230, trap 2)
+case "${FAKE_VIEW_FAIL:-}" in
+  ratelimit)
+    echo "HTTP 403: API rate limit exceeded for installation installation-id" >&2
+    exit 1 ;;
+  server)
+    echo "HTTP 502: Bad Gateway" >&2
+    exit 1 ;;
+  refused)
+    echo "gh: not found" >&2
+    exit 1 ;;
+esac
 case "$*" in
   *"release view "*)
     echo "${FAKE_LATEST:-v0.0.0}"
@@ -263,5 +280,78 @@ assert_file --missing "$home6/versions/v1.5.0" "pruning: an unprotected version 
 assert_file --exists "$home6/versions/v2.2.0" "pruning: the five newest versions are kept"
 assert_eq "$(readlink "$home6/current")" "versions/v1.6.0" "current is as the rollback left it"
 assert_eq "$(cat "$home6/previous")" "versions/v1.7.0" "previous is as the rollback left it"
+
+# -- 7. the pre-flight check (issue #230, trap 1): no checksum tool, no download
+
+FAKE_GH_LOG="$work/gh.log"
+export FAKE_GH_LOG
+
+# no_checksum_path — a PATH overlay identical to a bare minimum except
+# that neither sha256sum nor shasum is on it
+no_checksum_path() {
+  local d="$work/nochecksum" p t
+  mkdir -p "$d"
+  for t in bash sh tar unzip awk basename dirname mkdir rm mv ln ls cat \
+    readlink mktemp sed grep printf sleep; do
+    if p="$(command -v "$t" 2>/dev/null)"; then
+      ln -sf "$p" "$d/$t"
+    fi
+  done
+  echo "$d"
+}
+
+build_release v3.0.0 3.0.0
+home7="$(new_home home7)"
+set +e
+err="$(PATH="$(no_checksum_path)" bash "$ROOT/scripts/install.sh" --tag v3.0.0 --home "$home7" 2>&1 >/dev/null)"
+rc=$?
+set -e
+assert_eq "$rc" "1" "a missing checksum tool exits 1 before any download (exit was $rc)"
+printf '%s' "$err" | grep -q sha256sum || fail "the missing-tool message does not name sha256sum"
+printf '%s' "$err" | grep -q shasum || fail "the missing-tool message does not name shasum"
+if [ -s "$FAKE_GH_LOG" ]; then
+  fail "the installer downloaded (gh was called: $(cat "$FAKE_GH_LOG")) before verifying the checksum tool exists"
+fi
+assert_file --missing "$home7/versions/v3.0.0" "missing checksum tool: nothing was installed"
+
+# -- 8. the release-lookup failure modes (issue #230, trap 2) -----------------
+
+home8="$(new_home home8)"
+FAKE_VIEW_FAIL=ratelimit
+export FAKE_VIEW_FAIL
+set +e
+err="$("$ROOT/scripts/install.sh" --home "$home8" 2>&1 >/dev/null)"
+rc=$?
+set -e
+unset FAKE_VIEW_FAIL
+assert_eq "$rc" "1" "a rate-limited release lookup exits 1 (exit was $rc)"
+printf '%s' "$err" | grep -qi "rate limit" || fail "the rate-limit message does not explain the rate limit"
+printf '%s' "$err" | grep -q -- "--tag" || fail "the rate-limit message does not suggest pinning a release with --tag"
+if [ "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')" != "1" ]; then
+  fail "a rate-limited lookup downloaded (gh calls: $(cat "$FAKE_GH_LOG"))"
+fi
+assert_file --missing "$home8/versions" "a rate-limited lookup installs nothing"
+
+set +e
+FAKE_VIEW_FAIL=server
+export FAKE_VIEW_FAIL
+err="$("$ROOT/scripts/install.sh" --home "$home8" 2>&1 >/dev/null)"
+rc=$?
+set -e
+unset FAKE_VIEW_FAIL
+assert_eq "$rc" "1" "a GitHub server error exits 1 (exit was $rc)"
+printf '%s' "$err" | grep -qi "transient" || fail "the server-error message does not say the error is transient"
+printf '%s' "$err" | grep -qi "retry" || fail "the server-error message does not suggest retrying"
+
+FAKE_VIEW_FAIL=refused
+export FAKE_VIEW_FAIL
+set +e
+err="$("$ROOT/scripts/install.sh" --home "$home8" 2>&1 >/dev/null)"
+rc=$?
+set -e
+unset FAKE_VIEW_FAIL
+assert_eq "$rc" "1" "an unrelated lookup failure exits 1 (exit was $rc)"
+printf '%s' "$err" | grep -q "unreachable or the request was refused" \
+  || fail "the fallback failure message is missing (output: $err)"
 
 echo "install_test.sh: all checks passed"

@@ -9,11 +9,46 @@
 # the binary, switches <home>/current with an atomic rename and prints one
 # JSON line. --home defaults to $SPIRAL_HOME or ~/.spiral, --no-switch
 # installs without touching the current symlink. Rolling back is
-# scripts/rollback.sh.
+# scripts/rollback.sh. A release can be pinned with --tag, which also
+# answers the GitHub-API rate limit (issue #230).
 #
 # Exits: 2 usage, 3 checksum mismatch (nothing installed), 4 failed health
-# check (the new version directory is removed), 1 everything else.
+# check (the new version directory is removed), 1 everything else (the
+# pre-flight checks included: no checksum tool, or the release lookup and
+# its API errors).
 set -euo pipefail
+
+# check_checksum_tool (issue #230, trap 1): the archive is worthless when
+# its SHA256SUMS cannot be verified, so this runs before the first network
+# request — no download starts when verification is impossible.
+check_checksum_tool() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v shasum >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "install: no checksum tool available: neither sha256sum nor shasum is on PATH" >&2
+  echo "install: nothing was downloaded; install one first (sha256sum ships with coreutils, shasum with macOS)" >&2
+  exit 1
+}
+
+# explain_gh_failure <stderr-file> <what> (issue #230, trap 2): a GitHub
+# API failure is never silent and never a bare HTTP status. A rate limit
+# suggests pinning the release with --tag; a server error is transient and
+# suggests retrying; anything else is the plain failure it was.
+explain_gh_failure() {
+  local what="$2"
+  if grep -Eqi 'rate limit|http 403|http 429' "$1"; then
+    echo "install: $what failed: the GitHub API rate limit was reached (HTTP 403/429)" >&2
+    echo "install: the limit usually resets within the hour; pin a known release instead of looking the latest one up: $0 --tag v<pin>" >&2
+  elif grep -Eqi 'http 5[0-9][0-9]|server error|bad gateway|service unavailable|gateway timeout' "$1"; then
+    echo "install: $what failed: GitHub returned a server error (transient, HTTP 5xx)" >&2
+    echo "install: retry in a few minutes, or pin a known release with --tag v<pin>" >&2
+  else
+    echo "install: $what failed; the GitHub API was unreachable or the request was refused" >&2
+  fi
+}
 
 usage() {
   echo "usage: install.sh [--tag <tag>] [--repo <owner/repo>] [--home <dir>] [--no-switch]" >&2
@@ -39,22 +74,28 @@ if [ -z "$home" ]; then
   home="${SPIRAL_HOME:-$HOME/.spiral}"
 fi
 
-if [ -z "$tag" ]; then
-  tag="$(gh release view --repo "$repo" --json tagName --jq .tagName)" || {
-    echo "install: could not read the latest release of $repo" >&2
-    exit 1
-  }
-fi
+# The pre-flight checksum-tool check (issue #230, trap 1), before any
+# network request or download step.
+check_checksum_tool
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+logs="$(mktemp -d)"
+trap 'rm -rf "$tmp" "$logs"' EXIT
+
+if [ -z "$tag" ]; then
+  view_log="$logs/gh-release-view.log"
+  if ! tag="$(gh release view --repo "$repo" --json tagName --jq .tagName 2>"$view_log")"; then
+    explain_gh_failure "$view_log" "reading the latest release of $repo"
+    exit 1
+  fi
+fi
 
 tar_asset="spiral-$tag-macos-universal.tar.gz"
 app_asset="Spiral-$tag-macos-universal.zip"
 
 gh release download "$tag" --repo "$repo" --dir "$tmp" \
-  --pattern "$tar_asset" --pattern "SHA256SUMS" >/dev/null \
-  || { echo "install: could not download the release assets of $tag" >&2; exit 1; }
+  --pattern "$tar_asset" --pattern "SHA256SUMS" 2>"$logs/gh-download.log" >/dev/null \
+  || { explain_gh_failure "$logs/gh-download.log" "downloading the release assets of $tag"; exit 1; }
 
 # The application archive is optional; a release that has no Spiral.app
 # still delivers the CLI.
