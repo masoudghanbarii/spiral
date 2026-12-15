@@ -1,6 +1,6 @@
 ---
 issue: 213
-pr: 0
+pr: 664
 area: factory
 status: shipped
 date: 2026-12-15
