@@ -406,6 +406,13 @@ pub struct Target {
     /// ceiling decides this target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_diff_lines: Option<u64>,
+    /// The target's confidence gate (issue #211): what "safe to merge"
+    /// means for this target — a minimum confidence score, required
+    /// checks, a required verifier verdict, a risk ceiling, and the
+    /// reporting mode. Absent means no target override — the
+    /// factory-wide `[confidence_gate]` table (or none) decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence_gate: Option<crate::confidence_gate::ConfidenceGatePolicy>,
 }
 
 /// The `[intake_routing]` table of `factory.toml` (issue #127): the
@@ -935,6 +942,13 @@ pub struct Factory {
     /// pipeline behaves exactly as a pre-#231 definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runbook: Option<crate::runbook::Runbook>,
+    /// The `[confidence_gate]` table (issue #211): the factory-wide
+    /// merge-confidence policy every target without its own
+    /// `confidence_gate` inherits. Absent is the capability off —
+    /// no confidence reporting, no gate, every merge folds exactly
+    /// as before, so an existing factory needs no edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence_gate: Option<crate::confidence_gate::ConfidenceGatePolicy>,
 }
 
 impl Factory {

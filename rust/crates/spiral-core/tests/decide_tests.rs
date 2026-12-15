@@ -76,6 +76,7 @@ fn empty_factory() -> Factory {
         merge_gate: Default::default(),
         flags: None,
         runbook: None,
+        confidence_gate: None,
         ci_feedback: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
@@ -1274,6 +1275,7 @@ fn the_standing_merge_waits_for_the_gated_review_round() {
         // The pool names a valid reviewer: a trusted author with write
         // access (issue #129's rule the gate enforces).
         reviewers: vec!["masoudghanbarii".into()],
+        confidence_gate: None,
         max_diff_lines: None,
     });
     factory.merge_policy = spiral_core::factory::MergePolicy {

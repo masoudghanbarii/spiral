@@ -19,6 +19,8 @@
 
 use crate::github::{Check, GitHub, PullRequest};
 use serde_json::{json, Map, Value};
+use spiral_core::confidence;
+use spiral_core::confidence_gate;
 use spiral_core::factory::Target;
 use spiral_core::review;
 use spiral_core::span::{span_id, ts_key, validate_ts, ItemRef, Span, Stage};
@@ -97,6 +99,7 @@ pub fn ingest_github(
     views: &[(ItemRef, ItemView)],
     factory_version: &str,
     flags: Option<&spiral_core::flags::FlagPolicy>,
+    confidence_gate: Option<&confidence_gate::ConfidenceGatePolicy>,
     now: &str,
 ) -> IngestReport {
     let mut report = IngestReport::default();
@@ -121,6 +124,7 @@ pub fn ingest_github(
             targets,
             factory_version,
             flags,
+            confidence_gate,
             now,
             &mut report,
         ) {
@@ -370,6 +374,7 @@ fn ingest_item(
     targets: &[Target],
     factory_version: &str,
     flags: Option<&spiral_core::flags::FlagPolicy>,
+    gate_default: Option<&confidence_gate::ConfidenceGatePolicy>,
     now: &str,
     report: &mut IngestReport,
 ) -> Result<(), String> {
@@ -399,30 +404,118 @@ fn ingest_item(
 
         // `ci_completed`: every check on the head SHA is completed —
         // `success` when all of them succeeded, `failure` otherwise.
-        match gh.checks(&repo, pr.number) {
-            Ok(checks) => {
-                if let Some(completed_at) = all_checks_completed_at(&checks) {
-                    let conclusion = overall_conclusion(&checks);
+        let checks = match gh.checks(&repo, pr.number) {
+            Ok(checks) => checks,
+            Err(e) => return Err(format!("checks for pr {}: {e}", pr.number)),
+        };
+        if let Some(completed_at) = all_checks_completed_at(&checks) {
+            let conclusion = overall_conclusion(&checks);
+            // The names of the completed checks ride the rollup (issue
+            // #211): the evidence the confidence gate's required-check
+            // refusal later reads against. The id seed is untouched.
+            let names: Vec<String> = checks.iter().map(|check| check.name.clone()).collect();
+            emit(
+                store,
+                report,
+                fact_span(
+                    &format!("ci_completed:{repo}:{}:{conclusion}", pr.head_sha),
+                    Some(&completed_at),
+                    Some(item),
+                    Stage::Verify,
+                    "ci_completed",
+                    factory_version,
+                    vec![
+                        ("pr", json!(pr.number)),
+                        ("sha", json!(pr.head_sha)),
+                        ("conclusion", json!(conclusion)),
+                        ("checks", json!(names)),
+                    ],
+                ),
+            )?;
+        }
+
+        // -- the merge-confidence check (issue #211) -------------------------
+        // A target (or the factory) that turns the capability past `off`
+        // gets one check run per assessed head while the item sits in
+        // Verifying: the confidence score, level and component signals of
+        // the exact commit (`assess_for_head`, so a green rollup from an
+        // abandoned commit never vouches for the pushed head). Once the
+        // fold leaves Verifying the pending spinner is left alone (the
+        // pitfall: a late write never reopens a settled item). The
+        // verdict record rides the trace BEFORE the check-run write, so a
+        // crashed or suppressed write still has its handle — and a
+        // suppressed write lands as its own `check_write_failed` span,
+        // never a silent failure.
+        if view.state == Some(ItemState::Verifying) {
+            let target_policy = targets
+                .iter()
+                .find(|target| target.repo == repo)
+                .and_then(|target| target.confidence_gate.as_ref());
+            let policy =
+                confidence_gate::ConfidenceGatePolicy::for_target(target_policy, gate_default)
+                    .filter(|policy| policy.mode != confidence_gate::Mode::Off);
+            if let Some(policy) = policy {
+                // The spans of the pass so far (this pass's appends
+                // included): the freshest readings the head has.
+                let spans = store.read_item(item).spans;
+                let assessment = confidence::assess_for_head(&spans, Some(&pr.head_sha));
+                let work_item = format!("{}/{}#{}", item.owner, item.repo, item.issue);
+                let external_id = crate::checkrun::confidence_external_id(&work_item, &pr.head_sha);
+                emit(
+                    store,
+                    report,
+                    Some(confidence::span_merge_confidence(
+                        now,
+                        item,
+                        factory_version,
+                        &pr.head_sha,
+                        &assessment,
+                        &external_id,
+                    )),
+                )?;
+                // The phase maps the level onto GitHub's vocabulary:
+                // high rides, low refuses, medium holds its `neutral`
+                // middle, and a trace where neither verifiable signal
+                // has spoken yet is neutral too — no spinner held open,
+                // no fake red, no fake green.
+                let phase = if assessment.ci.is_none() && assessment.verifier.is_none() {
+                    crate::checkrun::Phase::Neutral
+                } else {
+                    match assessment.level {
+                        confidence::Level::High => crate::checkrun::Phase::Succeeded,
+                        confidence::Level::Medium => crate::checkrun::Phase::Neutral,
+                        confidence::Level::Low => crate::checkrun::Phase::Failed,
+                    }
+                };
+                let summary = confidence_summary(&assessment);
+                let request = crate::checkrun::Request {
+                    repo: &repo,
+                    name: policy.check_run_name(),
+                    external_id: &external_id,
+                    sha: &pr.head_sha,
+                    phase,
+                    summary: &summary,
+                    stale: &[],
+                    attempts: crate::checkrun::ATTEMPTS,
+                };
+                if let Err(e) = crate::checkrun::publish(gh, &request) {
+                    // The write was refused or failed: the span is the
+                    // visibility (pitfall g — a suppressed check write
+                    // is a fact, not a shrug).
                     emit(
                         store,
                         report,
-                        fact_span(
-                            &format!("ci_completed:{repo}:{}:{conclusion}", pr.head_sha),
-                            Some(&completed_at),
-                            Some(item),
-                            Stage::Verify,
-                            "ci_completed",
+                        Some(confidence::span_check_write_failed(
+                            now,
+                            item,
                             factory_version,
-                            vec![
-                                ("pr", json!(pr.number)),
-                                ("sha", json!(pr.head_sha)),
-                                ("conclusion", json!(conclusion)),
-                            ],
-                        ),
+                            &external_id,
+                            request.phase.conclusion().unwrap_or("in_progress"),
+                            &e.to_string(),
+                        )),
                     )?;
                 }
             }
-            Err(e) => return Err(format!("checks for pr {}: {e}", pr.number)),
         }
 
         // -- the feature-flag gate (issue #238) -----------------------------
@@ -477,45 +570,100 @@ fn ingest_item(
                 let merge_sha = Some(pr.head_sha.as_str());
                 match review::merge_gate(&spans, item, rules.as_ref(), merge_sha) {
                     review::Verdict::Allow => {
-                        emit(
-                            store,
-                            report,
-                            fact_span(
-                                &format!("pr_merged:{repo}:{}", pr.number),
-                                Some(merged_at),
-                                Some(item),
-                                Stage::Merge,
-                                "pr_merged",
-                                factory_version,
-                                vec![("pr", json!(pr.number)), ("sha", json!(pr.head_sha))],
-                            ),
-                        )?;
-                        // The gated merge's audit (issue #238): the flag
-                        // and the darkness it evaluated at — the record a
-                        // deliberate flip later reads against.
-                        if let Some(FlagGateOutcome::Audit(spiral_core::flags::Verdict::Gated {
-                            flag,
-                            dark,
-                        })) = &flag_verdict
-                        {
-                            emit(
-                                store,
-                                report,
-                                Some(spiral_core::flags::span_flag_evaluated(
-                                    merged_at,
-                                    item,
-                                    factory_version,
-                                    &spiral_core::flags::FlagAudit {
-                                        pr: pr.number,
-                                        sha: pr.head_sha.clone(),
-                                        flag: flag.clone(),
-                                        dark: *dark,
-                                        auto_flip_minutes: flags
-                                            .and_then(|policy| policy.auto_flip)
-                                            .map(|rule| rule.after_release_minutes),
-                                    },
-                                )),
-                            )?;
+                        // The confidence gate (issue #211) is the last
+                        // voice before the merge rides — and only the
+                        // `on` mode speaks: a `shadow` or absent gate
+                        // folds exactly as before, every pre-#211 merge
+                        // untouched. The signals read the exact head
+                        // being merged (the head-scoped assessment, the
+                        // head's check rollup and the live check names);
+                        // the reasons come back in the gate's own stable
+                        // order, so a repeated refusal dedupes to one
+                        // span. A refusal records NO `pr_merged` fact —
+                        // `merge_refused` is the item's record, the fold
+                        // parks the item, and a later pass repeats the
+                        // record until the signals improve. Never a
+                        // blanket merge-on-green: CI alone (weak or
+                        // absent) refuses too.
+                        let target_policy = targets
+                            .iter()
+                            .find(|target| target.repo == repo)
+                            .and_then(|target| target.confidence_gate.as_ref());
+                        let gate_live = confidence_gate::ConfidenceGatePolicy::for_target(
+                            target_policy,
+                            gate_default,
+                        )
+                        .filter(|policy| policy.mode == confidence_gate::Mode::On);
+                        let refusal = gate_live.map(|policy| {
+                            let assessment =
+                                confidence::assess_for_head(&spans, Some(&pr.head_sha));
+                            let signals = confidence_gate::GateSignals {
+                                confidence: &assessment,
+                                ci_rollup: assessment.ci.as_deref(),
+                                check_names: &check_names(&checks),
+                                verifier_pass: assessment
+                                    .verifier
+                                    .as_deref()
+                                    .map(|verdict| verdict == "pass"),
+                            };
+                            confidence_gate::evaluate(&policy, &signals)
+                        });
+                        match refusal {
+                            Some(confidence_gate::Verdict::Refuse(reasons)) => {
+                                emit(
+                                    store,
+                                    report,
+                                    Some(confidence::span_merge_refused(
+                                        merged_at,
+                                        item,
+                                        factory_version,
+                                        pr.number,
+                                        &pr.head_sha,
+                                        &reasons,
+                                    )),
+                                )?;
+                            }
+                            _ => {
+                                emit(
+                                    store,
+                                    report,
+                                    fact_span(
+                                        &format!("pr_merged:{repo}:{}", pr.number),
+                                        Some(merged_at),
+                                        Some(item),
+                                        Stage::Merge,
+                                        "pr_merged",
+                                        factory_version,
+                                        vec![("pr", json!(pr.number)), ("sha", json!(pr.head_sha))],
+                                    ),
+                                )?;
+                                // The gated merge's audit (issue #238): the flag
+                                // and the darkness it evaluated at — the record a
+                                // deliberate flip later reads against.
+                                if let Some(FlagGateOutcome::Audit(
+                                    spiral_core::flags::Verdict::Gated { flag, dark },
+                                )) = &flag_verdict
+                                {
+                                    emit(
+                                        store,
+                                        report,
+                                        Some(spiral_core::flags::span_flag_evaluated(
+                                            merged_at,
+                                            item,
+                                            factory_version,
+                                            &spiral_core::flags::FlagAudit {
+                                                pr: pr.number,
+                                                sha: pr.head_sha.clone(),
+                                                flag: flag.clone(),
+                                                dark: *dark,
+                                                auto_flip_minutes: flags
+                                                    .and_then(|policy| policy.auto_flip)
+                                                    .map(|rule| rule.after_release_minutes),
+                                            },
+                                        )),
+                                    )?;
+                                }
+                            }
                         }
                     }
                     review::Verdict::Block(reason) => {
@@ -798,6 +946,28 @@ fn overall_conclusion(checks: &[Check]) -> &'static str {
     }
 }
 
+/// The names of the checks on one head, in rollup order (issue #211) —
+/// the signal the confidence gate reads for its required checks.
+fn check_names(checks: &[Check]) -> Vec<String> {
+    checks.iter().map(|check| check.name.clone()).collect()
+}
+
+/// The summary line the merge-confidence check run carries (issue
+/// #211): the score, the level and the two verifiable signals it read
+/// — the CI rollup and the verifier verdict, each honestly `n/a` when
+/// it never spoke.
+fn confidence_summary(assessment: &confidence::Assessment) -> String {
+    let ci = assessment.ci.as_deref().unwrap_or("n/a");
+    let verifier = assessment.verifier.as_deref().unwrap_or("n/a");
+    format!(
+        "merge confidence {}/100 ({}) — CI {}, verifier {}",
+        assessment.score,
+        assessment.level.as_str(),
+        ci,
+        verifier
+    )
+}
+
 /// The timestamp of the item's newest `pr_merged` span — the item's merge,
 /// which the shipping release must be published after. The span exists
 /// whenever a fold says `Merged` (the fold only gets there over it).
@@ -943,7 +1113,17 @@ mod tests {
                     Check::completed("guard", "success", "2026-12-10T10:31:40Z"),
                 ],
             );
-        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, None, NOW);
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
 
         assert_eq!(report.considered, 1);
         assert_eq!(report.appended, 2, "pr_opened and ci_completed");
@@ -996,12 +1176,32 @@ mod tests {
                 vec![Check::completed("ci", "success", "2026-12-10T10:30:00Z")],
             );
 
-        let first = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, None, NOW);
+        let first = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
         assert_eq!(first.appended, 2);
 
         // The first pass's `pr_opened` fold moved the item to `Verifying`
         // — still considered, and every fact is now a store duplicate.
-        let second = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, None, NOW);
+        let second = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
         assert_eq!(second.considered, 1);
         assert_eq!(second.appended, 0);
         assert_eq!(second.duplicates, 2);
@@ -1050,7 +1250,17 @@ mod tests {
                     Release::new("v0.1.0", "2026-12-09T09:00:00Z", None),
                 ],
             );
-        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, None, NOW);
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
 
         assert_eq!(report.considered, 1);
         assert_eq!(
@@ -1087,6 +1297,556 @@ mod tests {
         assert_eq!(release.stage, Stage::Release);
         assert_eq!(release.ts, "2026-12-10T12:00:00Z");
         assert_eq!(attr(release, "tag"), Some(&json!("v0.1.1")));
+    }
+
+    // ---------------------------------------- the merge-confidence check
+
+    /// The confidence-gate target: the policy handed in, the rest of
+    /// the target defaults (issue #211).
+    fn confidence_target(policy: confidence_gate::ConfidenceGatePolicy) -> Target {
+        Target {
+            repo: String::from("octo/sp"),
+            default_branch: String::from("master"),
+            max_diff_lines: None,
+            release: String::from("tag"),
+            cd: false,
+            soak_paths: Vec::new(),
+            deploy_workflow: None,
+            rollback_input: None,
+            owner: None,
+            human_review: false,
+            reviewers: vec![],
+            confidence_gate: Some(policy),
+        }
+    }
+
+    /// The shadow gate: report the confidence, never block a merge.
+    fn shadow_gate() -> confidence_gate::ConfidenceGatePolicy {
+        confidence_gate::ConfidenceGatePolicy {
+            mode: confidence_gate::Mode::Shadow,
+            ..Default::default()
+        }
+    }
+
+    /// All the item's `spiral`-source spans (the confidence records).
+    fn confidence_spans(store: &TraceStore, item: &ItemRef) -> Vec<Span> {
+        store
+            .read_item(item)
+            .spans
+            .into_iter()
+            .filter(|span| span.source == confidence::SOURCE)
+            .collect()
+    }
+
+    #[test]
+    fn a_verifying_item_publishes_its_confidence_check() {
+        let home = TempHome::new("confidence-verifying");
+        let store = open_store(&home);
+        let it = item("octo/sp#16");
+        // Verifying: the pull request is open, CI has spoken green, the
+        // verifier has not yet.
+        seed(
+            &store,
+            &it,
+            "pr_opened",
+            "2026-12-10T11:00:00Z",
+            &[("pr", json!(21)), ("sha", json!("dd01"))],
+        );
+        let gh = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-16",
+                PullRequest::open(21, "dd01", "2026-12-10T10:55:00Z"),
+            )
+            .with_checks(
+                "octo/sp",
+                21,
+                vec![Check::completed(
+                    "checks",
+                    "success",
+                    "2026-12-10T10:58:00Z",
+                )],
+            );
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[confidence_target(shadow_gate())],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+
+        // The `ci_completed` rollup now carries the check names (issue
+        // #211: the evidence the gate's required-check refusal reads).
+        let ci = github_spans(&store, &it)
+            .into_iter()
+            .find(|span| span.kind == "ci_completed")
+            .expect("the rollup");
+        assert_eq!(attr(&ci, "checks"), Some(&json!(["checks"])));
+
+        // The verdict record rode the trace before the check-run write:
+        // score 70 (green CI 45 + clean history 25), level `high`, risk
+        // 10 for the still-silent verifier — one span, source `spiral`,
+        // merge stage, sha/stamped to the exact head.
+        let verdicts = confidence_spans(&store, &it);
+        assert_eq!(verdicts.len(), 1);
+        let verdict = &verdicts[0];
+        assert_eq!(verdict.kind, confidence::MERGE_CONFIDENCE);
+        assert_eq!(verdict.stage, Stage::Merge);
+        assert_eq!(
+            verdict.id,
+            span_id(confidence::SOURCE, "merge_confidence:octo/sp#16:dd01:70:10")
+        );
+        assert_eq!(verdict.ts, NOW, "our own record stamps the ingest time");
+        assert_eq!(attr(verdict, "sha"), Some(&json!("dd01")));
+        assert_eq!(attr(verdict, "score"), Some(&json!(70)));
+        assert_eq!(attr(verdict, "level"), Some(&json!("high")));
+        assert_eq!(attr(verdict, "risk"), Some(&json!(10)));
+        assert_eq!(
+            attr(verdict, "external_id"),
+            Some(&json!("spiral:octo/sp#16:merge:dd01"))
+        );
+
+        // The check run: the default name, the stable per-commit
+        // external id, and the phase the level maps to — `success`.
+        let calls = gh.check_run_calls();
+        let create = calls
+            .iter()
+            .find(|call| call.call == "create")
+            .expect("the create lands");
+        assert_eq!(create.name, "spiral/merge-confidence");
+        assert_eq!(create.external_id, "spiral:octo/sp#16:merge:dd01");
+        assert_eq!(create.sha, "dd01");
+        assert_eq!(create.result, "success", "high confidence rides");
+    }
+
+    #[test]
+    fn a_head_with_no_signals_yet_is_reported_neutral() {
+        let home = TempHome::new("confidence-neutral");
+        let store = open_store(&home);
+        let it = item("octo/sp#16");
+        // Verifying with an empty check rollup: neither verifiable
+        // signal has spoken. The check concludes `neutral` — no fake
+        // red, no spinner held open over the head.
+        seed(
+            &store,
+            &it,
+            "pr_opened",
+            "2026-12-10T11:00:00Z",
+            &[("pr", json!(21)), ("sha", json!("dd01"))],
+        );
+        let gh = FakeGitHub::new().with_pr(
+            "octo/sp",
+            "agent/issue-16",
+            PullRequest::open(21, "dd01", "2026-12-10T10:55:00Z"),
+        );
+        ingest_github(
+            &store,
+            &gh,
+            &[confidence_target(shadow_gate())],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+        let create = gh
+            .check_run_calls()
+            .into_iter()
+            .find(|call| call.call == "create")
+            .expect("the create lands");
+        assert_eq!(create.result, "neutral", "no signal is not a failure");
+        // The span is honest about the level: without readings the
+        // score folds low — the phase, not it, holds the middle.
+        let verdicts = confidence_spans(&store, &it);
+        assert_eq!(verdicts.len(), 1);
+        assert_eq!(attr(&verdicts[0], "level"), Some(&json!("low")));
+    }
+
+    #[test]
+    fn once_the_item_leaves_verifying_no_check_write_happens() {
+        let home = TempHome::new("confidence-late");
+        let store = open_store(&home);
+        let it = item("octo/sp#16");
+        // `pr_opened` then a run record: the fold reads Building — a
+        // re-build mid-flight. The confidence reporting is a
+        // Verifying-phase capability (pitfall h): the pass writes no
+        // check run and records no verdict, and a late pending never
+        // reopens a settled item.
+        seed(
+            &store,
+            &it,
+            "pr_opened",
+            "2026-12-10T11:00:00Z",
+            &[("pr", json!(21)), ("sha", json!("dd01"))],
+        );
+        seed(&store, &it, "run_started", "2026-12-10T11:30:00Z", &[]);
+        let gh = FakeGitHub::new().with_pr(
+            "octo/sp",
+            "agent/issue-16",
+            PullRequest::open(21, "dd01", "2026-12-10T10:55:00Z"),
+        );
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[confidence_target(shadow_gate())],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+        assert!(
+            confidence_spans(&store, &it).is_empty(),
+            "no verdict while Building"
+        );
+        assert!(
+            gh.check_run_calls().is_empty(),
+            "no check-run call while Building"
+        );
+    }
+
+    #[test]
+    fn a_suppressed_confidence_write_is_a_visible_fact() {
+        let home = TempHome::new("confidence-suppressed");
+        let store = open_store(&home);
+        let it = item("octo/sp#16");
+        seed(
+            &store,
+            &it,
+            "pr_opened",
+            "2026-12-10T11:00:00Z",
+            &[("pr", json!(21)), ("sha", json!("dd01"))],
+        );
+        // The verifier's token holds no check-run permission: every
+        // write is refused. The publisher's bounded retries exhaust and
+        // the error surfaces — as the item's own `check_write_failed`
+        // span (pitfall g), never as a silent shrug.
+        let flaw = || crate::github::GhError::Failed {
+            stderr: String::from("HTTP 403: Resource not accessible by integration"),
+        };
+        let gh = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-16",
+                PullRequest::open(21, "dd01", "2026-12-10T10:55:00Z"),
+            )
+            .with_checks(
+                "octo/sp",
+                21,
+                vec![Check::completed(
+                    "checks",
+                    "success",
+                    "2026-12-10T10:58:00Z",
+                )],
+            )
+            .with_check_run_failures(vec![flaw(), flaw(), flaw(), flaw(), flaw()]);
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[confidence_target(shadow_gate())],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+        assert_eq!(
+            report.errors, 0,
+            "the suppression is recorded, not an error"
+        );
+        let spans = confidence_spans(&store, &it);
+        let failures: Vec<&Span> = spans
+            .iter()
+            .filter(|span| span.kind == confidence::CHECK_WRITE_FAILED)
+            .collect();
+        assert_eq!(failures.len(), 1);
+        let failure = failures[0];
+        assert_eq!(
+            attr(failure, "external_id"),
+            Some(&json!("spiral:octo/sp#16:merge:dd01"))
+        );
+        assert_eq!(attr(failure, "phase"), Some(&json!("success")));
+        assert!(
+            attr(failure, "reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.contains("403")),
+            "the reason names the refusal"
+        );
+    }
+
+    /// The merged pull request of a confident item: CI green on the
+    /// head, the verifier's pass verdict recorded on it. The item's
+    /// fold rests on `pr_opened` (Verifying) — the `pr_merged` fact is
+    /// the pass's own emission, the thing under test.
+    fn confident_merged(store: &TraceStore, it: &ItemRef) -> FakeGitHub {
+        seed(
+            store,
+            it,
+            "pr_opened",
+            "2026-12-10T11:00:00Z",
+            &[("pr", json!(21)), ("sha", json!("dd01"))],
+        );
+        seed(
+            store,
+            it,
+            "verdict",
+            "2026-12-10T10:52:00Z",
+            &[("overall", json!("pass")), ("sha", json!("dd01"))],
+        );
+        FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-16",
+                PullRequest::merged(21, "dd01", "2026-12-10T10:55:00Z", "2026-12-10T11:00:00Z"),
+            )
+            .with_checks(
+                "octo/sp",
+                21,
+                vec![Check::completed(
+                    "checks",
+                    "success",
+                    "2026-12-10T10:58:00Z",
+                )],
+            )
+    }
+
+    #[test]
+    fn the_live_gate_allows_a_strong_merge() {
+        let home = TempHome::new("gate-on-allow");
+        let store = open_store(&home);
+        let it = item("octo/sp#16");
+        let gh = confident_merged(&store, &it);
+        // Every signal on: score 100 (green CI 45 + verifier 30 +
+        // history 25), risk 0. The gate folds `pr_merged` as any other
+        // merge did.
+        let policy = confidence_gate::ConfidenceGatePolicy {
+            mode: confidence_gate::Mode::On,
+            min_confidence: Some(70),
+            required_checks: vec![String::from("checks")],
+            require_verifier: true,
+            risk_ceiling: Some(20),
+            ..Default::default()
+        };
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[confidence_target(policy)],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+        let spans = github_spans(&store, &it);
+        assert!(
+            spans.iter().any(|span| span.kind == "pr_merged"),
+            "a strong merge records the fact"
+        );
+        assert!(
+            !confidence_spans(&store, &it)
+                .iter()
+                .any(|span| span.kind == confidence::MERGE_REFUSED),
+            "no refusal stands"
+        );
+    }
+
+    #[test]
+    fn the_live_gate_refuses_a_weak_merge_as_a_fact() {
+        let home = TempHome::new("gate-on-refuse");
+        let store = open_store(&home);
+        let it = item("octo/sp#16");
+        // Merged on GitHub, weak on the trace: the verifier's verdict
+        // is a fail (a spent retry), CI green, the item's fold rests on
+        // `pr_opened` (Verifying) — the pass must judge the fresh
+        // merged_at and refuse.
+        seed(
+            &store,
+            &it,
+            "pr_opened",
+            "2026-12-10T11:00:00Z",
+            &[("pr", json!(21)), ("sha", json!("dd01"))],
+        );
+        seed(
+            &store,
+            &it,
+            "verdict",
+            "2026-12-10T10:52:00Z",
+            &[("overall", json!("fail")), ("sha", json!("dd01"))],
+        );
+        let gh = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-16",
+                PullRequest::merged(21, "dd01", "2026-12-10T10:55:00Z", "2026-12-10T11:00:00Z"),
+            )
+            .with_checks(
+                "octo/sp",
+                21,
+                vec![Check::completed(
+                    "checks",
+                    "success",
+                    "2026-12-10T10:58:00Z",
+                )],
+            );
+        let policy = confidence_gate::ConfidenceGatePolicy {
+            mode: confidence_gate::Mode::On,
+            min_confidence: Some(70),
+            ..Default::default()
+        };
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[confidence_target(policy)],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+
+        // No `pr_merged` fact — the refusal is the item's record: the
+        // reasons in the gate's own order, the id stable over the same
+        // verdict, so a repeated pass dedupes.
+        assert!(
+            !github_spans(&store, &it)
+                .iter()
+                .any(|span| span.kind == "pr_merged"),
+            "a refused merge records no merge fact"
+        );
+        let refusal_store = confidence_spans(&store, &it);
+        let refusals: Vec<&Span> = refusal_store
+            .iter()
+            .filter(|span| span.kind == confidence::MERGE_REFUSED)
+            .collect();
+        assert_eq!(refusals.len(), 1);
+        let refusal = refusals[0];
+        assert_eq!(
+            refusal.id,
+            span_id(
+                confidence::SOURCE,
+                "merge_refused:octo/sp#16:21:confidence_below_threshold"
+            )
+        );
+        assert_eq!(refusal.stage, Stage::Merge);
+        assert_eq!(refusal.ts, "2026-12-10T11:00:00Z", "GitHub's merge time");
+        assert_eq!(
+            attr(refusal, "reasons"),
+            Some(&json!(["confidence_below_threshold"]))
+        );
+
+        // And the fold parks the item: the refusal view holds it out of
+        // the merged ride until the signals improve.
+        let (_, view) = views(&store)
+            .into_iter()
+            .find(|(item, _)| item == &it)
+            .expect("the item folds");
+        assert_eq!(view.state, Some(ItemState::Parked));
+        assert_eq!(
+            view.merge_refusal_reasons,
+            vec!["confidence_below_threshold"]
+        );
+    }
+
+    #[test]
+    fn a_shadow_gate_reports_but_never_refuses() {
+        let home = TempHome::new("gate-shadow");
+        let store = open_store(&home);
+        let it = item("octo/sp#16");
+        let gh = confident_merged(&store, &it);
+        // The identical weak verdict under `shadow`: the merge folds
+        // exactly as before — the promotion window never blocks.
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[confidence_target(shadow_gate())],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+        let spans = github_spans(&store, &it);
+        assert!(
+            spans.iter().any(|span| span.kind == "pr_merged"),
+            "shadow reports, never gates"
+        );
+        assert!(
+            !confidence_spans(&store, &it)
+                .iter()
+                .any(|span| span.kind == confidence::MERGE_REFUSED),
+            "shadow refuses nothing"
+        );
+    }
+
+    #[test]
+    fn an_off_or_absent_gate_changes_nothing() {
+        let home = TempHome::new("gate-off");
+        let store = open_store(&home);
+        let it = item("octo/sp#16");
+        // `off` (a policy present but off) and no policy at all: no
+        // confidence span, no check-run call, the merge as before.
+        let gh = confident_merged(&store, &it);
+        let off = confidence_gate::ConfidenceGatePolicy {
+            mode: confidence_gate::Mode::Off,
+            ..Default::default()
+        };
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[confidence_target(off)],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+        assert!(confidence_spans(&store, &it).is_empty());
+        assert!(gh.check_run_calls().is_empty());
+        assert!(
+            github_spans(&store, &it)
+                .iter()
+                .any(|span| span.kind == "pr_merged"),
+            "the merge folds untouched"
+        );
+
+        // No policy on the target, none factory-wide: pre-#211 folds.
+        let home = TempHome::new("gate-absent");
+        let store = open_store(&home);
+        let it = item("octo/sp#16");
+        let gh = confident_merged(&store, &it);
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+        assert_eq!(report.errors, 0);
+        assert!(confidence_spans(&store, &it).is_empty());
+        assert!(github_spans(&store, &it)
+            .iter()
+            .any(|span| span.kind == "pr_merged"));
     }
 
     // -------------------------------------------- the feature-flag gate
@@ -1165,6 +1925,7 @@ mod tests {
             &views(&store),
             FACTORY,
             Some(&policy),
+            None,
             NOW,
         );
         assert_eq!(report.errors, 0);
@@ -1222,6 +1983,7 @@ mod tests {
             &views(&store),
             FACTORY,
             Some(&policy),
+            None,
             NOW,
         );
         assert_eq!(first.appended, 3, "pr_opened, ci_completed, the park span");
@@ -1233,6 +1995,7 @@ mod tests {
             &views(&store),
             FACTORY,
             Some(&policy),
+            None,
             NOW,
         );
         assert_eq!(second.appended, 0, "the park span never repeats");
@@ -1273,6 +2036,7 @@ mod tests {
             &views(&store),
             FACTORY,
             Some(&policy),
+            None,
             NOW,
         );
         assert_eq!(report.errors, 0);
@@ -1334,6 +2098,7 @@ mod tests {
             &views(&store),
             FACTORY,
             Some(&policy),
+            None,
             NOW,
         );
         assert_eq!(lit_report.errors, 0);
@@ -1374,6 +2139,7 @@ mod tests {
             &views(&store),
             FACTORY,
             Some(&policy),
+            None,
             NOW,
         );
         assert!(github_spans(&store, &it)
@@ -1416,6 +2182,7 @@ mod tests {
             &views(&store),
             FACTORY,
             Some(&policy),
+            None,
             NOW,
         );
         assert_eq!(report.appended, 3, "pr_opened, ci_completed, pr_merged");
@@ -1457,6 +2224,7 @@ mod tests {
             &views(&store),
             FACTORY,
             Some(&policy),
+            None,
             NOW,
         );
         assert_eq!(report.appended, 3, "pr_opened, ci_completed, pr_merged");
@@ -1480,7 +2248,17 @@ mod tests {
                 "octo/sp",
                 vec![Release::new("v0.0.9", "2026-12-10T10:00:00Z", None)],
             );
-        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, None, NOW);
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
 
         assert_eq!(
             report.appended, 2,
@@ -1492,7 +2270,17 @@ mod tests {
 
         // The item is still Merged and unreleased: the next pass considers
         // it again and re-reads GitHub, appending nothing new.
-        let second = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, None, NOW);
+        let second = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
         assert_eq!(second.considered, 1);
         assert_eq!(second.appended, 0);
         assert_eq!(second.duplicates, 2);
@@ -1518,7 +2306,17 @@ mod tests {
         seed(&store, &closed, "issue_closed", "2026-12-10T09:30:00Z", &[]);
 
         let gh = FakeGitHub::new(); // unconfigured: any call would show up
-        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, None, NOW);
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
 
         assert_eq!(report.considered, 0);
         assert_eq!(report.appended, 0);
@@ -1540,7 +2338,17 @@ mod tests {
             "agent/issue-2",
             PullRequest::open(9, "fff", "2026-12-10T10:00:00Z"),
         );
-        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, None, NOW);
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
 
         assert_eq!(report.considered, 2);
         assert_eq!(report.errors, 1, "one item failed, not the pass");
@@ -1587,6 +2395,7 @@ mod tests {
             &views(&store),
             FACTORY,
             None,
+            None,
             NOW,
         );
         assert_eq!(report.appended, 1, "pr_opened only");
@@ -1604,7 +2413,8 @@ mod tests {
                 "agent/issue-7",
                 PullRequest::open(5, "abc123", "2026-12-10T10:00:00Z"),
             );
-            let report = ingest_github(&st, &empty, &[], &[], &views(&st), FACTORY, None, NOW);
+            let report =
+                ingest_github(&st, &empty, &[], &[], &views(&st), FACTORY, None, None, NOW);
             assert_eq!(report.appended, 1, "still only pr_opened");
             assert!(!github_spans(&st, &it)
                 .iter()
@@ -1633,7 +2443,17 @@ mod tests {
                     Check::completed("full", "failure", "2026-12-10T10:45:00Z"),
                 ],
             );
-        ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, None, NOW);
+        ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
 
         let ci = github_spans(&store, &it)
             .into_iter()
@@ -1659,7 +2479,17 @@ mod tests {
             "agent/issue-7",
             PullRequest::open(5, "abc123", "not-a-timestamp"),
         );
-        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, None, NOW);
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
         assert_eq!(report.appended, 0);
         assert_eq!(report.errors, 0, "a skipped fact is not a failed item");
         assert_eq!(report.considered, 1);
@@ -1701,6 +2531,7 @@ mod tests {
             owner: None,
             human_review: false,
             reviewers: vec![],
+            confidence_gate: None,
         }
     }
 
@@ -1734,6 +2565,7 @@ mod tests {
             &[],
             &[],
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -1791,6 +2623,7 @@ mod tests {
             &[],
             FACTORY,
             None,
+            None,
             NOW,
         );
         let report = ingest_github(
@@ -1800,6 +2633,7 @@ mod tests {
             &[],
             &[],
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -1811,7 +2645,7 @@ mod tests {
         // fact lands.
         let mut without = deploy_target();
         without.deploy_workflow = None;
-        let report = ingest_github(&store, &gh, &[without], &[], &[], FACTORY, None, NOW);
+        let report = ingest_github(&store, &gh, &[without], &[], &[], FACTORY, None, None, NOW);
         assert_eq!(report.appended, 0);
         assert_eq!(report.errors, 0);
 
@@ -1824,6 +2658,7 @@ mod tests {
             &[],
             &[],
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -1845,6 +2680,7 @@ mod tests {
             owner: None,
             human_review: false,
             reviewers: vec![],
+            confidence_gate: None,
         }
     }
 
@@ -1879,6 +2715,7 @@ mod tests {
             &[],
             &views(&store),
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -1927,6 +2764,7 @@ mod tests {
             &views(&store),
             FACTORY,
             None,
+            None,
             NOW,
         );
         assert_eq!(report.errors, 0);
@@ -1956,6 +2794,7 @@ mod tests {
             &[],
             &views(&store),
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -1993,6 +2832,7 @@ mod tests {
             &[],
             &views(&store),
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -2041,6 +2881,7 @@ mod tests {
             &[],
             &views(&store),
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -2103,10 +2944,10 @@ mod tests {
             );
         let targets = [plain_target("octo/sp")];
         let views = views(&store);
-        let first = ingest_github(&store, &gh, &targets, &[], &views, FACTORY, None, NOW);
+        let first = ingest_github(&store, &gh, &targets, &[], &views, FACTORY, None, None, NOW);
         assert_eq!(first.errors, 0);
         assert_eq!(first.appended, 3, "reopen, issue_seen, revert_merged");
-        let second = ingest_github(&store, &gh, &targets, &[], &views, FACTORY, None, NOW);
+        let second = ingest_github(&store, &gh, &targets, &[], &views, FACTORY, None, None, NOW);
         assert_eq!(second.errors, 0);
         assert_eq!(second.appended, 0);
         assert_eq!(second.duplicates, first.appended);
@@ -2130,6 +2971,7 @@ mod tests {
             &views(&store),
             FACTORY,
             None,
+            None,
             NOW,
         );
         assert_eq!(report.errors, 0, "the target was never read");
@@ -2151,6 +2993,7 @@ mod tests {
             owner: None,
             human_review: true,
             reviewers: vec![String::from("ada")],
+            confidence_gate: None,
         }
     }
 
@@ -2210,6 +3053,7 @@ mod tests {
             &views(&store),
             FACTORY,
             None,
+            None,
             NOW,
         );
         assert_eq!(first.errors, 0);
@@ -2243,6 +3087,7 @@ mod tests {
             &trusted,
             &views(&store),
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -2281,6 +3126,7 @@ mod tests {
             &trusted,
             &views(&store),
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -2343,6 +3189,7 @@ mod tests {
             &views(&store),
             FACTORY,
             None,
+            None,
             NOW,
         );
         assert_eq!(second.errors, 0);
@@ -2388,6 +3235,7 @@ mod tests {
             owner: None,
             human_review: false,
             reviewers: vec![String::from("ada")],
+            confidence_gate: None,
         };
         let report = ingest_github(
             &store,
@@ -2396,6 +3244,7 @@ mod tests {
             &[],
             &views(&store),
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -2479,6 +3328,7 @@ mod tests {
             owner: None,
             human_review: false,
             reviewers: vec![],
+            confidence_gate: None,
         };
         let gh = FakeGitHub::new().with_pr(
             "octo/sp",
@@ -2493,6 +3343,7 @@ mod tests {
             &[],
             &views(&store),
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -2532,6 +3383,7 @@ mod tests {
             &[],
             &views(&store),
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -2595,6 +3447,7 @@ mod tests {
             owner: None,
             human_review: false,
             reviewers: vec![],
+            confidence_gate: None,
         };
         let gh = FakeGitHub::new().with_pr(
             "octo/sp",
@@ -2609,6 +3462,7 @@ mod tests {
             &[],
             &views(&store),
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -2646,6 +3500,7 @@ mod tests {
             &[],
             &views(&store),
             FACTORY,
+            None,
             None,
             NOW,
         );
@@ -2689,7 +3544,17 @@ mod tests {
                 Issue::closed("t", "a", "2026-12-10T16:00:00Z"),
             );
 
-        let report = ingest_github(&store, &gh, &[], &[], &views(&store), FACTORY, None, NOW);
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
 
         assert_eq!(
             report.considered, 0,
@@ -2736,6 +3601,7 @@ mod tests {
             &trusted,
             &views(&store),
             FACTORY,
+            None,
             None,
             NOW,
         );

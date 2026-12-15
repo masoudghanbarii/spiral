@@ -166,6 +166,7 @@ fn test_factory() -> Factory {
         merge_gate: Default::default(),
         flags: None,
         runbook: None,
+        confidence_gate: None,
         ci_feedback: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
@@ -225,6 +226,7 @@ fn test_factory() -> Factory {
             owner: None,
             human_review: false,
             reviewers: vec![],
+            confidence_gate: None,
         }],
         quality_budget: None,
         // Issue #157: no manifest in the fixture — the permission

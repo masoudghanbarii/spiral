@@ -225,6 +225,19 @@ pub struct ItemView {
     /// listing shows.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub ci_feedback_rounds: usize,
+    /// The newest merge-confidence verdict (issue #211): the fold's read
+    /// of the newest `spiral`-sourced `merge_confidence` span — the score
+    /// and level the check run on the pull request carries, and the raw
+    /// CI/verifier readings behind it. `None` while no verdict was ever
+    /// published for the item; a later verdict supersedes the earlier one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_confidence: Option<crate::confidence::ConfidenceVerdict>,
+    /// The newest merge gate's refusal reasons (issue #211): the fold's
+    /// read of the newest `spiral`-sourced `merge_refused` span, in the
+    /// gate's own stable order. Empty while the gate never refused; a
+    /// later refusal replaces the earlier reasons wholesale.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merge_refusal_reasons: Vec<String>,
 }
 
 /// `skip_serializing_if` for the CI feedback round counter (issue #212):
@@ -628,6 +641,33 @@ pub fn fold(spans: &[Span]) -> ItemView {
                     Some(ItemState::Seen) | Some(ItemState::Queued) | Some(ItemState::Parked)
                 ) {
                     state = Some(ItemState::Queued);
+                }
+            }
+            // The merge-confidence records (issue #211): the same
+            // source discipline as the review spans — a `spiral`-sourced
+            // record moves the view; the same kind from any other source
+            // is inert (an agent-injected span can never pose as the
+            // gate's verdict). The confidence verdict rides the view
+            // (newest wins); a refusal parks the item — the merge is
+            // real on GitHub but the gate refused to ride it, and the
+            // pre-existing gates' precedent (`empty_run` flips only
+            // Building) never drags a different stage's item: here the
+            // item was verifying (or review-pending on a merged pull
+            // request) and stays out of the merged-ride only via Parked.
+            "merge_confidence" if span.source == crate::confidence::SOURCE => {
+                if let Some(verdict) = crate::confidence::verdict_of_span(span) {
+                    view.merge_confidence = Some(verdict);
+                }
+            }
+            "merge_refused" if span.source == crate::confidence::SOURCE => {
+                if let Some(reasons) = crate::confidence::refusal_of_span(span) {
+                    view.merge_refusal_reasons = reasons;
+                }
+                if matches!(
+                    state,
+                    Some(ItemState::Verifying) | Some(ItemState::ReviewPending)
+                ) {
+                    state = Some(ItemState::Parked);
                 }
             }
             // The human review gate (issue #129): a `spiral`-sourced

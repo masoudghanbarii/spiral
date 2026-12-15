@@ -99,7 +99,10 @@ pub struct Published {
 /// The phase the check run moves to (issue #253): GitHub's spinner
 /// during the assessment and the terminal conclusions at its end.
 /// Maps from the commit-status vocabulary of the verification flow —
-/// `pending`/`success`/`failure` — one-to-one.
+/// `pending`/`success`/`failure` — one-to-one. Issue #211 adds the
+/// merge-confidence assessment's inconclusive verdict: a trace where
+/// neither verifiable signal has spoken yet is a completed `neutral`
+/// run, the honest middle between a spinner and a verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
     /// The assessment is running: the run goes (or stays)
@@ -109,6 +112,9 @@ pub enum Phase {
     Succeeded,
     /// The assessment delivered a rejection: `completed` + `failure`.
     Failed,
+    /// The assessment delivered nothing readable yet (issue #211):
+    /// `completed` + `neutral` — no spinner held open, no fake red.
+    Neutral,
 }
 
 impl Phase {
@@ -119,6 +125,7 @@ impl Phase {
             Phase::Started => "Verification in progress",
             Phase::Succeeded => "Verification passed",
             Phase::Failed => "Verification failed",
+            Phase::Neutral => "No signal to assess yet",
         }
     }
 
@@ -129,6 +136,7 @@ impl Phase {
             Phase::Started => None,
             Phase::Succeeded => Some("success"),
             Phase::Failed => Some("failure"),
+            Phase::Neutral => Some("neutral"),
         }
     }
 }
@@ -226,6 +234,16 @@ pub fn external_id(work_item: &str, attempt: u32) -> String {
 /// recovery after an interrupted publish finds the exact run.
 pub fn verification_external_id(work_item: &str, sha: &str) -> String {
     format!("spiral:{work_item}:verify:{sha}")
+}
+
+/// The stable external id of one merge-confidence assessment (issue
+/// #211): `spiral:{work_item}:merge:{sha}` — the same per-commit key
+/// the verification cycle uses. One assessed commit owns exactly one
+/// merge-confidence run on that commit: a re-assessment updates it by
+/// the recovery search, a force-push starts a new id, and a replayed
+/// event for an abandoned head can never touch the new head's run.
+pub fn confidence_external_id(work_item: &str, sha: &str) -> String {
+    format!("spiral:{work_item}:merge:{sha}")
 }
 
 /// Whether a gh failure is the permission shape (issue #253): a
@@ -339,17 +357,26 @@ pub fn publish(gh: &dyn GitHub, request: &Request) -> Result<Published, PublishE
                 Phase::Failed if run.conclusion.as_deref() == Some("failure") => {
                     Some(SkipReason::AlreadyTerminal)
                 }
+                Phase::Neutral if run.conclusion.as_deref() == Some("neutral") => {
+                    Some(SkipReason::AlreadyTerminal)
+                }
                 // The downgrade guard: the run already concluded
                 // `success`; a recovered failure write may not clobber
                 // it (issue #253's pitfall — a replay never downgrades
-                // a delivered pass).
+                // a delivered pass). Issue #211: neither may an
+                // inconclusive one — `neutral` is weaker news than a
+                // delivered pass, so it never rewrote one either.
                 Phase::Failed if run.conclusion.as_deref() == Some("success") => {
+                    Some(SkipReason::DowngradeGuard)
+                }
+                Phase::Neutral if run.conclusion.as_deref() == Some("success") => {
                     Some(SkipReason::DowngradeGuard)
                 }
                 // A success recovers any non-success conclusion (a
                 // cancelled supersede, a timed-out run) — the pass is
                 // the final fact for this id. A failure recovers every
-                // other non-success state.
+                // other non-success state, and a neutral recovers
+                // everything weaker than a pass.
                 _ => None,
             };
             match keep {

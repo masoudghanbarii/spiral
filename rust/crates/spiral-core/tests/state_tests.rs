@@ -1451,3 +1451,280 @@ fn fold_batch_order_and_empty_input() {
     assert_eq!(keys, vec![1, 2, 3], "canonical order, one pass");
     assert!(fold_batch(&BTreeMap::new()).is_empty());
 }
+
+// ------------------------------------------------- the merge gate (issue 211)
+
+use spiral_core::confidence::{span_merge_confidence, span_merge_refused, Level, MERGE_REFUSED};
+
+const FACTORY: &str = "3fa9c1e2b7d0";
+
+/// A `verifying` prefix: the run opened its pull request, the gate has a
+/// head SHA to assess against.
+fn verifying_spans() -> Vec<Span> {
+    vec![
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 7, "sha": "abc123"}),
+        ),
+    ]
+}
+
+fn refused_spans(item: &ItemRef, reasons: &[String]) -> Vec<Span> {
+    let mut spans = verifying_spans();
+    spans.push(span_merge_refused(
+        "2026-12-10T21:30:00Z",
+        item,
+        FACTORY,
+        7,
+        "abc123",
+        reasons,
+    ));
+    spans
+}
+
+#[test]
+fn the_confidence_verdict_rides_the_fold_newest_wins() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    let assessment = spiral_core::confidence::Assessment {
+        score: 75,
+        level: Level::High,
+        risk: 10,
+        ci: Some("success".into()),
+        verifier: Some("pass".into()),
+        signals: Vec::new(),
+    };
+    let mut spans = verifying_spans();
+    spans.push(span_merge_confidence(
+        "2026-12-10T21:10:00Z",
+        &item,
+        FACTORY,
+        "abc123",
+        &assessment,
+        "spiral:masoudghanbarii/spiral#14:attempt:0",
+    ));
+    let view = fold(&spans);
+    let verdict = view.merge_confidence.expect("the verdict folds");
+    assert_eq!(verdict.score, 75);
+    assert_eq!(verdict.level, Level::High);
+    assert_eq!(verdict.ci.as_deref(), Some("success"));
+    assert_eq!(verdict.verifier.as_deref(), Some("pass"));
+    // A later verdict for a fresh assessment supersedes the earlier one.
+    let weaker = spiral_core::confidence::Assessment {
+        score: 40,
+        level: Level::Medium,
+        risk: 30,
+        ci: Some("failure".into()),
+        verifier: Some("pass".into()),
+        signals: Vec::new(),
+    };
+    spans.push(span_merge_confidence(
+        "2026-12-10T21:20:00Z",
+        &item,
+        FACTORY,
+        "abc123",
+        &weaker,
+        "spiral:masoudghanbarii/spiral#14:attempt:0",
+    ));
+    let view = fold(&spans);
+    let verdict = view.merge_confidence.expect("the newest verdict folds");
+    assert_eq!(verdict.score, 40);
+    assert_eq!(verdict.level, Level::Medium);
+    assert_eq!(
+        view.state,
+        Some(ItemState::Verifying),
+        "a verdict never gates alone"
+    );
+}
+
+#[test]
+fn a_foreign_sourced_confidence_record_is_inert() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    let mut span = span_merge_confidence(
+        "2026-12-10T21:10:00Z",
+        &item,
+        FACTORY,
+        "abc123",
+        &spiral_core::confidence::Assessment {
+            score: 75,
+            level: Level::High,
+            risk: 0,
+            ci: None,
+            verifier: None,
+            signals: Vec::new(),
+        },
+        "spiral:masoudghanbarii/spiral#14:attempt:0",
+    );
+    span.source = "agent".into();
+    span.kind = "merge_confidence".into();
+    let mut spans = verifying_spans();
+    spans.push(span);
+    let view = fold(&spans);
+    assert!(
+        view.merge_confidence.is_none(),
+        "never trust a foreign verdict"
+    );
+    assert_eq!(view.state, Some(ItemState::Verifying));
+}
+
+#[test]
+fn a_refusal_records_its_reasons_and_parks_the_verifying_item() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    let reasons = vec![
+        "confidence_below_threshold".to_string(),
+        "verifier_not_accepted".to_string(),
+    ];
+    let mut spans = refused_spans(&item, &reasons);
+    spans[2].kind = MERGE_REFUSED.into();
+    let view = fold(&spans);
+    assert_eq!(view.state, Some(ItemState::Parked), "a refused merge parks");
+    assert_eq!(view.merge_refusal_reasons, reasons);
+    // The refusal never rides as a merge: no unreleased flag, no verdict.
+    assert!(!view.unreleased);
+    assert!(view.merge_confidence.is_none());
+}
+
+#[test]
+fn a_refusal_from_review_pending_parks_too_and_a_foreign_one_does_not() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    // The review-pending shape: verification passed, a review round opened.
+    let base = vec![
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 7, "sha": "abc123"}),
+        ),
+        sp(
+            "2026-12-10T21:06:00Z",
+            "review_requested",
+            None,
+            json!({"reviewer": "ops@example.com", "token": "round-1"}),
+        ),
+    ];
+    let mut review_spans = base.clone();
+    review_spans[2].source = spiral_core::review::SOURCE.into();
+    let mut spans = review_spans;
+    spans.push(span_merge_refused(
+        "2026-12-10T21:30:00Z",
+        &item,
+        FACTORY,
+        7,
+        "abc123",
+        &["ci_not_green".to_string()],
+    ));
+    let view = fold(&spans);
+    assert_eq!(
+        view.state,
+        Some(ItemState::Parked),
+        "review-pending parks too"
+    );
+    assert_eq!(view.merge_refusal_reasons, vec!["ci_not_green".to_string()]);
+    // A foreign-source refusal of either kind: recorded by nothing, state
+    // where it was — the park arm's guard keeps the gate's records trusted.
+    let mut foreign = span_merge_refused(
+        "2026-12-10T21:31:00Z",
+        &item,
+        FACTORY,
+        7,
+        "abc123",
+        &["forged".to_string()],
+    );
+    foreign.source = "agent".into();
+    let mut parked_before = refused_spans(&item, &["ci_not_green".to_string()]);
+    parked_before.push(foreign);
+    let view = fold(&parked_before);
+    assert_eq!(view.state, Some(ItemState::Parked));
+    assert_eq!(
+        view.merge_refusal_reasons,
+        vec!["ci_not_green".to_string()],
+        "the foreign reasons never land"
+    );
+}
+
+#[test]
+fn a_refusal_never_parks_a_building_or_merged_item() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    // Building: the run cannot be refused a merge it has not opened.
+    let mut building = vec![sp(
+        "2026-12-10T21:00:00Z",
+        "run_started",
+        Some(11),
+        json!({}),
+    )];
+    building.push(span_merge_refused(
+        "2026-12-10T21:30:00Z",
+        &item,
+        FACTORY,
+        7,
+        "abc123",
+        &["ci_not_green".to_string()],
+    ));
+    let view = fold(&building);
+    assert_eq!(view.state, Some(ItemState::Building));
+    assert_eq!(
+        view.merge_refusal_reasons,
+        vec!["ci_not_green".to_string()],
+        "the reasons still ride the view wherever the item sits"
+    );
+    // Merged: the refusal is late (the merge already rode) — the merged
+    // state never regresses.
+    let mut merged = vec![
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 7, "sha": "abc123"}),
+        ),
+        sp(
+            "2026-12-10T21:20:00Z",
+            "pr_merged",
+            Some(11),
+            json!({"pr": 7}),
+        ),
+    ];
+    merged.push(span_merge_refused(
+        "2026-12-10T21:30:00Z",
+        &item,
+        FACTORY,
+        7,
+        "abc123",
+        &["late".to_string()],
+    ));
+    let view = fold(&merged);
+    assert_eq!(view.state, Some(ItemState::Merged));
+}
+
+#[test]
+fn a_refusal_supersedes_an_earlier_refusal_wholesale() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    let first = fold(&refused_spans(&item, &["ci_not_green".to_string()]));
+    assert_eq!(
+        first.merge_refusal_reasons,
+        vec!["ci_not_green".to_string()]
+    );
+    // A later pass refuses on different grounds: the newest reasons
+    // replace the older set wholesale, never append.
+    let later = [
+        verifying_spans(),
+        vec![span_merge_refused(
+            "2026-12-10T21:45:00Z",
+            &item,
+            FACTORY,
+            7,
+            "abc123",
+            &["verifier_not_accepted".to_string()],
+        )],
+    ]
+    .concat();
+    let view = fold(&later);
+    assert_eq!(
+        view.merge_refusal_reasons,
+        vec!["verifier_not_accepted".to_string()],
+        "the newest refusal's reasons replace the older ones wholesale"
+    );
+}

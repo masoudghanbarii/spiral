@@ -17,6 +17,8 @@ pub mod chat;
 pub mod ci;
 pub mod ci_feedback;
 pub mod ci_poll;
+pub mod confidence;
+pub mod confidence_gate;
 pub mod context;
 pub mod cost;
 pub mod decide;

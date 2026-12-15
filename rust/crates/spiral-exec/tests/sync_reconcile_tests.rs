@@ -43,6 +43,7 @@ fn target(repo: &str) -> Target {
         human_review: false,
         owner: None,
         reviewers: Vec::new(),
+        confidence_gate: None,
     }
 }
 

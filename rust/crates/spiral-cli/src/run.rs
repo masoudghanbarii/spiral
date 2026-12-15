@@ -153,6 +153,7 @@ pub fn run(flags: &[String]) -> i32 {
                 &views,
                 &factory_version,
                 factory.flags.as_ref(),
+                factory.confidence_gate.as_ref(),
                 &now,
             );
             // The required-check readiness warning (issue #237): the

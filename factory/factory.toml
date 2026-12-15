@@ -470,23 +470,32 @@ reviewers = []
 # helpers answer Options, the invocations carry what they resolved).
 # Every other limit is untouched.
 
+# issue #211: the ratchet moves for the merge-confidence gate — the
+# confidence assessment's head-scoping, the gated-merge refusal path and
+# the confidence-check regression suite add 24 panicking calls, all test
+# verdicts (`.unwrap()`/expect over the seeded spans and store fixtures);
+# the production paths stay fail-soft (the ingest records the refusal and
+# the suppressed write, never a panic). Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 41
-since = "2026-12-15T20:54:27Z"
+since = "2026-12-15T23:03:15Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3579
-since = "2026-12-15T20:54:27Z"
+limit = 3603
+since = "2026-12-15T23:03:15Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-15T20:54:27Z"
+since = "2026-12-15T23:03:15Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-15T20:54:27Z"
+since = "2026-12-15T23:03:15Z"
+[confidence_gate]
+mode = "shadow"
 [flags]
 user_paths = ["rust/**", "factory/**"]
 exempt_paths = ["docs/**", "rust/**/*.md"]
