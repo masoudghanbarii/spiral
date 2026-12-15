@@ -41,7 +41,7 @@
 //! spawning (ADR-0001 D2). Time enters through `Msg::Tick` (unix
 //! seconds), never from a clock read here.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use crate::decide::{base_mode, effective_mode, Capability, ACTION_SHADOW, CONTRADICTION};
@@ -233,12 +233,23 @@ pub struct FleetRow {
     pub attention: usize,
     /// Every item of the repo, all groups and stateless ones included.
     pub total: usize,
+    /// The row sits on live items (issue #214): `false` for a repo the
+    /// user picked this session whose runner disconnected — the fold
+    /// currently has nothing under it. A zeroed `false` row is the
+    /// chosen repo still on the list, not a live row.
+    pub live: bool,
 }
 
 impl FleetRow {
     /// The glyph of the row's most urgent group (ADR-0001 A2):
     /// attention, then running, then waiting, then done.
     pub fn glyph(&self) -> &'static str {
+        // The chosen repo keeps its row through a runner disconnect
+        // (issue #214): an offline row is marked, not mistaken for a
+        // finished one.
+        if !self.live {
+            return "◌";
+        }
         if self.attention > 0 {
             StateGroup::Attention.glyph()
         } else if self.running > 0 {
@@ -254,7 +265,18 @@ impl FleetRow {
 /// The fleet, one [`FleetRow`] per repo (ADR-0001 A2), sorted by repo.
 /// Items the fold lost the identity of have no repo to sit under and are
 /// skipped. Pure: takes data and returns data.
-pub fn fleet(items: &[ItemView]) -> Vec<FleetRow> {
+///
+/// The known-repo choices (issue #214) are the selection-integrity half:
+/// a repo the user explicitly picked in this session stays in the list
+/// even when a runner disconnect emptied it — the fold's live items
+/// decide nothing about the row's existence. A known repo the store
+/// currently has nothing under shows as a zeroed [`FleetRow`] with
+/// `live: false`; the sidebar keeps its way back to the chosen repo and
+/// the `SetRepo` marks still match, so a disconnect never pushes the
+/// operator towards "All repos" (the wrong-target step) or another
+/// repo's rows. An unknown repo reappears the moment its items do —
+/// pure live data, as before.
+pub fn fleet(items: &[ItemView], known_repos: &BTreeSet<String>) -> Vec<FleetRow> {
     fn record(row: &mut FleetRow, view: &ItemView) {
         row.total += 1;
         if let Some(state) = view.state {
@@ -275,12 +297,26 @@ pub fn fleet(items: &[ItemView]) -> Vec<FleetRow> {
             None => {
                 let mut row = FleetRow {
                     repo: item.repo.clone(),
+                    live: true,
                     ..FleetRow::default()
                 };
                 record(&mut row, view);
                 rows.push(row);
             }
         }
+    }
+    // The user's known choices outlive the store's fold (issue #214):
+    // repositories only live data produces are absent from the rows above;
+    // a known one keeps its row.
+    for repo in known_repos {
+        if rows.iter().any(|row| row.repo == *repo) {
+            continue;
+        }
+        rows.push(FleetRow {
+            repo: repo.clone(),
+            live: false,
+            ..FleetRow::default()
+        });
     }
     rows.sort_by(|a, b| a.repo.cmp(&b.repo));
     rows
@@ -1491,6 +1527,15 @@ pub struct AppState {
     /// sidebar, [`Filter::group`] from the toggles, [`Filter::query`]
     /// from the search field.
     pub filter: Filter,
+    /// The selection-integrity memory (issue #214): every repo the user
+    /// explicitly picked this session (`Msg::SetRepo(Some(..))`), held
+    /// apart from the fold's live items. A load that arrives without a
+    /// chosen repo's items (a runner disconnect) never rewrites
+    /// [`Filter::repo`] and never removes its sidebar row ([`fleet`]
+    /// keeps a `live: false` row) — the user's choice survives the
+    /// disconnect and the reconnect, and no status poll ever retargets
+    /// the list to whatever happens to be live right now.
+    pub known_repos: BTreeSet<String>,
     /// The selected work item, if any — the inspector's subject.
     pub selected: Option<ItemRef>,
     /// The reactor health shown in the top bar.
@@ -2192,6 +2237,15 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     effects.push(Effect::LoadDetail(selected.clone()));
                 }
             }
+            // Selection integrity (issue #214): a load is live-availability
+            // data arriving from a status poll. It never rewrites the
+            // user's repo choice or the known-choices memory — a load that
+            // lost the chosen repo's items (its runner disconnected) leaves
+            // `filter.repo` and `known_repos` exactly as they were, and the
+            // sidebar keeps the repo's row (a `live: false` [`FleetRow`]).
+            // The retargeting the pits describe — a poll replacing a
+            // picked choice with what is live right now — cannot happen
+            // from here; only `Msg::SetRepo` rewrites the choice.
             state.items = items;
             effects
         }
@@ -2220,6 +2274,14 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::SetRepo(repo) => {
+            // The selection-integrity rule (issue #214): only the user's
+            // own message rewrites the repo choice. Recording the pick
+            // grows the known-choices memory ([`AppState::known_repos`])
+            // — the sidebar then keeps the repo on the list even when a
+            // later load arrives without it.
+            if let Some(repo) = &repo {
+                state.known_repos.insert(repo.clone());
+            }
             state.filter.repo = repo;
             // The visible list loses nothing the fold can recompute; no
             // effect (a reload) is needed for a pure re-filter.
@@ -3421,7 +3483,7 @@ mod tests {
             view("a/spiral#14", None, "2026-12-01T05:00:00Z"),
         ];
 
-        let rows = fleet(&items);
+        let rows = fleet(&items, &BTreeSet::new());
         assert_eq!(rows.len(), 2, "one row per repo");
 
         // Sorted by repo: acme before spiral.
@@ -3454,16 +3516,28 @@ mod tests {
     #[test]
     fn fleet_glyph_walks_the_urgency_order() {
         // Attention first …
-        let parked = fleet(&[view("r/x#1", Some(ItemState::Parked), TS)]);
+        let parked = fleet(
+            &[view("r/x#1", Some(ItemState::Parked), TS)],
+            &BTreeSet::new(),
+        );
         assert_eq!(parked[0].glyph(), "⚡");
         // … then running, over waiting and done …
-        let building = fleet(&[view("r/x#1", Some(ItemState::Building), TS)]);
+        let building = fleet(
+            &[view("r/x#1", Some(ItemState::Building), TS)],
+            &BTreeSet::new(),
+        );
         assert_eq!(building[0].glyph(), "●");
         // … then waiting …
-        let queued = fleet(&[view("r/x#1", Some(ItemState::Queued), TS)]);
+        let queued = fleet(
+            &[view("r/x#1", Some(ItemState::Queued), TS)],
+            &BTreeSet::new(),
+        );
         assert_eq!(queued[0].glyph(), "○");
         // … and done last.
-        let done = fleet(&[view("r/x#1", Some(ItemState::Merged), TS)]);
+        let done = fleet(
+            &[view("r/x#1", Some(ItemState::Merged), TS)],
+            &BTreeSet::new(),
+        );
         assert_eq!(done[0].glyph(), "✓");
     }
 
@@ -3474,7 +3548,104 @@ mod tests {
             state: Some(ItemState::Building),
             ..Default::default()
         }];
-        assert!(fleet(&items).is_empty(), "no repo to sit under, no row");
+        assert!(
+            fleet(&items, &BTreeSet::new()).is_empty(),
+            "no repo to sit under, no row"
+        );
+    }
+
+    // ----------------------------------------------- selection integrity
+    // (issue #214): the user's repository choices are known choices,
+    // held apart from the fold's live availability. A runner disconnect
+    // empties the store's rows; the choice, its known row and the
+    // selection survive it, and nothing retargets to the live repos.
+
+    #[test]
+    fn fleet_keeps_a_known_repo_after_a_disconnect() {
+        // The runner disconnected: the fold has no row under `acme`.
+        let items = vec![view("a/spiral#11", Some(ItemState::Building), TS)];
+        let known = BTreeSet::from(["acme".to_string()]);
+        let rows = fleet(&items, &known);
+        assert_eq!(rows.len(), 2, "the chosen repo keeps its row");
+        assert_eq!(rows[0].repo, "acme");
+        assert!(!rows[0].live, "an empty known row is the offline shape");
+        assert_eq!(
+            (
+                rows[0].running,
+                rows[0].waiting,
+                rows[0].attention,
+                rows[0].total
+            ),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(rows[1].repo, "spiral");
+        assert!(rows[1].live, "a row over items is live");
+    }
+
+    #[test]
+    fn fleet_drops_no_live_rows_for_unknown_repos() {
+        // The known memory decides nothing about a repo live data
+        // never produced: without a known choice the fold behaves
+        // exactly as before (issue #214's guard is additive).
+        let items = vec![view("a/spiral#11", Some(ItemState::Building), TS)];
+        let rows = fleet(&items, &BTreeSet::new());
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].live);
+    }
+
+    #[test]
+    fn an_offline_known_row_is_marked_not_mistaken_for_done() {
+        // The disconnect's zeroed row carries the offline glyph, not
+        // the done glyph — a runner's absence is not a success (issue
+        // #214).
+        let known = BTreeSet::from(["acme".to_string()]);
+        let rows = fleet(&[], &known);
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].live);
+        assert_eq!(rows[0].glyph(), "◌");
+    }
+
+    #[test]
+    fn set_repo_records_the_choice_and_loads_never_rewrite_it() {
+        let mut state = AppState::default();
+        update(&mut state, Msg::SetRepo(Some("acme".into())));
+        assert!(
+            state.known_repos.contains("acme"),
+            "the pick is the known memory's entry"
+        );
+        // The runner disconnects: the next load arrives without any
+        // `acme` item, and the user's choice stands. No poll and no
+        // fold rewrites it (issue #214).
+        let items = vec![view("a/spiral#11", Some(ItemState::Building), TS)];
+        update(&mut state, Msg::ItemsLoaded(items));
+        assert_eq!(state.filter.repo.as_deref(), Some("acme"));
+        assert!(state.known_repos.contains("acme"));
+        // The reconnect arrives the same way: the old choice still
+        // holds, and a live `acme` row is back.
+        update(
+            &mut state,
+            Msg::ItemsLoaded(vec![view("b/acme#3", Some(ItemState::Building), TS)]),
+        );
+        assert_eq!(state.filter.repo.as_deref(), Some("acme"));
+        assert!(state.known_repos.contains("acme"));
+    }
+
+    #[test]
+    fn a_disconnected_choice_gathers_no_live_items() {
+        // The chosen repo is empty; the central panel answers with its
+        // own rows only — the never-retarget rule. The user sees an
+        // empty list, never another repo's items.
+        let known = BTreeSet::from(["acme".to_string()]);
+        assert!(known.contains("acme"));
+        let items = vec![view("a/spiral#11", Some(ItemState::Building), TS)];
+        let filter = Filter {
+            repo: Some("acme".into()),
+            ..Filter::default()
+        };
+        assert!(
+            visible(&items, &filter).is_empty(),
+            "the empty choice shows nothing else"
+        );
     }
 
     #[test]

@@ -31,6 +31,7 @@ use spiral_core::run_summary::{
 use spiral_core::scorecard::{Outcome, Scorecard};
 use spiral_core::serde_json::json;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
+use std::collections::BTreeSet;
 
 const REF: &str = "masoudghanbarii/spiral#24";
 
@@ -570,7 +571,7 @@ fn the_counts_speak_for_the_runs_not_the_groups() {
         Some(13),
         json!({ "status": "success", "duration_s": 8.0 }),
     )];
-    let rows = fleet(&[d.view, detail(&item(), &solo).view]);
+    let rows = fleet(&[d.view, detail(&item(), &solo).view], &BTreeSet::new());
     assert_eq!(rows.len(), 1, "one repo, both items folded into it");
     assert_eq!(
         rows[0].total, 2,

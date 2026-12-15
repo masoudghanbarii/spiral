@@ -246,7 +246,7 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     let mut msgs = Vec::new();
 
     ui.heading("Fleet");
-    let rows = fleet(&state.items);
+    let rows = fleet(&state.items, &state.known_repos);
 
     if ui
         .selectable_label(state.filter.repo.is_none(), "All repos")
@@ -308,15 +308,22 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 /// (attention, then running, then waiting, then done), the repo, its
 /// per-group counts and its total.
 fn row_label(row: &FleetRow) -> String {
-    format!(
-        "{} {} · {} running · {} waiting · {} attention · {} total",
-        row.glyph(),
-        row.repo,
-        row.running,
-        row.waiting,
-        row.attention,
-        row.total
-    )
+    // The chosen repo keeps its row through a runner disconnect
+    // (issue #214): the offline shape says so, instead of reading as
+    // a live repo with nothing running.
+    if row.live {
+        format!(
+            "{} {} · {} running · {} waiting · {} attention · {} total",
+            row.glyph(),
+            row.repo,
+            row.running,
+            row.waiting,
+            row.attention,
+            row.total
+        )
+    } else {
+        format!("{} {} · offline", row.glyph(), row.repo)
+    }
 }
 
 /// The right inspector (ADR-0001 A3, issue #28 — and its two tabs from

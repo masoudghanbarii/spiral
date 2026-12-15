@@ -121,6 +121,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         items,
         selected,
         filter: Filter::default(),
+        known_repos: Default::default(),
         health: ReactorHealth {
             last_ingest_ts: Some(TS.into()),
             stream: StreamHealth::Up,
