@@ -279,6 +279,14 @@ fn perform(
             append(store, parked_span(item, sha, note, now, factory_version));
             Ok(())
         }
+        // The standing merge authorization's effect (issue #229): the
+        // squash merge of the pinned head. No span is appended here —
+        // the `action_done` bookkeeping is generic above, and the
+        // `pr_merged` fact is the next ingest pass's read (the merge
+        // gate allowed it; the fold, not the executor, owns the state).
+        Action::MergePR { repo, pr, sha, .. } => {
+            gh.merge_pr(repo, *pr, sha).map_err(EffectError::Gh)
+        }
         Action::RunVerifier {
             item,
             repo,
@@ -1012,6 +1020,17 @@ fn action_span(
             attrs.insert("item".into(), json!(item));
             attrs.insert("sha".into(), json!(sha));
             attrs.insert("note".into(), json!(note));
+        }
+        Action::MergePR {
+            item,
+            repo,
+            pr,
+            sha,
+        } => {
+            attrs.insert("item".into(), json!(item));
+            attrs.insert("repo".into(), json!(repo));
+            attrs.insert("pr".into(), json!(pr));
+            attrs.insert("sha".into(), json!(sha));
         }
         Action::PublishRelease {
             repo,

@@ -1100,3 +1100,118 @@ fn the_runbook_table_round_trips_through_the_factory_export() {
     let reparsed = parse_factory(&text);
     assert_eq!(reparsed, factory, "the round-trip is lossless");
 }
+
+// -------------------------------------------------- the merge policy (#229)
+
+/// The factory text with the whole `[merge_policy]` table dropped in
+/// before `[frozen]` (the anchor is stable: it is inside factory_text).
+fn merge_policy_factory_text(table: &str) -> String {
+    factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace("[frozen]", &format!("[merge_policy]\n{table}\n[frozen]"))
+}
+
+#[test]
+fn the_merge_policy_table_defaults_off_and_parses() {
+    // The absent table: the standing authorization is off, the pin is
+    // on, no modes ride — exactly the pre-#229 behaviour.
+    let factory = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
+    assert!(!factory.merge_policy.enabled, "absent means off");
+    assert!(
+        factory.merge_policy.require_pinned_commit,
+        "absent means pinned"
+    );
+    assert!(factory.merge_policy.allowed_capability_modes.is_empty());
+
+    // The armed table parses; the explicit pin parses away as true.
+    let factory = parse_factory(&merge_policy_factory_text(
+        "enabled = true\nrequire_pinned_commit = true\nallowed_capability_modes = [\"verify\"]",
+    ));
+    assert!(factory.merge_policy.enabled);
+    assert!(factory.merge_policy.require_pinned_commit);
+    assert_eq!(
+        factory.merge_policy.allowed_capability_modes,
+        vec!["verify"]
+    );
+}
+
+#[test]
+fn the_merge_policy_table_rejects_unknown_keys_and_missing_modes() {
+    // deny_unknown_fields: a typo'd key is a definition error, the
+    // factory's every-table rule (ADR-0001 D9).
+    if Factory::parse(&merge_policy_factory_text(
+        "enabled = true\nsurrprise = true",
+    ))
+    .is_ok()
+    {
+        panic!("an unknown key is caught, not passed");
+    }
+}
+
+#[test]
+fn the_merge_policy_export_round_trips() {
+    let factory = parse_factory(&merge_policy_factory_text(
+        "enabled = true\nallowed_capability_modes = [\"verify\"]",
+    ));
+    let text = export(&factory);
+    // The pin default (true) serializes away; the armed policy says
+    // `enabled` explicitly.
+    assert!(
+        text.contains("[merge_policy]\nenabled = true")
+            && text.contains("allowed_capability_modes = [\"verify\"]")
+            && !text.contains("require_pinned_commit"),
+        "the armed policy exports without the defaulted pin: {text}"
+    );
+    let reparsed = parse_factory(&text);
+    assert_eq!(reparsed.merge_policy, factory.merge_policy, "lossless");
+    // The disarmed default serializes too (an explicit `enabled = false`
+    // keeps the file honest about the switch's position).
+    let factory = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
+    let text = export(&factory);
+    let reparsed = parse_factory(&text);
+    assert_eq!(
+        reparsed, factory,
+        "the full-definition round-trip is lossless"
+    );
+}
+
+#[test]
+fn the_standing_merge_policy_validates() {
+    let invariants = invariants_ok();
+
+    // The armed, pinned, named-modes policy passes.
+    let factory = parse_factory(&merge_policy_factory_text(
+        "enabled = true\nallowed_capability_modes = [\"verify\"]",
+    ));
+    no_errors(&factory, &invariants);
+
+    // Enabled without the pin is refused (issue #229): an auto-merge
+    // that does not pin the reviewed commit merges unreviewed code.
+    one_error_matching(
+        &invariants,
+        &merge_policy_factory_text(
+            "enabled = true\nrequire_pinned_commit = false\nallowed_capability_modes = [\"verify\"]",
+        ),
+        "require_pinned_commit",
+    );
+
+    // Enabled with no modes: the authorization rides nothing.
+    one_error_matching(
+        &invariants,
+        &merge_policy_factory_text("enabled = true"),
+        "allowed_capability_modes",
+    );
+
+    // A mode name outside the capability vocabulary is caught — armed
+    // or not (a typo cannot pass silently, on or off).
+    one_error_matching(
+        &invariants,
+        &merge_policy_factory_text("allowed_capability_modes = [\"verifyit\"]"),
+        "verifyit",
+    );
+
+    // All four acting capabilities are accepted names.
+    let factory = parse_factory(&merge_policy_factory_text(
+        "enabled = true\nallowed_capability_modes = [\"verify\", \"release\", \"rollback\", \"improve\"]",
+    ));
+    no_errors(&factory, &invariants);
+}

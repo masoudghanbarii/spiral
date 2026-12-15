@@ -224,6 +224,26 @@ pub enum Action {
         /// could not judge the change at all).
         note: String,
     },
+    /// Merge the item's pull request under the standing merge
+    /// authorization (issue #229): the factory's `[merge_policy]` rides
+    /// the verify capability, and the rule proposes this merge only when
+    /// CI passed on the exact head and the merge gate allows it. The
+    /// executor performs it under the verify capability's effective mode
+    /// — a shadow policy records the rehearsal, an on policy merges —
+    /// and a head that moved after the review never merges: the gate
+    /// refuses any head but the pinned `sha`.
+    MergePR {
+        /// The work item whose pull request merges.
+        item: ItemRef,
+        /// The repository, `owner/name`.
+        repo: String,
+        /// The pull request to merge.
+        pr: u64,
+        /// The pinned head commit the authorization was granted for:
+        /// the SHA the verifier reviewed, the only head the merge will
+        /// accept.
+        sha: String,
+    },
     /// Publish the release of one target (issue #33, ADR-0001 D7):
     /// create the Git tag on GitHub with the shipped items listed in
     /// the release body. The executor performs it under the release
@@ -338,7 +358,8 @@ impl Action {
             Action::SetStatus { item, .. }
             | Action::RunVerifier { item, .. }
             | Action::PostComment { item, .. }
-            | Action::Park { item, .. } => Some(item),
+            | Action::Park { item, .. }
+            | Action::MergePR { item, .. } => Some(item),
             Action::PublishRelease { items, .. } => Some(
                 items
                     .first()
@@ -363,7 +384,8 @@ impl Action {
             Action::SetStatus { .. }
             | Action::RunVerifier { .. }
             | Action::PostComment { .. }
-            | Action::Park { .. } => Capability::Verify,
+            | Action::Park { .. }
+            | Action::MergePR { .. } => Capability::Verify,
             Action::PublishRelease { .. } => Capability::Release,
             Action::OpenImprovementIssue { .. } => Capability::Improve,
             Action::Probe { .. }
@@ -396,6 +418,14 @@ impl Action {
             // park:<item> (issue #29): an item parks once; the sha and
             // note ride along in the spans, not in the key.
             Action::Park { item, .. } => format!("park:{item}"),
+            // merge:<repo>:<pr>:<sha> (issue #229): one pull request
+            // merges once per pinned commit; the item rides along in the
+            // spans, not in the key — a new head a new verification
+            // covers proposes the merge again, under the new pinned
+            // commit.
+            Action::MergePR { repo, pr, sha, .. } => {
+                format!("merge:{repo}:{pr}:{sha}")
+            }
             // release:<repo>:<tag> (issue #33): a tag publishes once;
             // the commit, notes and shipped items ride along in the
             // spans, not in the key.
@@ -601,7 +631,24 @@ pub fn decide(
                             sha: sha.to_string(),
                             note: reason,
                         }),
-                        None => push(status(StatusState::Success, "verification passed")),
+                        None => {
+                            push(status(StatusState::Success, "verification passed"));
+                            // Rule 7 — the standing merge authorization
+                            // (issue #229): an armed `[merge_policy]`
+                            // lets the daemon merge the interactive run's
+                            // pull request once CI passed on this exact
+                            // commit and the merge gate allows it. No
+                            // separate human merge instruction after the
+                            // gates: the run folds to `merged` on the
+                            // next ingest pass.
+                            if let Some(pr) = view.pr {
+                                if let Some(merge) =
+                                    standing_merge(spans, factory, item, &repo, pr, sha)
+                                {
+                                    push(merge);
+                                }
+                            }
+                        }
                     }
                 }
                 // Rules 4/5 — rejected: send it back, or park at budget.
@@ -696,6 +743,64 @@ pub fn decide(
         }
     }
     actions
+}
+
+/// The standing merge authorization's proposal (issue #229), one pure
+/// function: `Some` is the [`Action::MergePR`] the `[merge_policy]`
+/// authorizes, `None` is "no standing authorization applies". The policy
+/// must be armed and the verify capability must be in
+/// `allowed_capability_modes` (the merge rides the verify loop that
+/// produced the verdict); CI must have passed on this exact commit (the
+/// newest `ci_completed` span about the item and the pinned hash reads
+/// `success`); and the merge gate must allow the head — an ungated
+/// target allows with the pinned-commit check alone, a gated target
+/// additionally waits for its live review-round approval. A head that
+/// moved after the review blocks at
+/// [`crate::review::BlockReason::CommitDiverged`] and proposes nothing:
+/// the run waits for the human, the regression the policy exists to
+/// guarantee.
+fn standing_merge(
+    spans: &[Span],
+    factory: &Factory,
+    item: &ItemRef,
+    repo: &str,
+    pr: u64,
+    sha: &str,
+) -> Option<Action> {
+    if !factory.merge_policy.enabled
+        || !factory
+            .merge_policy
+            .allowed_capability_modes
+            .iter()
+            .any(|mode| mode == Capability::Verify.name())
+    {
+        return None;
+    }
+    let green = spans
+        .iter()
+        .rev()
+        .find(|span| {
+            span.kind == "ci_completed"
+                && span.item.as_ref() == Some(item)
+                && span.attrs.get("sha").and_then(Value::as_str) == Some(sha)
+        })
+        .and_then(|span| span.attrs.get("conclusion").and_then(Value::as_str))
+        == Some("success");
+    if !green {
+        return None;
+    }
+    let rules = factory.target(repo).and_then(|target| {
+        crate::review::ReviewRules::for_target(target, &factory.trusted_authors)
+    });
+    match crate::review::merge_gate(spans, item, rules.as_ref(), Some(sha)) {
+        crate::review::Verdict::Allow => Some(Action::MergePR {
+            item: item.clone(),
+            repo: repo.to_string(),
+            pr,
+            sha: sha.to_string(),
+        }),
+        crate::review::Verdict::Block(_) => None,
+    }
 }
 
 /// The park of an unusable verifier (issue #29 rule 6's exhaustion, and

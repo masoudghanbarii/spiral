@@ -444,6 +444,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         Budgets, Frozen, Improve, Mode, Models, Modes, Promotion, Release, Target, Watch,
     };
     spiral_core::factory::Factory {
+        merge_policy: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         stuck: None,

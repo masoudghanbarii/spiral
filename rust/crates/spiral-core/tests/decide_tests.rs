@@ -68,6 +68,7 @@ fn done_keys(keys: &[&str]) -> std::collections::HashSet<String> {
 /// in V2; the signature keeps the factory in, per ADR-0001 D5).
 fn empty_factory() -> Factory {
     Factory {
+        merge_policy: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         stuck: None,
@@ -1012,5 +1013,330 @@ fn evidence_reads_attrs_capability_from_a_json_object() {
         effective_mode(Mode::Shadow, Capability::Verify, &[span], 5),
         Mode::Shadow,
         "a non-string capability attribution is not evidence"
+    );
+}
+
+// ------------------------------------------- the standing merge (issue #229)
+
+/// The `[merge_policy]` of a test factory: armed or not, the modes it
+/// names. The rest of the fixture is `empty_factory()` — no targets, so
+/// every stand-in target is ungated and the gate's pin check alone runs.
+fn policy_factory(policy: spiral_core::factory::MergePolicy) -> Factory {
+    let mut factory = empty_factory();
+    factory.merge_policy = policy;
+    factory
+}
+
+fn armed_policy(modes: &[&str]) -> Factory {
+    policy_factory(spiral_core::factory::MergePolicy {
+        enabled: true,
+        require_pinned_commit: true,
+        allowed_capability_modes: modes.iter().map(|mode| (*mode).into()).collect(),
+    })
+}
+
+/// A `ci_completed` span with an explicit conclusion (the GitHub
+/// ingest's shape; `ci_success` above is the green convenience).
+fn ci_span(issue: u64, sha: &str, conclusion: &str, ts: &str) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("sha".into(), json!(sha));
+    attrs.insert("conclusion".into(), json!(conclusion));
+    Span::new(
+        span_id(
+            "spiral",
+            &format!("ci_completed:{issue}:{sha}:{conclusion}:{ts}"),
+        ),
+        ts.into(),
+        Some(item(issue)),
+        None,
+        Stage::Verify,
+        "ci_completed",
+        "spiral",
+        FACTORY_VERSION,
+        attrs,
+    )
+}
+
+/// The happy path's spans: green CI on the head, then the verifier's
+/// pass verdict about that exact commit.
+fn pinned_green_spans(issue: u64, sha: &str) -> Vec<Span> {
+    vec![
+        ci_span(issue, sha, "success", "2026-12-14T10:00:00Z"),
+        verdict_span_of(issue, sha, Overall::Pass, "2026-12-14T10:05:00Z"),
+    ]
+}
+
+#[test]
+fn the_armed_standing_policy_proposes_the_pinned_merge_after_ci_green() {
+    let factory = armed_policy(&["verify"]);
+    let (it, view) = verifying_pr(29, SHA, 5);
+    let actions = decide(
+        &[(it, view)],
+        &done_keys(&[]),
+        &pinned_green_spans(29, SHA),
+        &factory,
+    );
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::MergePR { repo, pr: 5, sha, .. }
+                if repo == REPO && sha == SHA
+        )),
+        "the armed policy merges the reviewed head: {actions:?}"
+    );
+    // The merge rides the verify capability and carries the pinned key.
+    let merge = actions
+        .iter()
+        .find(|action| matches!(action, Action::MergePR { .. }))
+        .expect("the merge was asserted above");
+    assert_eq!(merge.capability(), Capability::Verify);
+    assert_eq!(merge.key(), format!("merge:{REPO}:5:{SHA}"));
+    // The status still completes: the merge is in addition, not instead.
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        Action::SetStatus {
+            state: StatusState::Success,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn the_merge_action_is_decided_once_per_pinned_commit() {
+    let factory = armed_policy(&["verify"]);
+    let (it, view) = verifying_pr(29, SHA, 5);
+    let settled = done_keys(&[&format!("merge:{REPO}:5:{SHA}")]);
+    let actions = decide(
+        &[(it, view)],
+        &settled,
+        &pinned_green_spans(29, SHA),
+        &factory,
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "a settled merge key never proposes again: {actions:?}"
+    );
+}
+
+#[test]
+fn the_disarmed_policy_and_a_wider_mode_list_never_merge() {
+    let spans = pinned_green_spans(29, SHA);
+    // The absent table (the default) merges nothing: every merge lands
+    // through its human reviewer, the pre-#229 behaviour.
+    let factory = empty_factory();
+    let (it, view) = verifying_pr(29, SHA, 5);
+    let actions = decide(
+        &[(it.clone(), view.clone())],
+        &done_keys(&[]),
+        &spans,
+        &factory,
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "the offline policy merges nothing: {actions:?}"
+    );
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::SetStatus {
+                state: StatusState::Success,
+                ..
+            }
+        )),
+        "the offline policy still completes the status"
+    );
+
+    // Armed, but the verify capability is not in the list: the standing
+    // authorization rides no loop it does not name.
+    let factory = armed_policy(&["release"]);
+    let actions = decide(&[(it, view)], &done_keys(&[]), &spans, &factory);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "a policy that names no verify mode merges nothing: {actions:?}"
+    );
+}
+
+#[test]
+fn the_standing_merge_waits_for_green_ci_on_the_pinned_head() {
+    let factory = armed_policy(&["verify"]);
+    // A red run on the pinned head: not green, no merge.
+    let spans = vec![
+        ci_span(29, SHA, "failure", "2026-12-14T10:00:00Z"),
+        verdict_span_of(29, SHA, Overall::Pass, "2026-12-14T10:05:00Z"),
+    ];
+    let (it, view) = verifying_pr(29, SHA, 5);
+    let actions = decide(
+        &[(it.clone(), view.clone())],
+        &done_keys(&[]),
+        &spans,
+        &factory,
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "a red run on the head never merges: {actions:?}"
+    );
+
+    // No CI record at all: nothing green to ride, no merge.
+    let spans = vec![verdict_span_of(
+        29,
+        SHA,
+        Overall::Pass,
+        "2026-12-14T10:05:00Z",
+    )];
+    let actions = decide(&[(it, view)], &done_keys(&[]), &spans, &factory);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "no green CI record, no standing merge: {actions:?}"
+    );
+}
+
+#[test]
+fn a_head_that_moved_after_ci_never_rides_the_standing_merge() {
+    // The regression the policy exists to guarantee (issue #146, now
+    // standing): the verifier passed SHA, CI went green on the *newer*
+    // head — the verdict is stale, the newest CI covers a commit no
+    // verdict reviewed, so nothing merges; the verifier is asked again.
+    let factory = armed_policy(&["verify"]);
+    let spans = vec![
+        ci_span(29, SHA, "success", "2026-12-14T10:00:00Z"),
+        verdict_span_of(29, SHA, Overall::Pass, "2026-12-14T10:05:00Z"),
+        ci_span(29, SHA2, "success", "2026-12-14T11:00:00Z"),
+    ];
+    let (it, view) = verifying_pr(29, SHA2, 5);
+    let actions = decide(&[(it, view)], &done_keys(&[]), &spans, &factory);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "a pushed-ahead head is merged by no stale verdict: {actions:?}"
+    );
+    assert!(
+        actions.iter().any(|action| matches!(action,
+            Action::RunVerifier { pr: 5, sha, .. } if sha == SHA2)),
+        "the moved head is verified anew: {actions:?}"
+    );
+}
+
+#[test]
+fn the_merge_gate_blocks_a_diverged_head_in_the_standing_policy() {
+    // The race: a pass verdict exists for the view head, but the item's
+    // *newest* `verdict` span is about a later commit — the pinned-commit
+    // gate refuses the older head, so the standing policy proposes
+    // nothing (issue #229 consults review::merge_gate; #146 made
+    // standing).
+    let factory = armed_policy(&["verify"]);
+    let spans = vec![
+        ci_span(29, SHA, "success", "2026-12-14T10:00:00Z"),
+        verdict_span_of(29, SHA, Overall::Pass, "2026-12-14T10:05:00Z"),
+        verdict_span_of(29, SHA2, Overall::Fail, "2026-12-14T10:30:00Z"),
+    ];
+    let (it, view) = verifying_pr(29, SHA, 5);
+    let actions = decide(&[(it, view)], &done_keys(&[]), &spans, &factory);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "the gate's pin, not the policy's arms, has the last word: {actions:?}"
+    );
+}
+
+#[test]
+fn the_standing_merge_waits_for_the_gated_review_round() {
+    // A gated target: the standing policy rides the same review gate —
+    // no round request yet blocks the merge; a live human approval
+    // completes it.
+    let mut factory = empty_factory();
+    factory.target.push(spiral_core::factory::Target {
+        repo: REPO.into(),
+        default_branch: "main".into(),
+        release: "tag".into(),
+        cd: false,
+        soak_paths: Vec::new(),
+        deploy_workflow: None,
+        rollback_input: None,
+        owner: None,
+        human_review: true,
+        // The pool names a valid reviewer: a trusted author with write
+        // access (issue #129's rule the gate enforces).
+        reviewers: vec!["masoudghanbarii".into()],
+        max_diff_lines: None,
+    });
+    factory.merge_policy = spiral_core::factory::MergePolicy {
+        enabled: true,
+        require_pinned_commit: true,
+        allowed_capability_modes: vec!["verify".into()],
+    };
+    let (it, view) = verifying_pr(29, SHA, 5);
+
+    // No round requested: the gate holds, no merge.
+    let spans = pinned_green_spans(29, SHA);
+    let actions = decide(
+        &[(it.clone(), view.clone())],
+        &done_keys(&[]),
+        &spans,
+        &factory,
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "a gated target holds the standing merge for its review: {actions:?}"
+    );
+
+    // The round's request and a human approval on the pinned head: the
+    // gate allows, the standing merge steps through.
+    let token = format!("r1-{SHA}");
+    let mut spans = spans;
+    spans.push(spiral_core::review::span_review_requested(
+        "2026-12-14T10:06:00Z",
+        &it,
+        FACTORY_VERSION,
+        SHA,
+        "masoudghanbarii",
+        &token,
+    ));
+    spans.push(spiral_core::review::span_review_decision(
+        "2026-12-14T10:10:00Z",
+        &it,
+        FACTORY_VERSION,
+        spiral_core::review::Decision::Approve,
+        "masoudghanbarii",
+        &token,
+    ));
+    let actions = decide(&[(it, view)], &done_keys(&[]), &spans, &factory);
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::MergePR { repo, pr: 5, sha, .. } if repo == REPO && sha == SHA
+        )),
+        "the live approval completes the standing merge: {actions:?}"
+    );
+}
+
+#[test]
+fn the_standing_merge_skips_a_failed_verdict() {
+    // A fail verdict never reaches rule 7, policy armed or not.
+    let factory = armed_policy(&["verify"]);
+    let spans = vec![
+        ci_span(29, SHA, "success", "2026-12-14T10:00:00Z"),
+        verdict_span_of(29, SHA, Overall::Fail, "2026-12-14T10:05:00Z"),
+    ];
+    let (it, view) = verifying_pr(29, SHA, 5);
+    let actions = decide(&[(it, view)], &done_keys(&[]), &spans, &factory);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "a failed verification is no standing-merge evidence: {actions:?}"
     );
 }

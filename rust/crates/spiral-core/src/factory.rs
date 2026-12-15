@@ -625,6 +625,72 @@ impl Default for MergeGate {
     }
 }
 
+/// The capability modes the `[merge_policy]` table (issue #229) can name
+/// in `allowed_capability_modes`: the four acting capabilities
+/// (ADR-0001 D10). A standing merge authorization rides one of these —
+/// the mode whose evidence and effective mode the executor already
+/// resolves — and any other word in the list is a definition error, the
+/// same way a misspelled model in `[models]` cannot pass silently.
+pub const MERGE_POLICY_MODES: [&str; 4] = ["verify", "release", "rollback", "improve"];
+
+fn default_merge_policy_require_pinned_commit() -> bool {
+    true
+}
+
+/// The `[merge_policy]` table of `factory.toml` (issue #229): the
+/// standing merge authorization of the daemon's post-CI merge step. An
+/// enabled policy lets the daemon merge an interactive agent run's pull
+/// request when CI passed — the verification it rode — its capability
+/// mode is in [`MergePolicy::allowed_capability_modes`], and the pull
+/// request's head is the pinned commit the merge gate reviewed; no
+/// separate human merge instruction is needed. Absent (the default) is
+/// `enabled = false`: every merge continues to land through its human
+/// reviewer, exactly the pre-#229 behaviour.
+///
+/// The pinned-commit requirement is the policy's safety floor (issue
+/// #146's merge confidence, made standing): `require_pinned_commit`
+/// defaults to true and [`validate`] refuses `enabled` with it false —
+/// an auto-merge that does not name the exact reviewed commit can merge
+/// unreviewed output, which is the one failure the policy must never
+/// have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergePolicy {
+    /// The standing authorization's switch: `true` lets the daemon's
+    /// post-CI merge step merge on the gates' behalf. Written out (no
+    /// `skip_serializing_if`) so a definition that arms the policy says
+    /// so in file order, wherever it stands.
+    #[serde(default)]
+    pub enabled: bool,
+    /// The head-commit pin: an auto-merge only fires when the pull
+    /// request's head is the exact SHA the reviewer (the verifier's
+    /// verdict, or the CI rollup before it) covered. Defaults to true
+    /// and stays true: [`validate`] refuses the armed policy that
+    /// turns it off.
+    #[serde(
+        default = "default_merge_policy_require_pinned_commit",
+        skip_serializing_if = "is_true"
+    )]
+    pub require_pinned_commit: bool,
+    /// The capability modes the standing authorization rides. Empty
+    /// authorizes nothing; with `enabled` an empty list is a
+    /// [`validate`] error, so the armed policy always names its modes
+    /// (honest configuration: nothing the operator did not write rides
+    /// through).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_capability_modes: Vec<String>,
+}
+
+impl Default for MergePolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            require_pinned_commit: true,
+            allowed_capability_modes: Vec::new(),
+        }
+    }
+}
+
 /// The factory definition, `factory/factory.toml` (ADR-0001 D9). Unknown
 /// keys are an error, so the file cannot grow a field the code does not
 /// know about. (`Eq` is gone since issue #34: `[watch]` carries a ratio.)
@@ -672,6 +738,12 @@ pub struct Factory {
     /// merge-gate tripwire. Absent is `mode = "off"` with no rules.
     #[serde(default)]
     pub merge_gate: crate::factory::MergeGate,
+    /// The `[merge_policy]` table (issue #229): the standing merge
+    /// authorization of the daemon's post-CI merge step. Absent is the
+    /// default — the policy is off, every merge lands through its
+    /// human reviewer exactly as before.
+    #[serde(default)]
+    pub merge_policy: MergePolicy,
     /// The `[flags]` table (issue #238): the feature-flag gate's
     /// policy — user-facing path globs, the naming convention, the
     /// flipped-on flags. Absent is the gate off: every merge records
@@ -1230,6 +1302,39 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     errors.extend(crate::merge_permissions::validation_errors(
         factory.merge.as_ref(),
     ));
+
+    // The [merge_policy] table (issue #229): the standing merge
+    // authorization's own gate. An armed policy must keep the pinned
+    // commit — the whole point of the policy is merging exactly what the
+    // reviewer covered — and must name the capability modes it rides;
+    // the names themselves come from the capability vocabulary, never
+    // free text.
+    if factory.merge_policy.enabled {
+        if !factory.merge_policy.require_pinned_commit {
+            errors.push(
+                "factory.toml: merge_policy.enabled without require_pinned_commit is refused \
+                 (issue #229): an auto-merge that does not pin the reviewed commit can merge \
+                 code no one reviewed"
+                    .into(),
+            );
+        }
+        if factory.merge_policy.allowed_capability_modes.is_empty() {
+            errors.push(
+                "factory.toml: merge_policy.enabled lists no allowed_capability_modes — an \
+                 armed policy must name the capability modes it rides"
+                    .into(),
+            );
+        }
+    }
+    for mode in &factory.merge_policy.allowed_capability_modes {
+        if !MERGE_POLICY_MODES.contains(&mode.as_str()) {
+            errors.push(format!(
+                "factory.toml: merge_policy.allowed_capability_modes {mode:?} is not a \
+                 capability mode — one of {}",
+                MERGE_POLICY_MODES.join("/")
+            ));
+        }
+    }
 
     // The [scheduling] table (issue #242): the scheduler's own hygiene
     // — reference shapes, no self-dependency, group caps and retry

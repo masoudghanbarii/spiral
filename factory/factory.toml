@@ -124,6 +124,19 @@ id = "oversized-diff"
 reason = "This pull request's diff is >400 added lines. Reviewers need a context-rich, reviewable change: split it, or say why the size is necessary in the description."
 max_added = 400
 
+# issue #229: the standing merge authorization. Once armed, the daemon
+# merges an interactive agent run's pull request after the gates — CI
+# green on the exact reviewed head, the verify capability named here,
+# and (on gated targets) the round's live human approval — with no
+# separate human merge instruction. The pinned-commit requirement stays
+# on always: an auto-merge that does not pin the reviewed commit can
+# merge code no one reviewed, and factory validation refuses the
+# combination. Disabling this table (or deleting it) restores the
+# pre-#229 behaviour: every merge lands through its human reviewer.
+[merge_policy]
+enabled = true
+allowed_capability_modes = ["verify"]
+
 # issue #139: the webhook loop guard — at intake, before the queue, the
 # sender's stable account id (the rename-proof numeric identity, never the
 # display login) is checked: the agent's own account and every registered
@@ -408,7 +421,7 @@ limit = 41
 since = "2026-12-15T08:23:57Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3244
+limit = 3247
 since = "2026-12-15T08:23:57Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
@@ -418,6 +431,14 @@ since = "2026-12-15T08:23:57Z"
 name = "unsafe_blocks"
 limit = 8
 since = "2026-12-15T08:23:57Z"
+
+# issue #229: the ratchet moves for the standing merge authorization —
+# the regression suites' verdict fixtures (the decide rule's pinned-merge
+# and gated-round tests, the executor's merge-effect tests) add exactly 3
+# panicking calls; the production layer (the MergePolicy schema, the
+# standing_merge rule, the merge_pr adapters, the executor's merge arm)
+# adds none — every new path refuses with a typed error, never a panic.
+# Every other limit is untouched.
 [flags]
 user_paths = ["rust/**", "factory/**"]
 exempt_paths = ["docs/**", "rust/**/*.md"]

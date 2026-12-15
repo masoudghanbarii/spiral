@@ -403,6 +403,15 @@ pub trait GitHub {
         summary: &str,
         conclusion: Option<&str>,
     ) -> Result<CheckRun, GhError>;
+    /// Merge pull request `pr` on `repo` (issue #229): the standing
+    /// merge authorization's effect, a squash merge of the reviewed
+    /// head. `expected_sha` is the pinned commit the authorization was
+    /// granted for — the adapter re-reads the pull request's live head
+    /// and refuses the merge when it moved (`GhError::Failed` naming
+    /// the divergence), so a push after the review can never ride the
+    /// standing policy through. Only ever merged when `state` reads
+    /// `open`; a merged or closed pull request is refused.
+    fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError>;
 }
 
 /// Pull request builders, shared by [`FakeGitHub`] and tests.
@@ -778,6 +787,19 @@ pub struct PrCreateCall {
     pub number: u64,
 }
 
+/// One merge call, recorded by [`FakeGitHub`] (issue #229): the standing
+/// merge authorization's effect, in call order — repository, pull
+/// request number and the pinned head the call was granted for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeCall {
+    /// The repository the merge went to, `owner/name`.
+    pub repo: String,
+    /// The pull request the call merged.
+    pub pr: u64,
+    /// The pinned head the call expected and accepted.
+    pub sha: String,
+}
+
 /// One repository-hook call, recorded by [`FakeGitHub`] (issue #108):
 /// the hook effect the sync asked for, in call order. The secret is
 /// *never* recorded — a create call's shape is the url, never the
@@ -929,6 +951,10 @@ pub struct FakeGitHub {
     next_check_run: std::cell::Cell<u64>,
     /// Every `create_pull_request` call, in call order (issue #128).
     pr_creates: std::cell::RefCell<Vec<PrCreateCall>>,
+    /// Every `merge_pr` call, in call order (issue #229): the standing
+    /// merge authorization's effects, so a test asserts exactly what
+    /// the daemon asked GitHub to merge and at which pinned commit.
+    merges: std::cell::RefCell<Vec<MergeCall>>,
     /// The queued conflict responses per `(repo, head)` (issue #128):
     /// each creation attempt on that pair consumes one; an exhausted
     /// queue creates the PR. `None` on the attempt means success.
@@ -1190,6 +1216,12 @@ impl FakeGitHub {
     /// (issue #128).
     pub fn pr_creates(&self) -> Vec<PrCreateCall> {
         self.pr_creates.borrow().clone()
+    }
+
+    /// The merge calls so far, in call order (issue #229): every
+    /// standing-merge authorization effect the runner asked for.
+    pub fn merges(&self) -> Vec<MergeCall> {
+        self.merges.borrow().clone()
     }
 
     /// How many GitHub calls were made in total.
@@ -1938,6 +1970,47 @@ impl GitHub for FakeGitHub {
             number,
         });
         Ok(answer)
+    }
+
+    /// Merge the pull request (issue #229): the pinned-commit guard
+    /// first — the configured pull request's head and state answer for
+    /// the adapter's fresh read, a moved head or a non-open pull
+    /// request refuses — then the call records and the fake's PR
+    /// answers `merged` with the next ingest's `merged_at` unset (the
+    /// caller stamps it when the merge record needs one).
+    fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError> {
+        self.fail(repo)?;
+        // The fake's fresh read: the configured truth answers for the
+        // `pr view` the adapter issues (issue #182's by-number read).
+        // An unconfigured pull request has no head to compare, so the
+        // merge refuses (fail closed).
+        let Some(PullRequest {
+            state, head_sha, ..
+        }) = self.prs_by_number.get(&(repo.to_string(), pr)).cloned()
+        else {
+            return Err(GhError::Failed {
+                stderr: format!("pr merge: pr view {pr}: no such pull request"),
+            });
+        };
+        if state != "open" {
+            return Err(GhError::Failed {
+                stderr: format!("pr merge: pull request {pr} is {state}, not open"),
+            });
+        }
+        if head_sha != expected_sha {
+            return Err(GhError::Failed {
+                stderr: format!(
+                    "pr merge: the head moved after the review ({expected_sha} was pinned, \
+                     {head_sha} is live) — the standing merge authorization refuses"
+                ),
+            });
+        }
+        self.merges.borrow_mut().push(MergeCall {
+            repo: repo.into(),
+            pr,
+            sha: expected_sha.into(),
+        });
+        Ok(())
     }
 }
 
@@ -2884,6 +2957,55 @@ impl GitHub for GhCli {
             created_at: String::new(),
             merged_at: None,
         })
+    }
+
+    /// Merge the pull request (issue #229): the standing merge
+    /// authorization's squash merge, under the pinned-commit guard. The
+    /// adapter re-reads the pull request's live head and state first —
+    /// `gh pr view <n> -R <repo> --json headRefOid,state` — and refuses
+    /// the merge when the head moved after the review or the request is
+    /// no longer open: the validation step that rejects an auto-merge
+    /// whose commit changed. Only then does `gh pr merge --squash` run.
+    fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError> {
+        let view_args = vec![
+            "pr".to_string(),
+            "view".to_string(),
+            pr.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--json".into(),
+            "headRefOid,state".into(),
+        ];
+        let value = self.gh_json(&view_args)?;
+        let state = value
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if state != "open" {
+            return Err(GhError::Failed {
+                stderr: format!("pr merge: pull request {pr} is {state:?}, not open"),
+            });
+        }
+        let head = value
+            .get("headRefOid")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if head != expected_sha {
+            return Err(GhError::Failed {
+                stderr: format!(
+                    "pr merge: the head moved after the review ({expected_sha} was pinned, \
+                     {head} is live) — the standing merge authorization refuses"
+                ),
+            });
+        }
+        self.gh_run(&[
+            "pr".to_string(),
+            "merge".to_string(),
+            pr.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--squash".into(),
+        ])
     }
 }
 
