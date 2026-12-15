@@ -1048,10 +1048,18 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
 
     let mut seen = Vec::new();
     for (i, target) in factory.target.iter().enumerate() {
-        if !is_owner_slash_name(&target.repo) {
+        // The slug rules (issue #225): every target is judged by the one
+        // repository-slug validator the webhook payloads and the item
+        // refs judge by, so a slug the event side accepts the
+        // configuration side accepts too. The dot-prefixed special
+        // repositories stay valid; traversal and off-alphabet text are
+        // refused with the validator's own reason.
+        if let Err(e) = crate::repo_slug::parse(&target.repo) {
             errors.push(format!(
-                "factory.toml: target[{}].repo {:?} is not owner/name",
-                i, target.repo
+                "factory.toml: target[{}].repo {:?} is not owner/name: {}",
+                i,
+                target.repo,
+                e.reason()
             ));
         }
         if seen.contains(&target.repo) {
@@ -1394,14 +1402,6 @@ pub fn warnings(factory: &Factory) -> Vec<String> {
         ));
     }
     warnings
-}
-
-/// `owner/name`: exactly one `/`, both halves non-empty.
-fn is_owner_slash_name(repo: &str) -> bool {
-    match repo.split_once('/') {
-        Some((owner, name)) => !owner.is_empty() && !name.is_empty() && !name.contains('/'),
-        None => false,
-    }
 }
 
 /// The factory version (ADR-0001 D9): FNV-1a 64-bit over the `(path,

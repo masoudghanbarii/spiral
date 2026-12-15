@@ -517,7 +517,7 @@ fn poll_flags(input: &[String]) -> Option<PollFlags> {
         }
         i += 1;
     }
-    if !flags.repo.contains('/') {
+    if !spiral_core::repo_slug::is_valid(&flags.repo) {
         eprintln!("spiral ci: --repo must be owner/name, got {}", flags.repo);
         return None;
     }

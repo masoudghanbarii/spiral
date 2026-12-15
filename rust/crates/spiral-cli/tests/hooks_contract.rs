@@ -311,6 +311,9 @@ fn sync_rejects_malformed_flags_and_repositories() {
     std::fs::create_dir_all(&home).unwrap();
     // A repository without its owner is not an owner/repo pair.
     assert_eq!(spiral_cli::hooks::sync(&home, &["spiral".to_string()]), 2);
+    // A traversal-shaped name is not a repository either (issue #225).
+    assert_eq!(spiral_cli::hooks::sync(&home, &["octo/..".to_string()]), 2);
+    assert_eq!(spiral_cli::hooks::sync(&home, &["octo/".to_string()]), 2);
     // --workspace needs its value.
     assert_eq!(
         spiral_cli::hooks::sync(&home, &["octo/sp".to_string(), "--workspace".to_string()]),

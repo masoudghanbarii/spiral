@@ -82,6 +82,14 @@ impl ItemRef {
             Ok(issue) => issue,
             Err(_) => return Err(bad_item(text, "issue must be an integer")),
         };
+        // The slug rules (issue #225): the `owner/repo` pair must be a
+        // valid repository slug — the same judgement every other entry
+        // point applies. The dot-prefixed special repositories
+        // (`.github` among them) are valid; traversal, all-dot names
+        // and off-alphabet text are refused with the slug's own reason.
+        if let Err(e) = crate::repo_slug::parse(&format!("{owner}/{repo}")) {
+            return Err(bad_item(text, e.reason()));
+        }
         Ok(ItemRef {
             owner: owner.into(),
             repo: repo.into(),

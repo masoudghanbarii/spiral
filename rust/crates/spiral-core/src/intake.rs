@@ -648,6 +648,13 @@ pub enum SkipReason {
     /// so this one would exceed the per-issue and per-pull-request
     /// ceiling — count-based, in addition to the time-based cooldown.
     RunsPerItem,
+    /// The repository slug (issue #225): the payload's
+    /// `repository.full_name` is not a valid `owner/name` slug — a
+    /// traversal sequence, all dots, an off-alphabet owner among the
+    /// causes — so the event is adversarial or foreign to the forge.
+    /// The dot-prefixed special repositories (`.github` among them) are
+    /// valid; they never land here.
+    BadRepoSlug,
 }
 
 impl SkipReason {
@@ -656,7 +663,7 @@ impl SkipReason {
     /// `agent_self_comment`, `cooldown`, `hourly_cap`, `queue_full`,
     /// `bad_signature`, `not_routed`, `claimed_elsewhere`,
     /// `registry_unavailable`, `owner_unresolved`, `agent_self_identity`,
-    /// `bot_identity`, `runs_per_item`.
+    /// `bot_identity`, `runs_per_item`, `bad_repo_slug`.
     pub fn as_str(&self) -> &'static str {
         match self {
             SkipReason::RepoNotWatched => "repo_not_watched",
@@ -675,6 +682,7 @@ impl SkipReason {
             SkipReason::AgentSelfIdentity => "agent_self_identity",
             SkipReason::BotIdentity => "bot_identity",
             SkipReason::RunsPerItem => "runs_per_item",
+            SkipReason::BadRepoSlug => "bad_repo_slug",
         }
     }
 
@@ -854,13 +862,16 @@ impl IntakeState {
     }
 }
 
-/// The gate pipeline (the issue's `admit`): apply the eleven gates in
+/// The gate pipeline (the issue's `admit`): apply the gates below in
 /// order and return the verdict. Reads only — recording is the caller's, through
 /// [`IntakeState::record_queued`] and [`IntakeState::record_seen`]:
 ///
-/// 1. the repo is a factory target and the payload names a work item
-///    (gate 1b, issue #127: the event's source must be inside the
-///    definition's intake routing; an absent routing matches all),
+/// 1. the repository slug itself is valid (issue #225: a refused slug —
+///    traversal, all dots, an off-alphabet owner — gets its own reason
+///    before anything else runs),
+/// 1b. the repo is a factory target and the payload names a work item,
+/// 1c. the event's source is inside the definition's intake routing
+///     (issue #127; an absent routing matches all),
 /// 2. the action is subscribed,
 /// 3. the delivery id was not seen before,
 /// 4. the loop guard's author identity (issue #139): the sender's
@@ -875,14 +886,26 @@ impl IntakeState {
 /// 10. the hourly cap is not reached,
 /// 11. the queue is not full.
 pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: f64) -> Admit {
-    // 1. Repo target and work item, fail-closed together: a payload that
-    //    names no item is indistinguishable from an unwatched one.
+    // 1. The repository slug (issue #225): a full name the one slug
+    //    validator refuses — a traversal sequence, all dots, an
+    //    off-alphabet owner — is refused here with its own reason,
+    //    before any target match, so an adversarial payload cannot hide
+    //    in a repository name and the verdict names the cause.
+    if event
+        .repo()
+        .is_some_and(|repo| crate::repo_slug::parse(repo).is_err())
+    {
+        return Admit::Skip(SkipReason::BadRepoSlug);
+    }
+
+    // 1b. Repo target and work item, fail-closed together: a payload
+    //    that names no item is indistinguishable from an unwatched one.
     let item = match (event.repo(), event.item()) {
         (Some(repo), Some(item)) if factory.target(repo).is_some() => item,
         _ => return Admit::Skip(SkipReason::RepoNotWatched),
     };
 
-    // 1b. The intake routing (issue #127): the definition is
+    // 1c. The intake routing (issue #127): the definition is
     //     responsible for this event's source, or the event is
     //     another definition's to judge.
     if !crate::intake_registry::routing_matches(&factory.intake_routing, event) {

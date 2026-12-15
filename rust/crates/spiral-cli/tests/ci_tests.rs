@@ -398,6 +398,9 @@ fn poll_rejects_usage_before_the_gh_read() {
         vec!["ci", "poll", "--repo", "owner/repo"],
         vec!["ci", "poll", "--pr", "7"],
         vec!["ci", "poll", "--repo", "noslash", "--pr", "7"],
+        // A slug that carries a slash but is not a repository (issue #225).
+        vec!["ci", "poll", "--repo", "octo/..", "--pr", "7"],
+        vec!["ci", "poll", "--repo", "octo/", "--pr", "7"],
         vec![
             "ci",
             "poll",
