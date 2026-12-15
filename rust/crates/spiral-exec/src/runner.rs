@@ -242,6 +242,34 @@ pub enum RunOutcome {
     },
 }
 
+impl RunOutcome {
+    /// The one-line summary of a run that left the daemon with no
+    /// evidence of itself: `NoCheckout`, `LeaseRefused` and
+    /// `TokenRefused` append no span, set no label, write no comment —
+    /// the loop's `let _ = run_one(...)` dropped them entirely, so a
+    /// refused lease or a missing checkout was invisible everywhere
+    /// but a running terminal. `Finished`, `PermissionDenied` and
+    /// `MergePermissionDenied` already recorded their chain in the
+    /// store (`None` here). The runner loop logs the line on stderr so
+    /// the daemon log names every never-started run.
+    pub fn never_started(&self) -> Option<String> {
+        match self {
+            RunOutcome::Finished { .. } => None,
+            RunOutcome::PermissionDenied { .. } => None,
+            RunOutcome::MergePermissionDenied { .. } => None,
+            RunOutcome::NoCheckout { repo } => Some(format!(
+                "{repo}: no checkout under [repos], the run never started"
+            )),
+            RunOutcome::LeaseRefused { repo, reason } => Some(format!(
+                "{repo}: the credential lease was refused ({reason}), the run never started"
+            )),
+            RunOutcome::TokenRefused { repo, reason } => Some(format!(
+                "{repo}: the scoped token was refused ({reason}), the run never started"
+            )),
+        }
+    }
+}
+
 // --------------------------------------------------------------- queue
 
 /// The runner's job queue, shared between the intake (the producer) and
@@ -2257,7 +2285,7 @@ pub fn serve(
             .assignment
             .as_ref()
             .and_then(|assignment| pinned_agent(assignment, &job.delivery));
-        let _ = run_one(
+        let outcome = run_one(
             github,
             agent,
             store,
@@ -2269,6 +2297,13 @@ pub fn serve(
             pinned.as_ref(),
             now,
         );
+        // The never-started outcomes (issue #232): a refused lease, a
+        // refused token and a missing checkout leave no span, no
+        // label, no comment — without the line the daemon log shows
+        // nothing but the loop's silence.
+        if let Some(reason) = outcome.never_started() {
+            eprintln!("spiral runner: run {run} never started: {reason}");
+        }
         served += 1;
     }
 }

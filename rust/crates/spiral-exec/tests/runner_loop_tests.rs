@@ -2692,3 +2692,66 @@ fn a_run_already_going_supersedes_the_force_span() {
     assert!(queue.is_empty());
     assert_eq!(gh.comments().len(), 0);
 }
+
+/// The never-started outcomes (issue #232): a refused lease, a refused
+/// scoped token and a missing checkout leave no span, no label and no
+/// comment — the loop's `let _ = run_one(...)` dropped them entirely,
+/// so the failure existed nowhere but a running terminal. Each now
+/// yields the one line the serve loop prints; the outcomes that already
+/// recorded their chain in the store (`Finished`, both permission
+/// gates) yield nothing.
+#[test]
+fn the_never_started_outcomes_log_a_line_and_the_recorded_ones_log_none() {
+    assert_eq!(
+        RunOutcome::NoCheckout { repo: "o/r".into() }
+            .never_started()
+            .as_deref(),
+        Some("o/r: no checkout under [repos], the run never started")
+    );
+    assert_eq!(
+        RunOutcome::LeaseRefused {
+            repo: "o/r".into(),
+            reason: "credential revoked".into()
+        }
+        .never_started()
+        .as_deref(),
+        Some("o/r: the credential lease was refused (credential revoked), the run never started")
+    );
+    assert_eq!(
+        RunOutcome::TokenRefused {
+            repo: "o/r".into(),
+            reason: "scope denied".into()
+        }
+        .never_started()
+        .as_deref(),
+        Some("o/r: the scoped token was refused (scope denied), the run never started")
+    );
+    assert_eq!(
+        RunOutcome::Finished {
+            run: 1,
+            status: "success".into()
+        }
+        .never_started(),
+        None
+    );
+    assert_eq!(
+        RunOutcome::PermissionDenied {
+            repo: "o/r".into(),
+            run: 1,
+            capability: "net".into(),
+            reason: "not authorized".into()
+        }
+        .never_started(),
+        None
+    );
+    assert_eq!(
+        RunOutcome::MergePermissionDenied {
+            repo: "o/r".into(),
+            run: 1,
+            verdict: "deny".into(),
+            reason: "missing scopes".into()
+        }
+        .never_started(),
+        None
+    );
+}
