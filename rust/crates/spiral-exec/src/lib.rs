@@ -18,6 +18,7 @@ pub mod executor;
 pub mod format_check;
 pub mod github;
 pub mod ingest_github;
+pub mod isolation;
 pub mod pipeline_runner;
 pub mod prober;
 pub mod recovery;

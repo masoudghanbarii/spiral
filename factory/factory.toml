@@ -640,6 +640,13 @@ reviewers = []
 # and the `spiral governance intake` contract suite add 27 panicking
 # calls, all test verdicts; the production paths add none — the verdict
 # is a reason list, never a panic. Every other limit is untouched.
+
+# issue #178: the ratchet moves for the isolation layer — the new
+# spiral-exec::isolation module's hermetic probe routes add 9 panicking
+# calls, all test verdicts (the parse, evaluation, sanitizer, scrubber
+# and control-path regressions' assertions); the production paths add
+# none — a failed dial, route or validation is a recorded result,
+# never a panic. Every other limit is untouched.
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -647,8 +654,8 @@ limit = 51
 since = "2026-12-16T19:31:38Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4477
-since = "2026-12-16T19:31:38Z"
+limit = 4486
+since = "2026-12-16T21:45:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
