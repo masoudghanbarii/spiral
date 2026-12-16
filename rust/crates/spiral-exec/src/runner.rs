@@ -1239,6 +1239,19 @@ pub fn run_one(
     if let Some(pin) = pinned {
         started.attrs.insert("turn".into(), json!(pin.turn));
     }
+    // The image provenance (issue #197): when the run's fleet sandbox
+    // rides a pinned runner image, the run's own record names it —
+    // the exact SDK version, the base digest and the floating tag —
+    // so scorecards and failure signatures attribute a problem to the
+    // image provenance. Absent when no sandbox or no pin: the same
+    // schema the pin-less runner carries.
+    if let Some(lease) = &sandbox_lease {
+        if let Some(image) = &lease.image {
+            for (name, value) in image.run_attrs() {
+                started.attrs.insert(name.to_string(), value);
+            }
+        }
+    }
     append(store, &started);
 
     // In-flight visibility, warn-only like the daemon's apply.

@@ -34,6 +34,9 @@ use crate::sandbox::{
 };
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::FleetConfig;
+use spiral_core::runner_image::{
+    ImageProvenance, ATTR_IMAGE_BASE_DIGEST, ATTR_IMAGE_BASE_TAG, ATTR_IMAGE_SDK_VERSION,
+};
 use spiral_core::span::ItemRef;
 use spiral_store::trace::TraceStore;
 use std::collections::BTreeMap;
@@ -132,6 +135,10 @@ pub struct SandboxLease {
     /// destroy. Two leases' equality reads the lifecycle state only —
     /// the shipper is not lease identity.
     pub audit: Option<Arc<AuditShipper>>,
+    /// The runner image the sandbox rides (issue #197), `None` when no
+    /// image pin is configured — the provenance the run metadata
+    /// stamps, exactly as [`ImageProvenance::run_attrs`] spells it.
+    pub image: Option<ImageProvenance>,
 }
 
 impl PartialEq for SandboxLease {
@@ -302,6 +309,12 @@ pub struct LifecycleManager {
     /// rate-limited create names and the burst budget the pull
     /// coordinator uses; defaults when the manager is built by hand.
     pull: PullPolicy,
+    /// The runner image the fleet serves work from (issue #197), the
+    /// configuration's validated pin — `None` when no pin is
+    /// configured, and also `None` (loudly, on stderr) when a pin is
+    /// configured but fails the validation: an image Spiral cannot
+    /// name is an image whose provenance cannot be stamped.
+    image: Option<ImageProvenance>,
 }
 
 impl LifecycleManager {
@@ -321,7 +334,17 @@ impl LifecycleManager {
             audit: None,
             factory_version: factory_version.into(),
             pull: PullPolicy::default(),
+            image: None,
         }
+    }
+
+    /// Attach the runner image provenance (issue #197): the validated
+    /// pin every lease records — the `sandbox_created` span and the
+    /// run's metadata carry the SDK's exact version, the floating base
+    /// tag and the base digest.
+    pub fn with_image(mut self, image: Option<ImageProvenance>) -> Self {
+        self.image = image;
+        self
     }
 
     /// Attach the pull policy (issue #205): the first window a
@@ -343,13 +366,23 @@ impl LifecycleManager {
     }
 
     /// The shipped manager out of the fleet configuration (issue #122's
-    /// configuration step).
+    /// configuration step). The image pin (issue #197) rides here too:
+    /// a validated pin is carried for every lease; a configured-but-
+    /// broken pin is a loud stderr note and no provenance — the
+    /// configuration error must be seen, the fleet otherwise runs on.
     pub fn from_fleet(
         provider: Box<dyn Provider>,
         fleet: &FleetConfig,
         store: TraceStore,
         factory_version: impl Into<String>,
     ) -> Self {
+        let image = match fleet.image_provenance() {
+            Ok(image) => image,
+            Err(problem) => {
+                eprintln!("spiral sandbox: {problem}; run metadata will not name image provenance");
+                None
+            }
+        };
         Self::new(
             provider,
             TtlPolicy::from_fleet(fleet),
@@ -362,16 +395,23 @@ impl LifecycleManager {
             factory_version,
         )
         .with_pull(PullPolicy::from_fleet(fleet))
+        .with_image(image)
     }
 
     /// The sandbox labels a run carries: the managed flag and the run's
     /// identity — the listing's server-side filter vocabulary (issue
-    /// #122) and the fleet janitor's search key.
+    /// #122), the fleet janitor's search key and (issue #197) the
+    /// image's provenance labels, so a fleet can see which images its
+    /// live sandboxes ride.
     fn labels(&self, item: &ItemRef, run: u64) -> BTreeMap<String, String> {
         let mut labels = BTreeMap::new();
         labels.insert("spiral".to_string(), "true".to_string());
         labels.insert("spiral-run".to_string(), run.to_string());
         labels.insert("spiral-item".to_string(), format!("{item}"));
+        if let Some(image) = &self.image {
+            labels.insert("spiral-image-sdk".to_string(), image.sdk_version.clone());
+            labels.insert("spiral-image-digest".to_string(), image.base_digest.clone());
+        }
         labels
     }
 
@@ -477,18 +517,24 @@ impl LifecycleManager {
         let ts = iso(Some(now_epoch)).unwrap_or_default();
         match self.provider.create(&spec) {
             Ok(status) => {
-                self.span(
-                    "sandbox_created",
-                    "0",
-                    item,
-                    run,
-                    &ts,
-                    &[
-                        ("sandbox", sandbox_attr(&status.id)),
-                        ("state", serde_json::json!(status.state)),
-                        ("ttl_seconds", serde_json::json!(ttl)),
-                    ],
-                );
+                let mut created_attrs: Vec<(&str, serde_json::Value)> = vec![
+                    ("sandbox", sandbox_attr(&status.id)),
+                    ("state", serde_json::json!(status.state)),
+                    ("ttl_seconds", serde_json::json!(ttl)),
+                ];
+                let image = self.image.clone();
+                // The image provenance (issue #197): the exact SDK
+                // version, the floating base tag and the base digest
+                // ride the sandbox's own record — the run metadata the
+                // scorecards and failure signatures attribute to.
+                if let Some(image) = &image {
+                    created_attrs
+                        .push((ATTR_IMAGE_SDK_VERSION, serde_json::json!(image.sdk_version)));
+                    created_attrs
+                        .push((ATTR_IMAGE_BASE_DIGEST, serde_json::json!(image.base_digest)));
+                    created_attrs.push((ATTR_IMAGE_BASE_TAG, serde_json::json!(image.base_tag)));
+                }
+                self.span("sandbox_created", "0", item, run, &ts, &created_attrs);
                 // The run's audit shipper (issue #145): armed when the
                 // audit configuration rides the manager, spool-tailing
                 // from this moment forward. The heartbeat pumps it, the
@@ -518,6 +564,7 @@ impl LifecycleManager {
                         extended_seconds: 0,
                         expired: false,
                         audit,
+                        image,
                     }),
                     None,
                 )
@@ -826,6 +873,7 @@ impl SandboxRuntime for FakeSandboxRuntime {
             extended_seconds: 0,
             expired: false,
             audit: None,
+            image: None,
         })
     }
 

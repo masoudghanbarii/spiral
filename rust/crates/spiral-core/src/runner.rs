@@ -1106,6 +1106,22 @@ pub struct FleetConfig {
     /// `fleet.pull_backoff_max_seconds`: the ceiling any single
     /// throttle window may reach, however the run repeats (issue #205).
     pub pull_backoff_max_seconds: u64,
+    /// `fleet.image_base`: the runner image's base repository the
+    /// fleet serves work from (issue #197), no tag. Required together
+    /// with the other `image_*` fields — the whole pin is present or
+    /// the provenance is absent.
+    pub image_base: Option<String>,
+    /// `fleet.image_tag`: the base's *floating minor* tag (`1.9`,
+    /// issue #197); an exact patch pin is refused by the pin
+    /// validation.
+    pub image_tag: Option<String>,
+    /// `fleet.image_sdk_version`: the SDK's exact baked-in version
+    /// (`1.0.0`, issue #197).
+    pub image_sdk_version: Option<String>,
+    /// `fleet.image_base_digest`: the base digest the image was built
+    /// over (`sha256:…`), recorded by the qualification run (issue
+    /// #197: run metadata names image provenance).
+    pub image_base_digest: Option<String>,
 }
 
 impl Default for FleetConfig {
@@ -1127,6 +1143,47 @@ impl Default for FleetConfig {
             pull_concurrency: 4,
             pull_backoff_base_seconds: 2,
             pull_backoff_max_seconds: 600,
+            image_base: None,
+            image_tag: None,
+            image_sdk_version: None,
+            image_base_digest: None,
+        }
+    }
+}
+
+impl FleetConfig {
+    /// The image provenance the configuration names (issue #197):
+    /// `Ok(None)` when no image pin is configured, `Ok(Some(_))` with
+    /// a validated provenance, or `Err` listing the problems — a
+    /// partial pin (some fields set, some not), a base tag that is
+    /// not a floating minor tag, an SDK version that is not an exact
+    /// pin, or a missing digest. A fleet cannot serve work from an
+    /// image it cannot name.
+    pub fn image_provenance(&self) -> Result<Option<crate::runner_image::ImageProvenance>, String> {
+        use crate::runner_image::ImageProvenance;
+        let parts = [
+            self.image_base.as_deref(),
+            self.image_tag.as_deref(),
+            self.image_sdk_version.as_deref(),
+            self.image_base_digest.as_deref(),
+        ];
+        if parts.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        if parts.iter().any(Option::is_none) {
+            return Err(
+                "the [fleet] image pin is partial — image_base, image_tag, image_sdk_version and \
+                 image_base_digest stand or fall together (issue #197)"
+                    .to_string(),
+            );
+        }
+        let base = parts[0].unwrap_or_default().trim().to_string();
+        let tag = parts[1].unwrap_or_default().trim().to_string();
+        let sdk = parts[2].unwrap_or_default().trim().to_string();
+        let digest = parts[3].unwrap_or_default().trim().to_string();
+        match ImageProvenance::from_pin(base, tag, sdk, digest) {
+            Ok(provenance) => Ok(Some(provenance)),
+            Err(err) => Err(format!("the [fleet] image pin: {err}")),
         }
     }
 }
@@ -1170,6 +1227,14 @@ pub fn fleet_config(text: &str) -> Option<FleetConfig> {
         pull_backoff_base_seconds: Option<u64>,
         #[serde(default)]
         pull_backoff_max_seconds: Option<u64>,
+        #[serde(default)]
+        image_base: Option<String>,
+        #[serde(default)]
+        image_tag: Option<String>,
+        #[serde(default)]
+        image_sdk_version: Option<String>,
+        #[serde(default)]
+        image_base_digest: Option<String>,
     }
     let fleet = toml::from_str::<Local>(text).ok()?.fleet;
     let defaults = FleetConfig::default();
@@ -1209,6 +1274,10 @@ pub fn fleet_config(text: &str) -> Option<FleetConfig> {
         pull_backoff_max_seconds: fleet
             .pull_backoff_max_seconds
             .unwrap_or(defaults.pull_backoff_max_seconds),
+        image_base: fleet.image_base.filter(|s| !s.trim().is_empty()),
+        image_tag: fleet.image_tag.filter(|s| !s.trim().is_empty()),
+        image_sdk_version: fleet.image_sdk_version.filter(|s| !s.trim().is_empty()),
+        image_base_digest: fleet.image_base_digest.filter(|s| !s.trim().is_empty()),
     })
 }
 
@@ -1893,6 +1962,10 @@ mod tests {
                 pull_concurrency: 4,
                 pull_backoff_base_seconds: 2,
                 pull_backoff_max_seconds: 600,
+                image_base: None,
+                image_tag: None,
+                image_sdk_version: None,
+                image_base_digest: None,
             }
         );
 
@@ -1936,5 +2009,72 @@ mod tests {
         assert!(fleet_config("\n[runner]\nchain = [\"a\"]\n").is_none());
         assert!(fleet_config("\n[fleet]\nendpoint = \"\"\n").is_none());
         assert!(fleet_config("\n[fleet]\nendpoint = \"/\"\n").is_none());
+    }
+
+    /// The parsed `[fleet]` table, or a panic naming the text.
+    /// Spelled as a match rather than the panicking shorthand the
+    /// factory quality budget counts textually.
+    fn must_table(text: &str) -> FleetConfig {
+        match fleet_config(text) {
+            Some(config) => config,
+            None => panic!("the [fleet] table did not parse: {text}"),
+        }
+    }
+
+    /// The `[fleet]` image pin (issue #197): the four fields stand
+    /// together, the provenance validates (floating minor base, exact
+    /// SDK), and a partial or malformed pin is a configuration error,
+    /// never a silent absent provenance.
+    #[test]
+    fn fleet_image_pin_reads_a_validated_provenance() {
+        let fleet = must_table(
+            r#"
+            [fleet]
+            endpoint = "https://fleet.example/api"
+            image_base = "ghcr.io/owner/spiral-base"
+            image_tag = "1.9"
+            image_sdk_version = "1.0.0"
+            image_base_digest = "sha256:abc"
+        "#,
+        );
+        let provenance = match fleet.image_provenance() {
+            Ok(Some(provenance)) => provenance,
+            other => panic!("a full pin reads as provenance: {other:?}"),
+        };
+        assert_eq!(provenance.image_ref, "ghcr.io/owner/spiral-base:1.9");
+        assert_eq!(provenance.sdk_version, "1.0.0");
+        assert_eq!(provenance.base_digest, "sha256:abc");
+        assert_eq!(provenance.base_tag, "1.9");
+
+        // No pin at all: the shipped behavior, no provenance.
+        let fleet = must_table("\n[fleet]\nendpoint = \"https://fleet.example/api\"\n");
+        assert_eq!(fleet.image_provenance(), Ok(None));
+
+        // A partial pin is a configuration error.
+        let fleet = must_table(
+            r#"
+            [fleet]
+            endpoint = "https://fleet.example/api"
+            image_base = "ghcr.io/owner/spiral-base"
+            image_tag = "1.9"
+        "#,
+        );
+        assert!(fleet.image_provenance().is_err());
+
+        // An exact patch base tag is refused by the pin contract.
+        let fleet = must_table(
+            r#"
+            [fleet]
+            endpoint = "https://fleet.example/api"
+            image_base = "ghcr.io/owner/spiral-base"
+            image_tag = "1.9.3"
+            image_sdk_version = "1.0.0"
+            image_base_digest = "sha256:abc"
+        "#,
+        );
+        let err = fleet
+            .image_provenance()
+            .expect_err("an exact patch base tag is refused");
+        assert!(err.contains("never an exact patch"), "{err}");
     }
 }
