@@ -239,6 +239,7 @@ fn eligibility_plans_without_the_row_lock() {
     fs_mkdir(&home.join("assignment"));
     let holder = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .write(true)
         .mode(0o600)
         .open(home.join("assignment/lock"))
