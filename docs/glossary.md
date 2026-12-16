@@ -38,6 +38,7 @@ serialisation (`snake_case`) and the issue reports all share.
 | RolledBack | A degradation fired and the release was rolled back to the earlier tag. | rolled back |
 | Interrupted | The harness ended a run — its limit killed it or a signal death stopped it (issue #217); a non-failure stop, the item waits for the retry. | timeout, killed |
 | Partial | The agent marked the work a deliberate split (issue #217): this run shipped only its portion, the rest belongs to later runs. | split |
+| Archived | The operator shelved the item with an explicit archive (issue #189): the fold holds it archived — later ambient spans change nothing — until an explicit restore folds it back to the state it held at the archive moment. | shelved, on hold |
 
 ## Stages and facts (the trace vocabulary)
 
