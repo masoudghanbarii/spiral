@@ -35,6 +35,17 @@
 //! an item whose last `park_after` runs were all rejected by this
 //! gate is parked — a churn loop never runs forever.
 //!
+//! The improvement pillars ([`PILLARS`], [`select_pillar`]) are the
+//! ranked quality dimensions the improve loop names its work by: the
+//! agent picks the highest-ranked pillar with open opportunities, so
+//! priority is code, not taste. The improvement-PR protocol
+//! ([`Proposal`], [`intake_verdict`], [`intake_span`]) is the intake
+//! gate: a change not driven by an external issue travels as a
+//! proposal block in its pull-request body, names one lane, the
+//! invariant it serves, the pillar it improves, its evidence and its
+//! self-assessment — and the verdict is fail-closed: anything the
+//! block does not prove is rejected.
+//!
 //! The spans ([`anti_churn_span`], [`governance_parked_span`]) ride
 //! [`crate::runner::runner_span`]'s shape — routed item/run, stage
 //! `build`, source `spiral` — and the reason constants
@@ -45,8 +56,10 @@
 //! Pure: takes data and returns data — no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
+use crate::factory::Mode;
 use crate::runner::runner_span;
 use crate::span::{ItemRef, Span};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map};
 
 /// The anti-churn gate's megadiff ceiling: more changed files than
@@ -105,6 +118,12 @@ pub struct DiffSummary {
     /// The deleted lines that carried test assertions or test
     /// scaffolding — the coverage the diff took away.
     pub removed_asserts: u64,
+    /// The test bodies the diff added that assert on nothing: a new
+    /// test whose first window carries no assertion marker exists to
+    /// satisfy a coverage number, not to verify behavior (issue #180,
+    /// handoff 4). The runner's `-U0` patch scan counts them; a moved
+    /// test whose assertion landed with it is not padding.
+    pub padding_tests: u64,
 }
 
 impl DiffSummary {
@@ -208,7 +227,7 @@ pub fn classify(summary: &DiffSummary, limits: &ChurnLimits) -> DiffVerdict {
     let lines = summary.lines_changed();
     let class = if summary.files_changed > limits.max_files || lines > limits.max_lines_changed {
         ChurnClass::MegaDiff
-    } else if summary.removed_asserts > 0 {
+    } else if summary.removed_asserts > 0 || summary.padding_tests > 0 {
         ChurnClass::CoveragePadding
     } else if summary.new_types >= SPECULATIVE_MIN_TYPES
         && summary.lines_removed == 0
@@ -226,7 +245,9 @@ pub fn classify(summary: &DiffSummary, limits: &ChurnLimits) -> DiffVerdict {
     let reason = match class {
         ChurnClass::Substantive => "the diff changes behavior beyond every churn rule",
         ChurnClass::MegaDiff => "the diff exceeds the megadiff ceiling (files and changed lines)",
-        ChurnClass::CoveragePadding => "the diff deletes test assertions or test scaffolding",
+        ChurnClass::CoveragePadding => {
+            "the diff weakens the tests: assertions deleted, or test bodies with none"
+        }
         ChurnClass::Speculative => "the diff only declares new types without exercising them",
         ChurnClass::Cosmetic => "the diff is a trivial multi-file sweep with no behavior change",
     };
@@ -281,6 +302,7 @@ pub fn anti_churn_span(
     attrs.insert("lines_removed".into(), json!(summary.lines_removed));
     attrs.insert("new_types".into(), json!(summary.new_types));
     attrs.insert("removed_asserts".into(), json!(summary.removed_asserts));
+    attrs.insert("padding_tests".into(), json!(summary.padding_tests));
     attrs.insert("worktree".into(), json!(worktree));
     attrs.insert("note".into(), json!(verdict.reason));
     runner_span(
@@ -347,4 +369,345 @@ pub fn rejected_tail(history: &[ChurnClass]) -> usize {
         .rev()
         .take_while(|class| class.churn())
         .count()
+}
+
+// ------------------------------------------------------------------ pillars
+
+/// The improvement pillars (issue #180, handoff 3), ranked — the file
+/// order is the priority. These are the canonical names GOVERNANCE.md
+/// spells under "The pillars, ranked"; the intake protocol's pillar
+/// names must land here, and the doc-consistency regression test keeps
+/// the two lists from drifting apart. The gate, the stop rule and the
+/// intake all answer to pillar 3 ("substance"): churn is its failure
+/// mode.
+pub const PILLARS: [&str; 5] = [
+    "correctness",
+    "coverage",
+    "substance",
+    "bounded-slice",
+    "evidence",
+];
+
+/// A pillar's rank: 0 is the top priority, `None` a name no pillar
+/// spells (the intake rejects such a name — fail closed).
+pub fn pillar_rank(name: &str) -> Option<usize> {
+    PILLARS.iter().position(|pillar| *pillar == name)
+}
+
+/// The highest-ranked pillar that still has open opportunities
+/// (issue #180, handoff 3): the improve loop's work selector. `open`
+///
+/// is the `(pillar, open_count)` pairs the fleet's queues name; a
+/// pillar no queue names and a count of zero are both "no
+/// opportunities". `None` when no ranked pillar has any: the fleet
+/// has nothing aligned to pick — park, do not churn. Unknown names
+/// are never ranked opportunities: taste is not a pillar.
+pub fn select_pillar(open: &[(String, u64)]) -> Option<&'static str> {
+    let mut best: Option<(usize, &'static str)> = None;
+    for (name, count) in open {
+        if *count == 0 {
+            continue;
+        }
+        if let Some(rank) = pillar_rank(name) {
+            let better = match best {
+                None => true,
+                Some((best_rank, _)) => rank < best_rank,
+            };
+            if better {
+                best = Some((rank, PILLARS[rank]));
+            }
+        }
+    }
+    best.map(|(_, pillar)| pillar)
+}
+
+// ------------------------------------------------------- intake protocol
+
+/// The improvement-PR protocol's lanes (issue #180, GOVERNANCE.md "One
+/// protocol per class of change"): each frozen-plumbing relaxation
+/// travels in exactly one, and a body naming two is intake-rejected —
+/// the lanes' rules never share a proposal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    /// Lane `frozen-path`: the proposal relaxes or extends a G1 frozen
+    /// path. Serves G1.
+    FrozenPath,
+    /// Lane `budget-raise`: raises a G7 quality budget. Serves G7.
+    BudgetRaise,
+    /// Lane `gate-constant`: moves a gate constant (the ceilings and
+    /// sweeps of G3–G5). Serves the moved gate.
+    GateConstant,
+}
+
+impl Lane {
+    /// The label the proposal block and the span attrs spell.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Lane::FrozenPath => "frozen-path",
+            Lane::BudgetRaise => "budget-raise",
+            Lane::GateConstant => "gate-constant",
+        }
+    }
+
+    /// The lane behind a block's `lane:` value; `None` elsewhere.
+    pub fn from_label(label: &str) -> Option<Lane> {
+        match label.trim() {
+            "frozen-path" => Some(Lane::FrozenPath),
+            "budget-raise" => Some(Lane::BudgetRaise),
+            "gate-constant" => Some(Lane::GateConstant),
+            _ => None,
+        }
+    }
+
+    /// The label every `lane:` value the lane accepts must spell.
+    pub const LABELS: [&'static str; 3] = ["frozen-path", "budget-raise", "gate-constant"];
+
+    /// The invariants a proposal in this lane must name (issue #180:
+    /// "named intent"): `budget-raise` serves G7, `frozen-path` G1,
+    /// `gate-constant` one of the constants' gates G3/G4/G5.
+    pub fn serves(self) -> &'static [&'static str] {
+        match self {
+            Lane::FrozenPath => &["G1"],
+            Lane::BudgetRaise => &["G7"],
+            Lane::GateConstant => &["G3", "G4", "G5"],
+        }
+    }
+}
+
+/// The governance block a pull-request body carries for the protocol
+/// (issue #180, handoff 8) — the machine-readable marker the intake
+/// reads:
+///
+/// ```text
+/// <!-- governance-proposal
+/// lane: budget-raise
+/// invariants: [G7]
+/// pillar: correctness
+/// evidence: panicking_calls 2476 -> 2501 measured by quality capture
+/// self-assessment: the test additions carry the verdict, worth the
+///   count; the gate constants and the frozen paths are untouched
+/// gate-report: substantive — 5 files, 210 added lines, no churn rule bit
+/// -->
+/// ```
+///
+/// A body without the block is not a proposal: intake rejects it
+/// (fail closed). The comment's HTML shape survives GitHub rendering
+/// untouched, the same trick the provenance marker rides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal {
+    /// The block's named lane, already labelled.
+    pub lane: Lane,
+    /// The invariants the block names (`G1`…), as the body spelled
+    /// them, order kept.
+    pub invariants: Vec<String>,
+    /// The pillar the block names; a name no pillar spells stays a
+    /// string here and fails [`intake_verdict`] — the words are data
+    /// before they are verdicts.
+    pub pillar: String,
+    /// The evidence line.
+    pub evidence: String,
+    /// The self-assessment.
+    pub self_assessment: String,
+    /// How the anti-churn ladder treated the diff itself.
+    pub gate_report: String,
+    /// Whether the block named more than one lane (the protocol's
+    /// mixed-lanes rule) — [`intake_verdict`] rejects it.
+    pub mixed_lanes: bool,
+}
+
+impl Proposal {
+    /// A proposal without a block: parseable nowhere, verdict `None`.
+    /// The marker line the [`parse_proposal`] looks for.
+    pub const MARKER: &'static str = "<!-- governance-proposal";
+}
+
+/// The proposal block one pull-request body carries, as the protocol
+/// defines it. The block sits in an HTML comment (`<!--` … `-->`);
+/// the reader takes the first `<!-- governance-proposal` line to the
+/// matching `-->`, and every non-empty line in between whose first
+/// colon separates a known key from its value. Keys, verbatim:
+/// `lane`, `invariants`, `pillar`, `evidence`, `self-assessment`,
+/// `gate-report`. A `lane:` line beyond the first names a second
+/// lane — the mixed-lanes rule bites. `None` when the body carries
+/// no block: nothing to judge is not an error here — the caller
+/// decides what a missing block means ([`intake_verdict`] is
+/// proposal-shaped, so the CLI folds its `None` into the rejection
+/// reasons it prints).
+pub fn parse_proposal(body: &str) -> Option<Proposal> {
+    let start = body.find(Proposal::MARKER)?;
+    let rest = &body[start + Proposal::MARKER.len()..];
+    let end = match rest.find("-->") {
+        Some(end) => end,
+        // An unterminated block reads to the end of the body — the
+        // reader is forgiving about the closer only.
+        None => rest.len(),
+    };
+    let mut lane: Option<Vec<String>> = None;
+    let mut invariants = Vec::new();
+    let mut pillar = String::new();
+    let mut evidence = String::new();
+    let mut self_assessment = String::new();
+    let mut gate_report = String::new();
+    for line in rest[..end].lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim().to_string();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "lane" => lane.get_or_insert_with(Vec::new).push(value),
+            "invariants" => invariants = split_list(&value),
+            "pillar" => pillar = value,
+            "evidence" => evidence = value,
+            "self-assessment" => self_assessment = value,
+            "gate-report" => gate_report = value,
+            _ => {}
+        }
+    }
+    let lanes = lane?;
+    // The invariants list keeps the body's spelling, `[G1, G7]` and
+    // `G1 G7` both reading as two names.
+    let parsed = lanes
+        .iter()
+        .filter_map(|value| Lane::from_label(value))
+        .next()?;
+    Some(Proposal {
+        lane: parsed,
+        invariants,
+        pillar,
+        evidence,
+        self_assessment,
+        gate_report,
+        mixed_lanes: lanes.len() > 1,
+    })
+}
+
+/// The block's list values (`[G1, G7]`): the brackets and the commas
+/// both go; the words stay, in body order.
+fn split_list(value: &str) -> Vec<String> {
+    value
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+/// The intake verdict on one proposal (issue #180, handoff 8): the
+/// protocol's fail-closed reading. Every rule runs, so one rejected
+/// intake carries the full report; `accepted` only when no reason
+/// bit. The rules, each the reason when it fails:
+///
+/// 1. exactly one lane — two, or a name no lane spells, reject;
+/// 2. the invariant the lane serves is named (`frozen-path` → G1,
+///    `budget-raise` → G7, `gate-constant` → one of G3/G4/G5);
+/// 3. the pillar is named and ranked;
+/// 4. nothing is empty: evidence, self-assessment and gate-report
+///    all carry words.
+pub fn intake_verdict(proposal: &Proposal) -> Result<(), Vec<String>> {
+    let mut reasons = Vec::new();
+    if proposal.mixed_lanes {
+        reasons.push("the proposal names more than one lane".to_string());
+    }
+    let served = proposal.invariants.iter().any(|name| {
+        proposal
+            .lane
+            .serves()
+            .contains(&name.to_uppercase().as_str())
+    });
+    if !served {
+        reasons.push(format!(
+            "lane {} must name the invariant it serves ({})",
+            proposal.lane.as_str(),
+            proposal.lane.serves().join(" or ")
+        ));
+    }
+    if pillar_rank(&proposal.pillar).is_none() {
+        reasons.push(format!(
+            "pillar {:?} is not a ranked pillar ({})",
+            proposal.pillar,
+            PILLARS.join(", ")
+        ));
+    }
+    if proposal.evidence.trim().is_empty() {
+        reasons.push("the proposal names no evidence".to_string());
+    }
+    if proposal.self_assessment.trim().is_empty() {
+        reasons.push("the proposal carries no self-assessment".to_string());
+    }
+    if proposal.gate_report.trim().is_empty() {
+        reasons.push("the proposal carries no gate report".to_string());
+    }
+    if reasons.is_empty() {
+        Ok(())
+    } else {
+        Err(reasons)
+    }
+}
+
+/// `governance_intake` (issue #180, handoff 8): the improvement
+/// intake's item-side record. The fold reads the `decision` and flips
+/// a `Building` item `Failed` on `rejected` (the anti-churn
+/// precedent) — a proposal the protocol cannot prove never advances.
+/// Routed like [`anti_churn_span`]; the attrs carry the lane, the
+/// named invariants and pillar, the decision and the reasons.
+pub fn intake_span(
+    item: &ItemRef,
+    run: Option<u64>,
+    proposal: &Proposal,
+    verdict: &Result<(), Vec<String>>,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let reasons: Vec<String> = match verdict {
+        Ok(()) => Vec::new(),
+        Err(reasons) => reasons.clone(),
+    };
+    let decision = if reasons.is_empty() {
+        "accepted"
+    } else {
+        "rejected"
+    };
+    let mut attrs = Map::new();
+    attrs.insert("reason".into(), json!("governance-intake"));
+    attrs.insert("decision".into(), json!(decision));
+    attrs.insert("lane".into(), json!(proposal.lane.as_str()));
+    attrs.insert("invariants".into(), json!(proposal.invariants));
+    attrs.insert("pillar".into(), json!(proposal.pillar));
+    attrs.insert("mixed_lanes".into(), json!(proposal.mixed_lanes));
+    attrs.insert("reasons".into(), json!(reasons));
+    runner_span(
+        format!("governance_intake:{item}:{ts}"),
+        ts,
+        Some(item.clone()),
+        run,
+        "governance_intake",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The `[governance_intake]` table of `factory.toml` (issue #180,
+/// handoff 8): the intake gate's arming switch, the modes every
+/// capability speaks (ADR-0001 D10). `Off` (and an absent table) is
+/// the gate nowhere: the CLI still answers a body read, but records
+/// no span and the daemon rejects nothing. `Shadow` is decide + span,
+/// no reject. `On` is reject at intake. Unknown keys are an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntakeConfig {
+    /// The mode: `off` | `shadow` | `on`.
+    #[serde(default)]
+    pub mode: Mode,
+}
+
+impl Default for IntakeConfig {
+    fn default() -> Self {
+        IntakeConfig { mode: Mode::Off }
+    }
 }

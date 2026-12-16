@@ -377,6 +377,67 @@ fn table_row_anti_churn_off_building_is_ignored() {
     assert_eq!(state_of(&view), Some(ItemState::Verifying));
 }
 
+/// `governance_intake` with a `rejected` decision from `Building` →
+/// `Failed` (issue #180): the improvement-PR intake's rejection
+/// terminates the run exactly as the anti-churn verdict does — the
+/// fold reads the span's `decision`, not its kind alone.
+#[test]
+fn table_row_governance_intake_rejection_from_building_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "governance_intake",
+            Some(11),
+            json!({
+                "reason": "governance-intake",
+                "decision": "rejected",
+                "lane": "budget-raise",
+                "reasons": ["the proposal names no evidence"]
+            }),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// A `governance_intake` span with an `accepted` decision folds like
+/// any other fact: the item's state is untouched (issue #180).
+#[test]
+fn table_row_governance_intake_acceptance_changes_nothing() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "governance_intake",
+            Some(11),
+            json!({"reason": "governance-intake", "decision": "accepted"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+}
+
+/// A `governance_intake` rejection while the state is not `Building`
+/// leaves it alone (issue #180): the anti-churn precedent — an item
+/// already verifying carries an earlier round's real work.
+#[test]
+fn table_row_governance_intake_off_building_is_ignored() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "governance_intake",
+            Some(11),
+            json!({"reason": "governance-intake", "decision": "rejected"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
 /// `diff_size_exceeded` from `Building` → `Failed` (issue #243):
 /// the diff-size guardrail's verdict terminates an otherwise-clean
 /// run whose changeset overflowed the configured ceiling — the

@@ -134,6 +134,7 @@ fn empty_factory() -> Factory {
         },
         runner_fleets: Vec::new(),
         commit_attribution: None,
+        governance_intake: None,
         target: Vec::new(),
         quality_budget: None,
         // Issue #157: no manifest in the fixture — the permission

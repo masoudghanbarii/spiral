@@ -1323,6 +1323,14 @@ pub struct Factory {
     /// run behaves exactly as before a policy existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_attribution: Option<crate::commit_attribution::Policy>,
+    /// The `[governance_intake]` table (issue #180): the
+    /// improvement-PR protocol's intake gate, the mode every capability
+    /// speaks — `off` is the gate nowhere (an absent table is exactly
+    /// the pre-wiring behavior: documented rules, no runtime reads),
+    /// `shadow` decides and records the span and never rejects, `on`
+    /// rejects at intake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub governance_intake: Option<crate::governance::IntakeConfig>,
     /// The `[pipeline]` table (issue #200): the line's user-defined
     /// stage pipeline — the ordered `[[pipeline.stages]]` stages and
     /// the `stage_editing` feature flag. Absent is the flat queue with

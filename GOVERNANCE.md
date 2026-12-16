@@ -105,7 +105,7 @@ read; the classes ride spans in `rust/crates/spiral-exec/src/runner.rs`.
 tests in `rust/crates/spiral-exec/tests/runner_loop_tests.rs` exercise each
 rule above.
 
-## The improvement-PR intake (this slice: documented rules only)
+## The improvement-PR intake
 
 A change that must touch the frozen plumbing of G1 travels as an
 improvement PR, and only as this protocol says:
@@ -125,8 +125,18 @@ improvement PR, and only as this protocol says:
 5. **Recorded.** A merged improvement PR lands with a handoff note and, when
    user-visible, a feature record — like every other slice.
 
-**Not yet in force:** lanes 1–2 are documented rules without their runtime
-wiring — no factory table drives them and no runner code reads them yet (the
-issue's full ambition). Until wired, lane 3 and the standard invariant
-enforcement (G2, G5–G8) carry the merge decision; a frozen-path change still
-needs a PR that names its lane per rule 1.
+**In force — the code:** the protocol's verification lands as data and a
+verdict in `rust/crates/spiral-core/src/governance.rs`. A PR body carries a
+`<!-- governance-proposal -->` block — `lane:`, `invariants:`, `pillar:`,
+`evidence:`, `self-assessment:`, `gate-report:` — and
+[`parse_proposal`] reads it,
+[`intake_verdict`] judges it fail-closed (one lane; the lane's own invariant
+named — `frozen-path` → G1, `budget-raise` → G7, `gate-constant` → one of
+G3/G4/G5; a ranked pillar; no empty words), and a rejection rides a
+`governance_intake` span the state fold turns into a failed item (the
+anti-churn precedent). The pillars are ranked constants — [`PILLARS`] and
+[`select_pillar`]: the improve loop picks the highest-ranked pillar with
+open work, taste is not a pillar. The `[governance_intake]` factory table
+arms it (`off` the default; `shadow` decides and records; `on` rejects at
+intake). Lane 3 — the ratchet's shape — stays enforced by the merge-time
+check exactly as before.

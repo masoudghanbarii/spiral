@@ -792,6 +792,20 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Failed);
                 }
             }
+            // The improvement-PR intake's rejection (issue #180,
+            // handoff 8): a proposal the protocol cannot prove fails —
+            // no lane the body spelled, no served invariant, no pillar,
+            // empty words. A `Building` item fails in place (the
+            // anti-churn precedent); anything later keeps its state,
+            // and an accepted decision folds like any other fact.
+            "governance_intake" => {
+                if span.attrs.get("decision").and_then(|d| d.as_str()) == Some("rejected") {
+                    stop_run = span.run;
+                    if state == Some(ItemState::Building) {
+                        state = Some(ItemState::Failed);
+                    }
+                }
+            }
             // The diff-size guard (issue #243): a run whose changeset
             // exceeds the configured `max_diff_lines` fails — the
             // empty-run and anti-churn precedent. Only a `Building`

@@ -2,18 +2,22 @@
 issue: 180
 pr: 526
 area: runs
-status: partial
-date: 2026-12-14
+status: shipped
+date: 2026-12-16
 ---
 # Agent governance: the anti-churn gate and the churn stop-rule park
 
-Agent runs whose worktree diffs are churn — cosmetic sweeps, speculative
-type declarations, coverage-deleting reshuffles and megadiffs past the
-ceiling — are now rejected by an anti-churn gate: a pure classifier
-(`spiral_core::governance`) the runner enforces on every measured run,
-with its rejection spans and failure signatures riding the trace store.
-An item whose last two runs were both gate-rejected parks itself by the
-stop rule, so a churn loop never runs forever. The factory's hard
-invariants are written down as numbered rules in `GOVERNANCE.md`;
-the improvement-PR intake protocol lands as documented rules only and
-awaits its runtime wiring.
+Churn worktree diffs are rejected by an anti-churn gate
+(`spiral_core::governance`) on every measured run; two rejected runs in
+a row park the item. `GOVERNANCE.md` numbers the factory's invariants.
+
+The completion slice (this PR): the improvement-PR intake is code. A PR
+body carries a `<!-- governance-proposal -->` block; `parse_proposal`
+and `intake_verdict` judge it fail-closed (one lane, the lane's
+invariant named, a ranked pillar, no empty words; no block is the
+no-proposal rejection). `spiral governance intake` is the CLI face,
+armed by `[governance_intake]` (`off` default, `shadow` records, `on`
+enforces) recording a `governance_intake` span the fold turns into a
+failed item. `PILLARS` ranks the five pillars; `select_pillar` answers
+the top-ranked one with open work. Padding also flags added tests
+asserting on nothing (an 8-line window).

@@ -760,6 +760,10 @@ impl AgentRunner for OpenCodeRunner {
         let mut summary = DiffSummary::default();
         let mut added_asserts = 0_u64;
         for branch in branches {
+            // The padding windows begin fresh per branch: a branch's
+            // last test never reaches into the next branch's patch.
+            let mut pending_window: Option<(u64, bool)> = None;
+            let mut branch_padding = 0_u64;
             let numstat = Command::new("git")
                 .args([
                     "-C",
@@ -809,19 +813,42 @@ impl AgentRunner for OpenCodeRunner {
                 // The `-U0` headers (`+++ <path>` / `--- <path>`) are
                 // never content; a source line that begins with three
                 // markers and a space is misread rather than parsed —
-                // the heuristic's documented edge.
+                // the heuristic's documented edge. Each file's header
+                // also closes the padding window: a test body never
+                // reaches across a file.
                 if line.starts_with("+++ ") || line == "+++" {
+                    flush_padding_window(&mut pending_window, &mut branch_padding);
                     continue;
                 }
                 if line.starts_with("--- ") || line == "---" {
+                    flush_padding_window(&mut pending_window, &mut branch_padding);
+                    continue;
+                }
+                if line.starts_with("diff --git ") {
+                    flush_padding_window(&mut pending_window, &mut branch_padding);
                     continue;
                 }
                 if let Some(rest) = line.strip_prefix('+') {
                     // An added line: the declaration scan, and the
                     // assert twin that offsets its own removal — a
-                    // moved test counts in both directions.
+                    // moved test counts in both directions. The
+                    // padding scan opens a window on a test body's
+                    // first line and counts the window out unless a
+                    // behavior check lands inside it.
                     if carried_test_assertion(rest) {
                         added_asserts += 1;
+                    }
+                    if starts_test_definition(rest) {
+                        flush_padding_window(&mut pending_window, &mut branch_padding);
+                        pending_window = Some((1, carries_behavior_check(rest)));
+                    } else if let Some((lines, asserted)) = pending_window.as_mut() {
+                        *lines += 1;
+                        if carries_behavior_check(rest) {
+                            *asserted = true;
+                        }
+                        if *lines >= PADDING_WINDOW_LINES {
+                            flush_padding_window(&mut pending_window, &mut branch_padding);
+                        }
                     }
                     let text = rest.trim();
                     let stripped = text.strip_prefix("pub ").unwrap_or(text);
@@ -837,6 +864,9 @@ impl AgentRunner for OpenCodeRunner {
                     }
                 }
             }
+            // The patch is over: the last window counts as any other.
+            flush_padding_window(&mut pending_window, &mut branch_padding);
+            summary.padding_tests += branch_padding;
         }
         // A moved test's `#[test]` twin offsets its removal — only the
         // net deletions are the coverage the diff took away.
@@ -924,6 +954,61 @@ fn starts_type_declaration(text: &str) -> bool {
     ["struct ", "enum ", "trait ", "type "]
         .iter()
         .any(|prefix| text.starts_with(prefix))
+}
+
+/// Whether one source line opens a test body (issue #180, handoff 4):
+/// the test definitions the coverage-padding scan tracks — Rust's
+/// `#[test]` attributes and `test_*` functions, Python's `test_*`,
+/// Go's `TestXxx`. Helpers and non-test types never open one.
+fn starts_test_definition(text: &str) -> bool {
+    let text = text.trim().trim_start_matches("pub ").trim_start();
+    [
+        "#[test]",
+        "#[tokio::test]",
+        "fn test_",
+        "def test_",
+        "func Test",
+    ]
+    .iter()
+    .any(|needle| text.starts_with(needle))
+}
+
+/// Whether one source line carries a behavior check (issue #180,
+/// handoff 4): the assertion macros the padding scan reads as
+/// evidence a test verifies something. Deliberately narrower than
+/// [`carried_test_assertion`] — a `#[test]` attribute is a
+/// definition, not a verification — so a test that owns its
+/// attribute but asserts on nothing still reads as padding.
+fn carries_behavior_check(text: &str) -> bool {
+    [
+        "assert!",
+        "assert_eq!",
+        "assert_ne!",
+        "assert_matches!",
+        "assert(",
+        "assert_raises",
+        "assertRaises",
+        "panic!",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+/// The padding window a new test body gets to prove itself in
+/// (issue #180, handoff 4): a test whose first this-many added lines
+/// carry no behavior check is padding — a test written to satisfy a
+/// coverage number, not to verify behavior.
+const PADDING_WINDOW_LINES: u64 = 8;
+
+/// The padding window's flush (issue #180, handoff 4): an unasserted
+/// window counts one padded test, then the slot closes whether it
+/// counted or not.
+fn flush_padding_window(window: &mut Option<(u64, bool)>, padding: &mut u64) {
+    if let Some((_, asserted)) = window.take() {
+        if !asserted {
+            *padding += 1;
+        }
+    }
 }
 
 /// Whether one source line carries a test assertion or test
@@ -2104,6 +2189,7 @@ mod tests {
                 lines_removed: 0,
                 new_types: 2,
                 removed_asserts: 0,
+                padding_tests: 0,
             })
         );
     }
@@ -2131,6 +2217,7 @@ mod tests {
                 lines_removed: 4,
                 new_types: 0,
                 removed_asserts: 2,
+                padding_tests: 0,
             })
         );
     }
@@ -2157,6 +2244,7 @@ mod tests {
                 lines_removed: 1,
                 new_types: 0,
                 removed_asserts: 0,
+                padding_tests: 0,
             })
         );
     }
@@ -2183,8 +2271,82 @@ mod tests {
                 lines_removed: 0,
                 new_types: 0,
                 removed_asserts: 0,
+                padding_tests: 0,
             }),
             "1 600 declarations in, but the patch scan never ran"
+        );
+    }
+
+    /// A test whose body asserts on nothing is padding (issue #180,
+    /// handoff 4): a new `fn test_` whose first window gains no
+    /// behavior check counts in `padding_tests`; a test whose assert
+    /// lands inside the same window does not. The fixture commits the
+    /// padded body first, then the verifying one.
+    #[test]
+    fn worktree_diff_summary_counts_padded_tests_and_skips_verified_ones() {
+        const PADDED: &str = concat!(
+            "#[test]\n",
+            "fn padding_padded() {\n",
+            "    let x = padding_add(1, 2);\n",
+            "    let y = padding_add(x, 3);\n",
+            "    let z = padding_add(y, 4);\n",
+            "    let w = padding_add(z, 5);\n",
+            "    let v = padding_add(w, 6);\n",
+            "    let u = padding_add(v, 7);\n",
+            "    let t = padding_add(u, 8);\n",
+            "}\n",
+        );
+        const REWRITE: &str = concat!(
+            "#[test]\n",
+            "fn padding_verified() {\n",
+            "    assert!(padding_add(1, 2) == 3);\n",
+            "}\n",
+        );
+        let repo = git_repo("diff-padding");
+        add_worktree(&repo, "issue-180-251214090003");
+        commit_content(
+            &repo,
+            "issue-180-251214090003",
+            "src/padding.rs",
+            &format!("fn padding_add(a: u64, b: u64) -> u64 {{ a + b }}\n{PADDED}"),
+        );
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090003");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 11,
+                lines_removed: 0,
+                new_types: 0,
+                removed_asserts: 0,
+                padding_tests: 1,
+            }),
+            "the window opened, carried eight check-free lines and closed padding"
+        );
+        // The rewrite: the padded body out, the verifying one in. The
+        // numstat reads the branch against master, so the second
+        // commit's tree measures whole — and the assert inside the
+        // window keeps the verified test out of the padding count.
+        commit_content(
+            &repo,
+            "issue-180-251214090003",
+            "src/padding.rs",
+            &format!("fn padding_add(a: u64, b: u64) -> u64 {{ a + b }}\n{REWRITE}"),
+        );
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090003");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 5,
+                lines_removed: 0,
+                new_types: 0,
+                removed_asserts: 0,
+                padding_tests: 0,
+            }),
+            "the verified test is not padding"
         );
     }
 

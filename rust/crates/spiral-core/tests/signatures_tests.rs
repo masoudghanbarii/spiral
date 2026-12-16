@@ -213,12 +213,14 @@ fn every_failure_kind_carries_its_signature() {
                 ("class", "coverage-padding"),
                 (
                     "note",
-                    "the diff deletes test assertions or test scaffolding"
+                    "the diff weakens the tests: assertions deleted, or test bodies with none"
                 )
             ]
         ))
         .as_deref(),
-        Some("build/anti_churn/the diff deletes test assertions or test scaffolding")
+        Some(
+            "build/anti_churn/the diff weakens the tests: assertions deleted, or test bodies with none"
+        )
     );
     assert_eq!(
         signature(&span(

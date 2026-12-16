@@ -53,6 +53,11 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
                 "validate, serialise or live-sync the factory definition of a checkout",
             ),
             e(
+                "governance",
+                "spiral governance intake --body-file <path> [--record] [--check] [...]",
+                "the improvement-PR intake: judge a pull request's governance-proposal block",
+            ),
+            e(
                 "pr",
                 "spiral pr import [--repo <owner/name>] [--line <owner/name>] [--limit <n>] [--dry-run]",
                 "the pull-request import of the factory's line targets: select the owner, render the automation id, enqueue",
@@ -327,6 +332,7 @@ mod tests {
             "update",
             "batch",
             "gate",
+            "governance",
             "sync",
             "dora",
             "models",
