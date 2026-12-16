@@ -586,6 +586,18 @@ reviewers = []
 # production paths answer words and Results, never a panic). Every
 # other limit is untouched.
 
+# issue #194: the ratchet moves for the host log export — the pure
+# runner_log contract module (the config parse with its defaults, the
+# scope derivation, the credential validation's refusals, the
+# install-order contract, the best-effort flush and the retention
+# state) and the wiring's regression tests (the exec lease/scope
+# stamps, the intake's validation refusal, the daemon's log_export
+# payload surface) total 21 panicking calls, all test verdicts; the
+# production paths stay fail-soft (a refused export is a stderr note
+# and no scope — never a blocked run — an unreadable home reads as the
+# off state, a logging-setup failure is recorded and survived). Every
+# other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -593,8 +605,8 @@ limit = 49
 since = "2026-12-16T08:29:01Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4163
-since = "2026-12-16T09:18:59Z"
+limit = 4184
+since = "2026-12-16T12:10:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

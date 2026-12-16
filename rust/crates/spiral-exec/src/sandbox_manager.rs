@@ -139,6 +139,11 @@ pub struct SandboxLease {
     /// image pin is configured — the provenance the run metadata
     /// stamps, exactly as [`ImageProvenance::run_attrs`] spells it.
     pub image: Option<ImageProvenance>,
+    /// The Spiral-owned log scope the run's host exports its system
+    /// logs to (issue #194), `None` when log export is unconfigured or
+    /// refused — the run metadata's pointer from a run to the host
+    /// logs a post-mortem reconstructs the stop from.
+    pub log_scope: Option<String>,
 }
 
 impl PartialEq for SandboxLease {
@@ -192,8 +197,11 @@ pub struct PullWait {
 #[derive(Debug, Clone)]
 pub enum SandboxAcquire {
     /// The begin answered — a lease, or `None` (the record's degrade:
-    /// every non-throttled failure stays exactly as shipped).
-    Ready(Option<SandboxLease>),
+    /// every non-throttled failure stays exactly as shipped). The
+    /// lease rides the heap (boxed) so the enum's size spread stays
+    /// small next to the throttle answer, whatever fields the lease
+    /// itself grows over time.
+    Ready(Option<Box<SandboxLease>>),
     /// The pull is throttled: the caller parks the job and asks again
     /// when the stated window has passed.
     Throttled(PullWait),
@@ -278,7 +286,10 @@ pub trait SandboxRuntime: Send {
         expected_run_seconds: u64,
         now_epoch: f64,
     ) -> SandboxAcquire {
-        SandboxAcquire::Ready(self.begin(item, run, expected_run_seconds, now_epoch))
+        SandboxAcquire::Ready(
+            self.begin(item, run, expected_run_seconds, now_epoch)
+                .map(Box::new),
+        )
     }
 
     /// The dequeue-time gate (issue #205): the runner asks before it
@@ -315,6 +326,9 @@ pub struct LifecycleManager {
     /// configured but fails the validation: an image Spiral cannot
     /// name is an image whose provenance cannot be stamped.
     image: Option<ImageProvenance>,
+    /// The validated log export's scope (issue #194), `None` when the
+    /// export is off or its offer was refused at the wiring.
+    log_scope: Option<String>,
 }
 
 impl LifecycleManager {
@@ -335,6 +349,7 @@ impl LifecycleManager {
             factory_version: factory_version.into(),
             pull: PullPolicy::default(),
             image: None,
+            log_scope: None,
         }
     }
 
@@ -344,6 +359,15 @@ impl LifecycleManager {
     /// tag and the base digest.
     pub fn with_image(mut self, image: Option<ImageProvenance>) -> Self {
         self.image = image;
+        self
+    }
+
+    /// Attach the validated log export (issue #194): the Spiral-owned
+    /// log scope every lease records — the `sandbox_created` span and
+    /// the run's metadata name it, `None` when the export is off or
+    /// its offer was refused.
+    pub fn with_log_scope(mut self, log_scope: Option<String>) -> Self {
+        self.log_scope = log_scope;
         self
     }
 
@@ -411,6 +435,11 @@ impl LifecycleManager {
         if let Some(image) = &self.image {
             labels.insert("spiral-image-sdk".to_string(), image.sdk_version.clone());
             labels.insert("spiral-image-digest".to_string(), image.base_digest.clone());
+        }
+        // The host's log scope (issue #194): the fleet sees which scope
+        // a live sandbox's host exports its logs to.
+        if let Some(scope) = &self.log_scope {
+            labels.insert("spiral-log-scope".to_string(), scope.clone());
         }
         labels
     }
@@ -534,6 +563,15 @@ impl LifecycleManager {
                         .push((ATTR_IMAGE_BASE_DIGEST, serde_json::json!(image.base_digest)));
                     created_attrs.push((ATTR_IMAGE_BASE_TAG, serde_json::json!(image.base_tag)));
                 }
+                // The host's log scope (issue #194): the pointer a
+                // post-mortem navigates from a run to the host logs
+                // the stop is reconstructed from.
+                if let Some(scope) = &self.log_scope {
+                    created_attrs.push((
+                        spiral_core::runner_log::ATTR_LOG_SCOPE,
+                        serde_json::json!(scope),
+                    ));
+                }
                 self.span("sandbox_created", "0", item, run, &ts, &created_attrs);
                 // The run's audit shipper (issue #145): armed when the
                 // audit configuration rides the manager, spool-tailing
@@ -565,6 +603,7 @@ impl LifecycleManager {
                         expired: false,
                         audit,
                         image,
+                        log_scope: self.log_scope.clone(),
                     }),
                     None,
                 )
@@ -618,7 +657,7 @@ impl SandboxRuntime for LifecycleManager {
     ) -> SandboxAcquire {
         let (lease, error) = self.begin_result(item, run, expected_run_seconds, now_epoch);
         if lease.is_some() {
-            return SandboxAcquire::Ready(lease);
+            return SandboxAcquire::Ready(lease.map(Box::new));
         }
         match error {
             Some(error) if Self::is_rate_limited(&error) => SandboxAcquire::Throttled(PullWait {
@@ -784,6 +823,7 @@ pub fn runtime_from_fleet(
     store: TraceStore,
     factory_version: &str,
     audit: Option<AuditConfig>,
+    log_scope: Option<String>,
 ) -> Option<LifecycleManager> {
     let token = std::env::var(&fleet.token_env).ok()?;
     if token.trim().is_empty() {
@@ -794,7 +834,16 @@ pub fn runtime_from_fleet(
         token,
         Box::new(crate::sandbox_http::CurlTransport::new()),
     ));
-    Some(LifecycleManager::from_fleet(provider, fleet, store, factory_version).with_audit(audit))
+    // The log export's validated scope (issue #194): the offer rides
+    // the runner host's local.toml — the validated scope stamps every
+    // lease; a refused offer would be a stderr note at the wiring and
+    // none here, and the export's best-effort posture is the wiring's
+    // `with_log_scope` never gating a lease.
+    Some(
+        LifecycleManager::from_fleet(provider, fleet, store, factory_version)
+            .with_audit(audit)
+            .with_log_scope(log_scope),
+    )
 }
 
 // --------------------------------------------------------- fake (tests)
@@ -874,6 +923,7 @@ impl SandboxRuntime for FakeSandboxRuntime {
             expired: false,
             audit: None,
             image: None,
+            log_scope: None,
         })
     }
 

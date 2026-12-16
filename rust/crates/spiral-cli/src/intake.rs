@@ -640,12 +640,35 @@ fn build_runner_wiring<'a>(
     // whose credential environment variable reads not is a stderr note
     // and a pool-less runner: the runs never depend on the pool.
     let fleet_configured = spiral_core::runner::fleet_config(&home_text);
+    // The host log export's offer (issue #194): the `[log_export]`
+    // table of the runner host's local.toml, validated once at the
+    // wiring. A valid offer names the log scope every lease stamps;
+    // an invalid one is a stderr refusal and no scope — the fleet
+    // runs on either way (the export is strictly best-effort, pitfall
+    // 1: the wiring never blocks or slows on it).
+    let log_offer = spiral_core::runner_log::prepared_log_export(&home_text, |env| {
+        std::env::var(env)
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+    });
+    let log_scope = match log_offer {
+        Ok(Some(export)) => {
+            eprintln!("spiral intake: host log export on — scope {}", export.scope);
+            Some(export.scope)
+        }
+        Ok(None) => None,
+        Err(problem) => {
+            eprintln!("spiral intake: log export refused: {problem}");
+            None
+        }
+    };
     let fleet_runtime = fleet_configured.as_ref().and_then(|fleet| {
         match builder_runner::runtime_from_fleet(
             fleet,
             store.clone(),
             version,
             spiral_exec::audit::fleet_audit_config(home),
+            log_scope.clone(),
         ) {
             Some(manager) => {
                 // The pull coordinator rides the manager (issue #205):

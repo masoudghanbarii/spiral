@@ -31,6 +31,13 @@ ENV SPIRAL_SDK_NAME=${SDK_NAME} \
     # the count and fails the image on any attempt at all.
     SPIRAL_SDK_OFFLINE=1
 
+# The host log export's dedicated ops-agent config (issue #194),
+# staged BEFORE any runner binary bit: provisioning sets the logging
+# agent up from this file first, so early boot output is captured by
+# the time the runner itself lands (issue #194, pitfall 2 at the
+# artifact level — a regression test pins the order).
+COPY log-export.toml /opt/spiral/log-export.toml
+
 # The staged SDK and its dependency tree, baked in (issue #197).
 COPY sdk/ /opt/spiral/sdk/
 COPY deps/ /opt/spiral/sdk/deps/

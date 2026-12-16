@@ -1168,7 +1168,7 @@ pub fn run_one(
                 issue: item.issue,
             };
             match runtime.begin_gated(&item_ref, run, config.run_minutes.saturating_mul(60), t0) {
-                SandboxAcquire::Ready(lease) => lease,
+                SandboxAcquire::Ready(lease) => lease.map(|boxed| *boxed),
                 SandboxAcquire::Throttled(wait) => {
                     // The throttle (issue #205): the fleet's rate
                     // limit — a 429 or its `rate_limited` class —
@@ -1250,6 +1250,17 @@ pub fn run_one(
             for (name, value) in image.run_attrs() {
                 started.attrs.insert(name.to_string(), value);
             }
+        }
+        // The host's log scope (issue #194): when the run's host
+        // exports its system logs, the run's own record names the
+        // scope — the pointer an operator walks from a run to the
+        // host logs an unexpected stop is reconstructed from. Absent
+        // when no sandbox, no export, or a refused export: the same
+        // schema the pre-export runner carries.
+        if let Some(scope) = &lease.log_scope {
+            started
+                .attrs
+                .insert(spiral_core::runner_log::ATTR_LOG_SCOPE.into(), json!(scope));
         }
     }
     append(store, &started);

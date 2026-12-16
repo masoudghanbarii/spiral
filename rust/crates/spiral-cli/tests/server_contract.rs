@@ -325,6 +325,78 @@ fn test_missing_sources_no_data_never_a_crash() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+// ----------------------------------------------------------- log export API
+
+/// The host log export's state rides `/api/lifecycle` (issue #194):
+/// absent configuration reads as the off state; a configuration that
+/// enables the export without its service account is refused in the
+/// payload (pitfall 3), a valid one names the scope it exports to and
+/// marks retention unverified until a proof is recorded (pitfall 6).
+#[test]
+fn test_log_export_state_on_the_lifecycle_payload() {
+    // The suite controls both credential variables: the default one
+    // must read absent for the refusal case to be deterministic, the
+    // test's own one is set and removed around the valid case.
+    std::env::remove_var("SPIRAL_LOG_EXPORT_KEY");
+    // Off: no [log_export] table, the pre-#194 shape.
+    let home = tmp_path("log-export-off");
+    std::fs::create_dir_all(&home).unwrap();
+    let port = serve_home(&home);
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["log_export"]["enabled"], serde_json::json!(false));
+    let _ = std::fs::remove_dir_all(&home);
+
+    // Enabled without the service account: refused, clearly (pitfall 3).
+    let home = tmp_path("log-export-no-identity");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        format!("{home}/local.toml"),
+        "[log_export]\nprovider = \"ops_agent\"\nscope = \"spiral-refused-runner-logs\"\n",
+    )
+    .unwrap();
+    let port = serve_home(&home);
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        payload["log_export"]["enabled"],
+        serde_json::json!(false),
+        "{payload}"
+    );
+    assert!(payload["log_export"]["refused"]
+        .as_str()
+        .unwrap()
+        .contains("service account"));
+    let _ = std::fs::remove_dir_all(&home);
+
+    // Enabled with the service account: the scope rides, retention is
+    // honestly unverified (pitfall 6) — nothing claims otherwise.
+    let home = tmp_path("log-export-on");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        format!("{home}/local.toml"),
+        "[log_export]\nprovider = \"ops_agent\"\nhost_id = \"host-7\"\nservice_account_env = \"SPIRAL_TEST_LOG_EXPORT_KEY\"\n",
+    )
+    .unwrap();
+    std::env::set_var("SPIRAL_TEST_LOG_EXPORT_KEY", "test-write-identity");
+    let port = serve_home(&home);
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let state = &payload["log_export"];
+    assert_eq!(state["enabled"], serde_json::json!(true), "{payload}");
+    assert_eq!(state["provider"], serde_json::json!("ops_agent"));
+    assert_eq!(
+        state["log_scope"],
+        serde_json::json!("spiral-host-7-runner-logs")
+    );
+    assert_eq!(state["retention"], serde_json::json!("unverified"));
+    std::env::remove_var("SPIRAL_TEST_LOG_EXPORT_KEY");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 // ----------------------------------------------------------- work items API
 
 use spiral_core::span::{span_id, Span, Stage};

@@ -67,6 +67,7 @@ pub mod run_summary;
 pub mod runbook;
 pub mod runner;
 pub mod runner_image;
+pub mod runner_log;
 pub mod runner_resolve;
 pub mod scheduler;
 pub mod scorecard;

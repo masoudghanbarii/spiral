@@ -730,7 +730,78 @@ pub fn collect_payload(options: &Options) -> Value {
             );
         }
     }
+    // The host log export's state (issue #194): the validated offer's
+    // scope — the pointer the operator walks from a run or work item
+    // to the host logs an unexpected stop is reconstructed from — plus
+    // the honestly-marked retention state, read off the spiral home.
+    if let Some(o) = payload.as_object_mut() {
+        o.insert("log_export".into(), log_export_payload(&options.home));
+    }
     payload
+}
+
+/// The host log export's JSON state (issue #194), read off the spiral
+/// home's `local.toml` `log_export` table and the recorded retention
+/// proof (`log_export/retention.json`, written by a verification pass
+/// that observed both survivals). The shapes:
+///
+///   - export off or no home: `{"enabled": false}` — the state the
+///     pre-#194 payloads carried;
+///   - enabled but refused (no service account, no speakable scope):
+///     `{"enabled": false, "refused": <clear problem>}` — pitfall 3's
+///     refusal, never a silent enable;
+///   - enabled and valid: `{"enabled": true, "provider", "log_scope",
+///     "retention", "retention_note", "retention_verified_at"?}` —
+///     `retention` is `unverified` until a proof for the current
+///     configuration's fingerprint exists (pitfall 6).
+///
+/// Never crashes the payload on bad data, like every other route. No
+/// secret ever rides: the credential stays an environment name.
+fn log_export_payload(home: &str) -> Value {
+    let home = if home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(home)
+    };
+    let home_text = std::fs::read_to_string(home.join("local.toml")).unwrap_or_default();
+    let export = match spiral_core::runner_log::prepared_log_export(&home_text, |env| {
+        std::env::var(env)
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+    }) {
+        Ok(None) => return json!({"enabled": false}),
+        Err(problem) => {
+            return json!({"enabled": false, "refused": problem});
+        }
+        Ok(Some(export)) => export,
+    };
+    // The recorded proof (issue #194, pitfall 6): a verification pass's
+    // `{"reboot_observed", "deletion_observed", "at", "fingerprint"}` —
+    // unreadable or absent means unverified.
+    let proof_text =
+        std::fs::read_to_string(home.join("log_export").join("retention.json")).unwrap_or_default();
+    let proof = serde_json::from_str::<Value>(&proof_text)
+        .ok()
+        .and_then(|v| {
+            Some(spiral_core::runner_log::RetentionProof {
+                reboot_observed: v.get("reboot_observed")?.as_bool()?,
+                deletion_observed: v.get("deletion_observed")?.as_bool()?,
+                at: v.get("at")?.as_str()?.to_string(),
+                fingerprint: v.get("fingerprint")?.as_str()?.to_string(),
+            })
+        });
+    let fingerprint = spiral_core::runner_log::config_fingerprint(&export.config);
+    let mut obj = serde_json::Map::new();
+    obj.insert("enabled".into(), json!(true));
+    obj.insert("provider".into(), json!(export.config.provider));
+    obj.insert(
+        spiral_core::runner_log::ATTR_LOG_SCOPE.into(),
+        json!(export.scope),
+    );
+    for (name, value) in spiral_core::runner_log::retention_attrs(&fingerprint, proof.as_ref()) {
+        obj.insert(name.into(), value);
+    }
+    Value::Object(obj)
 }
 
 // --------------------------------------------------------------------------

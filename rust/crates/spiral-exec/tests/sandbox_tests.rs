@@ -641,6 +641,57 @@ fn a_page_cap_stops_an_endless_listing() {
 
 // ------------------------------------------------ pitfall 2: ttl/extend
 
+/// The validated log export (issue #194): a host whose lease carries a
+/// log scope stamps the `sandbox_created` span with it, rides it on
+/// the lease and labels the sandbox with it — the pointer an operator
+/// and a post-mortem walk from a run to the host's exported logs.
+#[test]
+fn a_lease_with_a_log_scope_stamps_it_onto_the_created_span_and_labels() {
+    let item = item();
+    let fake = Arc::new(FakeProvider::new().with_create_fallback("sb-scoped"));
+    let store = store("log-scope");
+    let manager = LifecycleManager::new(
+        Box::new(fake.clone()),
+        TtlPolicy::default(),
+        ResourceDefaults {
+            cpu: 2,
+            memory: 4096,
+            disk: 20,
+        },
+        store.clone(),
+        "test-factory",
+    )
+    .with_log_scope(Some("spiral-host-7-runner-logs".to_string()));
+    let now = 1_765_000_000.0;
+    let Some(lease) = manager.begin(&item, 9, 600, now) else {
+        panic!("the fallback provisions");
+    };
+    assert_eq!(
+        lease.log_scope.as_deref(),
+        Some("spiral-host-7-runner-logs")
+    );
+    let created = store
+        .read_item(&item)
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "sandbox_created")
+        .expect("the begin records the created span");
+    assert_eq!(
+        created
+            .attrs
+            .get(spiral_core::runner_log::ATTR_LOG_SCOPE)
+            .and_then(|v| v.as_str()),
+        Some("spiral-host-7-runner-logs")
+    );
+    // The sandbox labels name the scope, the fleet's server-side read.
+    let specs = fake.specs();
+    let spec = specs.last().expect("the create records its spec");
+    assert_eq!(
+        spec.labels.get("spiral-log-scope").map(String::as_str),
+        Some("spiral-host-7-runner-logs")
+    );
+}
+
 /// The lifecycle manager extends a sandbox that is running out of life
 /// mid-run: inside the margin band the heartbeat calls `extend_ttl`
 /// with the policy's extension size and records `sandbox_created`,
@@ -787,7 +838,7 @@ fn an_unreadable_credential_leaves_the_fleet_off() {
         token_env = "SPIRAL_NO_SUCH_TOKEN_ENV_9X"
     "#;
     let fleet = spiral_core::runner::fleet_config(fleet_text).expect("the fleet parses");
-    assert!(runtime_from_fleet(&fleet, store("no-token"), "test-factory", None).is_none());
+    assert!(runtime_from_fleet(&fleet, store("no-token"), "test-factory", None, None).is_none());
 }
 
 // ------------------------------------------------- the runner, e2e
@@ -957,7 +1008,11 @@ fn the_runner_drives_the_lifecycle_manager_end_to_end() {
         },
         store.clone(),
         "test-factory",
-    );
+    )
+    // The host's log scope (issue #194): the run's own record names
+    // it, the pointer a post-mortem walks from the run to the host
+    // logs the stop is reconstructed from.
+    .with_log_scope(Some("spiral-host-7-runner-logs".to_string()));
     // t0, heartbeat, attempt start, its exit stamp, t_end.
     let mut now = clock(&[1000.0, 1000.0, 1000.0, 1100.0, 1105.0]);
 
@@ -1019,6 +1074,22 @@ fn the_runner_drives_the_lifecycle_manager_end_to_end() {
         fake.calls().iter().any(|call| call == "destroy:sb-e2e-1"),
         "the same sandbox was reclaimed: {:?}",
         fake.calls()
+    );
+    // The run's own record names the log scope (issue #194): the
+    // attribute rides `run_started`, the navigation from run to host
+    // logs — alongside the sandbox_created stamp it derives from.
+    let started = store
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "run_started")
+        .expect("the run records its start");
+    assert_eq!(
+        started
+            .attrs
+            .get(spiral_core::runner_log::ATTR_LOG_SCOPE)
+            .and_then(|v| v.as_str()),
+        Some("spiral-host-7-runner-logs")
     );
 }
 
