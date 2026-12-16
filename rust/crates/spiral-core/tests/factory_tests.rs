@@ -1488,3 +1488,146 @@ fn the_switch_table_refuses_a_source_the_definition_cannot_run() {
     assert!(parsed.switch.enrolled);
     assert_eq!(parsed.switch.source.as_deref(), Some(entry.as_str()));
 }
+
+// -------------------------------------------------- issue #196: the schema
+
+/// The target may carry a parameterized `line_automation_id` template;
+/// the field parses and validates, and absent stays absent.
+#[test]
+fn the_target_line_automation_id_parses_and_validates() {
+    let targets = "[[target]]\nrepo = \"owner/name\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n\
+                   line_automation_id = \"deploy-{{line}}-{{pr}}\"\n";
+    let factory = Factory::parse(&factory_text("[\"a\"]", GOOD_BUDGETS, targets))
+        .expect("the template parses");
+    assert_eq!(
+        factory.target[0].line_automation_id.as_deref(),
+        Some("deploy-{{line}}-{{pr}}")
+    );
+    assert!(validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap()).is_ok());
+
+    // Absent stays absent (the default) — a factory without stamps
+    // imports nothing different from before.
+    let factory = Factory::parse(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET))
+        .expect("the plain factory parses");
+    assert_eq!(factory.target[0].line_automation_id, None);
+
+    // A literal id (no {{placeholder}}) is refused at validate: two
+    // lines sharing the automation layout (pitfall a) would stamp the
+    // same id onto both lines' work.
+    for literal in ["deploy-line-1", ""] {
+        let targets = format!(
+            "[[target]]\nrepo = \"owner/name\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n\
+             line_automation_id = \"{literal}\"\n"
+        );
+        let factory = Factory::parse(&factory_text("[\"a\"]", GOOD_BUDGETS, &targets))
+            .expect("a literal id still parses");
+        let errors = validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap())
+            .expect_err("a literal id is refused");
+        assert!(
+            errors.iter().any(|e| e.contains("line_automation_id")),
+            "the refusal names the field: {errors:?}"
+        );
+    }
+
+    // An unclosed {{marker}} is refused too.
+    let targets = "[[target]]\nrepo = \"owner/name\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n\
+                   line_automation_id = \"deploy-{{line\"\n";
+    let factory = Factory::parse(&factory_text("[\"a\"]", GOOD_BUDGETS, targets))
+        .expect("an unclosed marker still parses");
+    let errors = validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap())
+        .expect_err("an unclosed marker is refused");
+    assert!(
+        errors.iter().any(|e| e.contains("line_automation_id")),
+        "{errors:?}"
+    );
+}
+
+/// The template renders through the published helper: the parameters
+/// substitute, an unknown one errors, and the same template renders
+/// differently per line (pitfall a's disambiguation).
+#[test]
+fn the_line_template_renders_per_line_parameters() {
+    use spiral_core::factory::render_line_template;
+    let params = std::collections::BTreeMap::from([
+        ("line".to_string(), "octo/alpha".to_string()),
+        ("pr".to_string(), "9".to_string()),
+    ]);
+    assert_eq!(
+        render_line_template("build-{{line}}-{{pr}}", &params).expect("renders"),
+        "build-octo/alpha-9"
+    );
+    let error = render_line_template("build-{{nope}}", &params).expect_err("unknown parameter");
+    assert!(error.contains("nope"), "{error}");
+}
+
+/// `max_simultaneous_runs` parses optional; zero is refused (a
+/// definition that runs nothing is a declaration mistake, not a wish).
+#[test]
+fn the_max_simultaneous_runs_field_validates() {
+    let base = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET);
+    let declared = format!("max_simultaneous_runs = 4\n{}", base);
+    let factory = Factory::parse(&declared).expect("parses");
+    assert_eq!(factory.max_simultaneous_runs, Some(4));
+    assert!(validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap()).is_ok());
+
+    let absent = Factory::parse(&base).expect("parses");
+    assert_eq!(absent.max_simultaneous_runs, None, "optional by default");
+
+    let zero = format!("max_simultaneous_runs = 0\n{}", base);
+    let factory = Factory::parse(&zero).expect("0 parses at the surface");
+    let errors =
+        validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap()).expect_err("0 is refused");
+    assert!(
+        errors.iter().any(|e| e.contains("max_simultaneous_runs")),
+        "{errors:?}"
+    );
+}
+
+/// The `[review_thresholds]` table parses optional; an empty table and
+/// zero values are both refused (an empty gate is a declaration
+/// mistake, not a disabled gate).
+#[test]
+fn the_review_thresholds_table_validates() {
+    let base = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET);
+    let declared = format!(
+        "{}\n[review_thresholds]\nmerge_approvals = 2\npark_rejections = 1\n",
+        base
+    );
+    let factory = Factory::parse(&declared).expect("parses");
+    let thresholds = factory.review_thresholds.as_ref().expect("the table");
+    assert_eq!(thresholds.merge_approvals, Some(2));
+    assert_eq!(thresholds.park_rejections, Some(1));
+    assert!(validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap()).is_ok());
+
+    // Half a table: each field is optional in its own right.
+    let half = format!("{}\n[review_thresholds]\nmerge_approvals = 1\n", base);
+    let factory = Factory::parse(&half).expect("parses");
+    assert_eq!(
+        factory.review_thresholds.as_ref().unwrap().merge_approvals,
+        Some(1)
+    );
+    assert_eq!(
+        factory.review_thresholds.as_ref().unwrap().park_rejections,
+        None
+    );
+
+    // An empty table refuses: name at least one threshold or drop it.
+    let empty = format!("{}\n[review_thresholds]\n", base);
+    let factory = Factory::parse(&empty).expect("an empty table parses");
+    let errors = validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap())
+        .expect_err("an empty table is refused");
+    assert!(
+        errors.iter().any(|e| e.contains("review_thresholds")),
+        "{errors:?}"
+    );
+
+    // Zero values refuse: a gate that passes everything is no gate.
+    let zero = format!("{}\n[review_thresholds]\nmerge_approvals = 0\n", base);
+    let factory = Factory::parse(&zero).expect("0 parses at the surface");
+    let errors =
+        validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap()).expect_err("0 is refused");
+    assert!(
+        errors.iter().any(|e| e.contains("merge_approvals is 0")),
+        "{errors:?}"
+    );
+}

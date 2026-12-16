@@ -141,6 +141,8 @@ fn empty_factory() -> Factory {
         merge: None,
         diff_guard: Default::default(),
         scheduling: Default::default(),
+        max_simultaneous_runs: None,
+        review_thresholds: None,
     }
 }
 
@@ -1285,6 +1287,7 @@ fn the_standing_merge_waits_for_the_gated_review_round() {
         confidence_gate: None,
         max_diff_lines: None,
         runner: None,
+        line_automation_id: None,
     });
     factory.merge_policy = spiral_core::factory::MergePolicy {
         enabled: true,

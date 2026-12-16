@@ -69,6 +69,7 @@ fn card(
         runner: None,
         owner: None,
         attribution: None,
+        validation_fallback: None,
     }
 }
 

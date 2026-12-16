@@ -476,6 +476,48 @@ pub struct Target {
     /// factory-wide `[confidence_gate]` table (or none) decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence_gate: Option<crate::confidence_gate::ConfidenceGatePolicy>,
+    /// The line's automation identifier (issue #196): a **parameterized
+    /// template** — every `{{name}}` is resolved with the line's own
+    /// parameters at use time (at minimum `line`, the target's
+    /// `owner/name`). Absent means the line stamps no automation id.
+    /// A literal value (no placeholder at all) is rejected by
+    /// [`validate`]: a literal id reused across lines misroutes (the
+    /// parameterization is the point), so sharing one automation
+    /// configuration across lines is expressed by the same template on
+    /// each, never a pasted id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_automation_id: Option<String>,
+}
+
+/// The `[review_thresholds]` table of `factory.toml` (issue #196): the
+/// review-gate thresholds the definition declares. Both fields are
+/// optional, either one names the table present, and `validate` refuses
+/// a table that names neither (an empty table is a mistake, not a
+/// wildcard). Declaring a field is what makes settings sync write it —
+/// a threshold the definition does not declare is never touched
+/// (issue #196's preserve rule).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewThresholds {
+    /// The approvals an item's review round needs before the gate lets
+    /// an auto-merge through. Absent means the threshold is not
+    /// declared here. Zero is refused by [`validate`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_approvals: Option<u64>,
+    /// The change requests that park the item (the ReviewPending state
+    /// holds until a human re-opens). Absent means not declared here.
+    /// Zero is refused by [`validate`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub park_rejections: Option<u64>,
+}
+
+impl ReviewThresholds {
+    /// Whether the table names anything at all: `false` when both
+    /// fields are absent — a present-but-empty table, the error
+    /// [`validate`] reports.
+    pub fn is_empty(&self) -> bool {
+        self.merge_approvals.is_none() && self.park_rejections.is_none()
+    }
 }
 
 /// The `[intake_routing]` table of `factory.toml` (issue #127): the
@@ -1048,6 +1090,21 @@ pub struct Factory {
     /// dispatches the chain exactly as before.
     #[serde(default, skip_serializing_if = "SwitchManifest::is_absent")]
     pub switch: SwitchManifest,
+    /// The workspace's max simultaneous runs (issue #196): the
+    /// concurrency the live runtime may hold at once. Absent means the
+    /// definition does not declare it — settings sync then leaves the
+    /// live value exactly as it is, and the first load's seeding
+    /// (`spiral_core::settings_sync::seed_definition_from_live`)
+    /// materializes the live value here so nothing regresses. Zero is
+    /// refused by [`validate`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_simultaneous_runs: Option<u64>,
+    /// The `[review_thresholds]` table (issue #196): the review-gate
+    /// thresholds the definition declares for sync. Absent is the
+    /// pre-#196 posture — thresholds are declared nowhere, so sync
+    /// preserves the live ones untouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_thresholds: Option<ReviewThresholds>,
 }
 
 impl Factory {
@@ -1091,6 +1148,107 @@ impl Factory {
     /// cannot appear here, because it never enters the definition.
     pub fn to_toml(&self) -> Result<String, String> {
         toml::to_string(self).map_err(|e| format!("factory.toml could not be exported: {e}"))
+    }
+}
+
+/// The `{{placeholder}}` markers of one template, in appearance order
+/// (issue #196): the inner text trimmed, empty and malformed ones kept
+/// — [`line_template_problem`] is the judgement, this is only the read.
+fn template_markers(template: &str) -> Vec<(&str, bool)> {
+    let mut markers = Vec::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        rest = &rest[start + 2..];
+        match rest.find("}}") {
+            Some(end) => {
+                markers.push((&rest[..end], true));
+                rest = &rest[end + 2..];
+            }
+            // An unclosed marker: kept (flagged unclosed) so the
+            // validator can name it.
+            None => {
+                markers.push((rest, false));
+                break;
+            }
+        }
+    }
+    markers
+}
+
+/// Why a line-automation-id template is unusable, or `None` when it
+/// renders (issue #196): empty text, a `{{` never closed, or a
+/// placeholder whose name is empty or not a lowercase slug (the rule
+/// [`crate::stage_pipeline::valid_key`] carries — the rendered id names
+/// automations and rows, so the same alphabet governs). The parameter
+/// values never appear in the template, only names.
+pub fn line_template_problem(template: &str) -> Option<&'static str> {
+    if template.trim().is_empty() {
+        return Some("the line automation id is empty");
+    }
+    const EMPTY_LITERAL: &str = "must be parameterized (at least one {{placeholder}}), not a \
+         literal id — a literal id reused across lines misroutes them";
+    if template_markers(template).is_empty() {
+        return Some(EMPTY_LITERAL);
+    }
+    for (marker, closed) in template_markers(template) {
+        // An unclosed marker renders for nobody: the same refusal
+        // `render_line_template` raises at import time, caught here at
+        // the definition surface.
+        if !closed {
+            return Some("has a {{ without its closing }}");
+        }
+        let name = marker.trim();
+        if name.is_empty() {
+            return Some("has an empty {{}} placeholder (name the parameter)");
+        }
+        if !crate::stage_pipeline::valid_key(name) {
+            return Some("names a placeholder that is not a lowercase slug");
+        }
+    }
+    None
+}
+
+/// Resolve one `{{placeholder}}` template with the line's parameters
+/// (issue #196): every marker's name is looked up (trimmed; case
+/// sensitive), an unknown or malformed one is an `Err` with the
+/// reason — a misrendered id is refused, never half-rendered. This is
+/// the resolution the PR import and the automation ids share, so two
+/// lines carrying the same template render two distinct ids from their
+/// own parameters.
+pub fn render_line_template(
+    template: &str,
+    params: &std::collections::BTreeMap<String, String>,
+) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = template;
+    loop {
+        match rest.find("{{") {
+            None => {
+                out.push_str(rest);
+                return Ok(out);
+            }
+            Some(start) => {
+                out.push_str(&rest[..start]);
+                let tail = &rest[start + 2..];
+                let Some(end) = tail.find("}}") else {
+                    return Err("unclosed {{ in line automation id".into());
+                };
+                let name = tail[..end].trim();
+                let value = params.get(name).ok_or_else(|| {
+                    format!(
+                        "line automation id parameter {name:?} is not set (set it per line before \
+                         rendering)"
+                    )
+                })?;
+                if value.trim().is_empty() {
+                    return Err(format!(
+                        "line automation id parameter {name:?} renders empty"
+                    ));
+                }
+                out.push_str(value.trim());
+                rest = &tail[end + 2..];
+            }
+        }
     }
 }
 
@@ -1516,6 +1674,57 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                  empty reviewers pool",
                 i, target.repo
             ));
+        }
+        // The line automation id (issue #196): present, it must render —
+        // a literal id (no {{placeholder}}) is refused, a literal id
+        // carried across lines is exactly the misrouting pitfall, and a
+        // malformed placeholder is a configuration error, never a
+        // half-rendered stamp at import time.
+        if let Some(template) = &target.line_automation_id {
+            if let Some(problem) = line_template_problem(template) {
+                errors.push(format!(
+                    "factory.toml: target[{}].repo {:?} line_automation_id {template:?} \
+                     {problem} (e.g. \"watch-{{{{line}}}}\")",
+                    i, target.repo
+                ));
+            }
+        }
+    }
+
+    // The workspace concurrency (issue #196): a declared ceiling of
+    // zero would hold nothing — every run would be refused at
+    // admission. One run is the floor.
+    if factory.max_simultaneous_runs == Some(0) {
+        errors.push(
+            "factory.toml: max_simultaneous_runs is 0 — declare at least 1 or drop the field"
+                .into(),
+        );
+    }
+    // The review thresholds (issue #196): a table naming nothing is a
+    // mistake (the declare-nothing posture is dropping the table), and
+    // a threshold of zero would pass the gate every time — refused, so
+    // the file cannot promise a gate it never keeps.
+    if let Some(thresholds) = &factory.review_thresholds {
+        if thresholds.is_empty() {
+            errors.push(
+                "factory.toml: [review_thresholds] declares nothing — name at least one of \
+                 merge_approvals/park_rejections or drop the table"
+                    .into(),
+            );
+        }
+        if thresholds.merge_approvals == Some(0) {
+            errors.push(
+                "factory.toml: review_thresholds.merge_approvals is 0 — declare at \
+                       least 1 or drop the field"
+                    .into(),
+            );
+        }
+        if thresholds.park_rejections == Some(0) {
+            errors.push(
+                "factory.toml: review_thresholds.park_rejections is 0 — declare at \
+                       least 1 or drop the field"
+                    .into(),
+            );
         }
     }
 

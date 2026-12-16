@@ -32,6 +32,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("validate") => validate(&args[1..]),
         Some("diff") => diff(&args[1..]),
         Some("merge") => merge(&args[1..]),
+        Some("sync") => sync(&args[1..]),
         Some(other) => {
             eprintln!(
                 "spiral: unrecognized subcommand: factory {other}\n\n{}",
@@ -41,7 +42,7 @@ pub fn run(args: &[String]) -> i32 {
         }
         None => {
             eprintln!(
-                "spiral: expected `factory check` (or validate, diff, merge)\n\n{}",
+                "spiral: expected `factory check` (or validate, diff, merge, sync)\n\n{}",
                 serve::USAGE
             );
             2
@@ -523,4 +524,390 @@ fn merge(flags: &[String]) -> i32 {
         );
     }
     0
+}
+
+// -------------------------------------------------- issue #196: the
+// live-settings sync verb
+
+/// `spiral factory sync [--live <file>] [--write] [--seed] [--root <dir>]
+/// [--out <file>]` (issue #196): the definition's reapplication against
+/// the live workspace settings. The dry-run (default) prints the report
+/// — what apply WOULD write and what it WOULD preserve, one entry per
+/// setting — and writes nothing. `--write` (which needs `--live`, the
+/// file to apply onto) rewrites the live file in the canonical settings
+/// text, and ONLY when the report moves something: a no-op plan writes
+/// nothing, so a settings file without declared-threshold changes stays
+/// byte-identical on disk. `--seed` is the first-load direction: the
+/// live values materialize into fields the definition lacks, and the
+/// seeded definition prints as factory.toml text on stdout (`--out`
+/// writes it to a file an existing one needs `--force` to overwrite) —
+/// nothing overwrites the configuration silently. Exits 0 on success,
+/// 2 on usage, a definition that loads not, or an unreadable live file.
+fn sync(flags: &[String]) -> i32 {
+    let mut root = String::from(".");
+    let mut live: Option<String> = None;
+    let mut out: Option<String> = None;
+    let mut write = false;
+    let mut seed = false;
+    let mut force = false;
+    let mut i = 0usize;
+    while i < flags.len() {
+        let flag = flags[i].clone();
+        i += 1;
+        match flag.as_str() {
+            "--root" | "--live" | "--out" => {
+                let Some(value) = flags.get(i) else {
+                    eprintln!("spiral factory sync: {flag} needs a value");
+                    return 2;
+                };
+                match flag.as_str() {
+                    "--root" => root = value.clone(),
+                    "--live" => live = Some(value.clone()),
+                    "--out" => out = Some(value.clone()),
+                    _ => unreachable!(),
+                }
+                i += 1;
+            }
+            "--write" => write = true,
+            "--seed" => seed = true,
+            "--force" => force = true,
+            other => {
+                eprintln!("spiral factory sync: unrecognized flag: {other}");
+                return 2;
+            }
+        }
+    }
+    if write && live.is_none() {
+        eprintln!("spiral factory sync: --write needs --live <file> (nothing to apply onto)");
+        return 2;
+    }
+    if out.is_some() && !seed {
+        eprintln!("spiral factory sync: --out writes the seeded definition, needs --seed");
+        return 2;
+    }
+    if seed && live.is_none() {
+        eprintln!(
+            "spiral factory sync: --seed needs --live <file> (no live snapshot to seed from)"
+        );
+        return 2;
+    }
+
+    let mut factory = match load_factory(PathBuf::from(&root).as_path()) {
+        Ok((factory, _, _)) => factory,
+        Err(e) => {
+            println!("{}", json!({"ok": false, "errors": [e.to_string()]}));
+            return 2;
+        }
+    };
+
+    // The live snapshot: the named file's text, or the empty snapshot
+    // when none is named (sync then reports the preserve posture with
+    // nothing live to preserve).
+    let live_settings = if let Some(path) = &live {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match spiral_core::settings_sync::parse_settings_text(&text) {
+                Ok(settings) => settings,
+                Err(message) => {
+                    println!("{}", json!({"ok": false, "errors": [message]}));
+                    return 2;
+                }
+            },
+            Err(e) => {
+                println!(
+                    "{}",
+                    json!({"ok": false, "errors": [format!("live settings {path:?}: {e}")]})
+                );
+                return 2;
+            }
+        }
+    } else {
+        spiral_core::settings_sync::LiveSettings::default()
+    };
+
+    // The seed direction: live values into the fields the definition
+    // lacks, reported as the fields it materialized, the definition as
+    // TOML text (stdout, or --out).
+    if seed {
+        let seeded =
+            spiral_core::settings_sync::seed_definition_from_live(&mut factory, &live_settings);
+        let text = match factory.to_toml() {
+            Ok(text) => text,
+            Err(message) => {
+                println!("{}", json!({"ok": false, "errors": [message]}));
+                return 2;
+            }
+        };
+        if let Some(path) = &out {
+            if Path::new(path).exists() && !force {
+                eprintln!("spiral factory sync: {path} exists — pass --force to overwrite");
+                return 2;
+            }
+            if let Err(e) = std::fs::write(path, &text) {
+                println!(
+                    "{}",
+                    json!({"ok": false, "errors": [format!("write {path:?}: {e}")]})
+                );
+                return 2;
+            }
+            println!(
+                "{}",
+                json!({"ok": true, "seeded": seeded, "wrote": path, "toml": text})
+            );
+        } else {
+            println!("{}", json!({"ok": true, "seeded": seeded, "toml": text}));
+        }
+        return 0;
+    }
+
+    // The apply direction: the report of the one decision (declared →
+    // written, undeclared → preserved), everything else derived from it.
+    let result = spiral_core::settings_sync::sync(&factory, &live_settings);
+    let live_toml = spiral_core::settings_sync::settings_toml(&result.live);
+
+    // The write half: only a report that moves something touches the
+    // file — nothing written, nothing bumped, bytes preserved (the
+    // no-op discipline the apply path holds).
+    let moved = result.report.actions.iter().any(|action| {
+        matches!(
+            action,
+            spiral_core::settings_sync::SettingAction::Written { .. }
+        )
+    }) || !result.report.fleets_written.is_empty();
+    let mut wrote: Option<String> = None;
+    if write {
+        // An unchanged report writes nothing: the file's bytes stay
+        // exactly as they were.
+        if let (true, Some(path)) = (moved, live.as_ref()) {
+            if let Err(e) = std::fs::write(path, &live_toml) {
+                println!(
+                    "{}",
+                    json!({"ok": false, "errors": [format!("write {path:?}: {e}")]})
+                );
+                return 2;
+            }
+            wrote = Some(path.clone());
+        }
+    }
+
+    let actions = result
+        .report
+        .actions
+        .iter()
+        .map(|action| match action {
+            spiral_core::settings_sync::SettingAction::Written {
+                key,
+                declared_to,
+                from,
+            } => json!({
+                "action": "written",
+                "key": key,
+                "declared": declared_to,
+                "from": from,
+            }),
+            spiral_core::settings_sync::SettingAction::Preserved { key, live } => json!({
+                "action": "preserved",
+                "key": key,
+                "live": live,
+            }),
+        })
+        .collect::<Vec<_>>();
+    println!(
+        "{}",
+        json!({
+            "ok": true,
+            "dry_run": !write,
+            "wrote": wrote,
+            "moved": moved,
+            "actions": actions,
+            "fleets_written": result.report.fleets_written,
+            "fleets_preserved": result.report.fleets_preserved,
+            "live_toml": live_toml,
+        })
+    );
+    0
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+
+    /// A temporary repo root carrying a validating definition (the
+    /// budgets under the invariants' ceilings, one target) that
+    /// declares exactly the concurrency — no thresholds, no fleets.
+    fn root(declared_max: u64) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "spiral-cli-sync-{}-{}",
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir_all(dir.join("factory")).expect("the factory dir");
+        fs::write(
+            dir.join("factory/factory.toml"),
+            format!(
+                "schema = 1\ntrusted_authors = [\"a@spiral.dev\"]\n\
+                 max_simultaneous_runs = {declared_max}\n\
+                 [modes]\nverify = \"on\"\nrelease = \"shadow\"\nrollback = \"shadow\"\n\
+                 improve = \"shadow\"\nintake = \"off\"\n\
+                 [promotion]\nafter = 5\n\
+                 [budgets]\nretries_per_item = 3\nrun_minutes = 60\nruns_per_hour = 10\n\
+                 [models]\nchain = [\"m1\"]\n\
+                 [release]\nquiet_minutes = 60\n[watch]\nminutes = 10\n\
+                 [improve]\nmax_open = 3\ntrial_items = 10\n\
+                 [frozen]\npaths = [\".github/workflows/**\", \"factory/invariants.toml\"]\n\
+                 [[target]]\nrepo = \"octo/solo\"\ndefault_branch = \"main\"\n\
+                 release = \"tag\"\ncd = false\n"
+            ),
+        )
+        .expect("the factory.toml");
+        fs::write(
+            dir.join("factory/invariants.toml"),
+            "schema = 1\n[ceilings]\nretries_per_item = 5\nrun_minutes = 60\nruns_per_hour = 10\n\
+             improve_max_open = 5\n[frozen]\npaths = [\".github/workflows/**\", \
+             \"factory/invariants.toml\"]\n",
+        )
+        .expect("the invariants.toml");
+        dir
+    }
+
+    /// The live settings the tests apply onto: the canonical text with
+    /// everything set — a concurrency, both thresholds and a fleet.
+    fn live_text() -> String {
+        use spiral_core::settings_sync::LiveSettings;
+        spiral_core::settings_sync::settings_toml(&LiveSettings {
+            max_simultaneous_runs: Some(2),
+            review_merge_approvals: Some(1),
+            review_park_rejections: Some(2),
+            fleets: std::collections::BTreeMap::from([(
+                "ops".to_string(),
+                vec!["ops@spiral.dev".to_string()],
+            )]),
+        })
+    }
+
+    fn arg_list(root: &std::path::Path, rest: &[&str]) -> Vec<String> {
+        let mut args = vec!["--root".to_string(), root.to_string_lossy().into()];
+        args.extend(rest.iter().map(|s| s.to_string()));
+        args
+    }
+
+    /// A fully-equal sync writes nothing: the live file stays
+    /// byte-identical on disk (pitfall b, the file-level contract).
+    #[test]
+    fn a_no_op_write_touches_nothing() {
+        let root = root(2);
+        let live = root.join("live-settings.toml");
+        let text = live_text();
+        fs::write(&live, &text).expect("the live file");
+
+        let code = sync(&arg_list(
+            &root,
+            &["--live", live.to_str().unwrap(), "--write"],
+        ));
+        assert_eq!(code, 0);
+        assert_eq!(
+            fs::read_to_string(&live).expect("the live file"),
+            text,
+            "the no-op write rewrites nothing — byte-identical"
+        );
+    }
+
+    /// A moved sync writes exactly the declared values over the live
+    /// file and PRESERVES what the definition does not declare — the
+    /// thresholds and the fleet stay untouched.
+    #[test]
+    fn a_moved_write_applies_the_declared_and_preserves_the_rest() {
+        let root = root(4);
+        let live = root.join("live-settings.toml");
+        fs::write(&live, live_text()).expect("the live file");
+
+        let code = sync(&arg_list(
+            &root,
+            &["--live", live.to_str().unwrap(), "--write"],
+        ));
+        assert_eq!(code, 0);
+        let after = fs::read_to_string(&live).expect("the live file after");
+        let settings = spiral_core::settings_sync::parse_settings_text(&after)
+            .expect("the rewritten file parses");
+        assert_eq!(settings.max_simultaneous_runs, Some(4));
+        assert_eq!(settings.review_merge_approvals, Some(1));
+        assert_eq!(
+            settings.fleets.get("ops"),
+            Some(&vec!["ops@spiral.dev".to_string()])
+        );
+    }
+
+    /// `--write` without `--live` refuses (exit 2, nothing touched).
+    #[test]
+    fn a_write_without_a_live_file_refuses() {
+        let root = root(2);
+        assert_eq!(sync(&arg_list(&root, &["--write"])), 2);
+    }
+
+    /// `--seed` materializes the live values into the fields the
+    /// definition lacks; `--out` writes the seeded definition and an
+    /// existing file needs `--force`.
+    #[test]
+    fn the_seed_materializes_the_live_values_and_out_needs_force() {
+        use spiral_core::factory::Factory;
+        let root = root(2);
+        let live = root.join("live-settings.toml");
+        fs::write(&live, live_text()).expect("the live file");
+        let out = root.join("seeded-factory.toml");
+
+        let code = sync(&arg_list(
+            &root,
+            &[
+                "--seed",
+                "--out",
+                out.to_str().unwrap(),
+                "--live",
+                live.to_str().unwrap(),
+            ],
+        ));
+        assert_eq!(code, 0);
+        let seeded = fs::read_to_string(&out).expect("the seeded definition");
+        let factory = Factory::parse(&seeded).expect("the seeded definition parses");
+        assert_eq!(factory.max_simultaneous_runs, Some(2));
+        assert_eq!(
+            factory
+                .review_thresholds
+                .as_ref()
+                .map(|t| t.merge_approvals),
+            Some(Some(1))
+        );
+
+        // An existing --out file refuses without --force; with it, the
+        // file is overwritten deliberately.
+        assert_eq!(
+            sync(&arg_list(
+                &root,
+                &[
+                    "--seed",
+                    "--out",
+                    out.to_str().unwrap(),
+                    "--live",
+                    live.to_str().unwrap(),
+                ]
+            )),
+            2
+        );
+        assert_eq!(
+            sync(&arg_list(
+                &root,
+                &[
+                    "--seed",
+                    "--force",
+                    "--out",
+                    out.to_str().unwrap(),
+                    "--live",
+                    live.to_str().unwrap(),
+                ]
+            )),
+            0
+        );
+    }
 }

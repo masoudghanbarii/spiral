@@ -49,8 +49,13 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
         &[
             e(
                 "factory",
-                "spiral factory check|export [--root <dir>]",
-                "validate or serialise the factory definition of a checkout",
+                "spiral factory check|export|sync [--root <dir>] [...]",
+                "validate, serialise or live-sync the factory definition of a checkout",
+            ),
+            e(
+                "pr",
+                "spiral pr import [--repo <owner/name>] [--line <owner/name>] [--limit <n>] [--dry-run]",
+                "the pull-request import of the factory's line targets: select the owner, render the automation id, enqueue",
             ),
             e(
                 "run",

@@ -1343,4 +1343,128 @@ impl StageEditor {
         pipeline.stages = stages;
         Ok(())
     }
+
+    /// Rename one stage AND plan the migration of the in-flight queue
+    /// rows (issue #196, pitfall 3): the definition-side edit of
+    /// [`StageEditor::rename_stage`] plus the row rebinds the rename
+    /// moves, planned from the CURRENT ledger state the way a removal
+    /// is. Rows on a stage-key neither the renamed stage nor the new
+    /// pipeline name strand — the plan refuses before any write, with
+    /// the dry-run diff naming them, so a rename can never leave a task
+    /// parked on a key that no longer exists. The caller applies the
+    /// plan with [`apply_stage_rename`] and keeps the edited pipeline
+    /// on the same commit.
+    pub fn rename_stage_with_migration(
+        &self,
+        pipeline: &mut StagePipeline,
+        stage: &str,
+        new_key: &str,
+        rows: &[StepRow],
+    ) -> Result<StageRenamePlan, PipelineError> {
+        // The definition-side edit first (the same rules a bare rename
+        // answers to), then the plan reads the EDITED pipeline — the
+        // stage the rows must land on is the renamed key.
+        self.rename_stage(pipeline, stage, new_key)?;
+        match plan_stage_rename(pipeline, stage, new_key, rows) {
+            Ok(plan) => Ok(plan),
+            Err(error) => {
+                // The pipeline edit did not commit when the migration
+                // refuses: rename back, leaving the definition exactly
+                // as it was — an aborted plan aborts whole.
+                let _ = self.rename_stage(pipeline, new_key, stage);
+                Err(error)
+            }
+        }
+    }
+}
+
+/// The rebinds one stage rename performs (issue #196, pitfall 3): the
+/// in-flight rows (waiting, running or failed — a done row is history,
+/// its key is the record) that move from the old key to the new one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StageRenamePlan {
+    /// The stage key that existed when the rename was planned.
+    pub from: String,
+    /// The key the rows land on (the new pipeline's spelling).
+    pub to: String,
+    /// The in-flight rows the rename moves: (item, delivery, step) —
+    /// the dry-run's own list, applied wholesale by
+    /// [`apply_stage_rename`].
+    pub rebindings: Vec<(ItemRef, String, String)>,
+}
+
+/// Plan the migration of the in-flight rows across a stage rename
+/// (issue #196, pitfall 3): every row either sits on the renamed key
+/// (it rebinds to `to`), sits on a key the new pipeline still names
+/// (it stays), or is a legacy pre-pipeline row (the shared pool, no
+/// stage name to strand). A row on a key none of those cover is
+/// STRANDED — the abort names it, so the apply never runs with a task
+/// parked on a stage name that no longer exists.
+pub fn plan_stage_rename(
+    new_pipeline: &StagePipeline,
+    from: &str,
+    to: &str,
+    rows: &[StepRow],
+) -> Result<StageRenamePlan, PipelineError> {
+    // The plan's contract with the definition: the destination names,
+    // the source does not (the edit already happened or is about to).
+    if new_pipeline.stage_of(to).is_none() {
+        return Err(PipelineError::InvalidStage(format!(
+            "the rename lands on {to:?}, which the new pipeline does not name"
+        )));
+    }
+    if new_pipeline.stage_of(from).is_some() {
+        return Err(PipelineError::InvalidStage(format!(
+            "the renamed key {from:?} is still declared — a rename moves it away"
+        )));
+    }
+    let mut rebindings = Vec::new();
+    for row in rows {
+        if row.stage == from && row.holds_capacity() {
+            rebindings.push((row.item.clone(), row.delivery.clone(), row.step.clone()));
+        }
+        // A done row on `from` keeps its historical key: the record of
+        // where a finished step ran is data, not routing.
+        // A stranded check: an open row on a stage neither `from` nor
+        // the new pipeline names (and not a legacy row) would go
+        // unmapped — the abort names it and the caller stops.
+        let unmapped = row.holds_capacity()
+            && !row.stage.is_empty()
+            && row.stage != from
+            && new_pipeline.stage_of(&row.stage).is_none();
+        if unmapped {
+            return Err(PipelineError::InvalidStage(format!(
+                "the stage rename would strand {} row ({} on stage {:?}): it names a stage the \
+                 new pipeline does not declare and the rename does not move — add it to the \
+                 new definition or rename it too, then re-plan",
+                if matches!(row.state, RowState::Running) {
+                    "a building"
+                } else {
+                    "an in-flight"
+                },
+                row.item,
+                row.stage
+            )));
+        }
+    }
+    Ok(StageRenamePlan {
+        from: from.to_string(),
+        to: to.to_string(),
+        rebindings,
+    })
+}
+
+/// Apply a rename plan to the row ledger: every in-flight row on the
+/// renamed key moves to the destination (the row identity changes with
+/// it — the caller re-indexes the rows through the one-per-step row
+/// id). Returns the count moved. Done rows keep their historical key.
+pub fn apply_stage_rename(rows: &mut [StepRow], plan: &StageRenamePlan) -> usize {
+    let mut moved = 0;
+    for row in rows.iter_mut() {
+        if row.stage == plan.from && row.holds_capacity() {
+            row.stage = plan.to.clone();
+            moved += 1;
+        }
+    }
+    moved
 }

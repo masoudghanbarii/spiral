@@ -521,6 +521,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
             reviewers: vec![],
             confidence_gate: None,
             runner: None,
+            line_automation_id: None,
         }],
         quality_budget: None,
         permissions,
@@ -529,6 +530,8 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         scheduling: Default::default(),
         commit_attribution: None,
         runner_fleets: Vec::new(),
+        max_simultaneous_runs: None,
+        review_thresholds: None,
     }
 }
 

@@ -102,6 +102,7 @@ fn test_factory() -> Factory {
             human_review: false,
             reviewers: vec![],
             confidence_gate: None,
+            line_automation_id: None,
         }],
         quality_budget: None,
         // Issue #157: no manifest in the fixture — the permission
@@ -110,6 +111,8 @@ fn test_factory() -> Factory {
         merge: None,
         diff_guard: Default::default(),
         scheduling: Default::default(),
+        max_simultaneous_runs: None,
+        review_thresholds: None,
     }
 }
 

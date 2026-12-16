@@ -270,6 +270,18 @@ pub struct Scorecard {
     /// (issue #208). `None` for an owner-less target's runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The plan-validation fallback's flag (issue #196): `Some(reason)`
+    /// when the run's `plan_validated` span carries `via ==
+    /// "local_fallback"` — the hosted authority answered an
+    /// authorization-style rejection without judging the plan's content
+    /// and the locally passing checks carried the verification through.
+    /// The reason text is the remote rejection — the discrepancy surfaced
+    /// in the card, never folded into the failure counts (a completed
+    /// verification is a completion — its completion path flagged, not a
+    /// verdict). `None` on a remotely verified plan and on runs that
+    /// validated nothing: older cards deserialize exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation_fallback: Option<String>,
     /// The run's commit authorship (issue #203): the policy mode, the
     /// author and committer the run actually carried and the fallback's
     /// reason, read off the run's `commit_attribution` span. `None` for
@@ -415,6 +427,7 @@ fn score_run(
         runner: None,
         owner: None,
         attribution: None,
+        validation_fallback: None,
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
@@ -524,6 +537,17 @@ fn score_run(
             },
             "pr_opened" => pr_opened = true,
             "pr_merged" => pr_merged = true,
+            // The plan-validation fallback's flag (issue #196): a
+            // `plan_validated` span with `via == "local_fallback"`
+            // surfaces the run's completed-via-local verification and
+            // the remote rejection's reason (the discrepancy, exactly
+            // as the span stamped it) — a completed verification is not
+            // a failure, so the flag touches nothing else.
+            "plan_validated" => {
+                if attr_str(&span.attrs, "via").as_deref() == Some("local_fallback") {
+                    card.validation_fallback = attr_str(&span.attrs, "fallback_reason");
+                }
+            }
             "parked" => parked = true,
             // The gate's verdict (issue #157): the run never ran.
             "permission_denied" => permission_denied = true,

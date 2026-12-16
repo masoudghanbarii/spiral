@@ -1325,6 +1325,7 @@ mod tests {
             reviewers: vec![],
             confidence_gate: Some(policy),
             runner: None,
+            line_automation_id: None,
         }
     }
 
@@ -2541,6 +2542,7 @@ mod tests {
             reviewers: vec![],
             confidence_gate: None,
             runner: None,
+            line_automation_id: None,
         }
     }
 
@@ -2691,6 +2693,7 @@ mod tests {
             reviewers: vec![],
             confidence_gate: None,
             runner: None,
+            line_automation_id: None,
         }
     }
 
@@ -3005,6 +3008,7 @@ mod tests {
             reviewers: vec![String::from("ada")],
             confidence_gate: None,
             runner: None,
+            line_automation_id: None,
         }
     }
 
@@ -3248,6 +3252,7 @@ mod tests {
             reviewers: vec![String::from("ada")],
             confidence_gate: None,
             runner: None,
+            line_automation_id: None,
         };
         let report = ingest_github(
             &store,
@@ -3342,6 +3347,7 @@ mod tests {
             reviewers: vec![],
             confidence_gate: None,
             runner: None,
+            line_automation_id: None,
         };
         let gh = FakeGitHub::new().with_pr(
             "octo/sp",
@@ -3462,6 +3468,7 @@ mod tests {
             reviewers: vec![],
             confidence_gate: None,
             runner: None,
+            line_automation_id: None,
         };
         let gh = FakeGitHub::new().with_pr(
             "octo/sp",

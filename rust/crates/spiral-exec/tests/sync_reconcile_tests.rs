@@ -45,6 +45,7 @@ fn target(repo: &str) -> Target {
         reviewers: Vec::new(),
         confidence_gate: None,
         runner: None,
+        line_automation_id: None,
     }
 }
 

@@ -29,6 +29,7 @@ pub mod models;
 pub mod observe;
 pub mod owner;
 pub mod page;
+pub mod pr;
 pub mod quality;
 pub mod release_check;
 pub mod report;

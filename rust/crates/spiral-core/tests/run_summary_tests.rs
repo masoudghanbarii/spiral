@@ -408,6 +408,7 @@ fn answered(run: u64) -> Scorecard {
         runner: None,
         owner: None,
         attribution: None,
+        validation_fallback: None,
     }
 }
 

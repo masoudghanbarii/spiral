@@ -258,6 +258,8 @@ fn factory() -> Factory {
         merge: None,
         diff_guard: Default::default(),
         scheduling: Default::default(),
+        max_simultaneous_runs: None,
+        review_thresholds: None,
     }
 }
 

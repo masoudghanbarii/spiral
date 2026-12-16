@@ -3,6 +3,14 @@
 schema = 1
 trusted_authors = ["masoudghanbarii"]
 
+# issue #196: the workspace concurrency — at most this many runs the
+# whole workspace holds at once, whatever their lines or stage caps
+# name. Absent the field there is no workspace-wide ceiling (the
+# per-stage capacities govern); `spiral factory sync` is the field the
+# definition applies onto (or seeds from, first load) the live
+# settings.
+max_simultaneous_runs = 4
+
 [modes]            # off | shadow | on  (ADR-0001, D10)
 verify = "on"
 release = "shadow"
@@ -40,6 +48,16 @@ quiet_minutes = 60
 
 [watch]
 minutes = 10
+
+# issue #196: the review-gate thresholds the workspace holds — the
+# merge approvals a gated target's merge waits for and the
+# rejections that park an item, so the definition can carry the
+# gate's real posture (and `spiral factory sync` applies or seeds
+# them). Each field is optional in its own right; an absent table
+# declares no threshold at all and sync preserves whatever is live.
+[review_thresholds]
+merge_approvals = 1
+park_rejections = 2
 
 [improve]
 max_open = 3
@@ -199,6 +217,14 @@ repo = "masoudghanbarii/spiral"
 default_branch = "master"
 release = "tag"
 cd = false
+# issue #196: the line's automation-id stamp the pull-request import
+# renders per import — the {{line}} and {{pr}} parameters (the owning
+# line and the PR's number) make two lines sharing the template stamp
+# distinct ids, so one automation never inherits another line's work.
+# The template must be parameterized (a literal id is refused at
+# validation — a literal carried across lines misroutes them) and
+# renders at import time with the import's own parameters.
+line_automation_id = "import-{{line}}-{{pr}}"
 # issue #129: the human review gate, off — the default, so an existing
 # factory needs no edit. Turning it on requires `reviewers` to list at
 # least one person (validate() errors otherwise); merges of gated
@@ -551,6 +577,14 @@ reviewers = []
 # log reads as no detail, an unparseable stamp rides as
 # never-ages-out). Every other limit is untouched.
 
+# issue #196: the ratchet moves for the pull-request import and the
+# live settings sync — the pure `spiral-core::pr_import` and
+# `spiral-core::settings_sync` regression suites, the stage-rename
+# migration, the plan-validation fallback and scorecard flag, the
+# schema-extension regressions and the CLI/endpoint contract tests add
+# 67 panicking calls (test verdicts and fixtures only; the new
+# production paths answer words and Results, never a panic). Every
+# other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -559,7 +593,7 @@ limit = 49
 since = "2026-12-16T08:29:01Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4096
+limit = 4163
 since = "2026-12-16T09:18:59Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

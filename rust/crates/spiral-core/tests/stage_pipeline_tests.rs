@@ -9,9 +9,9 @@
 
 use spiral_core::span::ItemRef;
 use spiral_core::stage_pipeline::{
-    acquire_both, admit_row, advance, backfill, capacity_at, expand_legacy, identities,
-    PipelineConfig, PipelineError, RowState, StageAdmit, StageDef, StageIdentity, StagePipeline,
-    StagePlacement, StepRow, LEGACY_SHARED_CAPACITY, MAX_STAGES,
+    acquire_both, admit_row, advance, apply_stage_rename, backfill, capacity_at, expand_legacy,
+    identities, PipelineConfig, PipelineError, RowState, StageAdmit, StageDef, StageEditor,
+    StageIdentity, StagePipeline, StagePlacement, StepRow, LEGACY_SHARED_CAPACITY, MAX_STAGES,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -866,4 +866,102 @@ fn the_queue_snapshot_reports_stage_metadata() {
     // The entry order is FIFO with the position honored.
     assert_eq!(snapshot[0]["position"], serde_json::json!(0));
     assert_eq!(snapshot[1]["position"], serde_json::json!(1));
+}
+
+// ------------------------------------------------------------------------
+// Issue #196, pitfall 3: the stage rename migrates the in-flight rows.
+// ------------------------------------------------------------------------
+
+/// A building-state row (running on the renamed stage) rebinds to the
+/// new key and so reaches verifying; a done row keeps its historical
+/// key (the record, not routing); a row on a stage the new pipeline
+/// still names stays put.
+#[test]
+fn a_rename_rebinds_the_building_state_task_so_it_reaches_the_next_stage() {
+    let config = PipelineConfig {
+        stages: vec![],
+        stage_editing: true,
+    };
+    let editor = StageEditor::open(&config).expect("stage editing is on");
+    let mut pipeline = pipeline(&[
+        ("building", &["compile"], Some(2), true),
+        ("verifying", &["check"], Some(3), false),
+    ]);
+    let rows = vec![
+        row(1, "d1", "building", "compile", 2, RowState::Running),
+        row(2, "d2", "building", "compile", 2, RowState::Done),
+        row(3, "d3", "verifying", "check", 3, RowState::Waiting),
+    ];
+
+    // The plan: the definition edits, then the in-flight rows list.
+    let plan = editor
+        .rename_stage_with_migration(&mut pipeline, "building", "building_v2", &rows)
+        .expect("the rename plans");
+    assert_eq!(plan.from, "building");
+    assert_eq!(plan.to, "building_v2");
+    // Exactly the open row on the renamed key: the running (building
+    // state) task. The done row is history; the unrelated row stays.
+    assert_eq!(
+        plan.rebindings,
+        vec![(item(1), "d1".to_string(), "compile".to_string())]
+    );
+    assert!(pipeline.stage_of("building_v2").is_some());
+    assert!(pipeline.stage_of("building").is_none());
+
+    // The apply moves exactly the row that holds capacity, so the
+    // building task continues under the new spelling and reaches
+    // verifying; the done row's historical key survives.
+    let mut ledger = rows;
+    let moved = apply_stage_rename(&mut ledger, &plan);
+    assert_eq!(moved, 1);
+    assert_eq!(ledger[0].stage, "building_v2");
+    assert_eq!(ledger[0].state, RowState::Running);
+    assert_eq!(ledger[1].stage, "building", "a done row keeps its record");
+    assert_eq!(ledger[1].state, RowState::Done);
+    assert_eq!(ledger[2].stage, "verifying");
+
+    // The landed rows read against the edited definition: the moved
+    // row's stage is still a live key (admission keeps working), which
+    // is what lets the task walk on to verifying.
+    assert!(pipeline.stage_of(&ledger[0].stage).is_some());
+}
+
+/// A stranded row aborts the rename with a named error — and the
+/// whole plan aborts, including the definition-side edit (the pipeline
+/// reads exactly as it did before).
+#[test]
+fn an_aborted_rename_leaves_the_definition_untouched() {
+    let config = PipelineConfig {
+        stages: vec![],
+        stage_editing: true,
+    };
+    let editor = StageEditor::open(&config).expect("stage editing is on");
+    let mut pipeline = pipeline(&[
+        ("building", &["compile"], Some(2), true),
+        ("verifying", &["check"], Some(3), false),
+    ]);
+    // A row parked on `legacy_stage`, which neither the renamed key nor
+    // the new pipeline names — the rename would strand it.
+    let rows = vec![
+        row(1, "d1", "building", "compile", 2, RowState::Running),
+        row(9, "d9", "legacy_stage", "", 2, RowState::Waiting),
+    ];
+    let before = pipeline.stages.clone();
+
+    let error = editor
+        .rename_stage_with_migration(&mut pipeline, "building", "building_v2", &rows)
+        .expect_err("a stranded row aborts");
+    match &error {
+        PipelineError::InvalidStage(message) => {
+            assert!(
+                message.contains("strand")
+                    && message.contains("legacy_stage")
+                    && message.contains("o/r#9"),
+                "the abort names the stranded row: {message}"
+            );
+        }
+        other => panic!("expected InvalidStage, got {other:?}"),
+    }
+    // The aborted plan rolls back the definition-side edit, whole.
+    assert_eq!(pipeline.stages, before, "the definition is untouched");
 }

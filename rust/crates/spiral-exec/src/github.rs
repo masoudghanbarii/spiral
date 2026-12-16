@@ -125,6 +125,25 @@ pub struct PullRequest {
     pub merged_at: Option<String>,
 }
 
+/// One open pull request, as the import's candidate listing (issue #196)
+/// reads it: the host's open PRs with the head facts the import stamps
+/// onto the queued span. Open only — a merged pull request is history,
+/// not work to import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPr {
+    /// The PR number.
+    pub number: u64,
+    /// The PR title, display only.
+    pub title: String,
+    /// The commit the PR's head currently points at (pinned at import:
+    /// the item's own record).
+    pub head_sha: String,
+    /// The head branch the PR builds from.
+    pub branch: String,
+    /// The author login.
+    pub author: String,
+}
+
 /// One CI check of a pull request's status rollup (ADR-0001 F6). Both gh
 /// check runs and commit-status entries normalise into this shape; a commit
 /// status maps `state` onto `status`/`conclusion` (terminal states are
@@ -223,6 +242,11 @@ pub trait GitHub {
     /// in gh's order (newest first), at most a bounded list — whose
     /// `Revert`-titled members fold into `revert_merged` facts.
     fn recent_merged_prs(&self, repo: &str, since_ts: &str) -> Result<Vec<PullRequest>, GhError>;
+    /// The open pull requests of `repo` (issue #196), as gh answers
+    /// (newest first), at most `limit` — the import's candidates. Open
+    /// only: a merged pull request is work already landed, never a
+    /// candidate, and a failed read is the caller's error to answer.
+    fn open_pull_requests(&self, repo: &str, limit: usize) -> Result<Vec<OpenPr>, GhError>;
     /// The unified git diff of pull request `pr` on `repo` (issue #29):
     /// the verifier's `{{diff}}` material. An empty string for a PR with
     /// no diff.
@@ -885,6 +909,9 @@ pub struct FakeGitHub {
     /// --state merged` answers it (issue #35). Unconfigured repos answer
     /// no pull requests.
     recent_prs: std::collections::BTreeMap<String, Vec<PullRequest>>,
+    /// The open pull requests per repo (issue #196), as gh `pr list
+    /// --state open` answers — the import's candidates.
+    open_prs: std::collections::BTreeMap<String, Vec<OpenPr>>,
     diffs: std::collections::BTreeMap<(String, u64), String>,
     /// Branch-head CI per `(repo, branch)` (issue #33). Unconfigured
     /// branches answer `unknown`.
@@ -1076,6 +1103,13 @@ impl FakeGitHub {
     /// `pr list --state merged` answers (issue #35).
     pub fn with_recent_prs(mut self, repo: &str, prs: Vec<PullRequest>) -> Self {
         self.recent_prs.insert(repo.into(), prs);
+        self
+    }
+
+    /// Configure the repo's open-pull-request list, newest first, as gh
+    /// `pr list --state open` answers (issue #196).
+    pub fn with_open_prs(mut self, repo: &str, prs: Vec<OpenPr>) -> Self {
+        self.open_prs.insert(repo.into(), prs);
         self
     }
 
@@ -1469,6 +1503,18 @@ impl GitHub for FakeGitHub {
             .filter(|pr| pr.state == "merged" && pr.merged_at.is_some())
             .collect();
         Ok(filter_after(prs, since_ts, |pr| pr.merged_at.clone()))
+    }
+
+    fn open_pull_requests(&self, repo: &str, limit: usize) -> Result<Vec<OpenPr>, GhError> {
+        self.fail(repo)?;
+        Ok(self
+            .open_prs
+            .get(repo)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .take(limit)
+            .collect())
     }
 
     fn pr_diff(&self, repo: &str, pr: u64) -> Result<String, GhError> {
@@ -2368,6 +2414,26 @@ impl GitHub for GhCli {
         Ok(filter_after(prs, since_ts, |pr| pr.merged_at.clone()))
     }
 
+    /// The repo's open pull requests (issue #196), at most `limit`, as
+    /// gh answers (newest first) — the import's candidates, each with
+    /// its head facts (`headRefName`, `headRefOid`, `author`).
+    fn open_pull_requests(&self, repo: &str, limit: usize) -> Result<Vec<OpenPr>, GhError> {
+        let args = vec![
+            "pr".to_string(),
+            "list".to_string(),
+            "-R".into(),
+            repo.into(),
+            "--state".into(),
+            "open".into(),
+            "--limit".into(),
+            limit.to_string(),
+            "--json".into(),
+            "number,title,headRefName,headRefOid,author".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        parse_open_pr_list(&value)
+    }
+
     fn releases(&self, repo: &str, limit: usize) -> Result<Vec<Release>, GhError> {
         let args = vec![
             "release".to_string(),
@@ -3217,6 +3283,44 @@ fn parse_pr_object(entry: &Value) -> Result<PullRequest, GhError> {
     })
 }
 
+/// gh's `pr list --json number,title,headRefName,headRefOid,author` —
+/// the import's candidate listing (issue #196).
+fn parse_open_pr_list(value: &Value) -> Result<Vec<OpenPr>, GhError> {
+    let entries = value
+        .as_array()
+        .ok_or_else(|| GhError::Json("pr list is not an array".into()))?;
+    let mut prs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        prs.push(parse_open_pr_object(entry)?);
+    }
+    Ok(prs)
+}
+
+/// One open pull request from one gh JSON entry (`number,title,
+/// headRefName,headRefOid,author`). gh's `author` is a user object;
+/// its `login` is the author the import stamps.
+fn parse_open_pr_object(entry: &Value) -> Result<OpenPr, GhError> {
+    Ok(OpenPr {
+        number: entry
+            .get("number")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| GhError::Json("pr has no number".into()))?,
+        title: entry
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        head_sha: as_string(entry.get("headRefOid"), "pr headRefOid")?,
+        branch: as_string(entry.get("headRefName"), "pr headRefName")?,
+        author: entry
+            .get("author")
+            .and_then(|author| author.get("login"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
 /// One check-run row → a [`CheckRun`] (issue #253). `external_id` and
 /// `conclusion` may be null on GitHub's side; nulls survive as no
 /// read, everything else is required.
@@ -3946,5 +4050,48 @@ mod tests {
             1,
             "the failing repo recorded nothing"
         );
+    }
+}
+
+#[cfg(test)]
+mod open_pr_tests {
+    use super::*;
+
+    /// The open-PR read (issue #196): the FakeGitHub serves the list
+    /// the builder staged, in order, and an unknown repo answers empty
+    /// — the import treats both spellings the same way.
+    #[test]
+    fn the_fake_serves_the_open_pull_requests_of_a_target() {
+        let gh = FakeGitHub::new().with_open_prs(
+            "octo/sp",
+            vec![
+                OpenPr {
+                    number: 12,
+                    title: "fast path".into(),
+                    head_sha: "abc".into(),
+                    branch: "feat/fast".into(),
+                    author: "octocat".into(),
+                },
+                OpenPr {
+                    number: 13,
+                    title: "fix".into(),
+                    head_sha: "def".into(),
+                    branch: "fix/one".into(),
+                    author: "hubot".into(),
+                },
+            ],
+        );
+        let open = gh.open_pull_requests("octo/sp", 10).expect("open prs");
+        assert_eq!(open.len(), 2);
+        assert_eq!(open[0].number, 12);
+        assert_eq!(open[0].branch, "feat/fast");
+        assert_eq!(open[0].author, "octocat");
+        assert_eq!(open[1].head_sha, "def");
+        assert!(gh
+            .open_pull_requests("octo/other", 10)
+            .expect("unknown repo")
+            .is_empty());
+        // A lower limit caps the list, never truncates to a surprise.
+        assert_eq!(gh.open_pull_requests("octo/sp", 1).expect("limit").len(), 1);
     }
 }
