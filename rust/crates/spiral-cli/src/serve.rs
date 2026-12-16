@@ -34,6 +34,7 @@ use spiral_core::authz::{
 use spiral_core::factory::MergeGateMode;
 use spiral_core::lifecycle;
 use spiral_core::merge_gate;
+use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::retry::Rejection;
 use spiral_core::scheduler::{self as scheduler, SchedItem, SchedulingConfig};
 use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
@@ -41,6 +42,7 @@ use spiral_core::span::{span_id, ts_key, ItemRef, Span, Stage};
 use spiral_core::stage_history::{latest_run_status, parse_stage, RunStatus, CHAIN_DEPTH};
 use spiral_core::state::{self, ItemView};
 use spiral_core::trigger_engine::{EventKind, TriggerAction, TriggerRule};
+use spiral_store::pipeline_store;
 use spiral_store::run_logs;
 use spiral_store::stage_history as stage_store;
 use spiral_store::trace::{spiral_home, TraceStore};
@@ -1868,6 +1870,229 @@ fn api_trigger_delete(options: &Options, request: &Request) -> Vec<u8> {
             json!({"ok": false, "error": "write_failed", "message": e.to_string()}),
         ),
     }
+}
+
+// ------------------------------------------------ pipeline control plane (#206)
+
+/// `GET /api/pipelines` (issue #206): every stored definition, ordered
+/// by name. A store without the `pipelines/` artifact answers an empty
+/// list (`200`) — the same strictly-opt-in read `GET /api/triggers`
+/// answers: nothing in the normal run path creates the artifact, so
+/// its absence is "never configured", never "no data".
+fn api_pipelines_list(options: &Options) -> Vec<u8> {
+    let home = PathBuf::from(&options.home);
+    let definitions = pipeline_store::list(&home);
+    send(
+        200,
+        json!({
+            "ok": true,
+            "present": pipeline_store::present(&home),
+            "pipelines": &definitions,
+        })
+        .to_string()
+        .as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// `GET /api/pipelines/{name}` (issue #206): one definition — the
+/// store loads the document and re-checks its schema stamp. `404` a
+/// name never stored, `400` a name that is no safe store key, `500` a
+/// document this reader cannot speak.
+fn api_pipeline_get(options: &Options, name: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let home = PathBuf::from(&options.home);
+    match pipeline_store::load(&home, name) {
+        Ok(Some(definition)) => json(200, json!({"ok": true, "definition": &definition})),
+        Ok(None) => json(
+            404,
+            json!({"ok": false, "error": "unknown_pipeline",
+                "message": format!("no pipeline of name {name:?}")}),
+        ),
+        Err(pipeline_store::PipelineStoreError::BadName(_)) => json(
+            400,
+            json!({"ok": false, "error": "bad_name",
+                "message": format!("pipeline name {name:?} is not a safe store key")}),
+        ),
+        Err(e) => json(
+            500,
+            json!({"ok": false, "error": "read_failed", "message": e.to_string()}),
+        ),
+    }
+}
+
+/// `POST /api/pipelines` (issue #206): store one definition — the body
+/// is the definition document itself. The store validates before any
+/// write: a malformed body answers `400 bad_definition` with the parse
+/// reason, an invalid document the same 400 carrying the whole
+/// [`spiral_core::pipeline::pipeline_errors`] report, a name that is
+/// no safe store key `400 bad_name`. The name decides the kind:
+/// `201` when it is new, `200` when an existing definition is
+/// replaced.
+fn api_pipeline_create(options: &Options, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let definition: PipelineDefinition = match serde_json::from_slice(&request.body) {
+        Ok(definition) => definition,
+        Err(e) => {
+            return json(
+                400,
+                json!({"ok": false, "error": "bad_definition",
+                    "message": format!("the body is not a pipeline definition: {e}")}),
+            )
+        }
+    };
+    let home = PathBuf::from(&options.home);
+    // The stored name decides the kind of the answer: a replace is a
+    // deliberate re-store of one the caller already had.
+    let existed = pipeline_store::load(&home, &definition.name)
+        .map(|loaded| loaded.is_some())
+        .unwrap_or(false);
+    match pipeline_store::upsert(&home, &definition) {
+        Ok(()) => json(
+            if existed { 200 } else { 201 },
+            json!({"ok": true, "created": !existed, "definition": &definition}),
+        ),
+        Err(pipeline_store::PipelineStoreError::Invalid(errors)) => json(
+            400,
+            json!({"ok": false, "error": "bad_definition",
+                "message": errors.join("; "), "errors": &errors}),
+        ),
+        Err(pipeline_store::PipelineStoreError::BadName(name)) => json(
+            400,
+            json!({"ok": false, "error": "bad_name",
+                "message": format!("pipeline name {name:?} is not a safe store key")}),
+        ),
+        Err(e) => json(
+            500,
+            json!({"ok": false, "error": "write_failed", "message": e.to_string()}),
+        ),
+    }
+}
+
+/// `POST /api/pipelines/delete` (issue #206): remove one definition by
+/// `name`. `200` with `deleted: true`; `404` a name the store does not
+/// hold, `400` a missing name or one no safe store key, `500` an I/O
+/// failure.
+fn api_pipeline_delete(options: &Options, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let fields = match trigger_body(request) {
+        Ok(fields) => fields,
+        Err(response) => return response,
+    };
+    let Some(name) = fields.get("name").and_then(Value::as_str) else {
+        return json(
+            400,
+            json!({"ok": false, "error": "bad_body", "message": "name is required"}),
+        );
+    };
+    let home = PathBuf::from(&options.home);
+    match pipeline_store::delete(&home, name) {
+        Ok(true) => json(200, json!({"ok": true, "deleted": true})),
+        Ok(false) => json(
+            404,
+            json!({"ok": false, "error": "unknown_pipeline",
+                "message": format!("no pipeline of name {name:?}")}),
+        ),
+        Err(pipeline_store::PipelineStoreError::BadName(_)) => json(
+            400,
+            json!({"ok": false, "error": "bad_name",
+                "message": format!("pipeline name {name:?} is not a safe store key")}),
+        ),
+        Err(e) => json(
+            500,
+            json!({"ok": false, "error": "write_failed", "message": e.to_string()}),
+        ),
+    }
+}
+
+/// `GET /api/pipelines/{name}/status` (issue #206): the named
+/// pipeline's live loops — the [`live_loops`] fold over every
+/// `pipeline_loop_iteration` span the trace store holds, the per-item
+/// files and the fleet file alike (a pipeline step run without an item
+/// stamps its spans into the fleet file). The fold answers the trace's
+/// truth whatever the definitions store holds — a pipeline may have
+/// runs recorded after its definition was removed. `?now=<unix
+/// seconds>` pins the clock the in-flight elapsed times read, exactly
+/// like its sibling status reads; the wall clock otherwise.
+fn api_pipeline_status(options: &Options, name: &str, query: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let now = match parse_query(query)
+        .iter()
+        .find(|(key, _)| key == "now")
+        .map(|(_, value)| value)
+    {
+        Some(text) => match text.parse::<u64>() {
+            Ok(secs) => secs as f64,
+            Err(_) => {
+                return json(
+                    400,
+                    json!({"error": "bad_now", "message": "now must be unix seconds"}),
+                )
+            }
+        },
+        None => batch::unix_now() as f64,
+    };
+    let home = PathBuf::from(&options.home);
+    let mut spans = Vec::new();
+    match TraceStore::open(&home) {
+        Ok(store) => {
+            match store.read_all_items() {
+                Ok(items) => {
+                    let (per_item, _) = items.into_spans();
+                    for item_spans in per_item.into_values() {
+                        spans.extend(item_spans);
+                    }
+                }
+                Err(e) => {
+                    return json(
+                        500,
+                        json!({"ok": false, "error": "read_failed",
+                            "message": format!("trace store listing: {e}")}),
+                    )
+                }
+            }
+            spans.extend(store.fleet_spans());
+        }
+        Err(e) => {
+            return json(
+                500,
+                json!({"ok": false, "error": "read_failed",
+                    "message": format!("trace store: {e}")}),
+            )
+        }
+    }
+    let loops: Vec<_> = live_loops(&spans, now)
+        .into_iter()
+        .filter(|live| live.pipeline == name)
+        .collect();
+    json(
+        200,
+        json!({"ok": true, "pipeline": name, "now": now, "loops": &loops}),
+    )
 }
 
 /// The stage-history query's limits: page bound and chain depth.
@@ -3929,7 +4154,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// The loopback console's scopes: every read of the shipped dashboard
 /// plus its retry button, the real-time stream, and the provenance
 /// fields the work-item cards render.
-pub const DASHBOARD_SCOPES: [&str; 24] = [
+pub const DASHBOARD_SCOPES: [&str; 26] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -3960,6 +4185,10 @@ pub const DASHBOARD_SCOPES: [&str; 24] = [
     // submits batches and polls their status / JSONL export.
     "read:batch",
     "write:batch",
+    // The pipeline control plane (issue #206): the dashboard lists,
+    // stores, removes and observes the iterative pipeline definitions.
+    "read:pipelines",
+    "write:pipelines",
     // The scheduling console (issue #242): the dashboard reads the
     // fleet scheduler's configuration and the current plan preview.
     "read:scheduling",
@@ -4039,6 +4268,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/integrations") => resource_route("integrations"), // issue #209
         ("GET", "/api/sessions") => resource_route("sessions"), // issue #149
         ("GET", "/api/batch") => resource_route("batch"),     // issue #264
+        ("GET", "/api/pipelines") => resource_route("pipelines"), // issue #206
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
         ("GET", "/api/stream") => {
@@ -4112,6 +4342,18 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The pipeline control plane's writes (issue #206): one
+                // write resource, item-less (the body names the
+                // definition).
+                if path == "/api/pipelines" || path == "/api/pipelines/delete" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "pipelines",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 if let Some(item) = retry_item(path) {
                     return Some(RoutePermission {
                         action: "write",
@@ -4171,6 +4413,20 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     field_scope: false,
                 });
             }
+            // The pipeline control-plane reads (issue #206): one
+            // definition or its live loop fold. The name segment is
+            // path-safe by construction (the store's `BadName` check
+            // refuses the rest at dispatch), item-less — a pipeline is
+            // not a work item.
+            if pipeline_read_route(path).is_some() {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "pipelines",
+                    item: None,
+                    stream: false,
+                    field_scope: false,
+                });
+            }
             // The file download route of issue #124: one item's raw
             // trace file — its bytes carry the provenance fields, so the
             // route additionally requires the field scope.
@@ -4214,6 +4470,23 @@ fn batch_read_id(path: &str) -> Option<String> {
         let rest = path.strip_prefix("/api/batch/").unwrap_or(path);
         percent_decode(rest.strip_suffix("/export").unwrap_or(rest))
     })
+}
+
+/// The pipeline name a pipeline read route names (issue #206):
+/// `/api/pipelines/{name}` and `/api/pipelines/{name}/status` — the
+/// second half of the pair says which. `None` for anything else —
+/// including a GET of `/api/pipelines/delete` (a POST-only sub-path)
+/// and any name segment carrying a `/`.
+fn pipeline_read_route(path: &str) -> Option<(String, bool)> {
+    let rest = path.strip_prefix("/api/pipelines/")?;
+    if rest == "delete" || rest.is_empty() {
+        return None;
+    }
+    let (name, status_wanted) = match rest.strip_suffix("/status") {
+        Some(name) => (name, true),
+        None => (rest, false),
+    };
+    (!name.is_empty() && !name.contains('/')).then(|| (percent_decode(name), status_wanted))
 }
 
 // -------------------------------------------------------- batch API (#264)
@@ -4890,6 +5163,13 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         // The batch submission write (issue #264).
         else if path == "/api/batch" {
             api_batch_create(options, &request)
+        }
+        // The pipeline control plane's writes (issue #206): the
+        // validated upsert and the delete-by-name.
+        else if path == "/api/pipelines" {
+            api_pipeline_create(options, &request)
+        } else if path == "/api/pipelines/delete" {
+            api_pipeline_delete(options, &request)
         } else {
             send(
                 501,
@@ -4994,6 +5274,17 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_triggers(options) // issue #131
     } else if path == "/api/batch" {
         api_batch_list(options) // issue #264
+    } else if path == "/api/pipelines" {
+        api_pipelines_list(options) // issue #206
+    } else if let Some((name, status_wanted)) = pipeline_read_route(&path) {
+        // The pipeline control-plane reads (issue #206): one
+        // definition or its live loop fold — the `/status` suffix
+        // picks the fold.
+        if status_wanted {
+            api_pipeline_status(options, &name, &query)
+        } else {
+            api_pipeline_get(options, &name)
+        }
     } else if let Some(batch_id) = batch_read_id(&path) {
         // The batch status / export reads (issue #264); the export
         // suffix picks the JSONL body shape.

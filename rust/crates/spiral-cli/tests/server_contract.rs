@@ -2555,3 +2555,332 @@ fn test_scheduling_lists_fleet_and_plan_preview() {
     );
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// --------------------------------------------- pipeline control plane (#206)
+
+/// The served pipeline route permissions (issue #206): reads need
+/// `read:pipelines`, the store/delete POSTs need `write:pipelines`,
+/// and both resources are in the shipped scope vocabulary. A GET of
+/// the POST-only delete sub-path routes nothing.
+#[test]
+fn test_pipelines_route_permissions() {
+    let read = server::route_permission("GET", "/api/pipelines", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "pipelines");
+    let write = server::route_permission("POST", "/api/pipelines", "").expect("a POST permission");
+    assert_eq!(write.action, "write");
+    assert_eq!(write.resource, "pipelines");
+    let delete =
+        server::route_permission("POST", "/api/pipelines/delete", "").expect("a POST permission");
+    assert_eq!(delete.resource, "pipelines");
+    // The name reads: one definition and its live loop fold.
+    let detail =
+        server::route_permission("GET", "/api/pipelines/release", "").expect("a GET permission");
+    assert_eq!(detail.resource, "pipelines");
+    let status = server::route_permission("GET", "/api/pipelines/release/status", "")
+        .expect("a GET permission");
+    assert_eq!(status.resource, "pipelines");
+    assert!(server::route_permission("GET", "/api/pipelines/delete", "").is_none());
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:pipelines"));
+    assert!(server::DASHBOARD_SCOPES.contains(&"write:pipelines"));
+}
+
+/// An owner dashboard with its own trace store, serving on a loopback
+/// port (the pipeline control-plane tests' harness).
+fn pipelines_dashboard(home: String) -> u16 {
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    port
+}
+
+/// The release definition the control-plane tests store.
+fn release_definition() -> Value {
+    serde_json::json!({
+        "schema": 1,
+        "name": "release",
+        "steps": [
+            {"kind": "run", "name": "build", "run": "run_verifier"},
+            {"kind": "loop", "name": "wait_healthy", "body": [
+                {"kind": "gate", "name": "green", "check": "healthy"}],
+             "break_when": {"when": "expression", "condition": "passed"},
+             "max_iterations": 5}
+        ],
+    })
+}
+
+/// The full CRUD of the control plane (issue #206): the store answers
+/// `201` and reads back verbatim, the list carries it, a re-store of
+/// the same name is a deliberate `200` replace, the delete makes the
+/// read a `404` and the re-delete a `404`.
+#[test]
+fn test_pipelines_crud_round_trips() {
+    let home = tmp_path("pipelines-crud");
+    let port = pipelines_dashboard(home.clone());
+    // The empty store: a strictly-opt-in read answering an empty table.
+    let (status, body, _) = get(port, "/api/pipelines");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["present"], serde_json::json!(false));
+    assert_eq!(payload["pipelines"], serde_json::json!([]));
+
+    // The store: `201` created with the definition echoed.
+    let definition = release_definition();
+    let (status, body, _) = post(port, "/api/pipelines", definition.to_string().as_bytes());
+    assert_eq!(status, 201);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["created"], serde_json::json!(true));
+    assert_eq!(payload["definition"], definition);
+    assert_eq!(payload["ok"], serde_json::json!(true));
+
+    // The one-name read: the same document, schema re-checked.
+    let (status, body, _) = get(port, "/api/pipelines/release");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["definition"], definition);
+
+    // The list: present now, the definition once.
+    let (status, body, _) = get(port, "/api/pipelines");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["present"], serde_json::json!(true));
+    assert_eq!(payload["pipelines"], serde_json::json!([definition]));
+
+    // The re-store: a deliberate replace, `200` with `created: false`.
+    let (status, body, _) = post(port, "/api/pipelines", definition.to_string().as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["created"], serde_json::json!(false));
+    assert_eq!(payload["definition"], definition);
+
+    // The unknown name reads `404` both before and after the delete.
+    let (status, _, _) = get(port, "/api/pipelines/absent");
+    assert_eq!(status, 404);
+    let (status, body, _) = post(port, "/api/pipelines/delete", br#"{"name": "release"}"#);
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["deleted"], serde_json::json!(true));
+    let (status, body, _) = get(port, "/api/pipelines/release");
+    assert_eq!(status, 404);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("unknown_pipeline"));
+    let (status, _, _) = post(port, "/api/pipelines/delete", br#"{"name": "release"}"#);
+    assert_eq!(status, 404);
+    // A delete body without a name is a `400`.
+    let (status, body, _) = post(port, "/api/pipelines/delete", br#"{}"#);
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The store never holds an invalid definition (issue #206): a
+/// semantically wrong document, a misplaced field and a malformed body
+/// all answer `400 bad_definition` with the reason, and the store
+/// stays empty. A name that is no safe store key answers `400
+/// bad_name`.
+#[test]
+fn test_pipelines_reject_invalid_definitions() {
+    let home = tmp_path("pipelines-invalid");
+    let port = pipelines_dashboard(home.clone());
+    // A loop step without its break condition or ceiling.
+    let broken = serde_json::json!({
+        "schema": 1,
+        "name": "broken",
+        "steps": [
+            {"kind": "loop", "name": "wait", "body": [
+                {"kind": "run", "name": "probe", "run": "probe"}]}
+        ],
+    });
+    let (status, body, _) = post(port, "/api/pipelines", broken.to_string().as_bytes());
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_definition"));
+    let errors = payload["errors"].as_array().expect("the error report");
+    assert!(!errors.is_empty());
+    let report = payload["message"].as_str().expect("the message");
+    assert!(report.contains("break_when"), "got: {report}");
+    assert!(report.contains("max_iterations"), "got: {report}");
+
+    // A run step wearing a loop-only field is the misplaced-field
+    // mistake the pitfall names.
+    let misplaced = serde_json::json!({
+        "schema": 1,
+        "name": "misplaced",
+        "steps": [
+            {"kind": "run", "name": "build", "run": "set_status", "body": [
+                {"kind": "run", "name": "child", "run": "probe"}]}
+        ],
+    });
+    let (status, body, _) = post(port, "/api/pipelines", misplaced.to_string().as_bytes());
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_definition"));
+    let report = payload["message"].as_str().expect("the message");
+    assert!(report.contains("belongs on loop steps"), "got: {report}");
+
+    // A body that is not a definition document at all.
+    let (status, body, _) = post(port, "/api/pipelines", br#"{"nope": true}"#);
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_definition"));
+
+    // The name `../escape` is no safe store key: `400 bad_name`, and
+    // nothing landed in the store under any path.
+    let escape = serde_json::json!({
+        "schema": 1,
+        "name": "../escape",
+        "steps": [{"kind": "run", "name": "build", "run": "set_status"}],
+    });
+    let (status, body, _) = post(port, "/api/pipelines", escape.to_string().as_bytes());
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_name"));
+
+    // None of the four attempts stored anything.
+    let (status, body, _) = get(port, "/api/pipelines");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["pipelines"], serde_json::json!([]));
+    let (status, _, _) = get(port, "/api/pipelines/broken");
+    assert_eq!(status, 404);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// One `pipeline_loop_iteration` trace span, as the runner stamps it
+/// (the fold reads only the kind, the item, the run, the ts and the
+/// loop attrs).
+fn pipeline_loop_span(
+    item: Option<&str>,
+    run: Option<u64>,
+    ts: &str,
+    raw: &str,
+    attrs: serde_json::Value,
+) -> Span {
+    Span::new(
+        span_id("pipeline-runner", raw),
+        ts.into(),
+        item.map(|text| text.parse().unwrap()),
+        run,
+        Stage::Build,
+        "pipeline_loop_iteration",
+        "pipeline-runner",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+/// `GET /api/pipelines/{name}/status` folds the loop spans through
+/// `live_loops` (issue #206): the per-item loop that stopped answers
+/// its recorded elapsed and final iteration, the fleet-file loop a
+/// pipeline ran without an item is in flight with its elapsed running
+/// to `?now=`, and another pipeline's loops never leak into the answer.
+/// The fold is the trace's truth — a pipeline name with no stored
+/// definition still reads.
+#[test]
+fn test_pipelines_status_folds_loop_spans() {
+    let home = tmp_path("pipelines-status");
+    let port = pipelines_dashboard(home.clone());
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // The per-item loop "wait_healthy": two iterations, the second
+        // broke the timeout ceiling and recorded its elapsed.
+        store
+            .append(&pipeline_loop_span(
+                Some("masoudghanbarii/spiral#206"),
+                Some(7),
+                "2026-12-10T10:00:00Z",
+                "pipeline_loop:release:wait_healthy:1:ran",
+                serde_json::json!({
+                    "pipeline": "release", "loop": "wait_healthy",
+                    "iteration": 1, "status": "ran",
+                    "max_iterations": 5, "break_when": "expression passed"
+                }),
+            ))
+            .unwrap();
+        store
+            .append(&pipeline_loop_span(
+                Some("masoudghanbarii/spiral#206"),
+                Some(7),
+                "2026-12-10T10:00:06Z",
+                "pipeline_loop:release:wait_healthy:2:broke_timeout",
+                serde_json::json!({
+                    "pipeline": "release", "loop": "wait_healthy",
+                    "iteration": 2, "status": "broke_timeout",
+                    "max_iterations": 5, "break_when": "timeout 300s",
+                    "elapsed_s": 6.0
+                }),
+            ))
+            .unwrap();
+        // The fleet-file loop: a "canary" run stamped without an item,
+        // still in flight — the elapsed runs to `?now=`.
+        store
+            .append(&pipeline_loop_span(
+                None,
+                None,
+                "2026-12-10T10:00:00Z",
+                "pipeline_loop:canary:watch:1:ran",
+                serde_json::json!({
+                    "pipeline": "canary", "loop": "watch",
+                    "iteration": 1, "status": "ran", "max_iterations": 3
+                }),
+            ))
+            .unwrap();
+    }
+    // The item file and the fleet file both feed the fold: without the
+    // fleet read the canary loop would be invisible.
+    let (status, body, _) = get(port, "/api/pipelines/release/status?now=1796896890");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["pipeline"], serde_json::json!("release"));
+    let loops = payload["loops"].as_array().expect("the live loops");
+    assert_eq!(loops.len(), 1, "only the named pipeline's loops answer");
+    assert_eq!(
+        loops[0],
+        serde_json::json!({
+            "pipeline": "release",
+            "loop_name": "wait_healthy",
+            "item": "masoudghanbarii/spiral#206",
+            "run": 7,
+            "iteration": 2,
+            "status": "broke_timeout",
+            "break_when": "timeout 300s",
+            "elapsed_s": 6.0,
+            "done": true,
+        })
+    );
+
+    let (status, body, _) = get(port, "/api/pipelines/canary/status?now=1796896890");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let loops = payload["loops"].as_array().expect("the live loops");
+    assert_eq!(loops.len(), 1);
+    assert_eq!(loops[0]["pipeline"], serde_json::json!("canary"));
+    assert_eq!(loops[0]["item"], Value::Null);
+    assert_eq!(loops[0]["status"], serde_json::json!("ran"));
+    assert_eq!(loops[0]["done"], serde_json::json!(false));
+    assert!(
+        (loops[0]["elapsed_s"].as_f64().unwrap() - 90.0).abs() < 1e-9,
+        "the in-flight elapsed runs to ?now=, got: {}",
+        loops[0]["elapsed_s"]
+    );
+
+    // A name the trace never heard of answers an empty fold, not a
+    // 404 — the definition's presence never decides the read.
+    let (status, body, _) = get(port, "/api/pipelines/absent/status?now=1796896890");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["loops"], serde_json::json!([]));
+
+    // A `?now=` that is not unix seconds is a `400`.
+    let (status, _, _) = get(port, "/api/pipelines/canary/status?now=soon");
+    assert_eq!(status, 400);
+    // GET of the POST-only delete sub-path is a 404, never a name read.
+    let (status, _, _) = get(port, "/api/pipelines/delete");
+    assert_eq!(status, 404);
+    let _ = std::fs::remove_dir_all(&home);
+}

@@ -27,8 +27,10 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use spiral_core::app::{
     detail, factory_view, Effect, ItemDetail, MergeGateOutcome, MergeGateRuleView, MergeGateView,
-    Msg, ReactorHealth, RunTail, StreamHealth, TriggersCounts, TriggersView, TAIL_MAX_BYTES,
+    Msg, PipelinesView, ReactorHealth, RunTail, StreamHealth, TriggersCounts, TriggersView,
+    TAIL_MAX_BYTES,
 };
+use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ts_key, ItemRef, Span};
 use spiral_core::state::fold;
@@ -88,6 +90,19 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             }
             Effect::DeleteTrigger(id) => {
                 let _ = out.send(Msg::TriggersWritten(delete_trigger(&home, &id)));
+            }
+            // The pipeline definitions (issue #206): reads answer the
+            // screen's view (definitions plus the live loops the trace
+            // folds); the store/delete write only the `pipelines/`
+            // artifact and answer the toast's words both ways.
+            Effect::LoadPipelines => {
+                let _ = out.send(Msg::PipelinesLoaded(read_pipelines(&home)));
+            }
+            Effect::StorePipeline(definition) => {
+                let _ = out.send(Msg::PipelinesWritten(store_pipeline(&home, &definition)));
+            }
+            Effect::DeletePipeline(name) => {
+                let _ = out.send(Msg::PipelinesWritten(delete_pipeline(&home, &name)));
             }
             Effect::TailRunLog { item, run, offset } => {
                 let _ = out.send(Msg::RunTailLoaded(tail_run_log(&home, &item, run, offset)));
@@ -504,6 +519,69 @@ pub fn delete_trigger(home: &Path, id: &str) -> Result<String, String> {
     match spiral_store::trigger_state::delete_rule(home, id) {
         Ok(true) => Ok(format!("Deleted trigger {id}")),
         Ok(false) => Err(format!("No trigger of id {id:?}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The pipelines view (issue #206): the `pipelines/` artifact's
+/// definitions plus the live loop folds the trace holds — the same
+/// fold the control plane's status endpoint makes (item spans and the
+/// fleet file's, folded through [`live_loops`]) over every pipeline,
+/// with `now` pinned to this read's clock. Every read failure — an
+/// absent artifact, an unreadable trace — is honest in the view: an
+/// empty definitions list loops nothing.
+pub fn read_pipelines(home: &Path) -> Result<PipelinesView, String> {
+    let present = spiral_store::pipeline_store::present(home);
+    let definitions = spiral_store::pipeline_store::list(home);
+    let mut spans: Vec<Span> = Vec::new();
+    if let Some(store) = open_if_present(home) {
+        match store.read_all_items() {
+            Ok(items) => {
+                let (per_item, _) = items.into_spans();
+                for item_spans in per_item.into_values() {
+                    spans.extend(item_spans);
+                }
+            }
+            Err(e) => return Err(format!("trace store listing: {e}")),
+        }
+        spans.extend(store.fleet_spans());
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as f64)
+        .unwrap_or_default();
+    let loops = live_loops(&spans, now);
+    Ok(PipelinesView {
+        present,
+        definitions,
+        loops,
+    })
+}
+
+/// Store one pipeline definition (issue #206): the artifact is
+/// opt-in, but unlike the trigger store a store creates its
+/// `pipelines/` directory on the first definition — there is no
+/// migration to refuse. The toast's words name a store and a replace
+/// apart: the artifact either held the definition's name before or it
+/// did not.
+pub fn store_pipeline(home: &Path, definition: &PipelineDefinition) -> Result<String, String> {
+    let name = &definition.name;
+    let existed = spiral_store::pipeline_store::list(home)
+        .iter()
+        .any(|old| &old.name == name);
+    match spiral_store::pipeline_store::upsert(home, definition) {
+        Ok(()) if existed => Ok(format!("Replaced pipeline {name}")),
+        Ok(()) => Ok(format!("Stored pipeline {name}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Delete one pipeline definition by name (issue #206); a name the
+/// artifact does not hold is the failure "no pipeline".
+pub fn delete_pipeline(home: &Path, name: &str) -> Result<String, String> {
+    match spiral_store::pipeline_store::delete(home, name) {
+        Ok(true) => Ok(format!("Deleted pipeline {name}")),
+        Ok(false) => Err(format!("No pipeline of name {name:?}")),
         Err(e) => Err(e.to_string()),
     }
 }

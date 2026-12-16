@@ -49,6 +49,7 @@ timeline{font-size:11px}
 <h2>Work items</h2><div class="panel" id="workitems"></div>
 <div id="retryAlert" role="alert" aria-live="assertive"></div>
 <h2>Pipeline board</h2><div class="panel" id="board"></div>
+<h2>Pipelines</h2><div class="panel" id="pipelines"></div>
 <div id="stageBox" class="panel" style="display:none;margin-top:6px" role="dialog" aria-modal="true"
 aria-labelledby="stageTitle" aria-describedby="stageMeta" tabindex="-1">
 <div><b id="stageTitle"></b> <span class="dim" id="stageMeta"></span>
@@ -414,11 +415,37 @@ async function pollMetrics(){try{const res=await fetch('/api/metrics',{cache:'no
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderMetrics(await res.json());}catch(e){document.getElementById('metrics').innerHTML=
 '<span class="dim">metrics fetch failed: '+esc(String(e))+'</span>';}}
+// The pipelines section (issue #206): the stored definitions read from
+// the list endpoint, each definition's live loop fold from its status
+// read — the `now` pin keeps the elapsed times honest across the two
+// hops. Every state is honest: an absent artifact, an empty list and
+// loop-less traces say what they are, never a blank panel.
+function renderPipelines(list,loopGroups){const el=document.getElementById('pipelines');
+if(list.present===false){el.innerHTML='<span class="dim">no pipelines artifact yet — the first stored definition creates it</span>';return;}
+const defs=list.pipelines||[];
+if(!defs.length){el.innerHTML='<span class="dim">no pipeline definitions yet</span>';return;}
+let rows=defs.map(function(p){const steps=p.steps||[];
+const loops=steps.filter(function(s){return s.kind==='loop';}).length;
+return '<tr><td><code>'+esc(p.name)+'</code></td><td>'+esc(steps.length)+' steps</td><td>'+esc(loops)+' loop'+(loops===1?'':'s')+'</td></tr>';}).join('');
+el.innerHTML='<table><tr><th>definition</th><th>steps</th><th>loops</th></tr>'+rows+'</table>';
+const live=(loopGroups||[]).flat();
+if(!live.length){el.innerHTML+='<div class="dim" style="padding:6px 8px 0">no live loops in the trace store</div>';return;}
+let liveRows=live.map(function(l){return '<tr><td><code>'+esc(l.pipeline)+'</code></td><td>'+esc(l.loop_name)+'</td><td>'+esc(l.item||'—')+'</td><td>'+(l.run==null?'—':'#'+esc(l.run))+'</td><td>'+esc(l.iteration)+'</td><td>'+pill(l.done?'ok':(l.status==='failed'?'bad':'warn'),l.status)+'</td><td>'+fmtS(l.elapsed_s)+'</td></tr>';}).join('');
+el.innerHTML+='<div class="dim" style="padding:6px 8px 0">live loops ('+esc(live.length)+'), newest iteration deciding</div><table><tr><th>pipeline</th><th>loop</th><th>item</th><th>run</th><th>iter</th><th>status</th><th>elapsed</th></tr>'+liveRows+'</table>';}
+async function pollPipelines(){try{const res=await fetch('/api/pipelines',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+const list=await res.json();
+const defs=list.pipelines||[];
+const now=Math.floor(Date.now()/1000);
+const loopGroups=await Promise.all(defs.map(function(p){return fetch('/api/pipelines/'+encodeURIComponent(p.name)+'/status?now='+now,{cache:'no-store'}).then(function(r){return r.ok?r.json():{loops:[]};});}));
+renderPipelines(list,loopGroups);}catch(e){document.getElementById('pipelines').innerHTML=
+'<span class="dim">pipelines fetch failed: '+esc(String(e))+'</span>';}}
 poll();
 pollItems();setInterval(pollItems,5000);
 initStageEvents();
 initRetryEvents();
 pollScorecards();setInterval(pollScorecards,5000);
 pollMetrics();setInterval(pollMetrics,5000);
+pollPipelines();setInterval(pollPipelines,5000);
 </script></body></html>
 """#;

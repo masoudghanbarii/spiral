@@ -23,12 +23,13 @@ use spiral_core::trigger_engine::{EventKind, HandoffPointer, TriggerAction, Trig
 use spiral_core::{
     app::{
         detail, factory_view, glyph, update, AppState, Effect, FactoryView, Filter, InspectorTab,
-        MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PaletteState, ReactorHealth,
-        RunTail, RunView, Screen, StateGroup, StreamHealth, Toast, TriggerDraft, TriggersCounts,
-        TriggersView,
+        MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PaletteState, PipelinesView,
+        ReactorHealth, RunTail, RunView, Screen, StateGroup, StreamHealth, Toast, TriggerDraft,
+        TriggersCounts, TriggersView,
     },
     dora::{DoraReport, DoraRow},
     factory::Factory,
+    pipeline::{LiveLoop, PipelineDefinition},
     scorecard::{Outcome, Scorecard},
     serde_json::json,
 };
@@ -137,6 +138,8 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         factory: None,
         factory_errors: None,
         triggers: None,
+        pipelines: None,
+        pipeline_body: String::new(),
         merge_gate: None,
         dora: None,
         integrations: None,
@@ -2159,4 +2162,198 @@ fn the_dora_report_folds_in_through_its_message() {
     // failure does not blank the screen.
     update(&mut state, Msg::DoraLoaded(Err("store closed".into())));
     assert!(state.dora.is_some());
+}
+
+// -- The pipelines screen (issue #206) ------------------------------------
+
+/// One definition, as the worker would have answered
+/// `Msg::PipelinesLoaded` with: a run probe wrapped in an
+/// expression-breaking loop, capped at five iterations.
+fn pipeline_definition() -> PipelineDefinition {
+    spiral_core::serde_json::from_str(PIPELINE_DOCUMENT).expect("the pipeline definition parses")
+}
+
+/// The pipelines screen's document: the JSON the definition form types
+/// and the definition the fold carries out.
+const PIPELINE_DOCUMENT: &str = r#"{
+  "schema": 1,
+  "name": "retry-loop",
+  "steps": [
+    {
+      "kind": "loop",
+      "name": "iterate",
+      "body": [
+        {"kind": "run", "name": "probe", "run": "probe"}
+      ],
+      "break_when": {"when": "expression", "condition": "passed"},
+      "max_iterations": 5
+    }
+  ]
+}"#;
+
+/// One live loop, as the trace fold would answer with: the third
+/// iteration of the definition's loop, in flight on item #206's run 7
+/// for 90 seconds.
+fn live_loop() -> LiveLoop {
+    LiveLoop {
+        pipeline: "retry-loop".into(),
+        loop_name: "iterate".into(),
+        item: Some("masoudghanbarii/spiral#206".into()),
+        run: Some(7),
+        iteration: 3,
+        status: "ran".into(),
+        break_when: Some("expression=passed".into()),
+        elapsed_s: 90.0,
+        done: false,
+    }
+}
+
+/// The pipelines view under one stored definition and one live loop.
+fn pipelines_view() -> PipelinesView {
+    PipelinesView {
+        present: true,
+        definitions: vec![pipeline_definition()],
+        loops: vec![live_loop()],
+    }
+}
+
+/// The pipelines screen's state (issue #206): the view the worker would
+/// have answered with, on the Pipelines screen.
+fn pipelines_state() -> AppState {
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Pipelines;
+    state.pipelines = Some(pipelines_view());
+    state
+}
+
+#[test]
+fn the_pipelines_screen_lists_the_definitions_and_their_live_loops() {
+    let view = sized_harness(pipelines_state(), egui::vec2(1024.0, 1600.0));
+
+    view.get_by_label("Pipeline definitions");
+    // The one definition's row: name, step count, loop count, delete.
+    view.get_by_label("Definitions (1)");
+    // The definition's name paints twice — the definitions row and
+    // the live loop's pipeline cell.
+    assert_eq!(
+        view.query_all(By::new().label("retry-loop")).count(),
+        2,
+        "the definition and its live loop both name it"
+    );
+    view.get_by_label("Delete");
+    // The live loop's row, whole: identity, iteration, in-flight
+    // status and its running elapsed time.
+    view.get_by_label("Live loops (1)");
+    view.get_by_label("iterate");
+    view.get_by_label("masoudghanbarii/spiral#206");
+    view.get_by_label("3");
+    view.get_by_label("ran");
+    view.get_by_label("90s");
+    // The definition form, ready for the operator's document.
+    view.get_by_label("Definition");
+    view.get_by_label("Store definition");
+    view.get_by_label_contains("steps");
+}
+
+#[test]
+fn the_pipelines_screen_hints_when_the_artifact_is_absent_or_the_view_is_away() {
+    // A view answered but `present: false`: the artifact is strictly
+    // opt-in and the screen says what creates it.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Pipelines;
+    state.pipelines = Some(PipelinesView {
+        present: false,
+        definitions: Vec::new(),
+        loops: Vec::new(),
+    });
+    let view = harness(state);
+    view.get_by_label_contains("Storing a definition creates it");
+    view.get_by_label("No definitions stored yet.");
+    view.get_by_label("No loop runs recorded yet.");
+
+    // Without any view yet (the worker has not answered) the screen
+    // says so instead.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Pipelines;
+    let view = harness(state);
+    view.get_by_label("No pipelines loaded yet.");
+}
+
+#[test]
+fn clicking_pipelines_in_the_sidebar_switches_the_screen() {
+    let mut view = sized_harness(state_with(three_items(), None), egui::vec2(1024.0, 1200.0));
+
+    // The sidebar entry switches the central panel to the pipelines.
+    view.get_by_label("Pipelines").click();
+    view.run();
+
+    assert_eq!(view.state().screen, Screen::Pipelines);
+    // The view arrives with the worker's load; until then the screen
+    // says so.
+    view.get_by_label("No pipelines loaded yet.");
+
+    // And with a view answered, the definitions show.
+    let mut state = state_with(three_items(), None);
+    update(&mut state, Msg::ShowScreen(Screen::Pipelines));
+    update(&mut state, Msg::PipelinesLoaded(Ok(pipelines_view())));
+    let view = harness(state);
+    view.get_by_label("Pipeline definitions");
+    assert_eq!(
+        view.query_all(By::new().label("retry-loop")).count(),
+        2,
+        "the definition and its live loop both name it"
+    );
+}
+
+#[test]
+fn storing_a_valid_document_toasts_and_empties_the_form() {
+    let mut view = sized_harness(pipelines_state(), egui::vec2(1024.0, 1600.0));
+
+    // The operator types the whole document into the definition form
+    // (its one multiline field), then stores it.
+    view.get_by_role(Role::MultilineTextInput).focus();
+    view.run();
+    view.get_by_role(Role::MultilineTextInput)
+        .type_text(PIPELINE_DOCUMENT);
+    view.run();
+    view.get_by_label("Store definition").click();
+    view.run();
+
+    // The fold carried the parsed definition out and emptied the form;
+    // the toast says the store is underway.
+    assert_eq!(view.state().pipeline_body, String::new());
+    assert!(view
+        .state()
+        .toast
+        .as_ref()
+        .is_some_and(|toast| toast.ok && toast.text.contains("Storing pipeline retry-loop")));
+}
+
+#[test]
+fn an_invalid_document_stays_on_the_form_with_the_folds_words() {
+    let mut view = sized_harness(pipelines_state(), egui::vec2(1024.0, 1600.0));
+
+    // A loop step without its body: a parse-shaped document the
+    // engine's own validator refuses.
+    view.get_by_role(Role::MultilineTextInput).focus();
+    view.run();
+    view.get_by_role(Role::MultilineTextInput).type_text(
+        r#"{"schema":1,"name":"retry-loop","steps":[{"kind":"loop","name":"iterate","break_when":{"when":"expression","condition":"passed"},"max_iterations":5}]}"#,
+    );
+    view.run();
+    view.get_by_label("Store definition").click();
+    view.run();
+
+    // The refusal is the toast; the document stays on the form.
+    let toast = view.state().toast.clone().expect("the refusal toasts");
+    assert!(!toast.ok, "the refusal toast is an error: {}", toast.text);
+    assert!(
+        toast.text.contains("body"),
+        "the toast names the missing body: {}",
+        toast.text
+    );
+    assert!(
+        !view.state().pipeline_body.is_empty(),
+        "the invalid document stayed on the form"
+    );
 }

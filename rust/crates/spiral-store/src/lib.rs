@@ -16,6 +16,7 @@ pub mod intake_claims;
 pub mod migrate;
 pub mod observability_store;
 pub mod owner_directory;
+pub mod pipeline_store;
 pub mod provenance;
 pub mod regressions;
 pub mod run_logs;

@@ -75,6 +75,7 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             Screen::MergeGate => merge_gate_screen(state, ui),
             Screen::Dora => dora_screen(state, ui),
             Screen::Integrations => integrations_screen(state, ui),
+            Screen::Pipelines => pipelines_screen(state, ui),
         });
     });
 
@@ -309,6 +310,15 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         .clicked()
     {
         msgs.push(Msg::ShowScreen(Screen::Integrations));
+    }
+    // The pipelines entry (issue #206): the iterative definitions and
+    // their live loop folds.
+    ui.add_space(2.0);
+    if ui
+        .selectable_label(state.screen == Screen::Pipelines, "Pipelines")
+        .clicked()
+    {
+        msgs.push(Msg::ShowScreen(Screen::Pipelines));
     }
 
     msgs
@@ -1050,6 +1060,116 @@ fn triggers_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
                 .collect::<Vec<_>>()
                 .join(" · "),
         );
+    });
+
+    msgs
+}
+
+/// The pipelines screen (issue #206): the stored iterative definitions
+/// one row each with their delete, the live loop folds the trace holds
+/// (newest span per pipeline-item-run-loop deciding), and the JSON
+/// form the operator stores a definition with — the fold parses and
+/// validates through the store's own path, the paint only forwards the
+/// edit and submit.
+fn pipelines_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    ui.heading("Pipeline definitions");
+    let mut msgs = Vec::new();
+
+    let Some(view) = &state.pipelines else {
+        ui.label("No pipelines loaded yet.");
+        return msgs;
+    };
+    if !view.present {
+        ui.label("The store holds no `pipelines/` artifact yet. Storing a definition creates it.");
+    }
+
+    ScrollArea::vertical().show(ui, |ui| {
+        // The definitions table, one row per definition, with its
+        // delete button.
+        ui.add_space(4.0);
+        ui.heading(format!("Definitions ({})", view.definitions.len()));
+        if view.definitions.is_empty() {
+            ui.label("No definitions stored yet.");
+        }
+        egui::Grid::new("pipeline_definitions")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("name");
+                ui.strong("steps");
+                ui.strong("loops");
+                ui.strong("");
+                ui.end_row();
+                for definition in &view.definitions {
+                    let loops = definition
+                        .steps
+                        .iter()
+                        .filter(|step| step.kind == "loop")
+                        .count();
+                    ui.label(&definition.name);
+                    ui.label(format!("{}", definition.steps.len()));
+                    ui.label(format!("{loops}"));
+                    if ui.button("Delete").clicked() {
+                        msgs.push(Msg::DeletePipeline(definition.name.clone()));
+                    }
+                    ui.end_row();
+                }
+            });
+
+        // The live loops fold (issue #206): one row per
+        // (pipeline, item, run, loop) the trace holds — `ran` rows are
+        // the in-flight loops, their elapsed time running.
+        ui.add_space(8.0);
+        ui.heading(format!("Live loops ({})", view.loops.len()));
+        if view.loops.is_empty() {
+            ui.label("No loop runs recorded yet.");
+        }
+        egui::Grid::new("pipeline_loops")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("pipeline");
+                ui.strong("loop");
+                ui.strong("item");
+                ui.strong("run");
+                ui.strong("iteration");
+                ui.strong("status");
+                ui.strong("elapsed");
+                ui.end_row();
+                for live in &view.loops {
+                    ui.label(&live.pipeline);
+                    ui.label(&live.loop_name);
+                    ui.label(live.item.clone().unwrap_or_else(|| "—".into()));
+                    ui.label(
+                        live.run
+                            .map(|run| run.to_string())
+                            .unwrap_or_else(|| "—".into()),
+                    );
+                    ui.label(format!("{}", live.iteration));
+                    ui.label(&live.status);
+                    ui.label(format!("{:.0}s", live.elapsed_s));
+                    ui.end_row();
+                }
+            });
+
+        // The definition form (issue #206): the JSON document, an edit
+        // away from the fold's parse and validate. A valid submit goes
+        // out to the worker; an invalid one stays on the form with the
+        // toast's words.
+        ui.add_space(8.0);
+        ui.heading("Definition");
+        let mut body = state.pipeline_body.clone();
+        let response = ui.add(
+            egui::TextEdit::multiline(&mut body)
+                .desired_rows(8)
+                .desired_width(ui.available_width() - 8.0)
+                .code_editor()
+                .hint_text(r#"{"schema": 1, "name": "…", "steps": [ … ]}"#),
+        );
+        if response.changed() {
+            msgs.push(Msg::SetPipelineBody(body));
+        }
+        if ui.button("Store definition").clicked() {
+            msgs.push(Msg::SubmitPipelineBody);
+        }
     });
 
     msgs

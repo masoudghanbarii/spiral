@@ -51,6 +51,7 @@ pub mod model_fallback;
 pub mod observability;
 pub mod owners;
 pub mod permissions;
+pub mod pipeline;
 pub mod provenance;
 pub mod quality;
 pub mod reconcile;

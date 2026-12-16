@@ -50,6 +50,7 @@ use crate::experiment::{experiments_from_spans, Experiment};
 use crate::factory::{Budgets, Factory, Mode};
 use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
 use crate::observability::IntegrationsView;
+use crate::pipeline::{LiveLoop, PipelineDefinition};
 use crate::run_summary::{self, SnapshotStatus};
 use crate::scorecard::{attr_arr, attr_str, scorecards, Outcome, Scorecard};
 use crate::signatures::{top_signatures, SignatureCount};
@@ -1288,6 +1289,12 @@ pub fn commands() -> Vec<Command> {
             needs_text: false,
         },
         Command {
+            id: "show_pipelines",
+            title: "Show: pipeline definitions",
+            needs_item: false,
+            needs_text: false,
+        },
+        Command {
             id: "show_work_items",
             title: "Show: work items",
             needs_item: false,
@@ -1410,6 +1417,10 @@ pub enum Screen {
     /// catalog's destinations and the fan-out's per-destination
     /// delivery health, with the transitions-by-state counters.
     Integrations,
+    /// The pipeline definitions view (issue #206): the stored
+    /// iterative pipeline definitions, the live loop folds the trace
+    /// holds, and the JSON form the operator stores a definition with.
+    Pipelines,
 }
 
 /// The merge-gate screen's rule row (issue #235): core's copy of the
@@ -1520,6 +1531,24 @@ pub struct TriggerDraft {
     pub action: String,
 }
 
+/// The pipelines screen's data (issue #206): what a
+/// `Msg::PipelinesLoaded` delivered — whether the store home holds the
+/// `pipelines/` artifact, every stored definition in store order and
+/// the live loop folds the trace holds right now. Core's own shape,
+/// built from [`crate::pipeline`]'s own types.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PipelinesView {
+    /// Whether the store home holds the `pipelines/` artifact. A store
+    /// without it shows the setup hint.
+    pub present: bool,
+    /// Every stored definition, ordered by name.
+    pub definitions: Vec<PipelineDefinition>,
+    /// The live loop folds: in-flight loops with their elapsed time,
+    /// stopped loops with their final iteration — newest span per
+    /// (pipeline, item, run, loop) decides ([`live_loops`]).
+    pub loops: Vec<LiveLoop>,
+}
+
 /// Everything the app window shows (ADR-0001 A1 → A2). The pure fold of
 /// all messages this session received; the fold [`update`] owns.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1584,6 +1613,16 @@ pub struct AppState {
     /// The trigger rules view (issue #131), once `Msg::TriggersLoaded`
     /// delivered it; `None` until the first load — the screen says so.
     pub triggers: Option<TriggersView>,
+    /// The pipeline definitions view (issue #206), once
+    /// `Msg::PipelinesLoaded` delivered it; `None` until the first
+    /// load — the screen says so.
+    pub pipelines: Option<PipelinesView>,
+    /// The pipelines screen's definition form (issue #206): the JSON
+    /// document the operator has typed so far. Validated on submit in
+    /// the fold — the store's own parse and [`crate::pipeline`]'s
+    /// [`crate::pipeline::pipeline_errors`], the one path — and carried
+    /// out as [`Effect::StorePipeline`].
+    pub pipeline_body: String,
     /// The merge-gate view (issue #235), once `Msg::MergeGateLoaded`
     /// delivered it; `None` until the first load — the screen says so.
     pub merge_gate: Option<MergeGateView>,
@@ -1729,6 +1768,26 @@ pub enum Msg {
     /// `Effect::CreateTrigger`/`Effect::DeleteTrigger` finished: the
     /// toast's words both ways, then a fresh `Effect::LoadTriggers`.
     TriggersWritten(Result<String, String>),
+    // -- Pipeline definitions (issue #206) --------------------------------
+    /// `Effect::LoadPipelines` finished: the definitions and live
+    /// loops view, or the read error the screen shows.
+    PipelinesLoaded(Result<PipelinesView, String>),
+    /// The operator typed into the pipelines screen's definition form:
+    /// the whole JSON document, replaced.
+    SetPipelineBody(String),
+    /// The operator submitted the definition form: the fold parses the
+    /// JSON through the store's own document type and the
+    /// [`crate::pipeline::pipeline_errors`] report; an invalid
+    /// document stays on the form as a toast, a valid one goes out as
+    /// [`Effect::StorePipeline`] and the form empties.
+    SubmitPipelineBody,
+    /// The operator clicked a definition row's delete: the definition
+    /// goes out as [`Effect::DeletePipeline`], then
+    /// `Msg::PipelinesWritten` toasts and re-reads.
+    DeletePipeline(String),
+    /// `Effect::StorePipeline`/`Effect::DeletePipeline` finished: the
+    /// toast's words both ways, then a fresh `Effect::LoadPipelines`.
+    PipelinesWritten(Result<String, String>),
     /// The operator pressed the manual-run button (issue #141): the
     /// fold checks the same `force_start::status` the button renders
     /// from and lets only an allowed press out, as
@@ -1833,6 +1892,18 @@ pub enum Effect {
     /// Delete one trigger rule by id (issue #131), answered with
     /// `Msg::TriggersWritten`.
     DeleteTrigger(String),
+    /// Read the pipelines view (issue #206): the `pipelines/`
+    /// artifact's definitions plus the trace store's live loop folds,
+    /// answered with `Msg::PipelinesLoaded`.
+    LoadPipelines,
+    /// Store one pipeline definition through the worker (issue #206):
+    /// definitions are configuration, not spans — the app's read-only
+    /// contract on the trace store (ADR-0001 D15) constrains the spans
+    /// only. Answered with `Msg::PipelinesWritten`.
+    StorePipeline(PipelineDefinition),
+    /// Delete one pipeline definition by name (issue #206), answered
+    /// with `Msg::PipelinesWritten`.
+    DeletePipeline(String),
     /// Force-start one work item through the serve process's JSON API
     /// (issue #141): the app performs the manual run the way it
     /// performs every other human action — through a subprocess edge,
@@ -2638,6 +2709,75 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 Vec::new()
             }
         },
+        Msg::PipelinesLoaded(Ok(view)) => {
+            // A fresh view replaces everything the screen holds.
+            state.pipelines = Some(view);
+            Vec::new()
+        }
+        Msg::PipelinesLoaded(Err(_)) => {
+            // The read does not land: keep the last good view so a
+            // transient read failure does not blank the screen (the
+            // same posture the trigger reads hold).
+            Vec::new()
+        }
+        Msg::SetPipelineBody(body) => {
+            state.pipeline_body = body;
+            Vec::new()
+        }
+        Msg::SubmitPipelineBody => {
+            // The document validates exactly once, here, through the
+            // store's own path: serde's document shape, then the
+            // [`crate::pipeline::pipeline_errors`] report. An invalid
+            // document stays on the form (the toast says why), a valid
+            // one goes out to the worker and the form empties.
+            let body = state.pipeline_body.clone();
+            let definition = match serde_json::from_str::<PipelineDefinition>(&body) {
+                Ok(definition) => definition,
+                Err(e) => {
+                    state.toast = Some(Toast {
+                        ok: false,
+                        text: format!("the definition is not valid JSON: {e}"),
+                        since: state.now,
+                    });
+                    return Vec::new();
+                }
+            };
+            let errors = crate::pipeline::pipeline_errors(&definition);
+            if !errors.is_empty() {
+                state.toast = Some(Toast {
+                    ok: false,
+                    text: errors.join("; "),
+                    since: state.now,
+                });
+                return Vec::new();
+            }
+            state.pipeline_body = String::new();
+            state.toast = Some(Toast {
+                ok: true,
+                text: format!("Storing pipeline {}", definition.name),
+                since: state.now,
+            });
+            vec![Effect::StorePipeline(definition)]
+        }
+        Msg::DeletePipeline(name) => vec![Effect::DeletePipeline(name)],
+        Msg::PipelinesWritten(result) => match result {
+            Ok(text) => {
+                state.toast = Some(Toast {
+                    ok: true,
+                    text,
+                    since: state.now,
+                });
+                vec![Effect::LoadPipelines]
+            }
+            Err(text) => {
+                state.toast = Some(Toast {
+                    ok: false,
+                    text,
+                    since: state.now,
+                });
+                Vec::new()
+            }
+        },
         // The manual-run button (issue #141): the press folds through
         // the very `force_start::status` read the JSON API answers
         // with, over the very spans the detail holds — trigger rules
@@ -2811,6 +2951,12 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 if state.screen == Screen::Factory {
                     effects.push(Effect::LoadFactory);
                 }
+                // The pipelines screen refreshes with the rest
+                // (issue #206): its live loops run on their own and the
+                // elapsed times move with them.
+                if state.screen == Screen::Pipelines {
+                    effects.push(Effect::LoadPipelines);
+                }
             }
             // The manual-run press pulse (issue #141) ages out like the
             // toast does: a short confirmation, then the reloaded trace
@@ -2930,6 +3076,11 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
                 if let Some(item) = &state.selected {
                     effects.push(Effect::LoadDetail(item.clone()));
                 }
+                // The pipelines screen refreshes with the rest
+                // (issue #206): its live loops run on their own.
+                if state.screen == Screen::Pipelines {
+                    effects.push(Effect::LoadPipelines);
+                }
                 effects
             }
             // The screens ([A6], issue #39): switching to the factory
@@ -2937,6 +3088,7 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
             // nothing — their load keeps ticking.
             "show_factory" => show_screen(state, Screen::Factory),
             "show_triggers" => show_screen(state, Screen::Triggers),
+            "show_pipelines" => show_screen(state, Screen::Pipelines),
             "show_work_items" => show_screen(state, Screen::WorkItems),
             "show_integrations" => show_screen(state, Screen::Integrations),
             _ => Vec::new(),
@@ -2970,6 +3122,8 @@ fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
         vec![Effect::LoadDora]
     } else if screen == Screen::Integrations {
         vec![Effect::LoadIntegrations]
+    } else if screen == Screen::Pipelines {
+        vec![Effect::LoadPipelines]
     } else {
         Vec::new()
     }
@@ -3272,6 +3426,38 @@ mod tests {
     use crate::experiment::ExperimentStatus;
     use crate::span::span_id;
     use serde_json::json;
+
+    /// The pipelines tests' definition documents: the valid one parses
+    /// into [`PipelineDefinition`]; the invalid one parses but
+    /// [`crate::pipeline::pipeline_errors`] refuses (a loop without a
+    /// body).
+    const LOOP_DOCUMENT: &str = r#"{
+  "schema": 1,
+  "name": "retry-loop",
+  "steps": [
+    {
+      "kind": "loop",
+      "name": "iterate",
+      "body": [
+        {"kind": "run", "name": "probe", "run": "probe"}
+      ],
+      "break_when": {"when": "expression", "condition": "passed"},
+      "max_iterations": 5
+    }
+  ]
+}"#;
+    const INVALID_LOOP_DOCUMENT: &str = r#"{
+  "schema": 1,
+  "name": "retry-loop",
+  "steps": [
+    {
+      "kind": "loop",
+      "name": "iterate",
+      "break_when": {"when": "expression", "condition": "passed"},
+      "max_iterations": 5
+    }
+  ]
+}"#;
 
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
@@ -5010,6 +5196,7 @@ mod tests {
                 "refresh",
                 "show_factory",
                 "show_triggers",
+                "show_pipelines",
                 "show_work_items",
             ]
         );
@@ -5023,6 +5210,7 @@ mod tests {
                 "refresh",
                 "show_factory",
                 "show_triggers",
+                "show_pipelines",
                 "show_work_items"
             ]
         );
@@ -5031,8 +5219,13 @@ mod tests {
     #[test]
     fn the_query_narrows_and_ranks_the_rows() {
         // The query `hold` matches both holds; the one whose name *is*
-        // the query leads — an equal-span, earlier hit.
-        assert_eq!(matched_ids("hold", true), vec!["hold", "release_hold"]);
+        // the query leads — an equal-span, earlier hit. (The pipelines
+        // screen's title picks up a `h…o…l…d` subsequence through
+        // "Show" + "…l…" + "definitions" and trails the true hits.)
+        assert_eq!(
+            matched_ids("hold", true),
+            vec!["hold", "release_hold", "show_pipelines"]
+        );
 
         // Characters in order, not contiguously: `cfr` walks "Clear
         // filters" (c…f…r).
@@ -6309,6 +6502,146 @@ mod tests {
         assert!(
             effects.contains(&Effect::LoadTriggers),
             "the tick re-reads the rules view"
+        );
+    }
+
+    fn loop_definition() -> PipelineDefinition {
+        serde_json::from_str(LOOP_DOCUMENT).expect("the loop definition parses")
+    }
+
+    /// The pipelines fold installs its view and routes its writes
+    /// (issue #206): `show_pipelines` asks for the read, a loaded view
+    /// installs whole, a valid submit carries the definition out and
+    /// empties the form, a write's answer toasts and re-reads.
+    #[test]
+    fn the_pipelines_fold_installs_its_view_and_routes_the_form() {
+        let mut state = AppState::default();
+
+        // The screen switch asks for the read (the navigation path).
+        let effects = update(&mut state, Msg::ShowScreen(Screen::Pipelines));
+        assert_eq!(state.screen, Screen::Pipelines);
+        assert_eq!(effects, vec![Effect::LoadPipelines]);
+
+        // The read answer installs the view.
+        let view = PipelinesView {
+            present: true,
+            definitions: vec![loop_definition()],
+            loops: vec![],
+        };
+        assert!(update(&mut state, Msg::PipelinesLoaded(Ok(view.clone()))).is_empty());
+        assert_eq!(state.pipelines, Some(view));
+
+        // The form editing is a plain replace.
+        update(
+            &mut state,
+            Msg::SetPipelineBody(LOOP_DOCUMENT.trim().to_string()),
+        );
+        assert_eq!(
+            state.pipeline_body,
+            LOOP_DOCUMENT.trim(),
+            "the body recorded the edit"
+        );
+
+        // The valid submit carries the parsed definition out and
+        // empties the form.
+        let effects = update(&mut state, Msg::SubmitPipelineBody);
+        assert_eq!(state.pipeline_body, String::new(), "the form emptied");
+        assert_eq!(
+            effects,
+            vec![Effect::StorePipeline(loop_definition())],
+            "the parsed definition went out"
+        );
+        assert!(state.toast.as_ref().is_some_and(|toast| toast.ok));
+
+        // The write's answer toasts and re-reads the definitions.
+        let effects = update(
+            &mut state,
+            Msg::PipelinesWritten(Ok("Stored pipeline retry-loop".into())),
+        );
+        assert_eq!(effects, vec![Effect::LoadPipelines]);
+        assert!(state.toast.as_ref().is_some_and(|toast| toast.ok));
+
+        // A failed write toasts the error and asks for no re-read.
+        assert!(update(
+            &mut state,
+            Msg::PipelinesWritten(Err("pipeline write failed".into()))
+        )
+        .is_empty());
+        assert!(state.toast.as_ref().is_some_and(|toast| !toast.ok));
+    }
+
+    /// The submit validates through the engine's own
+    /// [`crate::pipeline::pipeline_errors`]: a rejected document stays
+    /// on the form with the reason's toast, and no effect goes out.
+    #[test]
+    fn an_invalid_pipeline_body_stays_on_the_form() {
+        let mut state = AppState {
+            pipeline_body: INVALID_LOOP_DOCUMENT.to_string(),
+            ..AppState::default()
+        };
+
+        assert!(update(&mut state, Msg::SubmitPipelineBody).is_empty());
+        assert!(state.toast.as_ref().is_some_and(|toast| !toast.ok));
+        assert_eq!(
+            state.pipeline_body, INVALID_LOOP_DOCUMENT,
+            "the invalid draft stayed"
+        );
+
+        // Not-a-JSON refuses too, with its own words.
+        state.pipeline_body = "{".into();
+        assert!(update(&mut state, Msg::SubmitPipelineBody).is_empty());
+        let toast = state.toast.expect("the json toast");
+        assert!(
+            toast.text.contains("not valid JSON"),
+            "the toast says why: {}",
+            toast.text
+        );
+    }
+
+    /// A delete routes out by name and its answer re-reads.
+    #[test]
+    fn deleting_a_pipeline_routes_by_name_and_rereads() {
+        let mut state = AppState::default();
+        assert_eq!(
+            update(&mut state, Msg::DeletePipeline("retry-loop".into())),
+            vec![Effect::DeletePipeline("retry-loop".into())]
+        );
+        let effects = update(
+            &mut state,
+            Msg::PipelinesWritten(Ok("Deleted pipeline retry-loop".into())),
+        );
+        assert_eq!(effects, vec![Effect::LoadPipelines]);
+        assert!(state.toast.as_ref().is_some_and(|toast| toast.ok));
+    }
+
+    /// The pipelines screen re-reads on the load tick's cadence:
+    /// showing it makes the tick carry `LoadPipelines` while the live
+    /// loops run.
+    #[test]
+    fn the_pipelines_screen_refreshes_on_the_tick_cadence() {
+        let mut state = AppState::default();
+        update(&mut state, Msg::ShowScreen(Screen::Pipelines));
+        update(&mut state, Msg::Tick(0));
+        let effects = update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS + 1));
+        assert!(
+            effects.contains(&Effect::LoadPipelines),
+            "the tick re-reads the pipelines view"
+        );
+        // The manual refresh asks for it too when the screen shows.
+        let mut state = AppState::default();
+        update(&mut state, Msg::ShowScreen(Screen::Pipelines));
+        let effects = run_command(
+            &mut state,
+            Command {
+                id: "refresh",
+                title: "Fresh reads",
+                needs_item: false,
+                needs_text: false,
+            },
+        );
+        assert!(
+            effects.contains(&Effect::LoadPipelines),
+            "the refresh asks for the pipelines read"
         );
     }
 }

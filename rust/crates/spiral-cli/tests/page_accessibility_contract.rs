@@ -129,3 +129,25 @@ fn the_board_headers_are_real_buttons() {
         "the delegated click lives"
     );
 }
+
+/// The pipelines section (issue #206): the definitions and the live
+/// loop folds read from the control-plane endpoints with their own
+/// poller, one pinned `now` per read keeps the elapsed times honest,
+/// and every empty state says what it is instead of a blank panel.
+#[test]
+fn the_pipelines_section_reads_the_control_plane() {
+    let text = page();
+    for needle in [
+        "<h2>Pipelines</h2><div class=\"panel\" id=\"pipelines\"></div>",
+        "async function pollPipelines(",
+        "function renderPipelines(",
+        "'/api/pipelines'",
+        "'/status?now='+now",
+        "no pipelines artifact yet — the first stored definition creates it",
+        "no pipeline definitions yet",
+        "no live loops in the trace store",
+        "live loops (",
+    ] {
+        assert!(text.contains(needle), "the page misses {needle}");
+    }
+}
