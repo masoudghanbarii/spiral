@@ -7,6 +7,7 @@ pub mod action_catalog;
 pub mod action_class;
 pub mod admission;
 pub mod app;
+pub mod archive;
 pub mod assignment;
 pub mod attribution;
 pub mod authz;

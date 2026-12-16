@@ -59,6 +59,14 @@ pub enum ItemState {
     /// runs, this run published only its portion. Not a failure; the
     /// item waits for the rest.
     Partial,
+    /// The operator's archive (issue #189): the work item is put away —
+    /// out of the active boards — until an explicit `restored` span
+    /// brings it back. The restore returns the item to the state it
+    /// held at the archive moment (a never-started one re-enters as
+    /// [`ItemState::Queued`]); every later ambient span folds the item
+    /// back to `Archived` until then, so it can never silently vanish
+    /// from the API — it sits in the archived view, timeline readable.
+    Archived,
 }
 
 impl ItemState {
@@ -83,6 +91,7 @@ impl ItemState {
             ItemState::RolledBack => "rolled_back",
             ItemState::Interrupted => "interrupted",
             ItemState::Partial => "partial",
+            ItemState::Archived => "archived",
         }
     }
 
@@ -105,6 +114,7 @@ impl ItemState {
             "rolled_back" => Some(ItemState::RolledBack),
             "interrupted" => Some(ItemState::Interrupted),
             "partial" => Some(ItemState::Partial),
+            "archived" => Some(ItemState::Archived),
             _ => None,
         }
     }
@@ -319,6 +329,18 @@ pub struct ItemView {
     /// later refusal replaces the earlier reasons wholesale.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merge_refusal_reasons: Vec<String>,
+    /// The work item is archived (issue #189): an `archived` span put it
+    /// away and no `restored` span has brought it back yet. Additive over
+    /// the pre-#189 view: a false never serialises, so an unarchived
+    /// item's JSON is byte-identical to what it was.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+}
+
+/// `skip_serializing_if` for the archive flag (issue #189): a false never
+/// serialises, so a pre-#189 view's JSON is unchanged.
+fn is_false(flag: &bool) -> bool {
+    !*flag
 }
 
 /// `skip_serializing_if` for the CI feedback round counter (issue #212):
@@ -404,6 +426,12 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     let mut run_log_names: BTreeMap<u64, String> = BTreeMap::new();
     let mut stop_run: Option<u64> = None;
     let mut last_ts_key: Option<TsKey> = None;
+    // The archive bookkeeping (issue #189): whether an `archived` span was
+    // folded and no `restored` span brought it back yet, and the state the
+    // item held at that archive moment — the restore's return target
+    // (`None`, a never-started item, restores to `Queued`).
+    let mut archived = false;
+    let mut pre_archive: Option<ItemState> = None;
 
     for span in spans {
         // last_ts: the newest span's ts. Ties (same key) pick the later
@@ -537,6 +565,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                         | Some(ItemState::Live)
                         | Some(ItemState::Closed)
                         | Some(ItemState::RolledBack)
+                        | Some(ItemState::Archived)
                 ) {
                     state = Some(ItemState::Building);
                 }
@@ -746,6 +775,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                         | Some(ItemState::Closed)
                         | Some(ItemState::Live)
                         | Some(ItemState::RolledBack)
+                        | Some(ItemState::Archived)
                 ) {
                     state = Some(ItemState::Building);
                 }
@@ -768,6 +798,29 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // mid queue, or the fleet's access said no — parks the
             // item, deterministic in both directions.
             "run_denied" => state = Some(ItemState::Parked),
+            // The operator's archive (issue #189): the span puts the item
+            // away. The archive moment's state is remembered for the
+            // restore, and the post-arm clamp below holds the item at
+            // `Archived` against every later ambient span until the
+            // restore comes — a re-archive while archived is inert.
+            "archived" => {
+                if !archived {
+                    archived = true;
+                    pre_archive = state;
+                }
+            }
+            // The restore (issue #189): only an archived item moves — a
+            // `restored` span on a live item is a no-op (the server's
+            // plan layer refuses it explicitly, and the fold stays
+            // deterministic in both directions). The return state is the
+            // archive moment's own; a never-started item re-enters as
+            // `Queued`.
+            "restored" => {
+                if archived {
+                    archived = false;
+                    state = Some(pre_archive.unwrap_or(ItemState::Queued));
+                }
+            }
             "issue_closed" => state = Some(ItemState::Closed),
             "issue_reopened" => {
                 view.reopened = true;
@@ -867,6 +920,17 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             _ => {}
         }
 
+        // The archive clamp (issue #189): while an item is archived and
+        // unrestored, every later ambient span (a replayed webhook, a CI
+        // record, a fresh run record) folds the state back to `Archived`
+        // — the item is out of the active board no matter what arrives.
+        // The clamp runs before the transition trace, so the ambient
+        // spans record no fake state moves: the item's own archive and
+        // restore spans are the only transitions of an archived item.
+        if archived {
+            state = Some(ItemState::Archived);
+        }
+
         // The transition trace (issue #209): a state move gets one
         // record here — the exact span that caused it, before and
         // after. The trace is pure bookkeeping: with no sink the fold
@@ -962,6 +1026,10 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         .or_else(|| view.runs.last().copied());
         view.failure_log = run.and_then(|run| run_log_names.get(&run).cloned());
     }
+    // The archive flag (issue #189): the fold's own archive bookkeeping —
+    // the view's one copy of it, read by the API's status filter, the
+    // dashboard's archived board and the restore plan.
+    view.archived = archived;
     view.state = state;
     view
 }

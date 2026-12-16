@@ -40,7 +40,7 @@ use spiral_core::scheduler::{self as scheduler, SchedItem, SchedulingConfig};
 use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
 use spiral_core::span::{span_id, ts_key, ItemRef, Span, Stage};
 use spiral_core::stage_history::{latest_run_status, parse_stage, RunStatus, CHAIN_DEPTH};
-use spiral_core::state::{self, ItemView};
+use spiral_core::state::{self, ItemState, ItemView};
 use spiral_core::sync_plan::{SyncAttemptId, SyncPlanError};
 use spiral_core::trigger_engine::{EventKind, TriggerAction, TriggerRule};
 use spiral_store::pipeline_store;
@@ -1179,7 +1179,26 @@ fn api_lifecycle(options: &Options) -> Vec<u8> {
 }
 
 /// GET /api/workitems (ADR-0001 F4) — never crash the server on bad data.
-fn api_workitems(options: &Options, credential: &RequestCredential) -> Vec<u8> {
+///
+/// The `?status=` filter (issue #189): one or more item-state words
+/// (`?status=archived,closed` — comma-separated, or repeated params)
+/// narrow the payload to rows folded in those states, an archived item
+/// included whenever it is asked for. No filter serves the whole board,
+/// every state included — an archived item is never dropped from the
+/// default read. An unparsable word is a 400 naming the spellings.
+fn api_workitems(options: &Options, credential: &RequestCredential, query: &str) -> Vec<u8> {
+    let status_filter = match parse_status_filter(query) {
+        Ok(status_filter) => status_filter,
+        Err(message) => {
+            return send(
+                400,
+                serde_json::json!({"error": "bad_status", "message": message})
+                    .to_string()
+                    .as_bytes(),
+                "application/json; charset=utf-8",
+            )
+        }
+    };
     let home = options.home.clone();
     let mut payload = match std::panic::catch_unwind(|| workitems_payload(&home)) {
         Ok(p) => p,
@@ -1189,6 +1208,11 @@ fn api_workitems(options: &Options, credential: &RequestCredential) -> Vec<u8> {
             "error": "RuntimeError: workitems build panicked",
         }),
     };
+    // The status filter (issue #189): rows folded in one of the asked
+    // states survive, everything else leaves the payload.
+    if let Some(wanted) = &status_filter {
+        filter_status(&mut payload, wanted);
+    }
     // The scoped field gate (issue #124): the optional task and
     // role/creator fields ship only to callers holding the field scope.
     gate_provenance(&mut payload, credential);
@@ -1197,6 +1221,57 @@ fn api_workitems(options: &Options, credential: &RequestCredential) -> Vec<u8> {
         payload.to_string().as_bytes(),
         "application/json; charset=utf-8",
     )
+}
+
+/// The `?status=` filter of the work-items read (issue #189): the parsed
+/// item states, or `None` when the request names none. The words are the
+/// fold's own event spellings ([`ItemState::parse_event`]), decoded,
+/// comma-split, repeated params merged.
+fn parse_status_filter(query: &str) -> Result<Option<Vec<ItemState>>, String> {
+    let mut wanted: Vec<ItemState> = Vec::new();
+    for (name, value) in parse_query(query) {
+        if name != "status" {
+            continue;
+        }
+        for word in percent_decode(&value).split(',') {
+            let word = word.trim();
+            if word.is_empty() {
+                continue;
+            }
+            match ItemState::parse_event(word) {
+                Some(state) => {
+                    if !wanted.contains(&state) {
+                        wanted.push(state);
+                    }
+                }
+                None => {
+                    return Err(format!(
+                        "unknown status '{word}' — the accepted spellings are the item-state \
+                         names: seen, queued, building, verifying, review_pending, merged, \
+                         released, live, closed, answered, failed, parked, rolled_back, \
+                         interrupted, partial, archived"
+                    ))
+                }
+            }
+        }
+    }
+    Ok((!wanted.is_empty()).then_some(wanted))
+}
+
+/// Keep only the payload's rows folded in one of `wanted` (issue #189):
+/// the server-side half of the status filter. A row without a readable
+/// folded state never survives a filter — the states are the words the
+/// filter speaks.
+fn filter_status(payload: &mut Value, wanted: &[ItemState]) {
+    let Some(rows) = payload.get_mut("items").and_then(Value::as_array_mut) else {
+        return;
+    };
+    rows.retain(|row| {
+        row.get("state")
+            .and_then(Value::as_str)
+            .and_then(ItemState::parse_event)
+            .is_some_and(|state| wanted.contains(&state))
+    });
 }
 
 /// Read every work item out of the trace store and fold its spans into an
@@ -2943,6 +3018,39 @@ fn force_start_item(path: &str) -> Option<String> {
     (!encoded.is_empty()).then(|| percent_decode(encoded))
 }
 
+/// The work item an archive POST path names (`/api/items/{item}/archive`
+/// and `/api/runs/{item}/archive`, with their `/api/v1/` spellings),
+/// percent-decoded; `None` for any other POST path.
+fn archive_item(path: &str) -> Option<String> {
+    item_write_segment(path, "/archive")
+}
+
+/// The work item a restore POST path names (`/api/items/{item}/restore`
+/// and `/api/runs/{item}/restore`, with their `/api/v1/` spellings),
+/// percent-decoded; `None` for any other POST path.
+fn restore_item(path: &str) -> Option<String> {
+    item_write_segment(path, "/restore")
+}
+
+/// The `{item}` segment of an item-scoped write route: the text between
+/// one of the write prefixes (`/api/items/` and `/api/runs/`, each also
+/// under `/api/v1/`) and the verb suffix, percent-decoded.
+fn item_write_segment(path: &str, suffix: &str) -> Option<String> {
+    for prefix in [
+        "/api/v1/items/",
+        "/api/items/",
+        "/api/v1/runs/",
+        "/api/runs/",
+    ] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            if let Some(encoded) = rest.strip_suffix(suffix) {
+                return (!encoded.is_empty()).then(|| percent_decode(encoded));
+            }
+        }
+    }
+    None
+}
+
 /// Percent-decode a request-target fragment (the dashboard sends the item
 /// ref encoded: `owner%2Frepo%23115`). Invalid escapes keep their text —
 /// the item parser rejects the mess with 400.
@@ -3300,6 +3408,281 @@ fn api_force_start(
             // Every refusal is a conflict: the item, the trigger table
             // or the queue is already in the state the request would
             // fight with.
+            409,
+            serde_json::json!({"error": rejection.code(), "message": rejection.message()}),
+        ),
+    }
+}
+
+// ------------------------------------------------- archive API (#189)
+
+/// The double-submit guard window of the archive/restore endpoints
+/// (issue #189): an accepted archive (or restore) keeps its pending slot
+/// this long and a second POST inside the window is refused with a
+/// conflict instead of appending a duplicate span. The guard slots are
+/// keyed `archive:{item}` / `restore:{item}` on the same [`RetryGuard`]
+/// the retry and the manual run use, so the four write actions never
+/// collide.
+pub const ARCHIVE_GUARD_WINDOW_S: f64 = 300.0;
+
+/// The archive endpoint of issue #189: `POST /api/items/{item}/archive`
+/// puts a work item away — out of the active boards, timeline readable,
+/// restorable. The checks are the pure [`spiral_core::archive::
+/// plan_archive`]; the effect is one `archived` span appended to the
+/// store, linked to the same work item (the append-only store never
+/// rewrites what came before). The body is a required JSON object
+/// carrying the explicit confirmation — a literal `"confirm": true`;
+/// anything else is refused with 400 and **no span is ever appended**.
+/// An optional string `operator` rides the span's attrs. Responses are
+/// one JSON object with `ok` (accepted) or `error` + `message`
+/// (refused): 200 accepted, 400 bad body / missing confirmation / bad
+/// item, 409 already archived / double submit, 413 oversized body, 500
+/// the store failed. The response's `state` is `archived` — the fold's
+/// own deterministic answer.
+fn api_archive(
+    options: &Options,
+    guard: &RetryGuard,
+    item_text: &str,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    // Body shape: exactly one JSON object, within the cap — the
+    // confirmation gate reads it before anything else happens.
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the archive endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the archive body must be one JSON object carrying the confirmation"}),
+            )
+        }
+    };
+    // The confirmation gate (issue #189): a literal `"confirm": true` or
+    // the request stops here — no span, not even a refusal one. Archiving
+    // is a destructive-looking action on the board, so it is never taken
+    // on an absent or falsy field.
+    if body.get(spiral_core::archive::CONFIRM_ATTR) != Some(&Value::Bool(true)) {
+        return json(
+            400,
+            serde_json::json!({"error": "missing_confirmation",
+                "message": "the archive needs an explicit confirmation: send {\"confirm\": true}"}),
+        );
+    }
+    let operator = body
+        .get("operator")
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| name.trim().chars().take(200).collect::<String>());
+    // The item ref in canonical spelling governs.
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let key = item.to_string();
+    // Double-submit guard (the TTL window), keyed to the archive action.
+    let now = system_now_f64();
+    if let Some(wait_s) = guard.admit(&format!("archive:{key}"), now, ARCHIVE_GUARD_WINDOW_S) {
+        return json(
+            409,
+            serde_json::json!({"error": "pending_archive",
+                "message": "an archive of this work item was already accepted",
+                "retry_in_s": wait_s.round()}),
+        );
+    }
+    let refused = |code: u16, value: Value| {
+        guard.release(&format!("archive:{key}"));
+        json(code, value)
+    };
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return refused(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let trace = store.read_item(&item);
+    // The archive's ts strictly sorts after every existing span of the
+    // item (issue #189): `iso` truncates to whole seconds, and same-key
+    // spans read in id order — the archive must win every order.
+    let now = spiral_core::archive::ts_after(&trace.spans, now);
+    match spiral_core::archive::plan_archive(&trace.spans) {
+        Ok(()) => {
+            // The archive signal: one new span, linked to the same work
+            // item — the item's history is never rewritten.
+            let span = spiral_core::archive::archive_span(&item, now, operator.as_deref());
+            match store.append(&span) {
+                Ok(_) => json(
+                    200,
+                    serde_json::json!({"ok": true, "item": key, "span": span.id,
+                        "state": "archived"}),
+                ),
+                Err(e) => refused(
+                    500,
+                    serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                ),
+            }
+        }
+        Err(rejection) => refused(
+            409,
+            serde_json::json!({"error": rejection.code(), "message": rejection.message()}),
+        ),
+    }
+}
+
+/// The restore endpoint of issue #189: `POST /api/items/{item}/restore`
+/// brings an archived work item back — to the state it held at the
+/// archive moment, or to `Queued` when the item never started. The
+/// checks are the pure [`spiral_core::archive::plan_restore`]: only an
+/// archived item moves, and a restore of a live item is an explicit 409
+/// (`not_archived`) — never a silent success. The body is optional (one
+/// JSON object at most; a string `operator` rides the span's attrs).
+/// The effect is one `restored` span appended to the store, linked to
+/// the same work item. Responses: 200 accepted, 400 bad body / bad
+/// item, 409 not archived / double submit, 413 oversized body, 500 the
+/// store failed. The response's `state` is the fold's own answer — the
+/// archive moment's state, re-read back.
+fn api_restore(
+    options: &Options,
+    guard: &RetryGuard,
+    item_text: &str,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    // Body shape: one JSON object at most (the restore carries no
+    // destructive promise, so no confirmation is asked; the operator
+    // identity rides when given).
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the restore endpoint's size cap"}),
+        );
+    }
+    let body = if request.body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(&request.body) {
+            Ok(Value::Object(map)) => Some(map),
+            Ok(_) | Err(_) => {
+                return json(
+                    400,
+                    serde_json::json!({"error": "bad_body",
+                        "message": "the restore body must be empty or one JSON object"}),
+                )
+            }
+        }
+    };
+    let operator = body.as_ref().and_then(|map| {
+        map.get("operator")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .map(|name| name.trim().chars().take(200).collect::<String>())
+    });
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let key = item.to_string();
+    let now = system_now_f64();
+    if let Some(wait_s) = guard.admit(&format!("restore:{key}"), now, ARCHIVE_GUARD_WINDOW_S) {
+        return json(
+            409,
+            serde_json::json!({"error": "pending_restore",
+                "message": "a restore of this work item was already accepted",
+                "retry_in_s": wait_s.round()}),
+        );
+    }
+    let refused = |code: u16, value: Value| {
+        guard.release(&format!("restore:{key}"));
+        json(code, value)
+    };
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return refused(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let trace = store.read_item(&item);
+    // The restore's ts strictly sorts after every existing span (the
+    // archive it undoes among them, issue #189): same-key spans read
+    // in hash-id order, and a restore read before its archive never
+    // un-archives. The bump is the smallest whole second after the
+    // newest span; the response folds the very same ts, so the answer
+    // the API gives is the fold the disk holds.
+    let now = spiral_core::archive::ts_after(&trace.spans, now);
+    match spiral_core::archive::plan_restore(&trace.spans) {
+        Ok(()) => {
+            // The restore signal: one new span, linked to the same work
+            // item. The response's state is the fold's own answer — the
+            // pre-archive state, or `queued` for a never-started one —
+            // computed purely off the same spans the store holds.
+            let span = spiral_core::archive::restore_span(&item, now, operator.as_deref());
+            match store.append(&span) {
+                Ok(_) => {
+                    let view = spiral_core::archive::restore_view(
+                        &trace.spans,
+                        &item,
+                        now,
+                        operator.as_deref(),
+                    );
+                    json(
+                        200,
+                        serde_json::json!({"ok": true, "item": key, "span": span.id,
+                            "state": view.state.map(|state| state.event_name())}),
+                    )
+                }
+                Err(e) => refused(
+                    500,
+                    serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                ),
+            }
+        }
+        Err(rejection) => refused(
             409,
             serde_json::json!({"error": rejection.code(), "message": rejection.message()}),
         ),
@@ -5007,6 +5390,26 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The archive and restore writes (issue #189): the same
+                // write resource the retry names — one work item's board.
+                if let Some(item) = archive_item(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "runs",
+                        item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                if let Some(item) = restore_item(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "runs",
+                        item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 return None;
             }
             if method != "GET" {
@@ -5865,6 +6268,12 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
             // The manual-run write (issue #141).
             api_force_start(options, retry_guard, &item, &request)
         }
+        // The archive/restore writes (issue #189).
+        else if let Some(item) = archive_item(&path) {
+            api_archive(options, retry_guard, &item, &request)
+        } else if let Some(item) = restore_item(&path) {
+            api_restore(options, retry_guard, &item, &request)
+        }
         // The review decision write (issue #129): the body carries
         // the item, the store dedupes repeats by span id.
         else if path == "/api/reviews" {
@@ -5953,7 +6362,7 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         // arm is unreachable — and fails soft (a refusal, never a
         // panic, never an ungated serialization).
         match credential {
-            Some(ref credential) => api_workitems(options, credential),
+            Some(ref credential) => api_workitems(options, credential, &query),
             None => send(
                 500,
                 serde_json::json!({"error": "authorization_state",

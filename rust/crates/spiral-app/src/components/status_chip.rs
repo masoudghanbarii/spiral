@@ -60,5 +60,7 @@ fn state_word(state: ItemState) -> &'static str {
         // The non-failure stops (issue #217).
         ItemState::Interrupted => "Interrupted",
         ItemState::Partial => "Partial",
+        // The operator's archive (issue #189).
+        ItemState::Archived => "Archived",
     }
 }

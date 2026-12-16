@@ -202,6 +202,9 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
         // split waits for the rest of its work (the waiting hue).
         ItemState::Interrupted => t::WARNING,
         ItemState::Partial => t::INFO,
+        // An archived item (issue #189) is deliberately shelved: the
+        // muted done hue, never a warning or an error.
+        ItemState::Archived => t::TEXT_MUTED,
     }
 }
 

@@ -3359,3 +3359,454 @@ fn test_workitems_internal_error_is_sanitized_and_attempt_tagged() {
 
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// ---------------------------------------------------------- archive (#189)
+
+/// One seeded building run: queued → run_started, still in flight.
+fn building_run_spans(item: &str, at: &str) -> Vec<Span> {
+    vec![
+        work_span(
+            item,
+            Some(7),
+            &format!("{at}:00:00Z"),
+            "queued",
+            serde_json::json!({}),
+        ),
+        work_span(
+            item,
+            Some(7),
+            &format!("{at}:30:00Z"),
+            "run_started",
+            serde_json::json!({}),
+        ),
+    ]
+}
+
+/// The count of one item's spans in the store (the "no span was ever
+/// appended" proof the confirmation gate and the refusals owe the fold).
+fn stored_spans(home: &str, item: &str) -> usize {
+    let store = TraceStore::open(home).unwrap();
+    store.read_item(&item.parse().unwrap()).spans.len()
+}
+
+/// One dashboard serving `home` on an ephemeral loopback port.
+fn archive_dashboard(home: String) -> u16 {
+    let mut options = make_options(None, None);
+    options.home = home;
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    port
+}
+
+/// An archive POST round trip with the item spelled into the path.
+fn post_archive(port: u16, item: &str, body: &[u8]) -> (u16, Value) {
+    let (status, body, _) = post(
+        port,
+        &format!("/api/items/{}/archive", urlencode(item)),
+        body,
+    );
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// A restore POST round trip with the item spelled into the path.
+fn post_restore(port: u16, item: &str, body: &[u8]) -> (u16, Value) {
+    let (status, body, _) = post(
+        port,
+        &format!("/api/items/{}/restore", urlencode(item)),
+        body,
+    );
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// The percent spelling the routes take (the item's `#` and `/` etc.).
+fn urlencode(item: &str) -> String {
+    let mut out = String::new();
+    for byte in item.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The archive needs the explicit confirmation (issue #189): anything
+/// else is refused with 400 and — the pitfall the issue names — **no
+/// span is ever appended**.
+#[test]
+fn test_archive_without_confirmation_is_refused_and_appends_nothing() {
+    let home = tmp_path("archive-noconfirm");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#189";
+    let refusals: Vec<(&[u8], &str)> = vec![
+        (b"{}", "missing_confirmation"),
+        (b"{\"confirm\":false}", "missing_confirmation"),
+        (b"{\"confirm\":\"yes\"}", "missing_confirmation"),
+    ];
+    for (body, error) in &refusals {
+        let (status, payload) = post_archive(port, item, body);
+        assert_eq!(status, 400, "body {body:?}");
+        assert_eq!(payload["error"], serde_json::json!(error), "body {body:?}");
+        assert!(payload["message"].as_str().unwrap().contains("confirm"));
+    }
+    // Not-JSON bodies refuse too, an empty one among them.
+    for body in [b"archive it please".as_ref(), b""] {
+        let (status, payload) = post_archive(port, item, body);
+        assert_eq!(status, 400, "body {body:?}");
+        assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    }
+    // No span was ever appended: the fold has nothing to read.
+    assert_eq!(stored_spans(&home, item), 0);
+    // The item was never archived, so the restore refuses explicitly.
+    let (status, payload) = post_restore(port, item, b"{}");
+    assert_eq!(status, 409);
+    assert_eq!(payload["error"], serde_json::json!("not_archived"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The accepted archive: one `archived` span, the item on the archived
+/// view, the timeline readable, an archived row never dropped from the
+/// default read, and the status filter serving it.
+#[test]
+fn test_accepted_archive_folds_the_item_and_the_status_filter_serves_it() {
+    let home = tmp_path("archive-accepted");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#189";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for span in building_run_spans(item, "2026-12-10T21") {
+            store.append(&span).unwrap();
+        }
+    }
+    // Before: a building row, no archived flag (the additive serde).
+    {
+        let (_, body, _) = get(port, "/api/workitems");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let row = payload["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["item"] == serde_json::json!(item))
+            .unwrap()
+            .clone();
+        assert_eq!(row["state"], serde_json::json!("building"));
+        assert!(
+            row.get("archived").is_none(),
+            "an unarchived row stays key-less"
+        );
+    }
+    // The confirmed archive: accepted, one span, the fold answers.
+    let (status, payload) = post_archive(port, item, b"{\"confirm\":true}");
+    assert_eq!(status, 200);
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["state"], serde_json::json!("archived"));
+    assert!(payload["span"].as_str().is_some_and(|id| id.len() == 16));
+    assert_eq!(stored_spans(&home, item), 3);
+    // After: the row is on the default read (never vanished) with the
+    // archived flag, the timeline fields still readable.
+    {
+        let (_, body, _) = get(port, "/api/workitems");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let rows = payload["items"].as_array().unwrap();
+        let row = rows
+            .iter()
+            .find(|it| it["item"] == serde_json::json!(item))
+            .cloned()
+            .expect("the archived item never vanishes from the default read");
+        assert_eq!(row["state"], serde_json::json!("archived"));
+        assert_eq!(row["archived"], serde_json::json!(true));
+        assert_eq!(row["runs"], serde_json::json!([7]));
+        assert!(row["last_ts"].as_str().is_some(), "timeline stays readable");
+    }
+    // The status filter: `archived` finds it, `building` does not.
+    {
+        let (_, body, _) = get(port, "/api/workitems?status=archived");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let rows = payload["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "only the archived row serves");
+        assert_eq!(rows[0]["item"], serde_json::json!(item));
+    }
+    {
+        let (_, body, _) = get(port, "/api/workitems?status=building");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["items"].as_array().unwrap().len(), 0);
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The restore: back to the pre-archive state, one more span, and the
+/// row leaves the archived flag behind. A never-started item re-enters
+/// as `queued`; a restore of a non-archived item is an explicit 409.
+#[test]
+fn test_restore_returns_the_item_and_refuses_the_non_archived_explicitly() {
+    let home = tmp_path("archive-restore");
+    let port = archive_dashboard(home.clone());
+    let building = "masoudghanbarii/spiral#189";
+    let never = "masoudghanbarii/spiral#190";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for span in building_run_spans(building, "2026-12-10T21") {
+            store.append(&span).unwrap();
+        }
+    }
+    // Restore of a live building item: the explicit named refusal —
+    // never a silent success, and the store stays untouched.
+    let (status, payload) = post_restore(port, building, b"{}");
+    assert_eq!(status, 409);
+    assert_eq!(payload["error"], serde_json::json!("not_archived"));
+    assert!(payload["message"].as_str().unwrap().contains("building"));
+    assert_eq!(stored_spans(&home, building), 2);
+    // Archive the building item, then restore: the fold answers
+    // `building` — the archive moment's own state.
+    let (status, _) = post_archive(port, building, b"{\"confirm\":true}");
+    assert_eq!(status, 200);
+    let (status, payload) = post_restore(port, building, b"{}");
+    assert_eq!(status, 200);
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["state"], serde_json::json!("building"));
+    assert_eq!(
+        stored_spans(&home, building),
+        4,
+        "archive + restore, nothing rewritten"
+    );
+    {
+        let (_, body, _) = get(port, "/api/workitems");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let row = payload["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["item"] == serde_json::json!(building))
+            .unwrap()
+            .clone();
+        assert_eq!(row["state"], serde_json::json!("building"));
+        assert!(
+            row.get("archived").is_none(),
+            "the restored row drops the archived flag again"
+        );
+    }
+    // A never-started item: archive with no prior state, restore to
+    // `queued` — the fold's deterministic answer `pre_archive` None.
+    {
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&work_span(
+                never,
+                None,
+                "2026-12-10T22:00:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+    }
+    let (status, _) = post_archive(port, never, b"{\"confirm\":true}");
+    assert_eq!(status, 200);
+    let (status, payload) = post_restore(port, never, b"{}");
+    assert_eq!(status, 200);
+    assert_eq!(
+        payload["state"],
+        serde_json::json!("seen"),
+        "seen restores to seen"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The archive of an already-archived item refuses with the named
+/// conflict — after a restart, when the guard's slots are gone, the
+/// store's own fold is the authority (the same 409, the other reason).
+#[test]
+fn test_archive_refuses_an_already_archived_item_after_restart() {
+    let home = tmp_path("archive-twice");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#189";
+    let (status, _) = post_archive(port, item, b"{\"confirm\":true}");
+    assert_eq!(status, 200);
+    // A second dashboard on the same home (a restart mid-window): the
+    // process guard is gone, the store's own fold governs.
+    let port2 = archive_dashboard(home.clone());
+    let (status, payload) = post_archive(port2, item, b"{\"confirm\":true}");
+    assert_eq!(status, 409);
+    assert_eq!(payload["error"], serde_json::json!("already_archived"));
+    assert_eq!(stored_spans(&home, item), 1, "the archive span, once");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The same routes under the `/api/runs/` spelling (the alias the
+/// dispatch shares with retry and force-start) and the oversized body
+/// refused unread with 413.
+#[test]
+fn test_archive_routes_alias_and_the_oversized_body_refuses() {
+    let home = tmp_path("archive-alias");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    let item = urlencode("masoudghanbarii/spiral#189");
+    // 413 arrives before any body read.
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        stream,
+        "POST /api/runs/{item}/archive HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: 999999\r\n\r\n"
+    )
+    .unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).unwrap();
+    let (status, body, _) = header_split(buf);
+    assert_eq!(status, 413);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("body_too_large"));
+    assert_eq!(stored_spans(&home, "masoudghanbarii/spiral#189"), 0);
+    // The alias route, small body: confirmation still governs.
+    {
+        let (status, body, _) = post(
+            port,
+            &format!("/api/runs/{item}/archive"),
+            b"{\"confirm\":false}",
+        );
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, 400);
+        assert_eq!(payload["error"], serde_json::json!("missing_confirmation"));
+    }
+    {
+        let (status, body, _) = post(port, &format!("/api/runs/{item}/restore"), b"{}");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, 409);
+        assert_eq!(payload["error"], serde_json::json!("not_archived"));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The status filter enumerates every word it accepts (issue #189's
+/// test demand): all sixteen fold spellings serve 200 — `archived`
+/// alongside `closed`, `parked` and `rolled_back` — merged across
+/// comma and repeated params, and an unknown word is a 400.
+#[test]
+fn test_status_filter_enumerates_every_word_and_merges_the_spellings() {
+    let home = tmp_path("archive-filter");
+    let port = archive_dashboard(home.clone());
+    let building = "masoudghanbarii/spiral#1";
+    let archived = "masoudghanbarii/spiral#2";
+    let closed = "masoudghanbarii/spiral#3";
+    let parked = "masoudghanbarii/spiral#4";
+    let rolled = "masoudghanbarii/spiral#5";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for span in building_run_spans(building, "2026-12-10T21") {
+            store.append(&span).unwrap();
+        }
+        for (item, kind, ts) in [
+            (closed, "issue_closed", "2026-12-10T21:01:00Z"),
+            (parked, "parked", "2026-12-10T21:02:00Z"),
+            (rolled, "rolled_back", "2026-12-10T21:03:00Z"),
+        ] {
+            store
+                .append(&work_span(item, Some(7), ts, kind, serde_json::json!({})))
+                .unwrap();
+        }
+    }
+    let (status, _) = post_archive(port, archived, b"{\"confirm\":true}");
+    assert_eq!(status, 200, "an item with no history archives too");
+    // Every accepted word, one query each — all 200, the right rows only.
+    for (word, want) in [
+        ("building", building),
+        ("archived", archived),
+        ("closed", closed),
+        ("parked", parked),
+        ("rolled_back", rolled),
+        ("seen", "\u{0}none"),
+        ("queued", "\u{0}none"),
+        ("verifying", "\u{0}none"),
+        ("review_pending", "\u{0}none"),
+        ("merged", "\u{0}none"),
+        ("released", "\u{0}none"),
+        ("live", "\u{0}none"),
+        ("answered", "\u{0}none"),
+        ("failed", "\u{0}none"),
+        ("interrupted", "\u{0}none"),
+        ("partial", "\u{0}none"),
+    ] {
+        let (status, body, _) = get(port, &format!("/api/workitems?status={word}"));
+        assert_eq!(status, 200, "the word '{word}' is accepted");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let rows = payload["items"].as_array().unwrap();
+        if want == "\u{0}none" {
+            assert!(rows.is_empty(), "'{word}' serves an empty board here");
+        } else {
+            assert_eq!(rows.len(), 1, "'{word}' serves exactly its rows");
+            assert_eq!(rows[0]["item"], serde_json::json!(want));
+        }
+    }
+    // Archived present alongside closed/parked/rolled_back: the four
+    // side exits in one query, comma- and param-spelled alike.
+    let (status, body, _) = get(
+        port,
+        "/api/workitems?status=archived,closed,parked,rolled_back",
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let mut items: Vec<&str> = payload["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["item"].as_str().unwrap())
+        .collect();
+    items.sort();
+    let mut want = vec![archived, closed, parked, rolled];
+    want.sort();
+    assert_eq!(items, want);
+    let (status, body, _) = get(
+        port,
+        "/api/workitems?status=archived&status=closed&status=parked&status=rolled_back",
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["items"].as_array().unwrap().len(), 4);
+    // An unknown word refuses with the spellings named.
+    let (status, body, _) = get(port, "/api/workitems?status=archivd");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_status"));
+    assert!(payload["message"].as_str().unwrap().contains("archived"));
+    // The unfiltered read still serves everything.
+    let (_, body, _) = get(port, "/api/workitems");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["items"].as_array().unwrap().len(), 5);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The dashboard spells its archived board (issue #189): the panel, the
+/// buttons, the confirm the client sends, and the pipeline board never
+/// dragging an archived item into a stage column.
+#[test]
+fn test_dashboard_renders_the_archived_board_and_its_buttons() {
+    let text = spiral_cli::page::PAGE;
+    assert!(
+        text.contains("Archived work items"),
+        "the archived board heading"
+    );
+    assert!(text.contains("id=\"archived\""), "the archived panel");
+    assert!(
+        text.contains("renderArchived(d.items)"),
+        "the board's render call"
+    );
+    assert!(text.contains("data-archive="), "the archive button");
+    assert!(text.contains("data-restore="), "the restore button");
+    assert!(
+        text.contains("'archive','{\"confirm\":true}'"),
+        "the explicit confirmation body"
+    );
+    assert!(text.contains("initArchiveEvents()"), "the archive dispatch");
+    // The pipeline board filters archived rows into their own panel —
+    // the stage fallback must never claim them.
+    assert!(
+        text.contains("it.archived===true||it.state==='archived'"),
+        "the archived filter guards both board and panel"
+    );
+}

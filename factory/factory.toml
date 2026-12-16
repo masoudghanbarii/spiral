@@ -617,23 +617,33 @@ reviewers = []
 # fail-soft (the stamping skips, the folds read Options and Null —
 # never a panic). Every other limit is untouched.
 
+# issue #189: the ratchet moves for the archived work-item view — the
+# pure archive module's fold/plan/span regressions and the server
+# contract's endpoint suite (the confirmation gate, the status filter
+# enumeration over all sixteen fold words, the alias and oversized-body
+# refusals, the restart persistence, the dashboard's page contract) add
+# 63 panicking calls, all test verdicts; the production paths stay
+# fail-soft (the plans answer rejections, the append skips nothing and
+# rewrites nothing, the endpoints refuse as findings — never a panic).
+# Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 49
-since = "2026-12-16T08:29:01Z"
+since = "2026-12-16T14:35:31Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4250
-since = "2026-12-16T13:53:59Z"
+limit = 4313
+since = "2026-12-16T14:35:31Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-16T08:29:01Z"
+since = "2026-12-16T14:35:31Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-16T08:29:01Z"
+since = "2026-12-16T14:35:31Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

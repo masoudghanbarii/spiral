@@ -161,6 +161,11 @@ pub fn group_of(state: ItemState) -> StateGroup {
         | ItemState::Live
         | ItemState::Closed
         | ItemState::Answered => StateGroup::Done,
+        // An archived item (issue #189) is deliberately shelved — the
+        // dashboard gives it its own board; in the four-group collapse
+        // it counts as settled, needing neither the operator (⚡) nor a
+        // waiting slot (○).
+        ItemState::Archived => StateGroup::Done,
         // An interrupted run (issue #217) is a non-failure stop, but it
         // did stop mid-flight with nothing queued after it — the
         // operator decides whether to rerun. Attention, distinct from
@@ -3432,6 +3437,9 @@ pub fn glyph(state: ItemState) -> &'static str {
         ItemState::Building | ItemState::Verifying => "●",
         // A split (issue #217) waits for the rest of its work.
         ItemState::Seen | ItemState::Queued | ItemState::ReviewPending | ItemState::Partial => "○",
+        // An archived item (issue #189) is shelved, not failing: the
+        // settled glyph, the same one the done states paint.
+        ItemState::Archived => "✓",
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
@@ -3652,7 +3660,7 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 13] = [
+    const ALL_STATES: [ItemState; 14] = [
         ItemState::Seen,
         ItemState::Queued,
         ItemState::Building,
@@ -3666,6 +3674,7 @@ mod tests {
         ItemState::Failed,
         ItemState::Parked,
         ItemState::RolledBack,
+        ItemState::Archived,
     ];
 
     /// The timestamp the tests that do not care about order carry.
@@ -3811,6 +3820,9 @@ mod tests {
                             | ItemState::Live
                             | ItemState::Closed
                             | ItemState::Answered
+                            // An archived item (issue #189) is shelved,
+                            // needing no operator: the settled glyph.
+                            | ItemState::Archived
                     ),
                     "✓ is only for done states, saw {state:?}"
                 ),

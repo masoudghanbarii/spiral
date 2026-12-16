@@ -48,7 +48,9 @@ timeline{font-size:11px}
 <h2>Queue</h2><div class="panel" id="queue"></div>
 <h2>Work items</h2><div class="panel" id="workitems"></div>
 <div id="retryAlert" role="alert" aria-live="assertive"></div>
+<div id="archiveAlert" role="alert" aria-live="assertive"></div>
 <h2>Pipeline board</h2><div class="panel" id="board"></div>
+<h2>Archived work items</h2><div class="panel" id="archived"></div>
 <h2>Pipelines</h2><div class="panel" id="pipelines"></div>
 <div id="stageBox" class="panel" style="display:none;margin-top:6px" role="dialog" aria-modal="true"
 aria-labelledby="stageTitle" aria-describedby="stageMeta" tabindex="-1">
@@ -201,6 +203,9 @@ document.title='issue-agent · '+(d.in_flight.length?d.in_flight.length+' in fli
 // `interrupted` needs the operator, `partial` waits for the rest of
 // its work; neither ever reads as `failed`.
 function itemStatePill(s){if(!s)return pill('dim','—');
+// An archived item (issue #189) is deliberately shelved, not warning:
+// the muted pill, the same hush the archived board paints.
+if(s==='archived')return pill('dim','archived');
 const cls=(s==='failed'||s==='rolled_back')?'bad':((s==='building'||s==='verifying'||s==='released'||s==='live'||s==='answered')?'ok':'warn');
 return pill(cls,esc(String(s).replace('_',' ')));}
 // The task-to-run provenance (issue #113): the automation that executed
@@ -247,14 +252,58 @@ async function retryItem(item){if(retryBusy)return;
 function initRetryEvents(){const el=document.getElementById('workitems');
  el.addEventListener('click',function(e){const t=e.target;const btn=t&&t.closest?t.closest('button.rbtn'):null;
  if(btn&&btn.hasAttribute('data-faillog'))return; // the failure-log viewer's own button (issue #193)
- if(btn)retryItem(btn.getAttribute('data-item'));});}
+ if(btn&&!btn.hasAttribute('data-archive')&&!btn.hasAttribute('data-restore'))retryItem(btn.getAttribute('data-item'));});}
+// The archive/restore actions (issue #189): shelve a work item out of
+// the active boards — the archive carries the confirmation the API
+// requires (the endpoint refuses anything else), the restore brings the
+// item back to its pre-archive state. A refused action shows the
+// server's message and restores the button; the dispatch listens on the
+// document so the buttons work from the table and the archived board.
+let archiveBusy=null;
+function archiveAlert(msg){document.getElementById('archiveAlert').innerHTML=
+ '<div class="warnbar" role="alert">archive: '+esc(String(msg))+'</div>';}
+function restoreBtn(it){return '<button type="button" class="rbtn" data-restore="'+esc(it.item)+
+ '" title="restore: back to the state it held at the archive moment">restore</button>';}
+function archiveCell(it){return it.archived===true||it.state==='archived'
+ ?restoreBtn(it)
+ :'<button type="button" class="rbtn" data-archive="'+esc(it.item)+
+  '" title="archive: out of the active boards, timeline stays readable, restorable">archive</button>';}
+async function postArchiveAction(item,verb,body){if(archiveBusy)return;archiveBusy=item;pollItems();
+ try{const res=await fetch('/api/items/'+encodeURIComponent(item)+'/'+verb,
+  {method:'POST',headers:{'Content-Type':'application/json'},body:body});
+  const data=await res.json().catch(function(){return null;});
+  if(!res.ok){const msg=(data&&(data.message||data.error))||('HTTP '+res.status);
+   archiveAlert(verb+' refused ('+res.status+'): '+msg);}
+ }catch(e){archiveAlert(verb+' failed: '+e);}
+ finally{archiveBusy=null;pollItems();}}
+function archiveItem(item){if(!confirm('archive '+item+'? it leaves the active boards and can be restored'))return;
+ postArchiveAction(item,'archive','{"confirm":true}');}
+function restoreItem(item){postArchiveAction(item,'restore','{}');}
+function initArchiveEvents(){document.addEventListener('click',function(e){
+ const btn=e.target&&e.target.closest?e.target.closest('button.rbtn'):null;if(!btn)return;
+ if(btn.hasAttribute('data-archive'))archiveItem(btn.getAttribute('data-archive'));
+ else if(btn.hasAttribute('data-restore'))restoreItem(btn.getAttribute('data-restore'));});}
+// The archived board (issue #189): the put-away work items, one table —
+// item, the muted pill, the archive moment's last activity and the
+// restore button. An archived item is never deleted and never edited:
+// the trace store stays append-only, the timeline stays readable, and
+// the restore is one click (the document-level listener above serves
+// these buttons the same as the work-items table's). Rendered from the
+// same payload the board reads, so one poll keeps both honest.
+function renderArchived(items){const el=document.getElementById('archived');
+const archived=(items||[]).filter(function(it){return it.archived===true||it.state==='archived';});
+if(!archived.length){el.innerHTML='<span class="dim">nothing archived — a work item put away with its restore button waits here</span>';return;}
+rows='';archived.forEach(function(it){rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+
+ '</code></td><td>'+itemStatePill(it.state)+'</td><td class="dim">'+esc(shortIso(it.last_ts))+
+ '</td><td>'+restoreBtn(it)+'</td></tr>';});
+el.innerHTML='<table><tr><th>item</th><th>state</th><th>last activity</th><th>restore</th></tr>'+rows+'</table>';}
 function renderItems(d){const el=document.getElementById('workitems');
 const items=d.items||[];
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" class="rbtn" data-faillog="'+esc(it.item)+'" title="diagnose in page: the run log '+esc(it.failure_log)+'">failure log</button>':'';
 rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(diag?' '+diag:'')+
-'</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'—')+'</td><td class="dim">'+esc(it.agent||'—')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td></tr>';});
-el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th></tr>'+rows+'</table>'+
+'</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'—')+'</td><td class="dim">'+esc(it.agent||'—')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
+el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th><th>archive</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';
 renderBoard(d);}
 const BOARD=['intake','plan','build','verify','merge','release','deploy','failed','improve'];
@@ -430,8 +479,13 @@ document.getElementById('stageMore').addEventListener('click',function(){loadSta
 document.getElementById('board').addEventListener('click',function(e){const b=e.target&&e.target.closest?e.target.closest('button.lbtn[data-stage]'):null;
  if(b)openStageDrawer(b.getAttribute('data-stage'),'');});
 makeListNavigable('workitems','tr[data-row]');
+makeListNavigable('archived','tr[data-row]');
 makeListNavigable('stageRows','[data-row]');}
-function renderBoard(d){const items=d.items||[];const cols={};
+function renderBoard(d){const items=(d.items||[]).filter(it=>!(it.archived===true||it.state==='archived'));
+// The archived board (issue #189): an archived item never falls into a
+// pipeline column (the unmapped-state fallback would drag it to intake)
+// and never vanishes — its own panel below lists it, restore-ready.
+renderArchived(d.items);const cols={};
 BOARD.forEach(function(stage){cols[stage]=[];});
 items.forEach(function(it){cols[STATE_TO_STAGE[String(it.state||'')]||'intake'].push(it);});
 let out='<table style="table-layout:fixed"><tr>';
@@ -530,6 +584,7 @@ pollItems();setInterval(pollItems,5000);
 initStageEvents();
 initFailLogEvents();
 initRetryEvents();
+initArchiveEvents();
 pollScorecards();setInterval(pollScorecards,5000);
 pollMetrics();setInterval(pollMetrics,5000);
 pollPipelines();setInterval(pollPipelines,5000);

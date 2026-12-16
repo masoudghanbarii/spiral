@@ -321,6 +321,7 @@ fn state_name(state: ItemState) -> &'static str {
         ItemState::Interrupted => "interrupted",
         ItemState::Partial => "partial",
         ItemState::RolledBack => "rolled_back",
+        ItemState::Archived => "archived",
     }
 }
 
