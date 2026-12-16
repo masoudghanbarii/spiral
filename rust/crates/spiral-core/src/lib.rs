@@ -26,6 +26,7 @@ pub mod context;
 pub mod cost;
 pub mod decide;
 pub mod defects;
+pub mod definition;
 pub mod delivery;
 pub mod delivery_gaps;
 pub mod diff_guard;

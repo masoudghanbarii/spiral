@@ -347,6 +347,21 @@ pub struct ItemView {
     /// item's JSON is byte-identical to what it was.
     #[serde(default, skip_serializing_if = "is_false")]
     pub archived: bool,
+    /// The run context (issue #185): the newest `run_started` or
+    /// `run_finished`-carried context — where the item's newest run
+    /// executed (`worktree`, `isolated`, `shared`), read off the span
+    /// record rather than inferred from the runner's code position.
+    /// `None` while no run carried one: a pre-#185 item serialises
+    /// exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_context: Option<crate::factory::RunContext>,
+    /// Count of spans that carried a `run_context` on a non-run record
+    /// (issue #185): a context is only meaningful on a run-family
+    /// record, so a `run_context` riding anything else is a misplaced
+    /// stamp the fold surfaces as a count instead of silently
+    /// swallowing or misapplying it. Zero never serialises.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub run_context_misplaced: usize,
 }
 
 /// `skip_serializing_if` for the archive flag (issue #189): a false never
@@ -494,6 +509,20 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         // Rust/crates/spiral-core/src/chat.rs:is_chat_span is the key.
         if crate::chat::is_chat_span(span) {
             continue;
+        }
+
+        // The run context (issue #185): a run-family record carries
+        // where the run executed — the newest run's context is the
+        // view's, a later run superseding the earlier one. A context on
+        // any other kind is a misplaced stamp: surfaced as a count
+        // (never a state move, never a silent swallow), while the run's
+        // own view field keeps the newest genuine value.
+        if let Some(context) = span.run_context {
+            if span.kind == "run_started" || span.kind == "run_finished" {
+                view.run_context = Some(context);
+            } else {
+                view.run_context_misplaced += 1;
+            }
         }
 
         // The transition trace (issue #209): the state before this

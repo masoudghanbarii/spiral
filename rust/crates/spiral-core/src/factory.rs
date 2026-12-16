@@ -11,6 +11,8 @@
 //! Pure: takes data and returns data. No file is read here; the file side
 //! lives in `spiral_store::factory_files` (ADR-0001 D2).
 
+use serde::de;
+use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -48,6 +50,246 @@ impl fmt::Display for Mode {
             Mode::On => "on",
         };
         f.write_str(name)
+    }
+}
+
+/// Where a run executes (issue #185): `worktree` (the runner's own
+/// checkout worktree), `isolated` (a sandboxed off-tree workspace) or
+/// `shared` (a workspace other work shares). Declared in the
+/// definition's agent settings and carried on run spans, so the context
+/// is an explicit recorded value rather than the one the runner implies
+/// by its code position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RunContext {
+    /// The runner's own worktree checkout.
+    #[default]
+    Worktree,
+    /// A sandboxed workspace nothing else shares.
+    Isolated,
+    /// A workspace other work may share.
+    Shared,
+}
+
+impl RunContext {
+    /// The lowercase name of one context, or `None` — the same
+    /// vocabulary [`parse_name`] speaks.
+    pub fn name(&self) -> &'static str {
+        match self {
+            RunContext::Worktree => "worktree",
+            RunContext::Isolated => "isolated",
+            RunContext::Shared => "shared",
+        }
+    }
+
+    /// A context from its lowercase name, or `None` for any other
+    /// spelling — the vocabulary the definition and the spans speak.
+    pub fn parse_name(text: &str) -> Option<RunContext> {
+        match text {
+            "worktree" => Some(RunContext::Worktree),
+            "isolated" => Some(RunContext::Isolated),
+            "shared" => Some(RunContext::Shared),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for RunContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// A duration-typed value (issue #185): whole seconds carried with the
+/// human spelling that declared them (`"90s"`, `"10m"`, `"1h"`). The
+/// parse accepts single and compound token sequences and whole-second
+/// integers; fractional and negative values and anything beyond the
+/// 64-second range are refused with their own errors (see
+/// [`crate::definition`]), never truncated or interpreted. Equality and
+/// the round-trip the export relies on compare the seconds alone: the
+/// export serialises one canonical spelling, so any parse of any
+/// accepted spelling of the same duration round-trips equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DurationSpec {
+    seconds: u64,
+}
+
+impl DurationSpec {
+    /// A duration from whole seconds.
+    pub fn from_seconds(seconds: u64) -> DurationSpec {
+        DurationSpec { seconds }
+    }
+
+    /// The whole seconds the value carries, compiled into the
+    /// second-based budget the runner already enforces.
+    pub fn seconds(&self) -> u64 {
+        self.seconds
+    }
+}
+
+impl fmt::Display for DurationSpec {
+    /// One canonical spelling: whole hours when divisible, minutes
+    /// when divisible, seconds otherwise — `"10m"`, not `"600s"`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.seconds.is_multiple_of(3600) && self.seconds > 0 {
+            write!(f, "{}h", self.seconds / 3600)
+        } else if self.seconds.is_multiple_of(60) && self.seconds > 0 {
+            write!(f, "{}m", self.seconds / 60)
+        } else {
+            write!(f, "{}s", self.seconds)
+        }
+    }
+}
+
+impl Serialize for DurationSpec {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for DurationSpec {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<DurationSpec, D::Error> {
+        struct Visitor;
+        impl de::Visitor<'_> for Visitor {
+            type Value = DurationSpec;
+            fn expecting(&self, form: &mut fmt::Formatter<'_>) -> fmt::Result {
+                form.write_str("a whole-second duration like \"90s\", \"10m\" or \"1h\"")
+            }
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<DurationSpec, E> {
+                Ok(DurationSpec::from_seconds(value))
+            }
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<DurationSpec, E> {
+                if value < 0 {
+                    return Err(E::custom(crate::definition::DurationError::negative(
+                        value.to_string(),
+                    )));
+                }
+                Ok(DurationSpec::from_seconds(value as u64))
+            }
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<DurationSpec, E> {
+                if value.fract() != 0.0 {
+                    return Err(E::custom(crate::definition::DurationError::fractional(
+                        value.to_string(),
+                    )));
+                }
+                match u64::try_from(value as i128) {
+                    Ok(seconds) => Ok(DurationSpec::from_seconds(seconds)),
+                    Err(_) => Err(E::custom(crate::definition::DurationError::overflow(
+                        value.to_string(),
+                    ))),
+                }
+            }
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<DurationSpec, E> {
+                crate::definition::parse_duration(text).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// The agent-level settings block (issue #185): `[agent]` of
+/// `factory.toml` (or a `[[target]]`'s `agent` override), the defaults
+/// every target's runs inherit unless overridden. The timeout is a
+/// duration; the thinking level names the
+/// [`crate::capabilities::EffortLevel`] vocabulary the runner walks;
+/// both skips are booleans the runner honours in its setup shape. The
+/// credential map never serialises: a definition file carries credential
+/// material nowhere (the import omits it with a migration hint and the
+/// export cannot write it back, the pitfall the re-export path refuses).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSettings {
+    /// The per-run timeout the agent's attempts inherit, as a
+    /// duration (`"90m"`, or a whole-second integer). Absent leaves
+    /// the run budget the definition already spends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<DurationSpec>,
+    /// The instructions appended to the run's prompt. Absent means
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_instructions: Option<String>,
+    /// The requested thinking level — one of `minimal`/`low`/
+    /// `medium`/`high` (`validate` refuses any other name, the
+    /// vocabulary [`crate::capabilities::EffortLevel::parse_name`]
+    /// carries). Absent leaves the run level-free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
+    /// The context runs execute in (issue #185). Absent is
+    /// [`RunContext::Worktree`] — the pre-#185 posture, the runner's
+    /// own worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_context: Option<RunContext>,
+    /// The setup commands the runner would run are skipped for these
+    /// runs. `None` is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_setup_commands: Option<bool>,
+    /// The runner skips its repository checkout step for these runs
+    /// (the workspace is already checked out). `None` is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_repository_checkout: Option<bool>,
+    /// The agent's stored credential selections the runtime may attach
+    /// (the secret store's selections) — the runtime data the
+    /// definition never round-trips: `#[serde(skip)]` cannot parse from
+    /// a file — the import reports credential-shaped keys — and cannot
+    /// export, so `Factory::to_toml` and every other re-export path
+    /// structurally carry no credentials (issue #185's pitfall 2).
+    #[serde(skip)]
+    pub credentials: BTreeMap<String, String>,
+}
+
+impl AgentSettings {
+    /// Whether the block names nothing: the definition carries no
+    /// agent settings at all (`[[target]]` overrides keep their
+    /// place). The runtime-injected credentials never count as present.
+    pub fn is_absent(&self) -> bool {
+        self.timeout.is_none()
+            && self.additional_instructions.is_none()
+            && self.thinking_level.is_none()
+            && self.run_context.is_none()
+            && self.skip_setup_commands.is_none()
+            && self.skip_repository_checkout.is_none()
+    }
+
+    /// One resolved block: the override's named fields win, the base's
+    /// carry every field it leaves unset — the inherit-unless-overridden
+    /// rule behind the `[[target]]` `agent` block. The credential maps
+    /// merge, the override winning on shared names.
+    pub fn resolve(base: &AgentSettings, over: &AgentSettings) -> AgentSettings {
+        let mut credentials = base.credentials.clone();
+        for (name, value) in &over.credentials {
+            credentials.insert(name.clone(), value.clone());
+        }
+        AgentSettings {
+            timeout: over.timeout.or(base.timeout),
+            additional_instructions: over
+                .additional_instructions
+                .clone()
+                .or_else(|| base.additional_instructions.clone()),
+            thinking_level: over
+                .thinking_level
+                .clone()
+                .or_else(|| base.thinking_level.clone()),
+            run_context: over.run_context.or(base.run_context),
+            skip_setup_commands: over.skip_setup_commands.or(base.skip_setup_commands),
+            skip_repository_checkout: over
+                .skip_repository_checkout
+                .or(base.skip_repository_checkout),
+            credentials,
+        }
+    }
+
+    /// The compiled whole seconds of the block's timeout, or `None` —
+    /// the value the runner's existing second-based budget enforces
+    /// when the definition carries one.
+    pub fn timeout_seconds(&self) -> Option<u64> {
+        self.timeout.map(|duration| duration.seconds())
+    }
+
+    /// The context runs execute in: the named value, or
+    /// [`RunContext::Worktree`] — the posture a definition without
+    /// agent settings keeps (issue #185).
+    pub fn effective_run_context(&self) -> RunContext {
+        self.run_context.unwrap_or_default()
     }
 }
 
@@ -487,6 +729,13 @@ pub struct Target {
     /// each, never a pasted id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_automation_id: Option<String>,
+    /// The target's own agent-settings override (issue #185): every
+    /// field the target names replaces the `[agent]` default's; every
+    /// field it leaves unset is inherited ([`AgentSettings::resolve`]).
+    /// Absent means no override — the target runs exactly the
+    /// definition-wide agent settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentSettings>,
 }
 
 /// The `[review_thresholds]` table of `factory.toml` (issue #196): the
@@ -1105,9 +1354,28 @@ pub struct Factory {
     /// preserves the live ones untouched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_thresholds: Option<ReviewThresholds>,
+    /// The `[agent]` table (issue #185): the definition-wide agent
+    /// settings every target's runs inherit unless the target's own
+    /// `agent` block overrides a field. Absent is the default block —
+    /// no timeout beyond the budgets', no instructions, level-free,
+    /// `run_context = "worktree"`, both skips off: every existing
+    /// factory needs no edit.
+    #[serde(default, skip_serializing_if = "AgentSettings::is_absent")]
+    pub agent: AgentSettings,
 }
 
 impl Factory {
+    /// The `[[target]]`'s resolved agent settings (issue #185): the
+    /// definition-wide `[agent]` block, the target's own `agent`
+    /// override merged over it — the inherit-unless-overridden rule
+    /// [`AgentSettings::resolve`] carries. A target that names no
+    /// override resolves to the definition-wide block unchanged.
+    pub fn agent_settings(&self, repo: &str) -> AgentSettings {
+        match self.target(repo).and_then(|target| target.agent.as_ref()) {
+            Some(over) => AgentSettings::resolve(&self.agent, over),
+            None => self.agent.clone(),
+        }
+    }
     /// `factory.toml` text as a [`Factory`]. Unknown keys are an error, as
     /// is any mode string other than `off` / `shadow` / `on` (ADR-0001
     /// D10). The message text is the toml error, which names the key.
@@ -1149,6 +1417,46 @@ impl Factory {
     pub fn to_toml(&self) -> Result<String, String> {
         toml::to_string(self).map_err(|e| format!("factory.toml could not be exported: {e}"))
     }
+}
+
+/// Every problem one agent-settings block carries (issue #185), prefixed
+/// with the config path the report names (`agent`, or a target's
+/// `target[0].agent`); collected, never first-fail. The timeout must be
+/// a positive duration, the thinking level must name the run vocabulary
+/// the effort levels carry, and the instructions must be non-empty —
+/// an empty block names nothing and reads as nothing, so it is a
+/// configuration error, never a silent no-op.
+pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
+    let mut errors = Vec::new();
+    if let Some(timeout) = agent.timeout {
+        if timeout.seconds() == 0 {
+            errors.push(format!(
+                "factory.toml: {prefix}.timeout is 0s — declare a timeout greater than 0 \
+                 or drop the field"
+            ));
+        }
+    }
+    if let Some(level) = agent.thinking_level.as_deref() {
+        if crate::capabilities::EffortLevel::parse_name(level).is_none() {
+            errors.push(format!(
+                "factory.toml: {prefix}.thinking_level is {level:?} — one of \
+                 minimal/low/medium/high"
+            ));
+        }
+    }
+    if agent
+        .additional_instructions
+        .as_deref()
+        .map(str::trim)
+        .map(str::is_empty)
+        == Some(true)
+    {
+        errors.push(format!(
+            "factory.toml: {prefix}.additional_instructions is empty — name the \
+             instructions or drop the field"
+        ));
+    }
+    errors
 }
 
 /// The `{{placeholder}}` markers of one template, in appearance order
@@ -1540,8 +1848,19 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
     }
 
-    // The funding routes (issue #254): every key must name a provider a
-    // chain entry carries (the `provider/model` ref's provider part —
+    // The [agent] block and every target's override (issue #185): one
+    // report, with everything else. The base block is judged once, each
+    // override by the fields it names — the resolved values inherit any
+    // field the override leaves unset, so an inherited value is already
+    // judged above.
+    errors.extend(agent_block_errors("agent", &factory.agent));
+    for (i, target) in factory.target.iter().enumerate() {
+        if let Some(over) = &target.agent {
+            errors.extend(agent_block_errors(&format!("target[{i}].agent"), over));
+        }
+    }
+
+    // The funding routes (issue #254): every key must name a provider a    // chain entry carries (the `provider/model` ref's provider part —
     // `""` and bare legacy names have none) and every value must be a
     // route name (`subscription`/`hosted`/`byok`, case-insensitive). A
     // table absent or empty stands: hosted is every provider's default.

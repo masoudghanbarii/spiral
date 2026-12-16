@@ -46,6 +46,7 @@ fn target(repo: &str) -> Target {
         confidence_gate: None,
         runner: None,
         line_automation_id: None,
+        agent: None,
     }
 }
 

@@ -397,3 +397,65 @@ fn unstamped_span_omits_the_provenance_keys_entirely() {
     );
     assert!(!line.contains("created_by_run"), "{line}");
 }
+
+// ------------------------------------------------- the run context (#185)
+
+/// A span without a run context serialises without the key — the
+/// pre-#185 line shape is byte-identical — and reads back as `None`.
+#[test]
+fn a_span_without_a_run_context_round_trips_as_none() {
+    let record = span(None);
+    let line = to_line(&record);
+    assert!(!line.contains("run_context"), "{line}");
+    let Ok(parsed) = parse_line(&line) else {
+        panic!("the line does not parse");
+    };
+    assert_eq!(parsed.run_context, None);
+    assert_eq!(parsed, record);
+}
+
+/// The run context is a real field of the line: a stamped span
+/// round-trips its context through `to_line`/`parse_line` (all three
+/// spellings), and a pre-#185 line (carrying no `run_context`)
+/// still parses — the default.
+#[test]
+fn a_stamped_span_round_trips_its_run_context() {
+    for (name, context) in [
+        ("worktree", spiral_core::factory::RunContext::Worktree),
+        ("isolated", spiral_core::factory::RunContext::Isolated),
+        ("shared", spiral_core::factory::RunContext::Shared),
+    ] {
+        let mut record = span(None);
+        record.run_context = Some(context);
+        let line = to_line(&record);
+        assert!(
+            line.contains(&format!("\"run_context\":\"{name}\"")),
+            "{line}"
+        );
+        let Ok(parsed) = parse_line(&line) else {
+            panic!("the line does not parse");
+        };
+        assert_eq!(parsed.run_context, Some(context));
+    }
+    // The legacy spelling: a line that predates the field parses to a
+    // span whose context is `None`.
+    let legacy = to_line(&span(None)).replace(
+        "\"kind\":\"run_started\"",
+        "\"kind\":\"run_started\",\"run_context\":null",
+    );
+    let Ok(parsed) = parse_line(&legacy) else {
+        panic!("the legacy line does not parse");
+    };
+    assert_eq!(parsed.run_context, None);
+}
+
+/// A line that carries an unknown context word refuses to parse (the
+/// vocabulary is closed — a typo can never pass as a context).
+#[test]
+fn an_unknown_run_context_word_is_a_parse_error() {
+    let line = to_line(&span(None)).replace(
+        "\"kind\":\"run_started\"",
+        "\"kind\":\"run_started\",\"run_context\":\"offsite\"",
+    );
+    assert!(parse_line(&line).is_err(), "an off-vocabulary word refuses");
+}

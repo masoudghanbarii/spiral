@@ -18,7 +18,9 @@
 
 use serde_json::json;
 use spiral_core::owners::OwnerError;
-use spiral_store::factory_files::{load_factory, load_skillset};
+use spiral_store::factory_files::{
+    load_factory, load_factory_with_hints, load_skillset, LoadedFactory,
+};
 use std::path::{Path, PathBuf};
 
 use crate::quality::enforce_quality_budget;
@@ -58,8 +60,17 @@ fn check(flags: &[String]) -> i32 {
         Err(code) => return code,
     };
 
-    match load_factory(PathBuf::from(&root).as_path()) {
-        Ok((factory, _, version)) => {
+    // The load keeps the simplified-loader's migration hints (issue
+    // #185): the renames the definition still carries, the credentials
+    // omitted, printed with the verdict when the load succeeded.
+    match load_factory_with_hints(PathBuf::from(&root).as_path()) {
+        Ok(loaded) => {
+            let LoadedFactory {
+                factory,
+                invariants: _,
+                version,
+                hints,
+            } = loaded;
             let mut errors = match enforce_quality_budget(Path::new(&root), &factory) {
                 Ok(Some(errors)) => errors,
                 Ok(None) => Vec::new(),
@@ -82,8 +93,18 @@ fn check(flags: &[String]) -> i32 {
             // CI-safe on checkouts whose home carries no accounts
             // (e.g. the runner's).
             errors.extend(resolution_errors(&factory));
-            if errors.is_empty() {
+            if errors.is_empty() && hints.is_empty() {
                 println!("{}", json!({ "ok": true, "version": version }));
+                0
+            } else if errors.is_empty() {
+                // The migration hints (issue #185): one key, only when
+                // the definition still carries something to migrate —
+                // the committed definition's JSON keys stay
+                // {ok, version} exactly as before.
+                println!(
+                    "{}",
+                    json!({ "ok": true, "version": version, "hints": hints })
+                );
                 0
             } else {
                 println!("{}", json!({ "ok": false, "errors": errors }));
@@ -106,17 +127,30 @@ fn export(flags: &[String]) -> i32 {
         Ok(root) => root,
         Err(code) => return code,
     };
-    match load_factory(PathBuf::from(&root).as_path()) {
-        Ok((factory, _, _)) => match factory.to_toml() {
-            Ok(body) => {
-                println!("{body}");
-                0
+    // The load keeps the simplified-loader's migration hints (issue
+    // #185): they go to stderr, never into the stdout body the
+    // export's consumers parse as pure TOML.
+    match load_factory_with_hints(PathBuf::from(&root).as_path()) {
+        Ok(LoadedFactory {
+            factory,
+            invariants: _,
+            version: _,
+            hints,
+        }) => {
+            for hint in &hints {
+                eprintln!("spiral factory export: {hint}");
             }
-            Err(message) => {
-                println!("{}", json!({ "ok": false, "errors": vec![message] }));
-                2
+            match factory.to_toml() {
+                Ok(body) => {
+                    println!("{body}");
+                    0
+                }
+                Err(message) => {
+                    println!("{}", json!({ "ok": false, "errors": vec![message] }));
+                    2
+                }
             }
-        },
+        }
         Err(e) => {
             println!("{}", json!({ "ok": false, "errors": e.errors }));
             2

@@ -2427,3 +2427,72 @@ mod failure_log_field {
         assert!(view.failure_log.is_none());
     }
 }
+
+// -------------------------------------------------- the run context (#185)
+
+/// The run's own record carries where it executed (issue #185): the
+/// `run_started`/`run_finished` context folds into the view, a later
+/// run superseding the earlier one.
+#[test]
+fn the_run_context_folds_from_the_run_records() {
+    use spiral_core::factory::RunContext;
+    let stamp = |ts: &str, kind: &str, run: Option<u64>, context: Option<RunContext>| {
+        let mut record = sp(ts, kind, run, json!({}));
+        record.run_context = context;
+        record
+    };
+    let view = fold(&[
+        stamp(
+            "2026-12-10T21:00:00Z",
+            "run_started",
+            Some(11),
+            Some(RunContext::Worktree),
+        ),
+        stamp(
+            "2026-12-10T21:05:00Z",
+            "run_started",
+            Some(12),
+            Some(RunContext::Isolated),
+        ),
+    ]);
+    assert_eq!(view.run_context, Some(RunContext::Isolated));
+    assert_eq!(view.run_context_misplaced, 0);
+    // The pre-#185 posture: no run carried a context, the view names
+    // none and serialises neither new key.
+    let plain = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "run_started",
+        Some(11),
+        json!({}),
+    )]);
+    assert_eq!(plain.run_context, None);
+    assert_eq!(plain.run_context_misplaced, 0);
+    let Ok(line) = serde_json::to_string(&plain) else {
+        panic!("the view does not serialise");
+    };
+    assert!(!line.contains("run_context"), "{line}");
+}
+
+/// A context on a non-run record is a misplaced stamp: counted, never
+/// applied — a `verdict` span's context can never pose as the run's.
+#[test]
+fn a_run_context_on_a_non_run_record_is_surfaced_not_applied() {
+    use spiral_core::factory::RunContext;
+    let mut verdict = sp(
+        "2026-12-10T21:00:00Z",
+        "verdict",
+        Some(11),
+        json!({ "overall": "pass" }),
+    );
+    verdict.run_context = Some(RunContext::Shared);
+    let view = fold(&[verdict.clone()]);
+    assert_eq!(view.run_context, None);
+    assert_eq!(view.run_context_misplaced, 1);
+    // Both together: the misplaced count stands beside the genuine
+    // value the run record carries.
+    let mut start = sp("2026-12-10T21:01:00Z", "run_started", Some(11), json!({}));
+    start.run_context = Some(RunContext::Isolated);
+    let view = fold(&[verdict, start]);
+    assert_eq!(view.run_context, Some(RunContext::Isolated));
+    assert_eq!(view.run_context_misplaced, 1);
+}

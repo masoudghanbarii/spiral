@@ -8,6 +8,7 @@
 //! Pure logic lives in the core (ADR-0001 D2); this module only walks and
 //! reads.
 
+use spiral_core::definition::{self, Imported};
 use spiral_core::factory::{factory_version, validate, Factory, Invariants};
 use std::fmt;
 use std::fs;
@@ -60,16 +61,47 @@ impl std::error::Error for LoadError {}
 /// Invariants, factory version)`. Any missing file — `factory/` itself or
 /// either TOML — is a [`LoadError`]; so is a file that does not parse.
 pub fn load_factory(repo_root: &Path) -> Result<(Factory, Invariants, String), LoadError> {
+    load_factory_with_hints(repo_root)
+        .map(|loaded| (loaded.factory, loaded.invariants, loaded.version))
+}
+
+/// The loaded factory definition with the simplified-loader's migration
+/// hints (issue #185): the same parse + validate [`load_factory`] runs,
+/// plus the hints the import produced — the legacy renames
+/// (`timeout_seconds` → `[agent] timeout`, `task_target` →
+/// `[agent] run_context`), the credential-shaped keys it omitted — and
+/// the import's rejection list among the errors when the load refused.
+pub struct LoadedFactory {
+    pub factory: Factory,
+    pub invariants: Invariants,
+    pub version: String,
+    pub hints: Vec<String>,
+}
+
+/// The same load [`load_factory`] performs, keeping the migration hints
+/// (issue #185). The parse goes through [`spiral_core::definition::import`]
+/// — the single legacy-tolerant definition loader: a definition still
+/// carrying the renamed keys imports (one hint per rename), a removed
+/// key rejects naming its replacement, and a modern definition loads
+/// hint-free exactly as before.
+pub fn load_factory_with_hints(repo_root: &Path) -> Result<LoadedFactory, LoadError> {
     let factory_dir = repo_root.join(FACTORY_DIR);
     let files = read_factory_files(&factory_dir).map_err(LoadError::one)?;
 
     let mut errors = Vec::new();
     let factory_text = toml_of(&files, FACTORY_TOML, &mut errors);
     let invariants_text = toml_of(&files, INVARIANTS_TOML, &mut errors);
-    let factory = factory_text.and_then(|text| match Factory::parse(&text) {
-        Ok(factory) => Some(factory),
-        Err(e) => {
-            errors.push(e);
+    let mut hints: Vec<String> = Vec::new();
+    let factory: Option<Factory> = factory_text.and_then(|text| match definition::import(&text) {
+        Ok(Imported {
+            factory,
+            hints: imported,
+        }) => {
+            hints = imported;
+            Some(factory)
+        }
+        Err(problems) => {
+            errors.extend(problems);
             None
         }
     });
@@ -92,7 +124,12 @@ pub fn load_factory(repo_root: &Path) -> Result<(Factory, Invariants, String), L
     match (factory, invariants) {
         (Some(factory), Some(invariants)) if errors.is_empty() => {
             let version = factory_version(&files);
-            Ok((factory, invariants, version))
+            Ok(LoadedFactory {
+                factory,
+                invariants,
+                version,
+                hints,
+            })
         }
         _ => Err(LoadError { errors }),
     }

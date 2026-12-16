@@ -21,6 +21,8 @@ use serde_json::Map;
 use std::fmt;
 use std::str::FromStr;
 
+use crate::factory::RunContext;
+
 /// Schema version of the span record (ADR-0001 D4). A reader sees a line
 /// from any future schema as `SpanError::UnknownVersion` instead of
 /// silently mis-reading it.
@@ -211,6 +213,18 @@ pub struct Span {
     /// automation's own marker carries. `None` when unstamped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by_automation: Option<String>,
+    /// The run context (issue #185): where the run executed —
+    /// `worktree`, `isolated` or `shared` ([`RunContext`]). The
+    /// definition's agent settings declare it; the run's spans carry
+    /// it, so the folded work-item view answers "where did this run
+    /// execute" from the record, not from the runner's code position.
+    /// `None` on spans predating the field and on non-run records —
+    /// those round-trip unchanged, and [`crate::state`] folds a
+    /// `run_context` found anywhere else into
+    /// [`crate::state::ItemView::run_context_misplaced`], the drift
+    /// never silently swallowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_context: Option<RunContext>,
 }
 
 /// The FNV-1a 64-bit offset basis; `span_id("", "")` is this value.
@@ -294,6 +308,7 @@ impl Span {
             cost_scope: None,
             created_by_run: None,
             created_by_automation: None,
+            run_context: None,
         }
     }
 
