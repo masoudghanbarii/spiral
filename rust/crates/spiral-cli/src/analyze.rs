@@ -22,6 +22,7 @@
 //! `spiral run` reuses [`analyze_pass`] for its at-most-once-per-
 //! `every_hours` hook.
 
+use spiral_core::action_catalog::RunContext;
 use spiral_core::decide::{Action, Capability};
 use spiral_core::factory::Factory;
 use spiral_core::signatures::{self, AnalysisCounts, Proposal};
@@ -281,7 +282,7 @@ pub(crate) fn analyze_pass(
         }
         match executor::execute(
             &action,
-            mode,
+            &RunContext::guarded(mode, crate::run::factory_scope(factory)),
             store,
             gh,
             agent,
@@ -290,6 +291,7 @@ pub(crate) fn analyze_pass(
             &factory.models.chain,
             now,
             factory_version,
+            None,
         ) {
             Outcome::Done => counts.opened += 1,
             Outcome::Shadow => counts.shadow += 1,

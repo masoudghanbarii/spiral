@@ -1221,6 +1221,60 @@ mod tests {
         assert!(!migrate_down(&temp.path).unwrap(), "nothing left to remove");
     }
 
+    /// The partial-update semantics (issue #207): a `RulePatch`'s
+    /// present fields are the update; its omitted fields are the rule's.
+    /// The empty patch is a noop, and a one-field patch never resets the
+    /// fields it omitted — the `enabled` flag included, in both
+    /// directions (an omitted `enabled` neither clears nor re-enables).
+    #[test]
+    fn a_rule_patch_omitted_fields_are_left_untouched() {
+        let temp = TempHome::new("rule-patch");
+        let store = temp.store();
+        migrate_up(&store).unwrap();
+
+        let rule = merge_rule("on-merge", "masoudghanbarii/spiral", Stage::Release);
+        add_rule(&temp.path, &rule).unwrap();
+
+        // The empty patch: the rule reads back whole — the flag rides.
+        let untouched = update_rule(&temp.path, "on-merge", &RulePatch::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(untouched, rule);
+        assert!(
+            untouched.enabled,
+            "an omitted enabled never clears the flag"
+        );
+
+        // The one-field patch: only the named field moves.
+        let patch = RulePatch {
+            event: Some(EventKind::PrClosed),
+            ..RulePatch::default()
+        };
+        let moved = update_rule(&temp.path, "on-merge", &patch)
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.event, EventKind::PrClosed);
+        assert!(moved.enabled, "the omitted enabled rides on");
+        assert!(moved.pr_filter.enabled, "the omitted filter rides on too");
+        assert_eq!(moved.repo, rule.repo);
+
+        // The explicit direction still works: a named `enabled` moves
+        // it, and a following empty patch leaves it — off.
+        let off = RulePatch {
+            enabled: Some(false),
+            ..RulePatch::default()
+        };
+        let disabled = update_rule(&temp.path, "on-merge", &off).unwrap().unwrap();
+        assert!(!disabled.enabled);
+        let still = update_rule(&temp.path, "on-merge", &RulePatch::default())
+            .unwrap()
+            .unwrap();
+        assert!(
+            !still.enabled,
+            "the omitted enabled never re-enables either"
+        );
+    }
+
     /// The rules table's CRUD: an add, a duplicate id refused, an
     /// update re-validated (the PR filter re-ships automatically), a
     /// delete, and a delete-all that reverts the behaviour.

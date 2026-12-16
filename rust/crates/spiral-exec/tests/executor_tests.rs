@@ -7,6 +7,7 @@
 //! (ADR-0001 D2).
 
 use serde_json::{json, Map, Value};
+use spiral_core::action_catalog::{ActionLog, Denial, RunContext, ACTION_DENIED};
 use spiral_core::decide::{decide, is_settled_kind, Action};
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
@@ -86,12 +87,29 @@ impl Harness {
         }
     }
 
-    /// Execute one action in mode `On`.
+    /// Execute one action in mode `On` — the harness rides the guarded
+    /// routine with no run scope and a closed merge gate (issue #207):
+    /// the catalog authorizes, and `None` proves the missing logger
+    /// dispatches with a no-op recorder.
     fn exec(&self, action: &Action, mode: Mode) -> Outcome {
+        self.exec_ctx(action, &RunContext::new(mode))
+    }
+
+    /// Execute one action in mode `On` with the merge gate attested
+    /// (issue #207): the guarded routine's context behind a ship
+    /// decision — the only way a merge-class action performs.
+    fn exec_gate(&self, action: &Action, mode: Mode) -> Outcome {
+        self.exec_ctx(action, &RunContext::new(mode).with_gate_open())
+    }
+
+    /// Execute one action under an explicit dispatch context (issue
+    /// #207): the catalog's mode, scope, budget, gate and cancellation
+    /// checks all apply, and the logger stays absent.
+    fn exec_ctx(&self, action: &Action, run: &RunContext) -> Outcome {
         let models: Vec<String> = MODELS.iter().map(|model| model.to_string()).collect();
         execute(
             action,
-            mode,
+            run,
             &self.store,
             &self.gh,
             &self.agent,
@@ -100,6 +118,7 @@ impl Harness {
             &models,
             NOW,
             FACTORY,
+            None,
         )
     }
 }
@@ -267,7 +286,7 @@ fn mode_off_decides_nothing_at_all() {
     let action = action();
     let outcome = execute(
         &action,
-        Mode::Off,
+        &RunContext::new(Mode::Off),
         &store,
         &gh,
         &agent,
@@ -276,6 +295,7 @@ fn mode_off_decides_nothing_at_all() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Skipped);
     assert_eq!(gh.calls(), 0, "off mode must not touch GitHub");
@@ -295,7 +315,7 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
 
     let outcome = execute(
         &action,
-        Mode::Shadow,
+        &RunContext::new(Mode::Shadow),
         &store,
         &gh,
         &agent,
@@ -304,6 +324,7 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Shadow);
     assert_eq!(gh.calls(), 0, "shadow mode makes no GitHub call");
@@ -346,7 +367,7 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
     // The same decision is not recorded twice: a settled key is closed.
     let again = execute(
         &action,
-        Mode::Shadow,
+        &RunContext::new(Mode::Shadow),
         &store,
         &gh,
         &agent,
@@ -355,6 +376,7 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(again, Outcome::Skipped);
     assert_eq!(spans_of(&store, &action).len(), 1);
@@ -370,7 +392,7 @@ fn mode_on_calls_set_status_once_and_appends_action_done() {
 
     let outcome = execute(
         &action,
-        Mode::On,
+        &RunContext::new(Mode::On),
         &store,
         &gh,
         &agent,
@@ -379,6 +401,7 @@ fn mode_on_calls_set_status_once_and_appends_action_done() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Done);
 
@@ -404,7 +427,7 @@ fn mode_on_calls_set_status_once_and_appends_action_done() {
     // Executing the same action twice performs the effect once.
     let again = execute(
         &action,
-        Mode::On,
+        &RunContext::new(Mode::On),
         &store,
         &gh,
         &agent,
@@ -413,6 +436,7 @@ fn mode_on_calls_set_status_once_and_appends_action_done() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(again, Outcome::Skipped);
     assert_eq!(gh.statuses().len(), 1, "no second call");
@@ -431,7 +455,7 @@ fn a_failing_set_status_appends_action_failed() {
 
     let outcome = execute(
         &action,
-        Mode::On,
+        &RunContext::new(Mode::On),
         &store,
         &gh,
         &agent,
@@ -440,6 +464,7 @@ fn a_failing_set_status_appends_action_failed() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Failed);
     assert!(gh.statuses().is_empty(), "a failing call sets no status");
@@ -462,7 +487,7 @@ fn a_failing_set_status_appends_action_failed() {
     // A failed key is not settled: the next pass decides and retries it.
     let outcome = execute(
         &action,
-        Mode::On,
+        &RunContext::new(Mode::On),
         &store,
         &gh,
         &agent,
@@ -471,6 +496,7 @@ fn a_failing_set_status_appends_action_failed() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Failed);
     let spans = spans_of(&store, &action);
@@ -490,7 +516,7 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
     for attempt in 1..=RETRY_LIMIT {
         let outcome = execute(
             &action,
-            Mode::On,
+            &RunContext::new(Mode::On),
             &store,
             &gh,
             &agent,
@@ -499,6 +525,7 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
             &[],
             NOW,
             FACTORY,
+            None,
         );
         assert_eq!(outcome, Outcome::Failed);
         let spans = spans_of(&store, &action);
@@ -524,7 +551,7 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
     // No further attempts: the key is abandoned.
     let outcome = execute(
         &action,
-        Mode::On,
+        &RunContext::new(Mode::On),
         &store,
         &gh,
         &agent,
@@ -533,6 +560,7 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Skipped);
     assert!(gh.statuses().is_empty());
@@ -562,7 +590,7 @@ fn a_key_that_failed_twice_succeeds_as_attempt_three() {
     assert_eq!(
         execute(
             &action,
-            Mode::On,
+            &RunContext::new(Mode::On),
             &store,
             &failing,
             &agent,
@@ -571,13 +599,14 @@ fn a_key_that_failed_twice_succeeds_as_attempt_three() {
             &[],
             NOW,
             FACTORY,
+            None,
         ),
         Outcome::Failed
     );
     let working = FakeGitHub::new();
     let outcome = execute(
         &action,
-        Mode::On,
+        &RunContext::new(Mode::On),
         &store,
         &working,
         &agent,
@@ -586,6 +615,7 @@ fn a_key_that_failed_twice_succeeds_as_attempt_three() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Done, "the retry goes through");
     assert_eq!(working.statuses().len(), 1);
@@ -1158,7 +1188,7 @@ fn a_release_in_on_mode_creates_the_tag_once_and_releases_the_items() {
     }
     let action = release_action();
 
-    let outcome = h.exec(&action, Mode::On);
+    let outcome = h.exec_gate(&action, Mode::On);
     assert_eq!(outcome, Outcome::Done);
 
     // The effect: exactly one `create_release` with the tag, the target
@@ -1245,7 +1275,7 @@ fn a_failing_release_appends_action_failed_and_no_publish_span() {
     h.gh = h.gh.clone().with_failing_repo(REPO);
     let action = release_action();
 
-    let outcome = h.exec(&action, Mode::On);
+    let outcome = h.exec_gate(&action, Mode::On);
     assert_eq!(outcome, Outcome::Failed);
 
     // The failing repo recorded nothing: no tag, and the anchor holds
@@ -1585,4 +1615,198 @@ fn a_confirm_healthy_raises_the_items_live() {
     for (_, view) in views {
         assert_eq!(view.state, Some(ItemState::Live), "{view:?}");
     }
+}
+
+// ------------------------------------------------------------------ catalog
+
+/// A distinct `set_status` on `repo` — a second key for the multi-step
+/// criterion tests.
+fn status_on(repo: &str, sha: &str) -> Action {
+    Action::SetStatus {
+        item: "masoudghanbarii/spiral#26"
+            .parse()
+            .expect("owner/repo#issue"),
+        repo: repo.into(),
+        sha: sha.into(),
+        context: spiral_core::decide::VERIFY_CONTEXT.into(),
+        state: spiral_core::decide::StatusState::Pending,
+        description: spiral_core::decide::VERIFY_DESCRIPTION.into(),
+    }
+}
+
+#[test]
+fn a_denial_records_an_action_denied_span_and_the_done_span_stamps_the_catalog() {
+    let h = Harness::new("denied");
+    // The run declares one tracker target; the action names another.
+    // The catalog refuses before any effect (issue #207).
+    let run = RunContext::guarded(Mode::On, [REPO.to_string()]);
+    let other = status_on("other/repo", SHA);
+    assert_eq!(h.exec_ctx(&other, &run), Outcome::Skipped);
+    assert_eq!(h.gh.calls(), 0, "no effect rode the denial");
+    let spans = spans_of(&h.store, &other);
+    assert_eq!(spans.len(), 1, "one denial record: {spans:?}");
+    let denied = &spans[0];
+    assert_eq!(denied.kind, ACTION_DENIED);
+    assert_eq!(
+        denied.attrs.get("denial").and_then(Value::as_str),
+        Some("out_of_scope")
+    );
+    // The stamp: the catalog name and permission class read back.
+    assert_eq!(
+        denied.attrs.get("action").and_then(Value::as_str),
+        Some("set_status")
+    );
+    assert_eq!(
+        denied.attrs.get("action_class").and_then(Value::as_str),
+        Some("mutation")
+    );
+    // The denial settles nothing: the kind is unknown to the settled
+    // set, and the next pass may still execute the action.
+    assert!(!is_settled_kind(ACTION_DENIED));
+
+    // The in-scope dispatch: its `action_done` span carries the same
+    // stamp, so the fold can show the action classes a run used.
+    let action = action();
+    assert_eq!(
+        h.exec_ctx(&action, &RunContext::new(Mode::On)),
+        Outcome::Done
+    );
+    let done = spans_of(&h.store, &action)
+        .into_iter()
+        .find(|s| s.kind == "action_done")
+        .expect("the done span is there");
+    assert_eq!(
+        done.attrs.get("action").and_then(Value::as_str),
+        Some("set_status")
+    );
+    assert_eq!(
+        done.attrs.get("action_class").and_then(Value::as_str),
+        Some("mutation")
+    );
+}
+
+#[test]
+fn a_cancelled_run_denies_every_further_dispatch() {
+    let h = Harness::new("cancel");
+    // The first dispatch runs; the run is then cancelled — the next
+    // decision on the same run is refused with a record, never an
+    // effect (issue #207's cancellation criterion).
+    let first = action();
+    let run = RunContext::new(Mode::On);
+    assert_eq!(h.exec_ctx(&first, &run), Outcome::Done);
+    let cancelled = run.cancelled();
+    let second = status_on(REPO, "def");
+    assert_eq!(h.exec_ctx(&second, &cancelled), Outcome::Skipped);
+    assert_eq!(
+        h.gh.calls(),
+        1,
+        "the first status only: the cancelled dispatch touched nothing"
+    );
+    // The item trace also holds the first dispatch's spans (the two
+    // actions share the work item); the second key's own history is
+    // the one denial record.
+    let key = second.key();
+    let denied_all = spans_of(&h.store, &second);
+    let denied: Vec<&Span> = denied_all
+        .iter()
+        .filter(|s| s.attrs.get("key").and_then(Value::as_str) == Some(key.as_str()))
+        .collect();
+    assert_eq!(denied.len(), 1, "{denied:?}");
+    assert_eq!(denied[0].kind, ACTION_DENIED);
+    assert_eq!(
+        denied[0].attrs.get("denial").and_then(Value::as_str),
+        Some("cancelled")
+    );
+    // The refusal consumes no retry: the key's history holds no
+    // `action_failed`, so a later run (uncancelled) may still act.
+    assert!(denied.iter().all(|s| s.kind != "action_failed"));
+    let fresh = RunContext::new(Mode::On);
+    assert_eq!(
+        h.exec_ctx(&second, &fresh),
+        Outcome::Done,
+        "the run recovered"
+    );
+}
+
+/// The test logger: the dispatch edges' port, recording what it saw.
+struct Log {
+    denied: std::cell::RefCell<Vec<String>>,
+    dispatched: std::cell::RefCell<Vec<String>>,
+}
+
+impl ActionLog for Log {
+    fn action_denied(&self, name: &str, denial: &Denial) {
+        self.denied
+            .borrow_mut()
+            .push(format!("{}:{}", name, denial.reason()));
+    }
+
+    fn action_dispatched(&self, name: &str, outcome: &str) {
+        self.dispatched
+            .borrow_mut()
+            .push(format!("{}:{}", name, outcome));
+    }
+}
+
+#[test]
+fn an_absent_logger_never_panics_and_a_present_one_sees_the_dispatch() {
+    // The absent logger: every dispatch degrades to the no-op
+    // recorder (issue #207's nil-logger pitfall).
+    let h = Harness::new("nil-logger");
+    assert_eq!(
+        h.exec_ctx(&action(), &RunContext::new(Mode::On)),
+        Outcome::Done,
+        "the missing logger dispatches fine"
+    );
+    assert_eq!(h.gh.calls(), 1);
+
+    // The present logger: the denial and the perform both land.
+    let store = store("with-logger");
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let log = Log {
+        denied: std::cell::RefCell::new(Vec::new()),
+        dispatched: std::cell::RefCell::new(Vec::new()),
+    };
+    let models: Vec<String> = MODELS.iter().map(|m| m.to_string()).collect();
+    // Out of scope: the denial is logged.
+    let run = RunContext::guarded(Mode::On, [REPO.to_string()]);
+    let other = status_on("other/repo", SHA);
+    let outcome = execute(
+        &other,
+        &run,
+        &store,
+        &gh,
+        &agent,
+        &FakeProber::healthy(),
+        TEMPLATE,
+        &models,
+        NOW,
+        FACTORY,
+        Some(&log),
+    );
+    assert_eq!(outcome, Outcome::Skipped);
+    assert_eq!(
+        *log.denied.borrow(),
+        vec!["set_status:out_of_scope".to_string()]
+    );
+    // In scope: the perform is logged.
+    let outcome = execute(
+        &action(),
+        &RunContext::new(Mode::On),
+        &store,
+        &gh,
+        &agent,
+        &FakeProber::healthy(),
+        TEMPLATE,
+        &models,
+        NOW,
+        FACTORY,
+        Some(&log),
+    );
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(
+        *log.dispatched.borrow(),
+        vec!["set_status:perform".to_string()]
+    );
 }

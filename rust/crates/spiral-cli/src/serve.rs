@@ -23,6 +23,7 @@
 use crate::metrics::metrics_payload;
 use serde_json::json;
 use serde_json::Value;
+use spiral_core::action_catalog::{ActionCatalog, CATALOG_SCHEMA};
 use spiral_core::authz::{
     collect_resources, collect_scopes, scopes_allow, strip_provenance, websocket_accept,
     ws_parse_frame, ws_text_frame, Credential, FIELD_SCOPE,
@@ -1411,6 +1412,41 @@ pub fn hooks_payload(home: &str, fresh_s: f64) -> Value {
     serde_json::json!({ "hooks": projection })
 }
 
+/// GET /api/actions (issue #207) — the shared runner action catalog's
+/// snapshot: `{"actions": {"schema": 1, "constructions": N, "entries":
+/// [...]}}`, one row per catalog entry with its name, the governing
+/// capability, the permission class and the payload schema it names.
+/// The snapshot is static: the same table every dispatch authorizes
+/// against, read straight off the shared one-time construction —
+/// `constructions` reports how many times the snapshot was built (one,
+/// so a reader can prove the table is never rebuilt per request).
+fn api_actions(_options: &Options) -> Vec<u8> {
+    let catalog = ActionCatalog::shared();
+    let entries: Vec<Value> = catalog
+        .entries()
+        .map(|entry| {
+            serde_json::json!({
+                "name": entry.name,
+                "capability": entry.capability.name(),
+                "class": entry.class.as_str(),
+                "payload": entry.payload,
+            })
+        })
+        .collect();
+    let payload = serde_json::json!({
+        "actions": {
+            "schema": CATALOG_SCHEMA,
+            "constructions": catalog.constructions(),
+            "entries": entries,
+        }
+    });
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
 /// GET /api/stage_history (issue #103) — stage-scoped run visibility:
 /// never crash the server on bad data, like every other route.
 fn api_stage_history(options: &Options, query: &str) -> Vec<u8> {
@@ -2756,7 +2792,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// The loopback console's scopes: every read of the shipped dashboard
 /// plus its retry button, the real-time stream, and the provenance
 /// fields the work-item cards render.
-pub const DASHBOARD_SCOPES: [&str; 15] = [
+pub const DASHBOARD_SCOPES: [&str; 16] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -2776,6 +2812,9 @@ pub const DASHBOARD_SCOPES: [&str; 15] = [
     // and manages them (create, patch, delete).
     "read:triggers",
     "write:triggers",
+    // The action catalog's snapshot (issue #207): the dashboard reads
+    // what the runner may dispatch — a static, read-only table.
+    "read:actions",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -2833,8 +2872,9 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/metrics") => resource_route("metrics"),
         ("GET", "/api/stage_history") => resource_route("stage_history"),
         ("GET", "/api/hooks") => resource_route("hooks"),
+        ("GET", "/api/actions") => resource_route("actions"), // issue #207
         ("GET", "/api/triggers") => resource_route("triggers"), // issue #131
-        ("GET", "/api/reviews") => resource_route("reviews"),   // issue #129
+        ("GET", "/api/reviews") => resource_route("reviews"), // issue #129
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
         ("GET", "/api/stream") => {
@@ -3453,6 +3493,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_stage_history(options, &query)
     } else if path == "/api/hooks" {
         api_hooks(options, &query)
+    } else if path == "/api/actions" {
+        api_actions(options) // issue #207
     } else if path == "/api/reviews" {
         api_reviews(options) // issue #129
     } else if let Some(item) = item_segment(&path, "/api/runs/", "/logs") {

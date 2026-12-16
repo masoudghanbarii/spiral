@@ -31,11 +31,14 @@ use crate::agent::{AgentError, AgentRunner, VERIFIER_TIMEOUT_SECS};
 use crate::github::{Check, GhError, GitHub};
 use crate::prober::{ProbeOutcome, Prober};
 use serde_json::{json, Map, Value};
+use spiral_core::action_catalog::{
+    dispatch_name, ActionCatalog, ActionLog, Denial, InvocationPath, MergeGateToken, RunContext,
+    ACTION_DENIED, ATTR_ACTION, ATTR_ACTION_CLASS, ATTR_DENIAL,
+};
 use spiral_core::decide::{
     is_settled_kind, Action, Capability, ACTION_ABANDONED, ACTION_DONE, ACTION_FAILED,
     ACTION_SHADOW, CONTRADICTION,
 };
-use spiral_core::factory::Mode;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::verify::{
     parse_criteria, parse_verdict, render_verifier_prompt, verdict_span, Overall,
@@ -65,16 +68,22 @@ pub enum Outcome {
     Failed,
 }
 
-/// Perform one action under `mode`, or record it, and return the outcome
-/// (ADR-0001 D5, issue #26; issue #29 adds the agent). The store holds the
-/// key's history: a settled key (`action_done`, `action_shadow` or
-/// `action_abandoned` on it) is never executed or shadowed again, a key
-/// with [`RETRY_LIMIT`] failures is abandoned once and put away. `now`,
-/// passed in as the house rule goes (ADR-0001 D2), is the span timestamp;
-/// `factory_version` stamps the span. The verifier's pieces — `agent`,
-/// `template` (the factory's `prompts/verifier.md` text) and `models`
-/// (the `models.chain`) — are only read for a
-/// [`Action::RunVerifier`]; `prober` is only read for a
+/// Perform one action under the run's dispatch context, or record it,
+/// and return the outcome (ADR-0001 D5, issue #26; issue #29 adds the
+/// agent). The catalog (issue #207) authorizes the dispatch first: the
+/// run's mode, budget, tracker scope and merge gate are consulted
+/// before any effect; a denied dispatch appends one
+/// [`ACTION_DENIED`](spiral_core::action_catalog::ACTION_DENIED) span
+/// and performs nothing. The store holds the key's history: a settled
+/// key (`action_done`, `action_shadow` or `action_abandoned` on it) is
+/// never executed or shadowed again, a key with [`RETRY_LIMIT`]
+/// failures is abandoned once and put away. `now`, passed in as the
+/// house rule goes (ADR-0001 D2), is the span timestamp;
+/// `factory_version` stamps the span. `logger` is optional (issue
+/// #207): a missing logger dispatches with a no-op recorder, never a
+/// panic. The verifier's pieces — `agent`, `template` (the factory's
+/// `prompts/verifier.md` text) and `models` (the `models.chain`) — are
+/// only read for a [`Action::RunVerifier`]; `prober` is only read for a
 /// [`Action::Probe`]. The watch actions (issue #34) belong to no work
 /// item: their key history is read from the fleet file, where their
 /// spans land.
@@ -87,7 +96,7 @@ pub enum Outcome {
 #[allow(clippy::too_many_arguments)]
 pub fn execute(
     action: &Action,
-    mode: Mode,
+    run: &RunContext,
     store: &TraceStore,
     gh: &dyn GitHub,
     agent: &dyn AgentRunner,
@@ -96,79 +105,96 @@ pub fn execute(
     models: &[String],
     now: &str,
     factory_version: &str,
+    logger: Option<&dyn ActionLog>,
 ) -> Outcome {
+    let catalog = ActionCatalog::shared();
+    // The catalog's authorization (issue #207) decides before any
+    // effect: mode, budget, tracker scope and the merge gate. A denial
+    // is a record, never a mutation.
+    let granted = match catalog.authorize(action, run, InvocationPath::GuardedMerge) {
+        Ok(granted) => granted,
+        Err(denial) => {
+            append(store, denied_span(action, &denial, now, factory_version));
+            if let Some(log) = logger {
+                log.action_denied(dispatch_name(action), &denial);
+            }
+            return Outcome::Skipped;
+        }
+    };
     let state = key_state(store, action);
-    match mode {
+    if !granted.perform && !granted.record {
         // Off acts on nothing at all (ADR-0001 D10): no effect, no span.
-        Mode::Off => Outcome::Skipped,
-
+        return Outcome::Skipped;
+    }
+    if !granted.perform {
         // Shadow records the rehearsal decision and performs no effect
         // (ADR-0001 D10). The span is the promotion evidence of D10.
-        Mode::Shadow => {
-            if state.settled {
-                return Outcome::Skipped;
-            }
-            append(
-                store,
-                action_span(
-                    ACTION_SHADOW,
-                    state.attempts() + 1,
-                    action,
-                    now,
-                    factory_version,
-                ),
-            );
-            Outcome::Shadow
+        if state.settled {
+            return Outcome::Skipped;
         }
-
-        Mode::On => {
-            if state.settled || state.failures >= RETRY_LIMIT {
-                return Outcome::Skipped;
-            }
-            let attempt = state.attempts() + 1;
-            match perform(
+        append(
+            store,
+            action_span(
+                ACTION_SHADOW,
+                state.attempts() + 1,
                 action,
-                gh,
-                agent,
-                prober,
-                template,
-                models,
-                store,
                 now,
                 factory_version,
-            ) {
-                Ok(()) => {
-                    append(
-                        store,
-                        action_span(ACTION_DONE, attempt, action, now, factory_version),
-                    );
-                    Outcome::Done
-                }
-                Err(e) => {
-                    // The attempt number is the count before this
-                    // failure, plus one; the third failure abandons the
-                    // key, and the marker counts the attempt it closes.
-                    let failures = state.failures + 1;
-                    append(
-                        store,
-                        action_span_with_error(
-                            ACTION_FAILED,
-                            attempt,
-                            action,
-                            &e,
-                            now,
-                            factory_version,
-                        ),
-                    );
-                    if failures >= RETRY_LIMIT {
-                        append(
-                            store,
-                            action_span(ACTION_ABANDONED, failures, action, now, factory_version),
-                        );
-                    }
-                    Outcome::Failed
-                }
+            ),
+        );
+        if let Some(log) = logger {
+            log.action_dispatched(dispatch_name(action), "record");
+        }
+        return Outcome::Shadow;
+    }
+    if state.settled || state.failures >= RETRY_LIMIT {
+        return Outcome::Skipped;
+    }
+    // A merge-class action's effect carries the catalog-issued merge
+    // token (issue #207); every other action carries the observation
+    // token the gate-protected arms refuse.
+    let gate = catalog
+        .open_merge_gate(action, run)
+        .unwrap_or_else(|_| MergeGateToken::observation());
+    let attempt = state.attempts() + 1;
+    match perform(
+        action,
+        &gate,
+        gh,
+        agent,
+        prober,
+        template,
+        models,
+        store,
+        now,
+        factory_version,
+    ) {
+        Ok(()) => {
+            append(
+                store,
+                action_span(ACTION_DONE, attempt, action, now, factory_version),
+            );
+            if let Some(log) = logger {
+                log.action_dispatched(dispatch_name(action), "perform");
             }
+            Outcome::Done
+        }
+        Err(e) => {
+            // The attempt number is the count before this failure, plus
+            // one; the third failure abandons the key, and the marker
+            // counts the attempt it closes.
+            let failures = state.failures + 1;
+            append(
+                store,
+                action_span_with_error(ACTION_FAILED, attempt, action, &e, now, factory_version),
+            );
+            if failures >= RETRY_LIMIT {
+                append(
+                    store,
+                    action_span(ACTION_ABANDONED, failures, action, now, factory_version),
+                );
+            }
+            Outcome::Failed
         }
     }
 }
@@ -183,6 +209,10 @@ pub enum EffectError {
     Gh(GhError),
     /// The verifier's agent run failed.
     Agent(AgentError),
+    /// The gate-protected effect was reached without the merge token
+    /// (issue #207): a raw call from an ordinary code path. The action
+    /// ran nothing.
+    GateSealed,
 }
 
 impl std::fmt::Display for EffectError {
@@ -190,6 +220,12 @@ impl std::fmt::Display for EffectError {
         match self {
             EffectError::Gh(e) => write!(f, "github: {e}"),
             EffectError::Agent(e) => write!(f, "agent: {e}"),
+            EffectError::GateSealed => {
+                write!(
+                    f,
+                    "merge gate sealed: the effect ran without the gate token"
+                )
+            }
         }
     }
 }
@@ -197,14 +233,19 @@ impl std::fmt::Display for EffectError {
 impl std::error::Error for EffectError {}
 
 /// Perform the effect of one action (issue #26's `set_status`; issue #29
-/// adds the verifier's run, comment and park). The store, timestamp and
-/// factory version ride along for [`Action::RunVerifier`] (it appends its
-/// verdict span) and [`Action::Park`] (appending its span is the effect).
-/// The watch actions (issue #34) append their own evidence spans the same
-/// way; `prober` is the [`Action::Probe`]'s health check.
+/// adds the verifier's run, comment and park). `gate` is the dispatch's
+/// merge token (issue #207): the gate-protected arms — the release
+/// publish and the rollback — refuse the observation token, so a raw
+/// call from an ordinary code path cannot reach them. The store,
+/// timestamp and factory version ride along for [`Action::RunVerifier`]
+/// (it appends its verdict span) and [`Action::Park`] (appending its
+/// span is the effect). The watch actions (issue #34) append their own
+/// evidence spans the same way; `prober` is the [`Action::Probe`]'s
+/// health check.
 #[allow(clippy::too_many_arguments)]
 fn perform(
     action: &Action,
+    gate: &MergeGateToken,
     gh: &dyn GitHub,
     agent: &dyn AgentRunner,
     prober: &dyn Prober,
@@ -256,17 +297,25 @@ fn perform(
             target_sha,
             notes,
             items,
-        } => perform_release(
-            repo,
-            tag,
-            target_sha,
-            notes,
-            items,
-            gh,
-            store,
-            now,
-            factory_version,
-        ),
+        } => {
+            // The gate-protected arm (issue #207): the effect runs only
+            // under the catalog-issued merge token; the observation
+            // token a raw call carries is refused here.
+            if !gate.opens() {
+                return Err(EffectError::GateSealed);
+            }
+            perform_release(
+                repo,
+                tag,
+                target_sha,
+                notes,
+                items,
+                gh,
+                store,
+                now,
+                factory_version,
+            )
+        }
         // The watch's four actions (issue #34), all in the rollback
         // capability and traced to the fleet file.
         Action::Probe {
@@ -942,6 +991,13 @@ fn action_span(
             );
         }
     }
+    // The catalog stamp (issue #207): the executed action's catalog
+    // name and permission class ride beside the `key`/`capability`, so
+    // the fold can show which action classes a run used.
+    let catalog = ActionCatalog::shared();
+    let entry = catalog.entry_of(action);
+    attrs.insert(ATTR_ACTION.into(), json!(entry.name));
+    attrs.insert(ATTR_ACTION_CLASS.into(), json!(entry.class.as_str()));
     // The release's action spans record in the release stage (issue
     // #33); the watch's record in the deploy stage (issue #34); the
     // analysis's in the improve stage (issue #37); everything before
@@ -959,6 +1015,57 @@ fn action_span(
         None,
         stage,
         kind,
+        "spiral",
+        factory_version,
+        attrs,
+    )
+}
+
+/// The `action_denied` span (issue #207): the catalog refused the
+/// dispatch — the reason (`attrs.denial`), the catalog name
+/// (`attrs.action`) and the entry's permission class
+/// (`attrs.action_class`) ride beside the usual `key`/`capability`.
+/// The attempt is the count of denials the key already carries, so a
+/// same-key denial in a later pass stamps its own span. The span
+/// settles nothing: its kind is unknown to the fold's state, and a
+/// later pass may still execute the action.
+fn denied_span(action: &Action, denial: &Denial, now: &str, factory_version: &str) -> Span {
+    let key = action.key();
+    let catalog = ActionCatalog::shared();
+    let entry = catalog.entry_of(action);
+    let mut attrs = Map::new();
+    attrs.insert("key".into(), json!(key));
+    attrs.insert("capability".into(), json!(action.capability().name()));
+    attrs.insert(ATTR_ACTION.into(), json!(entry.name));
+    attrs.insert(ATTR_ACTION_CLASS.into(), json!(entry.class.as_str()));
+    attrs.insert(ATTR_DENIAL.into(), json!(denial.reason()));
+    if let Some(item) = action.item() {
+        attrs.insert("item".into(), json!(item));
+    }
+    // The denial's stage follows the action's (the same stage the
+    // action spans of the capability record in).
+    let stage = match action.capability() {
+        Capability::Release => Stage::Release,
+        Capability::Rollback => Stage::Deploy,
+        Capability::Improve => Stage::Improve,
+        Capability::Verify => Stage::Verify,
+    };
+    // The span id is stable per (key, denial): a denial repeated across
+    // passes (a budget that stays exhausted, a gate that stays sealed)
+    // collapses onto the one record instead of spamming a span per
+    // pass — the store rejects the duplicate id (`AppendStatus::
+    // Duplicate`). A different reason, or a different action, stamps
+    // its own record.
+    Span::new(
+        span_id(
+            "spiral",
+            &format!("{ACTION_DENIED}:{key}:{}", denial.reason()),
+        ),
+        now.to_string(),
+        action.item().cloned(),
+        None,
+        stage,
+        ACTION_DENIED,
         "spiral",
         factory_version,
         attrs,

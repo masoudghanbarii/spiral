@@ -428,6 +428,59 @@ fn test_workitems_empty_store_is_empty_list_with_200() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// GET /api/actions (issue #207): the shared runner action catalog's
+/// snapshot — the schema, the one-time construction count and one row
+/// per runner action with its capability and permission class. Static
+/// data: no store, and stable across repeated reads.
+#[test]
+fn test_api_actions_serves_the_catalog_snapshot() {
+    let home = tmp_path("actions-snapshot");
+    let options = make_options(None, None);
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, headers) = get(port, "/api/actions");
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let actions = &payload["actions"];
+    assert_eq!(actions["schema"], serde_json::json!(1));
+    assert_eq!(
+        actions["constructions"],
+        serde_json::json!(1),
+        "the snapshot is built once, never per request"
+    );
+    let entries = actions["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 10, "one row per runner action");
+    let release = entries
+        .iter()
+        .find(|e| e["name"] == "publish_release")
+        .expect("the ship action is catalogued");
+    assert_eq!(
+        release["class"],
+        serde_json::json!("merge"),
+        "the ship action is the merge class"
+    );
+    assert_eq!(release["capability"], serde_json::json!("release"));
+    assert_eq!(
+        release["payload"],
+        serde_json::json!("decide::Action::PublishRelease")
+    );
+    let verifier = entries
+        .iter()
+        .find(|e| e["name"] == "run_verifier")
+        .expect("the verifier run is catalogued");
+    assert_eq!(verifier["class"], serde_json::json!("readonly"));
+    assert_eq!(verifier["capability"], serde_json::json!("verify"));
+    // A repeated read serves the same snapshot: the table is shared,
+    // and the construction count stays at one.
+    let (status2, body2, _) = get(port, "/api/actions");
+    assert_eq!(status2, 200);
+    assert_eq!(body, body2, "the snapshot is stable across reads");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Two items fold to their views, newest `last_ts` first, snake_case
 /// states, and malformed lines are counted in `parse_errors`.
 #[test]
