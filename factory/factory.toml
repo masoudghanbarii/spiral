@@ -507,26 +507,32 @@ reviewers = []
 # (a bounded attempt records and counts, never a panic past the
 # transport). Every other limit is untouched.
 
-
-
+# issue #205: the ratchet moves for the resilient container-image pull
+# — the pull coordinator's gate/budget/window suite and the runner's
+# park-and-resume wiring add 7 panicking calls (unit and end-to-end
+# verdicts over the scripted providers, plus one clippy
+# too-many-arguments suppression on the park helper, matching the
+# file's four existing ones); the throttle path stays fail-soft (the
+# 429 parks and requeues, the loop records and resumes, never a panic
+# past the gate). Every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 47
-since = "2026-12-16T04:18:41Z"
+limit = 48
+since = "2026-12-16T04:56:35Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3870
-since = "2026-12-16T04:18:41Z"
+limit = 3877
+since = "2026-12-16T04:56:35Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-16T04:18:41Z"
+since = "2026-12-16T04:56:35Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-16T04:18:41Z"
+since = "2026-12-16T04:56:35Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

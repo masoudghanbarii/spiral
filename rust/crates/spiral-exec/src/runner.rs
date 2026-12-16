@@ -48,7 +48,9 @@ use std::sync::{Arc, Condvar, Mutex};
 // The fleet sandbox's pieces the runner (and its tests) name: the
 // runtime trait the runner drives, the lease it holds and the fleet
 // builder the CLI wires with (issue #122).
-pub use crate::sandbox_manager::{runtime_from_fleet, SandboxLease, SandboxRuntime};
+pub use crate::sandbox_manager::{
+    runtime_from_fleet, PullWait, SandboxAcquire, SandboxLease, SandboxRuntime,
+};
 
 /// A run's per-attempt limit and the whole run's soft-warning rhythm
 /// read `factory.budgets.run_minutes`; the daemon's shape too: each
@@ -293,6 +295,26 @@ pub enum RunOutcome {
         /// The stable denial reason (the span's `reason` code).
         reason: String,
     },
+    /// The fleet sandbox pull is throttled (issue #205): the run's
+    /// begin named a rate-limited window — the fleet told the burst to
+    /// ease off. Nothing of the run started (no run span, no label, no
+    /// comment; the credential lease and any rotation reservation
+    /// released on the way out) and the serve loop parks the job with
+    /// its run id, re-dispatching it when the window has passed. The
+    /// park's own `parked` span is on the trail — never a second
+    /// record.
+    SandboxThrottled {
+        /// The repo full name the run was for.
+        repo: String,
+        /// The run's id — the park keeps it, the re-dispatch rides it.
+        run: u64,
+        /// The stable throttle reason (`sandbox_rate_limited`).
+        reason: String,
+        /// The seconds the window asked for.
+        retry_after_seconds: u64,
+        /// The escalation rung the window opened at (0 the first).
+        attempt: u32,
+    },
 }
 
 impl RunOutcome {
@@ -324,6 +346,19 @@ impl RunOutcome {
             // already on the trail — never a second record.
             RunOutcome::Denied { repo, reason } => Some(format!(
                 "{repo}: the run was denied ({reason}), it never started"
+            )),
+            // The throttled pull (issue #205): the fleet named a
+            // rate-limited window, the run parked behind it — its own
+            // `parked` span is on the trail, the run id kept for the
+            // re-dispatch when the window has passed.
+            RunOutcome::SandboxThrottled {
+                repo,
+                run,
+                reason,
+                retry_after_seconds,
+                ..
+            } => Some(format!(
+                "{repo}: run {run}'s sandbox pull is throttled ({reason}), it never started — retry after {retry_after_seconds}s"
             )),
         }
     }
@@ -1116,7 +1151,28 @@ pub fn run_one(
                 repo: item.repo.clone(),
                 issue: item.issue,
             };
-            runtime.begin(&item_ref, run, config.run_minutes.saturating_mul(60), t0)
+            match runtime.begin_gated(&item_ref, run, config.run_minutes.saturating_mul(60), t0) {
+                SandboxAcquire::Ready(lease) => lease,
+                SandboxAcquire::Throttled(wait) => {
+                    // The throttle (issue #205): the fleet's rate
+                    // limit — a 429 or its `rate_limited` class —
+                    // parks this run instead of degrading it (only
+                    // that class; every other failure stays the
+                    // gracious local-worktree run). Nothing started:
+                    // the receipt already ran, so the lease and the
+                    // reservation release on the way out, and no span,
+                    // label or comment of the run exists. The serve
+                    // loop parks the job — its run id kept — and
+                    // re-dispatches it when the window has passed.
+                    return RunOutcome::SandboxThrottled {
+                        repo: repo_full,
+                        run,
+                        reason: wait.reason,
+                        retry_after_seconds: wait.retry_after_seconds,
+                        attempt: wait.attempt,
+                    };
+                }
+            }
         }
         None => None,
     };
@@ -2917,6 +2973,16 @@ pub fn serve(
     // the loop already named on stderr — a spinning park stays silent
     // after its first line, a new park (or a new reason) shouts again.
     let mut parked_notices: BTreeSet<(String, u64, String)> = BTreeSet::new();
+    // The pull side line (issue #205): jobs a throttled pull parked —
+    // keyed by the epoch each re-dispatches. The popped job has left
+    // the waiting line; the side line holds it (its run id) until the
+    // window it named has passed, then the loop-top resume requeues it
+    // at the head — the line's order restored by due time.
+    let mut pull_parked: BTreeMap<u64, Vec<(IntakeJob, u64)>> = BTreeMap::new();
+    // The burst being waited out (issue #205): when it opened (the
+    // first park's clock), the reason it opened with, and how many
+    // parks it has taken — the one resume summary span reads it.
+    let mut burst: Option<(f64, String, u64)> = None;
     // The scheduling pass's clock (issue #242): the pass re-plans on a
     // push or once per interval — and only when the factory arms it;
     // the default configuration runs the loop exactly as before.
@@ -2926,6 +2992,9 @@ pub fn serve(
     let mut deferred: BTreeSet<String> = BTreeSet::new();
     loop {
         if stop() {
+            // The stop handoff (issue #205): every throttled job
+            // requeues — the line is exactly what the next host reads.
+            reinject_pull_parked(queue, &mut pull_parked);
             return served;
         }
         // The drain (issue #155): the flag is seen only between runs —
@@ -2935,7 +3004,67 @@ pub fn serve(
         // are; the draining host re-homes them (fresh run ids) with
         // the reloaded wiring.
         if queue.is_draining() {
+            // The throttle parks hand over too (issue #205): a drain
+            // never swallows a parked job — requeued with their run
+            // ids, the reloading wiring re-dispatches them.
+            reinject_pull_parked(queue, &mut pull_parked);
             return served;
+        }
+        // The pull side line's resume (issue #205): entries whose
+        // window has passed requeue at the head (their run ids kept),
+        // and the burst's one summary span lands exactly then — how
+        // many jobs the throttle parked, the reason it named, the
+        // seconds the line waited out. One span per burst, on the
+        // first resumed run's trail.
+        if !pull_parked.is_empty() {
+            let tick = now();
+            let due: Vec<(IntakeJob, u64)> = pull_parked
+                .range(..=(tick as u64))
+                .flat_map(|(_, entries)| entries.iter().cloned())
+                .collect();
+            if !due.is_empty() {
+                let expired: Vec<u64> = pull_parked
+                    .keys()
+                    .copied()
+                    .take_while(|key| *key <= tick as u64)
+                    .collect();
+                for key in expired {
+                    pull_parked.remove(&key);
+                }
+                if let Some((opened, reason, parked)) = burst.take() {
+                    let (job, run) = due.first().expect("a due entry");
+                    let gate_open = sandbox
+                        .map(|runtime| runtime.pull_gate(&job.item, tick).is_ok())
+                        .unwrap_or(true);
+                    if gate_open {
+                        let ts = iso(Some(tick)).unwrap_or_default();
+                        append(
+                            store,
+                            &sandbox_burst_span(
+                                &job.item,
+                                *run,
+                                parked,
+                                &reason,
+                                (tick - opened) as u64,
+                                &ts,
+                                &config.factory_version,
+                            ),
+                        );
+                    } else {
+                        // The window is under way again (a resumed run
+                        // struck a fresh 429 between resumes): the
+                        // burst continues — its summary rides the next
+                        // resume.
+                        burst = Some((opened, reason, parked));
+                    }
+                }
+                // The earliest due requeues last, so it takes the head
+                // of the line — the bursts' order restored by due time
+                // (requeue_front inserts at the front).
+                for (job, run) in due.into_iter().rev() {
+                    queue.requeue_front(job, run);
+                }
+            }
         }
         // The scheduling pass (issue #242): before the pop, when the
         // configuration arms it. A push re-plans at once; the interval
@@ -3037,6 +3166,29 @@ pub fn serve(
                 }
             },
         };
+        // The dequeue-time pull gate (issue #205): before the run's
+        // credential is leased or any span of it exists, the gate names
+        // an open throttle window — the job parks in the side line (its
+        // run id kept), the fleet API is never asked for it inside the
+        // window, and the loop's re-dispatch pulls it back when the
+        // window has passed.
+        if let Some(runtime) = sandbox {
+            let tick = now();
+            if let Err(wait) = runtime.pull_gate(&job.item, tick) {
+                park_throttled_pull(
+                    store,
+                    config,
+                    &mut parked_notices,
+                    &mut pull_parked,
+                    &mut burst,
+                    &job,
+                    run,
+                    &wait,
+                    tick,
+                );
+                continue;
+            }
+        }
         let outcome = run_one(
             github,
             agent,
@@ -3049,6 +3201,38 @@ pub fn serve(
             pinned.as_ref(),
             now,
         );
+        // The throttled pull (issue #205): a 429 the begin hit after
+        // the gate passed — the window opened under the run's own ask.
+        // The serve loop parks the job exactly as the dequeue-time
+        // gate does: loud once, the parked span with the reason and
+        // the window, the side line, the run id kept.
+        if let RunOutcome::SandboxThrottled {
+            run: parked_run,
+            reason,
+            retry_after_seconds,
+            attempt,
+            ..
+        } = &outcome
+        {
+            let wait = PullWait {
+                reason: reason.clone(),
+                retry_after_seconds: *retry_after_seconds,
+                attempt: *attempt,
+            };
+            let tick = now();
+            park_throttled_pull(
+                store,
+                config,
+                &mut parked_notices,
+                &mut pull_parked,
+                &mut burst,
+                &job,
+                *parked_run,
+                &wait,
+                tick,
+            );
+            continue;
+        }
         // The never-started outcomes (issue #232): a refused lease, a
         // refused token and a missing checkout leave no span, no
         // label, no comment — without the line the daemon log shows
@@ -3058,6 +3242,133 @@ pub fn serve(
         }
         served += 1;
     }
+}
+
+// ------------------------------------------------- throttled pulls (#205)
+
+/// The throttled pull's park (issue #205): the loud, deduped notice —
+/// the #210 posture, a spinning park names itself once per
+/// (item, run, reason) — the fold's `parked` span with the reason and
+/// the window it named, and the side line's entry keyed by the epoch
+/// the job re-dispatches. The run id rides every step; a resumed run
+/// keeps it.
+#[allow(clippy::too_many_arguments)]
+fn park_throttled_pull(
+    store: &TraceStore,
+    config: &RunnerConfig,
+    notices: &mut BTreeSet<(String, u64, String)>,
+    pull_parked: &mut BTreeMap<u64, Vec<(IntakeJob, u64)>>,
+    burst: &mut Option<(f64, String, u64)>,
+    job: &IntakeJob,
+    run: u64,
+    wait: &PullWait,
+    tick: f64,
+) {
+    let item = job.item.to_string();
+    let already_shouted = !notices.insert((item, run, wait.reason.clone()));
+    if !already_shouted {
+        eprintln!(
+            "spiral runner: run {run} parked: sandbox pull throttled ({}) — retry after {}s",
+            wait.reason, wait.retry_after_seconds
+        );
+    }
+    let ts = iso(Some(tick)).unwrap_or_default();
+    append(
+        store,
+        &pull_parked_span(&job.item, run, wait, &ts, &config.factory_version),
+    );
+    // The due epoch: the ceiling of the tick plus the window, so a
+    // resume never lands a fraction of a second inside the window it
+    // waits out (the gate would park it again).
+    let due = tick.ceil() as u64 + wait.retry_after_seconds.max(1);
+    pull_parked.entry(due).or_default().push((job.clone(), run));
+    match burst {
+        None => *burst = Some((tick, wait.reason.clone(), 1)),
+        Some((_, _, parked)) => *parked += 1,
+    }
+}
+
+/// The stop/drain handoff (issue #205): every throttled job requeues
+/// with its run id — a drain never swallows a parked job, and a
+/// stopped loop leaves the line exactly what the next host reads.
+fn reinject_pull_parked(queue: &JobQueue, pull_parked: &mut BTreeMap<u64, Vec<(IntakeJob, u64)>>) {
+    let mut all: Vec<(IntakeJob, u64)> = Vec::new();
+    for entries in pull_parked.values_mut() {
+        all.append(entries);
+    }
+    pull_parked.clear();
+    for (job, run) in all.into_iter().rev() {
+        queue.requeue_front(job, run);
+    }
+}
+
+/// The throttled pull's parked span (issue #205): the fold's `parked`
+/// kind — the state table shows the exclusion, the signature reads the
+/// throttle — carrying the stable reason, the window's seconds and the
+/// escalation rung. The id names the rung and the park's moment, so a
+/// re-park at the next rung (or a later burst's first rung) is a fresh
+/// record, never a swallowed second.
+fn pull_parked_span(item: &ItemRef, run: u64, wait: &PullWait, ts: &str, factory: &str) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("item".into(), json!(item.to_string()));
+    attrs.insert("run".into(), json!(run));
+    attrs.insert("reason".into(), json!(wait.reason));
+    attrs.insert(
+        "retry_after_seconds".into(),
+        json!(wait.retry_after_seconds),
+    );
+    attrs.insert("attempt".into(), json!(wait.attempt));
+    attrs.insert(
+        "note".into(),
+        json!(format!("sandbox pull: {}", wait.reason)),
+    );
+    Span::new(
+        spiral_core::span::span_id(
+            "spiral",
+            &format!("parked:pull:{item}:{run}:{}:{ts}", wait.attempt),
+        ),
+        ts.to_string(),
+        Some(item.clone()),
+        None,
+        spiral_core::span::Stage::Plan,
+        "parked",
+        "spiral",
+        factory,
+        attrs,
+    )
+}
+
+/// The throttled burst's one summary span (issue #205): emitted once —
+/// at the resume, when the window the burst parked behind has passed —
+/// naming how many jobs the throttle parked, the reason it named and
+/// the seconds the line waited out. The id carries the burst's opening
+/// moment, so a second burst on the same run is its own record.
+fn sandbox_burst_span(
+    item: &ItemRef,
+    run: u64,
+    parked: u64,
+    reason: &str,
+    waited_seconds: u64,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("item".into(), json!(item.to_string()));
+    attrs.insert("run".into(), json!(run));
+    attrs.insert("parked".into(), json!(parked));
+    attrs.insert("reason".into(), json!(reason));
+    attrs.insert("waited_seconds".into(), json!(waited_seconds));
+    Span::new(
+        spiral_core::span::span_id("spiral", &format!("sandbox_burst:{item}:{run}:{ts}")),
+        ts.to_string(),
+        Some(item.clone()),
+        Some(run),
+        spiral_core::span::Stage::Plan,
+        "sandbox_burst",
+        "spiral",
+        factory,
+        attrs,
+    )
 }
 
 /// The dispatch query's answer (issues #107, #210): one of the three

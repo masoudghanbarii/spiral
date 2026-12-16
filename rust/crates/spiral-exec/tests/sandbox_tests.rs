@@ -13,19 +13,23 @@
 //!   5. a pagination **cursor loop aborts** the walk;
 //!   6. a **redirect is refused** without forwarding credentials.
 
+use serde_json::{json, Value};
 use spiral_core::intake::IntakeJob;
 use spiral_core::span::ItemRef;
 use spiral_exec::agent::FakeAgentRunner;
 use spiral_exec::github::FakeGitHub;
-use spiral_exec::runner::{run_one, RunnerConfig};
+use spiral_exec::runner::{run_one, serve, JobQueue, RunOutcome, RunnerConfig};
 use spiral_exec::sandbox::{
-    FakeProvider, Provider, ResourceDefaults, SandboxError, SandboxSpec, SANDBOX_SOURCE,
+    FakeProvider, Provider, ResourceDefaults, SandboxError, SandboxSpec, SandboxStatus,
+    SANDBOX_SOURCE,
 };
 use spiral_exec::sandbox_http::{FakeHttpTransport, HttpResponse};
 use spiral_exec::sandbox_manager::{
-    runtime_from_fleet, FakeSandboxRuntime, LifecycleManager, SandboxRuntime, TtlPolicy,
+    runtime_from_fleet, FakeSandboxRuntime, LifecycleManager, PullPolicy, SandboxRuntime,
+    TtlPolicy, SANDBOX_RATE_LIMITED_REASON,
 };
 use spiral_exec::sandbox_provider::RemoteProvider;
+use spiral_exec::sandbox_pull::PullCoordinator;
 use spiral_store::trace::TraceStore;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1028,4 +1032,327 @@ fn sandbox_status(
         state: state.to_string(),
         ttl_remaining_seconds: ttl_remaining,
     }
+}
+
+// ------------------------------------------------- throttled pulls (#205)
+
+/// The fleet's rate limit, hand-built: the 429 the classified provider
+/// error carries — the exact shape the resilience layer parks on
+/// (issue #205).
+fn rate_limited() -> SandboxError {
+    SandboxError::Status {
+        code: 429,
+        class: "rate_limited",
+        detail: "too many creates, settle down".to_string(),
+    }
+}
+
+/// An alive sandbox's status: the monitor's clean answer, TTL far
+/// above the margin so the heartbeat never extends.
+fn alive_status(id: &str) -> SandboxStatus {
+    SandboxStatus {
+        id: id.to_string(),
+        state: "running".to_string(),
+        ttl_remaining_seconds: 3600,
+    }
+}
+
+/// The pull-gating manager out of a scripted provider, the resources
+/// the other e2e tests use and the policy passed in.
+fn pull_coordinator(
+    fake: FakeProvider,
+    store: &TraceStore,
+    policy: PullPolicy,
+) -> PullCoordinator<LifecycleManager> {
+    let manager = LifecycleManager::new(
+        Box::new(fake),
+        TtlPolicy::default(),
+        ResourceDefaults {
+            cpu: 2,
+            memory: 4096,
+            disk: 20,
+        },
+        store.clone(),
+        "test-factory",
+    );
+    PullCoordinator::new(manager, policy)
+}
+
+/// A run's begin that hits the fleet's 429 parks the run — never
+/// degrades it: the outcome names the stable throttle reason and the
+/// window, the trail carries the classified error span and nothing of
+/// the run itself, and the dequeue's gate names the throttle too
+/// (issue #205 b: never a disk or generic error's posture).
+#[test]
+fn the_rate_limited_pull_throttles_the_run_instead_of_degrading() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("pull-429");
+    let cfg = config();
+    let fake = FakeProvider::new().with_create(vec![Err(rate_limited())]);
+    let coordinator = pull_coordinator(fake, &store, PullPolicy::default());
+    let mut now = clock(&[1000.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        Some(&coordinator),
+        &job(998.0),
+        11,
+        None,
+        &mut now,
+    );
+
+    match &outcome {
+        RunOutcome::SandboxThrottled {
+            repo,
+            run,
+            reason,
+            retry_after_seconds,
+            attempt,
+        } => {
+            assert_eq!(repo, "masoudghanbarii/spiral");
+            assert_eq!(*run, 11);
+            assert_eq!(
+                reason, SANDBOX_RATE_LIMITED_REASON,
+                "the stable throttle reason"
+            );
+            assert_eq!(*retry_after_seconds, 2, "the default base window");
+            assert_eq!(*attempt, 0, "the first rung");
+        }
+        other => panic!("the 429 throttles the run, got {other:?}"),
+    }
+    assert!(
+        outcome.never_started().is_some(),
+        "the run's pull is throttled, it never started"
+    );
+    // The trail: the provision's classified error span — and nothing
+    // of the run itself (no run_started, no sandbox_created, no
+    // labels, no comment).
+    let spans = store.read_item(&item()).spans;
+    let errors: Vec<&_> = spans
+        .iter()
+        .filter(|span| span.kind == "sandbox_error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{:?}", sandbox_kinds(&store));
+    assert_eq!(
+        errors[0].attrs.get("class").and_then(Value::as_str),
+        Some("rate_limited"),
+        "the classified 429 rides the error span"
+    );
+    assert!(
+        !spans.iter().any(|span| span.kind == "run_started"),
+        "the throttled run never started: {:?}",
+        kinds_of(&spans)
+    );
+    assert!(
+        !spans.iter().any(|span| span.kind == "sandbox_created"),
+        "no lease exists for the throttled run"
+    );
+    assert!(gh.comments().is_empty(), "no comment on the throttled run");
+    assert!(gh.labels().is_empty(), "no labels on the throttled run");
+    assert_eq!(
+        agent.build_calls(),
+        0,
+        "the builder never ran for the throttled run"
+    );
+}
+
+/// The serve loop's throttled burst (issue #205 a, c, d): the first
+/// run's 429 opens the window and parks its job — the second job pops
+/// inside the window and parks without asking the fleet again (skipped
+/// in the window, the remaining seconds named); when the window has
+/// passed the loop re-dispatches both from the side line (their run
+/// ids kept), the one `sandbox_burst` summary span lands on the first
+/// resumed run's trail naming the parks, the reason and the waited
+/// seconds, and both runs finish with the fleet's then-answerable
+/// creates.
+#[test]
+fn the_serve_loop_parks_the_throttled_burst_and_resumes_after_the_window() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("pull-serve");
+    let cfg = config();
+    // One scripted 429; every create the resumed runs ask for mints
+    // under the fallback prefix (the fleet answers once the window
+    // has passed). The minted leases' monitor probes ride scripted
+    // alive statuses (the heartbeat reads them, issue #122 style).
+    let fake = FakeProvider::new()
+        .with_create(vec![Err(rate_limited())])
+        .with_create_fallback("sb-live")
+        .with_status("sb-live-1", vec![Ok(alive_status("sb-live-1"))])
+        .with_status("sb-live-2", vec![Ok(alive_status("sb-live-2"))]);
+    let coordinator = pull_coordinator(fake, &store, PullPolicy::default());
+    let queue = JobQueue::new();
+    queue.push(job(1.0));
+    let mut second = job(2.0);
+    second.item = "masoudghanbarii/spiral#42"
+        .parse::<ItemRef>()
+        .expect("the item");
+    queue.push(second);
+
+    // s1: the first job's gate (open) — s2: its t0, the begin's 429 —
+    // s3: the park's tick (the window due is tick.ceil + 2) — s4: the
+    // loop-top probe before the window passes — s5: the second job's
+    // gate (the window, named in remaining seconds) — s6: the probe
+    // past both dues (the resume, the burst span) — then the resumed
+    // runs' stamps and the tail the spins repeat.
+    let mut now = clock(&[
+        1000.0, 1000.0, 1000.5, 1001.0, 1001.0, 1003.0, 1003.0, 1100.0, 1105.0, 1150.0, 1155.0,
+    ]);
+    let served_count = Rc::new(RefCell::new(0u64));
+    let counter = Rc::clone(&served_count);
+    let mut stop = move || {
+        *counter.borrow_mut() += 1;
+        *counter.borrow() > 12
+    };
+
+    let served = serve(
+        &queue,
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        Some(&coordinator),
+        &mut stop,
+        &mut now,
+        false,
+    );
+
+    assert_eq!(served, 2, "both parked runs re-dispatched and served");
+    assert_eq!(agent.build_calls(), 2, "both resumed runs built");
+    let stats = coordinator.stats();
+    assert_eq!(stats.created, 2, "the fleet answered the resumed creates");
+    assert_eq!(stats.throttled, 1, "exactly one direct 429");
+    assert_eq!(
+        stats.skipped, 0,
+        "the second job parked at the gate, not the begin"
+    );
+    assert_eq!(stats.inflight, 0);
+    assert_eq!(stats.max_inflight, 1, "the loop pulls one at a time");
+
+    // The first item's trail: the 429's classified error, its park
+    // (the stable reason, the full window, the first rung), and the
+    // resumed run's create — no second error.
+    let first_spans = store.read_item(&item()).spans;
+    let first_errors: Vec<&_> = first_spans
+        .iter()
+        .filter(|span| span.kind == "sandbox_error")
+        .collect();
+    assert_eq!(first_errors.len(), 1, "{:?}", kinds_of(&first_spans));
+    assert_eq!(
+        first_errors[0].attrs.get("class").and_then(Value::as_str),
+        Some("rate_limited")
+    );
+    let first_parks: Vec<&_> = first_spans
+        .iter()
+        .filter(|span| span.kind == "parked")
+        .collect();
+    assert_eq!(first_parks.len(), 1, "{:?}", kinds_of(&first_spans));
+    assert_eq!(
+        first_parks[0].attrs["reason"],
+        json!("sandbox_rate_limited")
+    );
+    assert_eq!(first_parks[0].attrs["retry_after_seconds"], json!(2));
+    assert_eq!(first_parks[0].attrs["attempt"], json!(0));
+    let first_park_run = first_parks[0].attrs["run"].as_u64().expect("the run");
+    assert_eq!(
+        first_spans
+            .iter()
+            .filter(|span| span.kind == "sandbox_created")
+            .count(),
+        1,
+        "the resumed run leased: {:?}",
+        kinds_of(&first_spans)
+    );
+    assert!(
+        first_spans.iter().any(|span| span.kind == "run_started"),
+        "the resumed run started and recorded"
+    );
+
+    // The second item's trail: parked inside the window — the
+    // remaining seconds, not the whole window (issue #205 d) — and a
+    // resumed run of its own, no error of any class.
+    let second_spans = store
+        .read_item(
+            &"masoudghanbarii/spiral#42"
+                .parse::<ItemRef>()
+                .expect("the item"),
+        )
+        .spans;
+    let second_parks: Vec<&_> = second_spans
+        .iter()
+        .filter(|span| span.kind == "parked")
+        .collect();
+    assert_eq!(second_parks.len(), 1);
+    assert_eq!(
+        second_parks[0].attrs["reason"],
+        json!("sandbox_rate_limited"),
+        "never a disk or generic error's posture"
+    );
+    assert_eq!(
+        second_parks[0].attrs["retry_after_seconds"],
+        json!(1),
+        "the window's remaining seconds"
+    );
+    let second_park_run = second_parks[0].attrs["run"].as_u64().expect("the run");
+    assert!(
+        !second_spans.iter().any(|span| span.kind == "sandbox_error"),
+        "the skipped job never asked the fleet"
+    );
+    assert_eq!(
+        second_spans
+            .iter()
+            .filter(|span| span.kind == "sandbox_created")
+            .count(),
+        1,
+        "the resumed run leased"
+    );
+
+    // The burst summary (issue #205 a): exactly one `sandbox_burst`
+    // span — on the first resumed run's trail, naming both parks, the
+    // reason and the waited seconds, with the park's run id kept.
+    let bursts: Vec<&_> = second_spans
+        .iter()
+        .chain(first_spans.iter())
+        .filter(|span| span.kind == "sandbox_burst")
+        .collect();
+    assert_eq!(bursts.len(), 1, "one burst, one span");
+    assert_eq!(bursts[0].attrs["parked"], json!(2));
+    assert_eq!(bursts[0].attrs["reason"], json!("sandbox_rate_limited"));
+    assert_eq!(
+        bursts[0].attrs["waited_seconds"],
+        json!(2),
+        "the seconds the line waited out"
+    );
+    assert_eq!(
+        bursts[0].attrs["item"],
+        json!("masoudghanbarii/spiral#42"),
+        "the burst rides the first resumed run's trail"
+    );
+    assert_eq!(
+        bursts[0].run,
+        Some(second_park_run),
+        "the re-dispatch kept the park's run id"
+    );
+    assert_ne!(
+        first_park_run, second_park_run,
+        "the two jobs ran under their own run ids"
+    );
+    assert_eq!(
+        first_spans
+            .iter()
+            .filter(|span| span.kind == "sandbox_burst")
+            .count(),
+        0,
+        "never a second summary on the other trail"
+    );
+}
+
+/// The span kinds of a trail, for the failure messages.
+fn kinds_of(spans: &[spiral_core::span::Span]) -> Vec<String> {
+    spans.iter().map(|span| span.kind.clone()).collect()
 }

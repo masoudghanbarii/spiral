@@ -1096,6 +1096,16 @@ pub struct FleetConfig {
     pub max_lifetime_seconds: u64,
     /// `fleet.max_retries`: the extra create attempts after the first.
     pub max_retries: u32,
+    /// `fleet.pull_concurrency`: the pull gate's budget (issue #205) —
+    /// how many fleet creates may run at once before further
+    /// acquisitions queue behind the ones in flight.
+    pub pull_concurrency: u32,
+    /// `fleet.pull_backoff_base_seconds`: the first throttle window a
+    /// rate-limited pull parks the queue behind (issue #205).
+    pub pull_backoff_base_seconds: u64,
+    /// `fleet.pull_backoff_max_seconds`: the ceiling any single
+    /// throttle window may reach, however the run repeats (issue #205).
+    pub pull_backoff_max_seconds: u64,
 }
 
 impl Default for FleetConfig {
@@ -1114,6 +1124,9 @@ impl Default for FleetConfig {
             ttl_extend_by_seconds: 1800,
             max_lifetime_seconds: 21_600,
             max_retries: 2,
+            pull_concurrency: 4,
+            pull_backoff_base_seconds: 2,
+            pull_backoff_max_seconds: 600,
         }
     }
 }
@@ -1151,6 +1164,12 @@ pub fn fleet_config(text: &str) -> Option<FleetConfig> {
         max_lifetime_seconds: Option<u64>,
         #[serde(default)]
         max_retries: Option<u32>,
+        #[serde(default)]
+        pull_concurrency: Option<u32>,
+        #[serde(default)]
+        pull_backoff_base_seconds: Option<u64>,
+        #[serde(default)]
+        pull_backoff_max_seconds: Option<u64>,
     }
     let fleet = toml::from_str::<Local>(text).ok()?.fleet;
     let defaults = FleetConfig::default();
@@ -1183,6 +1202,13 @@ pub fn fleet_config(text: &str) -> Option<FleetConfig> {
             .max_lifetime_seconds
             .unwrap_or(defaults.max_lifetime_seconds),
         max_retries: fleet.max_retries.unwrap_or(defaults.max_retries),
+        pull_concurrency: fleet.pull_concurrency.unwrap_or(defaults.pull_concurrency),
+        pull_backoff_base_seconds: fleet
+            .pull_backoff_base_seconds
+            .unwrap_or(defaults.pull_backoff_base_seconds),
+        pull_backoff_max_seconds: fleet
+            .pull_backoff_max_seconds
+            .unwrap_or(defaults.pull_backoff_max_seconds),
     })
 }
 
@@ -1864,6 +1890,9 @@ mod tests {
                 ttl_extend_by_seconds: 1800,
                 max_lifetime_seconds: 21_600,
                 max_retries: 2,
+                pull_concurrency: 4,
+                pull_backoff_base_seconds: 2,
+                pull_backoff_max_seconds: 600,
             }
         );
 
@@ -1880,6 +1909,9 @@ mod tests {
             ttl_extend_by_seconds = 900
             max_lifetime_seconds = 43200
             max_retries = 5
+            pull_concurrency = 6
+            pull_backoff_base_seconds = 3
+            pull_backoff_max_seconds = 900
         "#,
         )
         .expect("the overrides parse");
@@ -1896,6 +1928,9 @@ mod tests {
         assert_eq!(fleet.ttl_extend_by_seconds, 900);
         assert_eq!(fleet.max_lifetime_seconds, 43200);
         assert_eq!(fleet.max_retries, 5);
+        assert_eq!(fleet.pull_concurrency, 6);
+        assert_eq!(fleet.pull_backoff_base_seconds, 3);
+        assert_eq!(fleet.pull_backoff_max_seconds, 900);
 
         // A missing table, a blank endpoint and a lone `/` are all off.
         assert!(fleet_config("\n[runner]\nchain = [\"a\"]\n").is_none());

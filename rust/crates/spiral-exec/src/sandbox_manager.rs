@@ -158,6 +158,81 @@ impl SandboxLease {
 
 // -------------------------------------------------------------- runtime
 
+/// The stable reason a rate-limited pull names (issue #205): the 429
+/// (or its `rate_limited` classification) the fleet answers a create
+/// with — and, for the trace, the exact reason the throttled park
+/// carries, never a disk or generic error.
+pub const SANDBOX_RATE_LIMITED_REASON: &str = "sandbox_rate_limited";
+
+/// Why, and for how long, a pull waits (issue #205): the gate's
+/// throttle answer — `reason` is the stable code the parked span
+/// carries, `retry_after_seconds` the window the caller waits out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullWait {
+    /// The stable reason code (`sandbox_rate_limited` for the 429
+    /// class, `pull_budget_full` while the burst budget holds a
+    /// would-be creator).
+    pub reason: String,
+    /// The seconds the caller should wait before asking again.
+    pub retry_after_seconds: u64,
+    /// The throttle strike this wait backs off from (0 the first).
+    pub attempt: u32,
+}
+
+/// The outcome of a gate-aware begin (issue #205): a lease (or the
+/// shipped graceful `None` — the run proceeds on the local worktree),
+/// or a throttle the runner parks the job behind.
+#[derive(Debug, Clone)]
+pub enum SandboxAcquire {
+    /// The begin answered — a lease, or `None` (the record's degrade:
+    /// every non-throttled failure stays exactly as shipped).
+    Ready(Option<SandboxLease>),
+    /// The pull is throttled: the caller parks the job and asks again
+    /// when the stated window has passed.
+    Throttled(PullWait),
+}
+
+/// The pull gate's policy (issue #205), out of the fleet
+/// configuration: the burst budget (concurrent creates), the first
+/// window a 429 parks the queue behind and the ceiling any window may
+/// reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PullPolicy {
+    /// `fleet.pull_concurrency`.
+    pub concurrency: u32,
+    /// `fleet.pull_backoff_base_seconds`.
+    pub base_backoff_seconds: u64,
+    /// `fleet.pull_backoff_max_seconds`.
+    pub max_backoff_seconds: u64,
+}
+
+impl PullPolicy {
+    /// The policy out of the fleet configuration, the values floored
+    /// at their minimums — a zero budget or window never deadlocks a
+    /// configuration mistake into silence.
+    pub fn from_fleet(fleet: &FleetConfig) -> Self {
+        PullPolicy {
+            concurrency: fleet.pull_concurrency.max(1),
+            base_backoff_seconds: fleet.pull_backoff_base_seconds.max(1),
+            max_backoff_seconds: fleet
+                .pull_backoff_max_seconds
+                .max(fleet.pull_backoff_base_seconds.max(1)),
+        }
+    }
+}
+
+impl Default for PullPolicy {
+    /// The fleet defaults mirrored (issue #205): four concurrent
+    /// creates, a two-second first window, a ten-minute ceiling.
+    fn default() -> Self {
+        PullPolicy {
+            concurrency: 4,
+            base_backoff_seconds: 2,
+            max_backoff_seconds: 600,
+        }
+    }
+}
+
 /// What the runner needs from the sandbox layer (issue #122's
 /// integration step): request a sandbox before dispatch, heartbeat it
 /// during the run, tear it down after — success or failure. A runtime
@@ -182,6 +257,31 @@ pub trait SandboxRuntime: Send {
     /// Tear the sandbox down after the run (success, failure or
     /// timeout — issue #122: reclaim in every outcome).
     fn teardown(&self, lease: SandboxLease, status: &str, now_epoch: f64);
+
+    /// The gate-aware begin (issue #205): the throttled-pull answer
+    /// the runner reads — a [`SandboxAcquire::Throttled`] parks the job
+    /// with its reason instead of degrading the run. The shipped
+    /// default never throttles: every runtime that has not opted in
+    /// answers [`SandboxAcquire::Ready`] from its [`SandboxRuntime::
+    /// begin`], exactly as before.
+    fn begin_gated(
+        &self,
+        item: &ItemRef,
+        run: u64,
+        expected_run_seconds: u64,
+        now_epoch: f64,
+    ) -> SandboxAcquire {
+        SandboxAcquire::Ready(self.begin(item, run, expected_run_seconds, now_epoch))
+    }
+
+    /// The dequeue-time gate (issue #205): the runner asks before it
+    /// starts a run at all — `Ok(())` begins the run exactly as
+    /// shipped, an `Err` parks the job behind the window before any
+    /// credential lease, label or span of the run itself. The shipped
+    /// default never throttles.
+    fn pull_gate(&self, _item: &ItemRef, _now_epoch: f64) -> Result<(), PullWait> {
+        Ok(())
+    }
 }
 
 // -------------------------------------------------------------- manager
@@ -198,6 +298,10 @@ pub struct LifecycleManager {
     store: TraceStore,
     audit: Option<AuditConfig>,
     factory_version: String,
+    /// The pull gate's policy (issue #205): the first window a
+    /// rate-limited create names and the burst budget the pull
+    /// coordinator uses; defaults when the manager is built by hand.
+    pull: PullPolicy,
 }
 
 impl LifecycleManager {
@@ -216,7 +320,17 @@ impl LifecycleManager {
             store,
             audit: None,
             factory_version: factory_version.into(),
+            pull: PullPolicy::default(),
         }
+    }
+
+    /// Attach the pull policy (issue #205): the first window a
+    /// rate-limited create names when this manager answers the gate
+    /// directly — the [`crate::sandbox_pull::PullCoordinator`] keeps
+    /// its own ladder above it.
+    pub fn with_pull(mut self, pull: PullPolicy) -> Self {
+        self.pull = pull;
+        self
     }
 
     /// Attach the audit configuration (issue #145): a builder step —
@@ -247,6 +361,7 @@ impl LifecycleManager {
             store,
             factory_version,
         )
+        .with_pull(PullPolicy::from_fleet(fleet))
     }
 
     /// The sandbox labels a run carries: the managed flag and the run's
@@ -334,21 +449,20 @@ impl LifecycleManager {
             &attrs,
         );
     }
-}
 
-impl SandboxRuntime for LifecycleManager {
-    /// Provision the run's sandbox: TTL sized to the expected run, the
-    /// idempotency key tied to the run, labels for the fleet janitor —
-    /// then one `sandbox_created` span. A failure is one
-    /// `sandbox_error` span and a `None`: the run proceeds on the local
-    /// worktree (the pool is a benefit, never a prerequisite).
-    fn begin(
+    /// The provision's answer (issue #205): the lease — or the graceful
+    /// `None` with the error that failed it, the classification the
+    /// gate-aware begin reads — while [`SandboxRuntime::begin`] keeps
+    /// its shipped shape. One `sandbox_error` span rides every failure
+    /// exactly as before; the throttle decision sits on top, never in
+    /// the span's place.
+    fn begin_result(
         &self,
         item: &ItemRef,
         run: u64,
         expected_run_seconds: u64,
         now_epoch: f64,
-    ) -> Option<SandboxLease> {
+    ) -> (Option<SandboxLease>, Option<SandboxError>) {
         let ttl = self.policy.ttl_for(expected_run_seconds);
         let spec = SandboxSpec::resources(
             self.resources.cpu,
@@ -393,22 +507,79 @@ impl SandboxRuntime for LifecycleManager {
                     }
                     shipper
                 });
-                Some(SandboxLease {
-                    id: status.id,
-                    item: item.clone(),
-                    run,
-                    ttl_seconds: ttl,
-                    created_epoch: now_epoch,
-                    expires_epoch: now_epoch + ttl as f64,
-                    extended_seconds: 0,
-                    expired: false,
-                    audit,
-                })
+                (
+                    Some(SandboxLease {
+                        id: status.id,
+                        item: item.clone(),
+                        run,
+                        ttl_seconds: ttl,
+                        created_epoch: now_epoch,
+                        expires_epoch: now_epoch + ttl as f64,
+                        extended_seconds: 0,
+                        expired: false,
+                        audit,
+                    }),
+                    None,
+                )
             }
             Err(e) => {
                 self.error_span(item, run, 0, "provision", &e, &ts);
-                None
+                (None, Some(e))
             }
+        }
+    }
+
+    /// Whether the provider's failure is the rate-limit class (issue
+    /// #205): the classifier's `rate_limited` variant or the HTTP 429
+    /// it is derived from — the one failure the pull gate parks the
+    /// queue behind, never a disk or generic error.
+    fn is_rate_limited(error: &SandboxError) -> bool {
+        error.class_name() == Some("rate_limited") || error.http_code() == Some(429)
+    }
+}
+
+impl SandboxRuntime for LifecycleManager {
+    /// Provision the run's sandbox: TTL sized to the expected run, the
+    /// idempotency key tied to the run, labels for the fleet janitor —
+    /// then one `sandbox_created` span. A failure is one
+    /// `sandbox_error` span and a `None`: the run proceeds on the local
+    /// worktree (the pool is a benefit, never a prerequisite).
+    fn begin(
+        &self,
+        item: &ItemRef,
+        run: u64,
+        expected_run_seconds: u64,
+        now_epoch: f64,
+    ) -> Option<SandboxLease> {
+        self.begin_result(item, run, expected_run_seconds, now_epoch)
+            .0
+    }
+
+    /// The gate-aware begin (issue #205): a rate-limited create — the
+    /// [`SandboxError`]'s `rate_limited` class or its HTTP 429 —
+    /// becomes a throttle the runner parks the job behind, naming the
+    /// policy's first window; every other failed provision stays the
+    /// shipped [`SandboxAcquire::Ready`]`(`None`)` degrade (the run
+    /// proceeds on the local worktree) and a success is a lease
+    /// exactly as before.
+    fn begin_gated(
+        &self,
+        item: &ItemRef,
+        run: u64,
+        expected_run_seconds: u64,
+        now_epoch: f64,
+    ) -> SandboxAcquire {
+        let (lease, error) = self.begin_result(item, run, expected_run_seconds, now_epoch);
+        if lease.is_some() {
+            return SandboxAcquire::Ready(lease);
+        }
+        match error {
+            Some(error) if Self::is_rate_limited(&error) => SandboxAcquire::Throttled(PullWait {
+                reason: SANDBOX_RATE_LIMITED_REASON.to_string(),
+                retry_after_seconds: self.pull.base_backoff_seconds,
+                attempt: 0,
+            }),
+            _ => SandboxAcquire::Ready(None),
         }
     }
 

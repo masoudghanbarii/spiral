@@ -642,7 +642,17 @@ fn build_runner_wiring<'a>(
             version,
             spiral_exec::audit::fleet_audit_config(home),
         ) {
-            Some(manager) => Some(Box::new(manager) as Box<dyn builder_runner::SandboxRuntime>),
+            Some(manager) => {
+                // The pull coordinator rides the manager (issue #205):
+                // the resilient layer between the serve loop and the
+                // fleet — the rate-limited window, its escalating
+                // backoff, the burst budget — so one burst of N runs
+                // pulls like one well-mannered fleet client. The
+                // manager below it answers exactly as shipped.
+                let policy = spiral_exec::sandbox_manager::PullPolicy::from_fleet(fleet);
+                let coordinator = spiral_exec::sandbox_pull::PullCoordinator::new(manager, policy);
+                Some(Box::new(coordinator) as Box<dyn builder_runner::SandboxRuntime>)
+            }
             None => {
                 eprintln!(
                     "spiral intake: fleet sandbox configured but ${} reads not — \

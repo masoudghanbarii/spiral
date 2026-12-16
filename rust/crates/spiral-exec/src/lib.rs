@@ -27,6 +27,7 @@ pub mod sandbox;
 pub mod sandbox_http;
 pub mod sandbox_manager;
 pub mod sandbox_provider;
+pub mod sandbox_pull;
 pub mod stream;
 pub mod sync_reconcile;
 pub mod workspace;
