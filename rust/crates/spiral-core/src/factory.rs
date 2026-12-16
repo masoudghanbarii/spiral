@@ -20,9 +20,11 @@ const FNV1A_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 /// The FNV-1a 64-bit prime.
 const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
 
-/// The schema version both TOML files carry (ADR-0001 D9/D11). A reader
-/// built for this schema refuses the files when they claim a different one.
-pub const SCHEMA_VERSION: u64 = 1;
+/// The schema version the current reader and writer carry (ADR-0001
+/// D9/D11). Readers accept every schema of the same line they can read
+/// — `1`..=[`SCHEMA_VERSION`] — and refuse anything newer, so an
+/// older file keeps loading until its operator chooses to bump.
+pub const SCHEMA_VERSION: u64 = 2;
 
 /// One acting capability's mode (ADR-0001 D10), parsed from the lowercase
 /// strings of `factory.toml`: `"off"`, `"shadow"`, `"on"`.
@@ -133,6 +135,33 @@ fn default_script_seconds() -> u64 {
 /// The default of the optional `[budgets]` `script_operations` (issue #201).
 fn default_script_operations() -> u64 {
     200
+}
+
+/// The `[switch]` table of `factory.toml` (issue #199): the workspace
+/// model-source switch's manifest face. `enrolled` marks the workspace
+/// as eligible — validated alongside the targets and budgets below —
+/// and the optional `source` declares the workspace's model source as
+/// the switch state seeds from it. Optional everywhere: a table absent
+/// is `enrolled = false`, no source, so an existing factory needs no
+/// edit and its switch stays inert.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchManifest {
+    /// The workspace enrollment flag (issue #199).
+    #[serde(default)]
+    pub enrolled: bool,
+    /// The declared model source (`provider/model`, a `models.chain`
+    /// entry; checked by [`validate`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+impl SwitchManifest {
+    /// Whether the table is absent in every field (the pre-#199
+    /// default).
+    pub fn is_absent(manifest: &Self) -> bool {
+        !manifest.enrolled && manifest.source.is_none()
+    }
 }
 
 /// The `[models]` table of `factory.toml`: the model chain, first usable
@@ -1013,6 +1042,12 @@ pub struct Factory {
         skip_serializing_if = "crate::stage_pipeline::PipelineConfig::is_default"
     )]
     pub pipeline: crate::stage_pipeline::PipelineConfig,
+    /// The `[switch]` table (issue #199): the workspace model-source
+    /// switch's enrollment and declared source. Absent is the default —
+    /// not enrolled, no declared source, the switch inert, every run
+    /// dispatches the chain exactly as before.
+    #[serde(default, skip_serializing_if = "SwitchManifest::is_absent")]
+    pub switch: SwitchManifest,
 }
 
 impl Factory {
@@ -1125,17 +1160,53 @@ pub struct RunnerFleet {
 pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
 
-    if factory.schema != SCHEMA_VERSION {
+    if !(1..=SCHEMA_VERSION).contains(&factory.schema) {
         errors.push(format!(
-            "factory.toml: schema is {}, must be {SCHEMA_VERSION} (e.g. schema = {SCHEMA_VERSION})",
+            "factory.toml: schema is {}, must be 1..={SCHEMA_VERSION} (e.g. schema = \
+             {SCHEMA_VERSION})",
             factory.schema
         ));
     }
-    if invariants.schema != SCHEMA_VERSION {
+    if !(1..=SCHEMA_VERSION).contains(&invariants.schema) {
         errors.push(format!(
-            "invariants.toml: schema is {}, must be {SCHEMA_VERSION} (e.g. schema = {SCHEMA_VERSION})",
+            "invariants.toml: schema is {}, must be 1..={SCHEMA_VERSION} (e.g. schema = \
+             {SCHEMA_VERSION})",
             invariants.schema
         ));
+    }
+
+    // The `[switch]` table (issue #199): the declared source must parse
+    // as a `provider/model` reference and name a `models.chain` entry
+    // (a source the chain cannot run is a configuration error, the same
+    // judgement the per-model effort and advisor keys pass), and the
+    // enrollment is a schema-2 feature — a schema-1 file that carries
+    // the table is told to bump, so the version stamp always names what
+    // the file really uses. A table absent stands untouched.
+    if !SwitchManifest::is_absent(&factory.switch) {
+        if factory.schema < 2 {
+            errors.push(format!(
+                "factory.toml: the [switch] table requires schema = 2; the file declares \
+                 schema {0}",
+                factory.schema
+            ));
+        }
+        if let Some(source) = factory.switch.source.as_deref() {
+            if source.trim().is_empty() {
+                errors.push(
+                    "factory.toml: switch.source is empty — name the model or drop the field"
+                        .into(),
+                );
+            } else if crate::capabilities::parse_model_ref(source).is_none() {
+                errors.push(format!(
+                    "factory.toml: switch.source {source:?} is not a provider/model reference \
+                     (e.g. switch.source = \"provider/model\")"
+                ));
+            } else if !factory.models.chain.contains(&source.to_string()) {
+                errors.push(format!(
+                    "factory.toml: switch.source {source:?} is not a models.chain entry"
+                ));
+            }
+        }
     }
 
     if factory.trusted_authors.is_empty() {

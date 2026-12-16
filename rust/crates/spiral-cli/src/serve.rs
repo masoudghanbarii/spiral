@@ -2328,6 +2328,352 @@ pub fn resolve_home(options: &Options) -> PathBuf {
     }
 }
 
+// -------------------------------------------------------- switch API (#199)
+
+/// The json convenience of this route family: one code + one value.
+fn switch_send(code: u16, value: Value) -> Vec<u8> {
+    send(
+        code,
+        value.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The switch routes' flag gate (issue #199): the API layer resolves
+/// the canonical flag itself and refuses before any body is read or
+/// any store is opened. The store's own gate is the second, independent
+/// rejection — either layer's refusal must hold even if the other was
+/// bypassed, so neither can be told "on" by the other.
+fn switch_flag_off_response() -> Vec<u8> {
+    switch_send(
+        403,
+        serde_json::json!({
+            "error": "flag_off",
+            "message": format!(
+                "the {} flag is off; the model-source switch is unavailable",
+                spiral_core::switches::FLAG_ENV
+            ),
+        }),
+    )
+}
+
+/// The factory the switch routes plan against: the cwd's `factory/`
+/// files, the same resolution `spiral serve` and the review routes
+/// assume. A load error is a configuration problem, not a switch
+/// error: 500 `factory_unavailable`, nothing planned, nothing written.
+fn switch_factory_or_fail() -> Result<(spiral_core::factory::Factory, String), Vec<u8>> {
+    match review_factory() {
+        Some(pair) => Ok(pair),
+        None => Err(switch_send(
+            500,
+            serde_json::json!({
+                "error": "factory_unavailable",
+                "message": "factory/factory.toml could not be loaded — no switch can be planned",
+            }),
+        )),
+    }
+}
+
+/// The switch store's errors carry their own message; this maps one
+/// onto the route's status + shape (issue #199's error paths — and
+/// `preview`'s zero-write contract holds on every one of them).
+fn switch_error_response(error: &spiral_store::switch_store::SwitchStoreError) -> Vec<u8> {
+    use spiral_store::switch_store::SwitchStoreError;
+    let (code, kind) = match error {
+        SwitchStoreError::FlagOff => (403, "flag_off"),
+        SwitchStoreError::Busy(_) => (503, "switch_busy"),
+        SwitchStoreError::Stale(_) => (409, "switch_stale"),
+        SwitchStoreError::Refused(_) => (409, "switch_refused"),
+        SwitchStoreError::Io(_) => (500, "switch_store_error"),
+    };
+    switch_send(
+        code,
+        serde_json::json!({"error": kind, "message": error.to_string()}),
+    )
+}
+
+/// The body's `source` field, trimmed — the request's `provider/model`
+/// target. An oversized body is refused unread; anything without one
+/// non-empty string field is a 400 before any effect.
+fn switch_body_source(request: &Request) -> Result<String, Vec<u8>> {
+    if request.too_large {
+        return Err(switch_send(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the switch endpoint's size cap"}),
+        ));
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        _ => {
+            return Err(switch_send(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the switch body must be one JSON object with a \"source\" field"}),
+            ))
+        }
+    };
+    let source = body
+        .get("source")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    match source {
+        Some(source) => Ok(source),
+        None => Err(switch_send(
+            400,
+            serde_json::json!({"error": "bad_source",
+                "message": "the switch body must carry a non-empty \"source\" (provider/model)"}),
+        )),
+    }
+}
+
+/// The store the switch routes act on (the resolved home's `switch/`
+/// subtree), or the 500 it reports.
+fn switch_store_or_fail(options: &Options) -> Result<spiral_store::switch_store::SwitchStore, Vec<u8>> {
+    let home = resolve_home(options);
+    spiral_store::switch_store::SwitchStore::open(&home)
+        .map_err(|e| {
+            switch_send(
+                500,
+                serde_json::json!({"error": "switch_store_error",
+                    "message": format!("could not open the switch store: {e}")}),
+            )
+        })
+}
+
+/// The automations' live state and the account directory the owner
+/// policy resolves against — the reads a plan (preview or confirm)
+/// needs, taken fresh by every call (fail-soft here: an unread
+/// automation store is empty and an unread directory is `None`, where
+/// the owner policy resolves every owner-carrying automation to
+/// "unresolvable" — fail-closed, reported, never converted). The read
+/// is the store's peek (absent document = empty state, directories
+/// created by nobody), so a preview never creates any subtree — the
+/// zero-write contract covers directory entries too.
+fn switch_inputs_reads(
+    options: &Options,
+) -> (Vec<spiral_core::automation::LiveAutomation>, Option<spiral_core::owners::AccountDirectory>) {
+    let home = resolve_home(options);
+    let automations = spiral_store::automation_store::AutomationStore::peek_state(&home)
+        .map(|state| state.automations)
+        .unwrap_or_default();
+    let directory = spiral_store::owner_directory::OwnerDirectory::default_store()
+        .ok()
+        .and_then(|directory| directory.accounts().ok())
+        .and_then(|accounts| spiral_core::owners::AccountDirectory::build(accounts).ok());
+    (automations, directory)
+}
+
+/// The queued and in-flight work (issue #199): the items whose folded
+/// state is queued or mid-run — the rows a switch stamps, and the
+/// plan's `queued_in_flight` list. The read never creates the trace
+/// store's subtrees: a home without `traces/` has no folded work at
+/// all, and the absence answers before [`TraceStore::open`]'s
+/// first-run creation could count as a write (the preview's
+/// zero-write contract).
+fn switch_affected_items(options: &Options) -> Vec<spiral_core::span::ItemRef> {
+    let home = resolve_home(options);
+    if !home.join("traces").is_dir() {
+        return Vec::new();
+    }
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(_) => return Vec::new(),
+    };
+    let (spans_by_item, _) = match store.read_all_items() {
+        Ok(batch) => batch.into_spans(),
+        Err(_) => return Vec::new(),
+    };
+    let views = spiral_core::state::fold_batch(&spans_by_item);
+    views
+        .into_iter()
+        .filter(|(_, view)| {
+            matches!(
+                view.state,
+                Some(spiral_core::state::ItemState::Queued)
+                    | Some(spiral_core::state::ItemState::Building)
+                    | Some(spiral_core::state::ItemState::Verifying)
+            )
+        })
+        .map(|(item, _)| item)
+        .collect()
+}
+
+/// POST /api/switch/preview (issue #199): the read-only plan. The store
+/// takes no lock, opens no write, and reconciles no interrupted
+/// transaction — every refusal path (flag off, unenrolled, a malformed
+/// target, a defective directory) leaves the store tree byte-identical,
+/// which the preview regression test proves on the filesystem.
+fn api_switch_preview(options: &Options, request: &Request) -> Vec<u8> {
+    // The route's own gate first — before the body is even read.
+    if !spiral_core::switches::flag_enabled_env() {
+        return switch_flag_off_response();
+    }
+    let to = match switch_body_source(request) {
+        Ok(to) => to,
+        Err(response) => return response,
+    };
+    let (factory, _factory_version) = match switch_factory_or_fail() {
+        Ok(pair) => pair,
+        Err(response) => return response,
+    };
+    // The store peek: the committed document read without creating the
+    // `switch/` subtree — the preview creates nothing, whatever it
+    // answers.
+    let recorded_state = match spiral_store::switch_store::SwitchStore::peek_state(resolve_home(options)) {
+        Ok(state) => state,
+        Err(e) => return switch_error_response(&e),
+    };
+    let (automations, directory) = switch_inputs_reads(options);
+    let inputs = spiral_core::switches::SwitchInputs {
+        enrolled: factory.switch.enrolled,
+        chain: &factory.models.chain,
+        recorded: recorded_state.source.as_deref(),
+        automations: &automations,
+        directory: directory.as_ref(),
+        queued_in_flight: switch_affected_items(options),
+    };
+    // The plan is the pure layer's, computed here directly — the route
+    // touches no store instance at all, so the preview writes nothing
+    // on any path (flag gate → 403, unenrolled/malformed/directory →
+    // 409, the happy plan → 200; the store tree is byte-identical
+    // throughout, which the store-side regression test proves too).
+    match spiral_core::switches::plan(&inputs, &to, true) {
+        Ok(plan) => {
+            let impact = spiral_core::switches::Impact::of(&plan);
+            switch_send(
+                200,
+                serde_json::json!({
+                    "from": plan.from,
+                    "to": plan.to,
+                    "revision": recorded_state.revision,
+                    "enrolled": factory.switch.enrolled,
+                    "automations": plan.impacts,
+                    "conversions": plan.conversions,
+                    "blocked": plan.blocked,
+                    "blocked_any": impact.blocked_any,
+                    "queued_in_flight": impact.queued_in_flight,
+                }),
+            )
+        }
+        Err(e) => {
+            use spiral_core::switches::SwitchError;
+            let (code, kind) = match e {
+                SwitchError::FlagOff => (403, "flag_off"),
+                SwitchError::NotEnrolled
+                | SwitchError::BadSource(_)
+                | SwitchError::Directory(_) => (409, "switch_refused"),
+            };
+            switch_send(
+                code,
+                serde_json::json!({"error": kind, "message": e.to_string()}),
+            )
+        }
+    }
+}
+
+/// POST /api/switch/confirm (issue #199): the atomic transaction. The
+/// store gates the flag itself again, takes the row lock, completes any
+/// interrupted transaction, answers an already-committed repeat
+/// idempotently from the committed document's own history, refuses a
+/// stale plan against the recorded `from` read just above (re-verified
+/// under the lock), and commits by the snapshot → journal → rename
+/// sequence. Blocked automations ride through untouched and reported.
+fn api_switch_confirm(options: &Options, request: &Request) -> Vec<u8> {
+    if !spiral_core::switches::flag_enabled_env() {
+        return switch_flag_off_response();
+    }
+    let to = match switch_body_source(request) {
+        Ok(to) => to,
+        Err(response) => return response,
+    };
+    let (factory, factory_version) = match switch_factory_or_fail() {
+        Ok(pair) => pair,
+        Err(response) => return response,
+    };
+    let store = match switch_store_or_fail(options) {
+        Ok(store) => store,
+        Err(response) => return response,
+    };
+    // The recorded source, read OUTSIDE the lock as the plan's terms —
+    // the confirm re-reads under its lock and refuses the moved state
+    // (a silent overwrite is never an outcome). `None` = unset: the
+    // chain head was the source the preview rendered, and that exact
+    // unset state is what must still stand.
+    let expected_from = match store.state() {
+        Ok(state) => state.source,
+        Err(e) => return switch_error_response(&e),
+    };
+    let (automations, directory) = switch_inputs_reads(options);
+    let confirm_request = spiral_store::switch_store::ConfirmRequest {
+        enrolled: factory.switch.enrolled,
+        chain: factory.models.chain.clone(),
+        to,
+        expected_from,
+        automations,
+        directory,
+        queued_in_flight: switch_affected_items(options),
+    };
+    match store.confirm(&factory_version, &confirm_request) {
+        Ok(outcome) => switch_send(
+            200,
+            serde_json::json!({
+                "idempotent": outcome.idempotent,
+                "transition": outcome.transition,
+                "revision": outcome.revision,
+                "converted": outcome.converted,
+                "blocked": outcome.blocked,
+                "stamped": outcome.stamped,
+                "pending": outcome.pending,
+            }),
+        ),
+        Err(e) => switch_error_response(&e),
+    }
+}
+
+/// POST /api/switch/rollback (issue #199): restore the saved snapshot
+/// exactly, at a fresh revision, and drop the snapshot only once the
+/// restore landed — then stamp `model_source_rolled_back`. A store
+/// without a snapshot, or with one matching neither the committed
+/// state nor the state it preceded, refuses without guessing.
+fn api_switch_rollback(options: &Options, request: &Request) -> Vec<u8> {
+    if !spiral_core::switches::flag_enabled_env() {
+        return switch_flag_off_response();
+    }
+    // The body carries no fields the rollback needs; an oversized one
+    // is still refused unread (the request cap is unconditional).
+    if request.too_large {
+        return switch_send(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the switch endpoint's size cap"}),
+        );
+    }
+    let (_factory, factory_version) = match switch_factory_or_fail() {
+        Ok(pair) => pair,
+        Err(response) => return response,
+    };
+    let store = match switch_store_or_fail(options) {
+        Ok(store) => store,
+        Err(response) => return response,
+    };
+    match store.rollback(&factory_version, &switch_affected_items(options)) {
+        Ok(outcome) => switch_send(
+            200,
+            serde_json::json!({
+                "idempotent": outcome.idempotent,
+                "transition": outcome.transition,
+                "revision": outcome.revision,
+                "converted": outcome.converted,
+                "stamped": outcome.stamped,
+                "pending": outcome.pending,
+            }),
+        ),
+        Err(e) => switch_error_response(&e),
+    }
+}
+
 // -------------------------------------------------------- retry API (#115)
 
 /// The work item a POST path names (`/api/runs/{item}/retry`, and the
@@ -4154,7 +4500,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// The loopback console's scopes: every read of the shipped dashboard
 /// plus its retry button, the real-time stream, and the provenance
 /// fields the work-item cards render.
-pub const DASHBOARD_SCOPES: [&str; 26] = [
+pub const DASHBOARD_SCOPES: [&str; 28] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -4202,6 +4548,11 @@ pub const DASHBOARD_SCOPES: [&str; 26] = [
     // The action catalog's snapshot (issue #207): the dashboard reads
     // what the runner may dispatch — a static, read-only table.
     "read:actions",
+    // The model-source switch's console (issue #199): the dashboard
+    // previews a switch (read) and drives its confirm/rollback writes.
+    // The routes gate on the canonical flag independently of scopes.
+    "read:switch",
+    "write:switch",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -4349,6 +4700,29 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     return Some(RoutePermission {
                         action: "write",
                         resource: "pipelines",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // The model-source switch's routes (issue #199): the
+                // preview is a read (it plans and writes nothing — the
+                // zero-write contract), the confirm and the rollback
+                // are the two writes. The canonical flag gates all
+                // three at dispatch, independently of scopes.
+                if path == "/api/switch/preview" {
+                    return Some(RoutePermission {
+                        action: "read",
+                        resource: "switch",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                if path == "/api/switch/confirm" || path == "/api/switch/rollback" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "switch",
                         item: None,
                         stream: false,
                         field_scope: false,
@@ -5170,6 +5544,17 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
             api_pipeline_create(options, &request)
         } else if path == "/api/pipelines/delete" {
             api_pipeline_delete(options, &request)
+        }
+        // The model-source switch's writes (issue #199): the confirm
+        // (the atomic transaction) and the rollback (the saved
+        // snapshot's restore), beside the preview POST — it plans and
+        // writes nothing (the read scope, the zero-write contract).
+        else if path == "/api/switch/confirm" {
+            api_switch_confirm(options, &request)
+        } else if path == "/api/switch/rollback" {
+            api_switch_rollback(options, &request)
+        } else if path == "/api/switch/preview" {
+            api_switch_preview(options, &request)
         } else {
             send(
                 501,

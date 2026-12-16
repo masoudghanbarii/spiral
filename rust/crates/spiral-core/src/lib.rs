@@ -76,6 +76,7 @@ pub mod stage_pipeline;
 pub mod state;
 pub mod stdout_sanitizer;
 pub mod stuck;
+pub mod switches;
 pub mod sync;
 pub mod transcript;
 pub mod trigger_engine;

@@ -448,6 +448,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
     spiral_core::factory::Factory {
         merge_policy: Default::default(),
         pipeline: Default::default(),
+        switch: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         contention: spiral_core::factory::ContentionConfig::default(),

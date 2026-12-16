@@ -52,6 +52,34 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// The workspace's effective model chain (issue #199): when the
+/// workspace is enrolled and the canonical flag is on, the committed
+/// switch source takes the head slot of the factory chain; any gate
+/// closed — flag off, unenrolled, no committed source, or a store that
+/// cannot be opened or read — leaves the factory chain exactly as it
+/// was, so a flag-off worker dispatches byte-identically however the
+/// state file was edited, and the factory chain is always the floor.
+/// The switch store is only opened (its directory may be created) on
+/// the flag-on enrolled path — a closed gate touches nothing.
+pub(crate) fn effective_chain(factory: &Factory) -> Vec<String> {
+    let flag = spiral_core::switches::flag_enabled_env();
+    if !flag || !factory.switch.enrolled {
+        return factory.models.chain.clone();
+    }
+    spiral_store::switch_store::SwitchStore::open(spiral_home())
+        .ok()
+        .and_then(|store| store.state().ok())
+        .map(|state| {
+            spiral_core::switches::effective_chain(
+                &factory.models.chain,
+                factory.switch.enrolled,
+                state.source.as_deref(),
+                flag,
+            )
+        })
+        .unwrap_or_else(|| factory.models.chain.clone())
+}
+
 /// The default seconds between passes (issue #26).
 pub const DEFAULT_INTERVAL_SECS: u64 = 30;
 
@@ -127,6 +155,12 @@ pub fn run(flags: &[String]) -> i32 {
                 return 1;
             }
         };
+        // The workspace's effective model chain (issue #199): the
+        // committed switch source takes the head slot on the enrolled
+        // flag-on path; every closed gate leaves the factory chain
+        // byte-identical. One computation per pass, passed to every
+        // dispatch site.
+        let chain = effective_chain(&factory);
         let now = now_utc();
         // The watch's health URLs, from the home's `local.toml` (issue
         // #34): read per pass, so a config change lands without a restart.
@@ -313,7 +347,7 @@ pub fn run(flags: &[String]) -> i32 {
                 &agent,
                 &prober,
                 &template,
-                &factory.models.chain,
+                &chain,
                 &now,
                 &factory_version,
                 None,
@@ -382,7 +416,7 @@ pub fn run(flags: &[String]) -> i32 {
                 &agent,
                 &prober,
                 &template,
-                &factory.models.chain,
+                &chain,
                 &now,
                 &factory_version,
                 None,
@@ -465,6 +499,7 @@ pub fn run(flags: &[String]) -> i32 {
             &prober,
             &template,
             &factory,
+            &chain,
             &evidence,
             &done_keys,
             &factory_version,
@@ -756,6 +791,7 @@ fn experiment_pass(
     prober: &dyn Prober,
     template: &str,
     factory: &Factory,
+    chain: &[String],
     evidence: &[Span],
     done_keys: &HashSet<String>,
     factory_version: &str,
@@ -877,7 +913,7 @@ fn experiment_pass(
                     agent,
                     prober,
                     template,
-                    &factory.models.chain,
+                    chain,
                     now,
                     factory_version,
                     None,
@@ -1150,6 +1186,7 @@ mod experiments {
             &prober,
             "",
             factory,
+            &factory.models.chain,
             &evidence,
             &done_keys,
             "fac0",

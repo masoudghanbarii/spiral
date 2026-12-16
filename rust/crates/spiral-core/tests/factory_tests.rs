@@ -6,7 +6,7 @@
 use spiral_core::capabilities::EffortLevel;
 use spiral_core::factory::{
     factory_version, validate, warnings, Factory, Invariants, LoopGuardConfig, Mode, Models,
-    SCHEMA_VERSION,
+    SwitchManifest, SCHEMA_VERSION,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -32,8 +32,14 @@ fn committed_invariants() -> Invariants {
 fn the_committed_factory_files_parse_and_validate() {
     let factory = committed_factory();
     let invariants = committed_invariants();
-    assert_eq!(factory.schema, SCHEMA_VERSION);
-    assert_eq!(invariants.schema, SCHEMA_VERSION);
+    // The schema range (issue #199): the reader accepts every stamp the
+    // fleet's binaries may still hold — 1..=SCHEMA_VERSION — and the
+    // committed definition is NOT required to carry the newest stamp the
+    // moment the code ships it. Only the `[switch]` table demands the
+    // newest (schema 2); a workspace that adds it must bump its own
+    // stamp, and the switch-manifest tests prove exactly that.
+    assert!((1..=SCHEMA_VERSION).contains(&factory.schema));
+    assert!((1..=SCHEMA_VERSION).contains(&invariants.schema));
     assert!(
         validate(&factory, &invariants).is_ok(),
         "the committed pair validates"
@@ -568,12 +574,15 @@ fn validate_collects_every_problem_at_once() {
 
 #[test]
 fn validate_rejects_a_wrong_schema_in_either_file() {
+    // Both stamps past the reader's range: with the switch schema's
+    // widening (issue #199) the reader accepts 1..=SCHEMA_VERSION, so
+    // "wrong" means newer than the current reader will ever speak.
     let bad_factory = Factory {
-        schema: 2,
+        schema: SCHEMA_VERSION + 1,
         ..committed_factory()
     };
     let bad_invariants = Invariants {
-        schema: 3,
+        schema: SCHEMA_VERSION + 1,
         ..committed_invariants()
     };
     let errors =
@@ -1368,4 +1377,106 @@ fn validate_refuses_a_pipeline_over_the_hard_maximum() {
         !errors.iter().any(|e| e.contains("pipeline.stages")),
         "a maximum-sized pipeline is not a stage error: {errors:?}"
     );
+}
+
+// ------------------------------------------------- the [switch] table (#199)
+
+/// The committed factory with the `[switch]` table armed and the schema
+/// stamp the tests control.
+fn switch_factory(schema: u64, enrolled: bool, source: Option<&str>) -> Factory {
+    Factory {
+        schema,
+        switch: SwitchManifest {
+            enrolled,
+            source: source.map(str::to_string),
+        },
+        ..committed_factory()
+    }
+}
+
+#[test]
+fn a_switch_table_under_schema_1_is_told_to_bump_its_stamp() {
+    // The version stamp always names what the file really uses: the
+    // table is a schema-2 feature, so a schema-1 file carrying it is
+    // refused until it bumps — never silently accepted.
+    let factory = switch_factory(1, true, Some("ollama-cloud/glm-5.3-flash:cloud"));
+    let errors = validate(&factory, &committed_invariants()).expect_err("the stamp is stale");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("the [switch] table requires schema = 2")
+                && e.contains("declares schema 1")),
+        "{errors:?}"
+    );
+
+    // The same table under the newest stamp: the bump is the only thing
+    // the message asked for.
+    let bumped = Factory {
+        schema: 2,
+        ..factory
+    };
+    let errors = validate(&bumped, &committed_invariants()).err().unwrap_or_default();
+    assert!(
+        !errors.iter().any(|e| e.contains("switch")),
+        "the bumped file validates its switch manifest: {errors:?}"
+    );
+}
+
+#[test]
+fn the_switch_table_refuses_a_source_the_definition_cannot_run() {
+    let committed_chain = committed_factory().models.chain;
+
+    // Enrolled with no declared source is legal: the switch starts at
+    // the factory chain head.
+    let factory = switch_factory(2, true, None);
+    let errors = validate(&factory, &committed_invariants()).err().unwrap_or_default();
+    assert!(!errors.iter().any(|e| e.contains("switch")), "{errors:?}");
+
+    // The empty field names nothing — a real error, not an absence.
+    let factory = switch_factory(2, true, Some("  "));
+    let errors = validate(&factory, &committed_invariants()).expect_err("empty source");
+    assert!(
+        errors.iter().any(|e| e.contains("switch.source is empty")),
+        "{errors:?}"
+    );
+
+    // Not the provider/model shape — the same judgement the model
+    // catalog's chain entries pass.
+    let factory = switch_factory(2, true, Some("just-a-model"));
+    let errors = validate(&factory, &committed_invariants()).expect_err("unparsable source");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("is not a provider/model reference")),
+        "{errors:?}"
+    );
+
+    // The right shape, but no `models.chain` entry: a source the chain
+    // cannot run is a configuration error.
+    let factory = switch_factory(2, true, Some("prov/other:cloud"));
+    let errors = validate(&factory, &committed_invariants()).expect_err("off-chain source");
+    assert!(
+        errors.iter().any(|e| e.contains("is not a models.chain entry")),
+        "{errors:?}"
+    );
+
+    // And the committed chain's own entry is exactly right.
+    let entry = committed_chain[0].clone();
+    let factory = switch_factory(2, true, Some(&entry));
+    let errors = validate(&factory, &committed_invariants()).err().unwrap_or_default();
+    assert!(
+        !errors.iter().any(|e| e.contains("switch.source")),
+        "{errors:?}"
+    );
+
+    // The full file face: the table parses from TOML with its source.
+    let text = format!(
+        "{}\n[switch]\nenrolled = true\nsource = \"{}\"\n",
+        fs::read_to_string(repo_root().join("factory/factory.toml")).expect("committed file"),
+        entry
+    );
+    let parsed = Factory::parse(&text).expect("the armed definition parses");
+    assert_eq!(parsed.schema, 1); // the committed stamp — the table is absent-inert there
+    assert!(parsed.switch.enrolled);
+    assert_eq!(parsed.switch.source.as_deref(), Some(entry.as_str()));
 }

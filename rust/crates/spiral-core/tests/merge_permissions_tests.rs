@@ -481,7 +481,9 @@ fn the_merge_table_rejects_unknown_keys_and_the_committed_factory_is_inert() {
     let text = std::fs::read_to_string(repo_root().join("factory/factory.toml"))
         .expect("factory/factory.toml exists on the default branch");
     let factory = Factory::parse(&text).expect("the committed factory.toml parses");
-    assert_eq!(factory.schema, SCHEMA_VERSION);
+    // The schema range (issue #199): the committed definition is not
+    // required to carry the newest stamp — only `[switch]` demands it.
+    assert!((1..=SCHEMA_VERSION).contains(&factory.schema));
     assert!(
         factory.merge.is_none(),
         "the committed factory has no [merge] table: the gate stays inert"

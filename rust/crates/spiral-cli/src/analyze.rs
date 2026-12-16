@@ -206,8 +206,12 @@ pub(crate) fn analyze_pass(
             &target_names,
         );
         // The model chain, first model first, one fallback after it —
-        // the verifier's rule; only an unusable answer hands over.
-        let chain: Vec<&String> = factory.models.chain.iter().take(2).collect();
+        // the verifier's rule; only an unusable answer hands over. The
+        // workspace's effective chain (issue #199): the committed
+        // switch source takes the head slot on the enrolled flag-on
+        // path.
+        let effective_chain = crate::run::effective_chain(factory);
+        let chain: Vec<&String> = effective_chain.iter().take(2).collect();
         let mut proposal: Option<Proposal> = None;
         for (n, model) in chain.iter().enumerate() {
             let last = n + 1 == chain.len();
@@ -288,7 +292,7 @@ pub(crate) fn analyze_pass(
             agent,
             &CurlProber::new(),
             "",
-            &factory.models.chain,
+            &effective_chain,
             now,
             factory_version,
             None,
