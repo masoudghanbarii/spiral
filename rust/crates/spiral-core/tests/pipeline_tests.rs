@@ -30,6 +30,8 @@ fn run_step(name: &str, action: &str) -> PipelineStep {
         break_when: None,
         max_iterations: None,
         per_iteration_hooks: None,
+        script: None,
+        inputs: Vec::new(),
     }
 }
 
@@ -47,6 +49,8 @@ fn gate_step(name: &str, check: &str) -> PipelineStep {
         break_when: None,
         max_iterations: None,
         per_iteration_hooks: None,
+        script: None,
+        inputs: Vec::new(),
     }
 }
 
@@ -91,6 +95,8 @@ fn loop_step(name: &str, body: Vec<PipelineStep>, break_when: BreakWhen, max: u3
         break_when: Some(break_when),
         max_iterations: Some(max),
         per_iteration_hooks: None,
+        script: None,
+        inputs: Vec::new(),
     }
 }
 
@@ -99,6 +105,7 @@ fn definition(name: &str, steps: Vec<PipelineStep>) -> PipelineDefinition {
         schema: PIPELINE_SCHEMA,
         name: name.into(),
         steps,
+        script_version: None,
     }
 }
 
@@ -1436,4 +1443,379 @@ fn child_outcome_shape() {
     let outcome = ChildOutcome::passed();
     assert!(outcome.ran && outcome.pass);
     assert_eq!(outcome.message, None);
+}
+
+// ------------------------------------------------- script steps (#201)
+
+use spiral_core::pipeline::{
+    escape_js_literal, resolve_script_source, run_pipeline as run_steps, script_source_errors,
+    ScriptBudget, ScriptEnd, ScriptInput, ScriptRun, SCRIPT_BUDGET_KIND, SCRIPT_FINISHED_KIND,
+    SCRIPT_STEP_VERSION,
+};
+
+fn script_step(name: &str, source: &str, inputs: Vec<ScriptInput>) -> PipelineStep {
+    PipelineStep {
+        kind: "script".into(),
+        name: name.into(),
+        run: None,
+        check: None,
+        model: None,
+        harness: None,
+        before: None,
+        after: None,
+        body: None,
+        break_when: None,
+        max_iterations: None,
+        per_iteration_hooks: None,
+        script: Some(source.into()),
+        inputs,
+    }
+}
+
+fn text_input(name: &str, value: &str) -> ScriptInput {
+    ScriptInput::Text {
+        name: name.into(),
+        value: value.into(),
+    }
+}
+
+/// The step schema: a script step needs a source; `script` and
+/// `inputs` are accepted on no other kind (the `run` step's fields are
+/// enforced per kind, never silently dropped).
+#[test]
+fn script_step_schema_enforced() {
+    // A script step without a source is refused at parse time.
+    let mut step = script_step("tally", "", Vec::new());
+    step.script = None;
+    let errors = errors_of(&definition("has_script", vec![step]));
+    assert!(
+        errors.contains("script steps need a script source"),
+        "the missing source is refused: {errors}"
+    );
+
+    // An empty one reads as a silent prompt step and is refused.
+    let white = script_step("tally", "   ", Vec::new());
+    let errors = errors_of(&definition("has_script", vec![white]));
+    assert!(
+        errors.contains("need a script source"),
+        "the empty source is refused: {errors}"
+    );
+
+    // `script` and `inputs` on a run step are wrong for its kind.
+    let mut run = run_step("probe", "check_status");
+    run.script = Some("return 1;".into());
+    let errors = errors_of(&definition("has_script", vec![run]));
+    assert!(
+        errors.contains("script belongs on script steps"),
+        "script on a run step is refused: {errors}"
+    );
+
+    let mut run = run_step("probe", "check_status");
+    run.inputs = vec![text_input("name", "spiral")];
+    let errors = errors_of(&definition("has_script", vec![run]));
+    assert!(
+        errors.contains("inputs belongs on script steps"),
+        "inputs on a run step are refused: {errors}"
+    );
+}
+
+/// The bare-identifier regression: a placeholder outside a string
+/// literal is a validation error, never a value — the resolved script
+/// would otherwise carry code into the source.
+#[test]
+fn bare_identifier_input_outside_string_literal_rejected() {
+    let inputs = vec![text_input("tag", "release/v3")];
+
+    // Code position: refused by the validator and the resolver alike.
+    let source = "var tag = {{tag}}; return tag;";
+    let errors = script_source_errors(source, &inputs);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("sits outside a string literal")),
+        "the bare identifier is rejected: {errors:?}"
+    );
+    let resolved = resolve_script_source(source, &inputs);
+    assert!(
+        resolved.is_err(),
+        "the resolver refuses it too: {resolved:?}"
+    );
+
+    // The correct shape: the placeholder inside a string literal.
+    let quoted = r#"var tag = "{{tag}}"; return tag;"#;
+    assert!(
+        script_source_errors(quoted, &inputs).is_empty(),
+        "the quoted placeholder validates cleanly"
+    );
+    let resolved = resolve_script_source(quoted, &inputs).expect("resolves");
+    assert_eq!(resolved, r#"var tag = "release/v3"; return tag;"#);
+
+    // A placeholder naming no declared input is refused at both doors.
+    let stray = script_source_errors(r#"var tag = "{{missing}}";"#, &inputs);
+    assert!(
+        stray.iter().any(|e| e.contains("names no declared input")),
+        "the stray placeholder is rejected: {stray:?}"
+    );
+}
+
+/// The escaping matrix (issue #201 pitfall 3): the four mandated
+/// classes — single quote, backtick, dollar sign and the U+2028 /
+/// U+2029 line separators — come through inert, and the resolved
+/// script never re-scans (no placeholder survives to be re-read).
+#[test]
+fn escaping_matrix_makes_inputs_inert_and_not_rescanned() {
+    // One input carrying all four classes at once.
+    let hostile = "o'Bri\u{2028}a`b${c}";
+    let inputs = vec![text_input("note", hostile)];
+    let source = r#"var note = "{{note}}"; return note.length;"#;
+
+    // The declaration validates; the resolution lands inert.
+    assert!(script_source_errors(source, &inputs).is_empty());
+    let resolved = resolve_script_source(source, &inputs).expect("the hostile literal resolves");
+    assert_eq!(
+        resolved, r#"var note = "o'Bri\u2028a\`b\${c}"; return note.length;"#,
+        "the four classes escape (the surrounding quote is inert here)"
+    );
+
+    // Not re-scanned: the resolved script — with every placeholder
+    // gone and the escapes in place — validates as a no-input script.
+    assert!(
+        script_source_errors(&resolved, &Vec::new()).is_empty(),
+        "the resolved script is inert: no placeholder survives it"
+    );
+
+    // The line separator is gone raw; the class escapes spell out.
+    assert!(!resolved.contains('\u{2028}'), "no raw U+2028 rides");
+    assert!(resolved.contains("\\u2028"));
+
+    // The single-quoted literal escapes its own quote and backslashes
+    // survive doubled (a literal backslash stays one on eval).
+    let slashes = text_input("body", "a\\b'c\\d");
+    let quoted = r#"var body = '{{body}}';"#;
+    let resolved = resolve_script_source(quoted, &[slashes]).expect("resolves");
+    assert_eq!(resolved, r#"var body = 'a\\b\'c\\d';"#);
+    assert!(script_source_errors(&resolved, &Vec::new()).is_empty());
+
+    // Double-quoted literal: an embedded double quote escapes; the
+    // single quote rides raw (inert; the class list still holds).
+    let mixed = text_input("body", "he said \"hi\" and 'bye' `pw` $x");
+    let resolved = resolve_script_source(r#"var body = "{{body}}";"#, &[mixed]).expect("resolves");
+    assert_eq!(
+        resolved, r#"var body = "he said \"hi\" and 'bye' \`pw\` \$x";"#,
+        "the delimiter escapes, the inert classes always escape"
+    );
+    assert!(script_source_errors(&resolved, &Vec::new()).is_empty());
+
+    // Control characters: the raw newline inside a single-quoted
+    // literal is a syntax error; it moves through as \n (JSON-style).
+    let broken = text_input("body", "line\nbreak");
+    let resolved = resolve_script_source(r#"var body = '{{body}}';"#, &[broken]).expect("resolves");
+    assert_eq!(resolved, r#"var body = 'line\nbreak';"#);
+    assert!(script_source_errors(&resolved, &Vec::new()).is_empty());
+
+    // The matrix directly, through the escaper: each class's spelling.
+    assert_eq!(escape_js_literal("a'b", '\''), r#"a\'b"#);
+    assert_eq!(escape_js_literal("a`b", '\''), "a\\`b");
+    assert_eq!(escape_js_literal("a$b", '\''), r#"a\$b"#);
+    assert_eq!(escape_js_literal("a\u{2028}b", '"'), r#"a\u2028b"#);
+    assert_eq!(escape_js_literal("a\u{2029}b", '"'), r#"a\u2029b"#);
+}
+
+/// The stamp rules (issue #201): a reader reverted past a script
+/// definition fails loudly at parse time — the stamp names exactly
+/// this reader's dialect, missing or stale is refused; a stray stamp
+/// on a script-free definition is refused too; the stamped document
+/// round-trips.
+#[test]
+fn script_stamp_rules_loud() {
+    // A script definition with no stamp: the reverted-reader pitfall —
+    let mut def = definition("tally", vec![script_step("tally", "return 1;", Vec::new())]);
+    def.script_version = None;
+    let errors = errors_of(&def);
+    assert!(
+        errors.contains("needs script_version"),
+        "the unstamped script definition is refused: {errors}"
+    );
+
+    // A stamp predating this reader: refuse and migrate, never misread.
+    def.script_version = Some(0);
+    let errors = errors_of(&def);
+    assert!(
+        errors.contains("predates this reader"),
+        "a stale stamp is refused loudly: {errors}"
+    );
+
+    // A stamp ahead of this reader: refuse and migrate, never misread.
+    def.script_version = Some(SCRIPT_STEP_VERSION + 1);
+    let errors = errors_of(&def);
+    assert!(
+        errors.contains("ahead of this reader"),
+        "a future stamp is refused loudly: {errors}"
+    );
+
+    // The stamped definition validates and round-trips the stamp.
+    def.script_version = Some(SCRIPT_STEP_VERSION);
+    assert!(pipeline_errors(&def).is_empty(), "the stamp fits");
+    let doc = serde_json::to_value(&def).expect("serializes");
+    assert_eq!(
+        doc.get("script_version"),
+        Some(&serde_json::json!(SCRIPT_STEP_VERSION)),
+        "the stamp rides the document"
+    );
+    let round = serde_json::from_value::<PipelineDefinition>(doc)
+        .expect("deserializes")
+        .script_version;
+    assert_eq!(round, Some(SCRIPT_STEP_VERSION));
+
+    // A strayed stamp on a script-free definition is an error, not a
+    // surprise on the next save.
+    let mut plain = definition("plain", vec![run_step("probe", "check_status")]);
+    plain.script_version = Some(SCRIPT_STEP_VERSION);
+    let errors = errors_of(&plain);
+    assert!(
+        errors.contains("script_version without script steps"),
+        "the stray stamp is refused: {errors}"
+    );
+}
+
+/// The engine's script fold: the seam's [`ScriptRun`] becomes the
+/// started/ended spans and the step outcome span, a finished run
+/// passes and an errored or budgeted run aborts the pipeline loudly —
+/// never a silent no-op (the mandated revert pitfall's run-time half).
+#[test]
+fn engine_folds_script_runs_into_spans_and_passes() {
+    struct ScriptExecutor {
+        source: Option<String>,
+        step: Option<(u32, ScriptEnd, bool, Option<String>)>,
+    }
+    impl PipelineExecutor for ScriptExecutor {
+        fn script(&mut self, step: &PipelineStep) -> ScriptRun {
+            self.source = step.script.clone();
+            let (ops, ended, pass, message) = self.step.take().expect("one script run");
+            ScriptRun {
+                outcome: ChildOutcome {
+                    ran: true,
+                    pass,
+                    message,
+                },
+                ops_used: ops,
+                elapsed_s: 1.5,
+                ended,
+                budget: Some(ScriptBudget {
+                    seconds: 30.0,
+                    operations: 200,
+                }),
+            }
+        }
+        fn run(&mut self, _action: &str, _iteration: Option<u32>) -> ChildOutcome {
+            ChildOutcome::passed()
+        }
+        fn check(&mut self, _check: &str, _passed_runs: &[bool]) -> ChildOutcome {
+            ChildOutcome::passed()
+        }
+        fn file_exists(&self, _path: &str) -> bool {
+            false
+        }
+    }
+    // A finished run: the script's own spans, then the step's, the
+    // pass riding both.
+    let mut executor = ScriptExecutor {
+        source: None,
+        step: Some((
+            3,
+            ScriptEnd::Finished,
+            true,
+            Some("shadow: 2 mutations rehearsed".into()),
+        )),
+    };
+    let def = PipelineDefinition {
+        schema: PIPELINE_SCHEMA,
+        name: "tally".into(),
+        steps: vec![script_step("tally", "return 1;", Vec::new())],
+        script_version: Some(SCRIPT_STEP_VERSION),
+    };
+    let result = run_steps(&def, &mut executor, None, None, ts, zero_clock, "factory-1");
+    assert!(
+        result.ok,
+        "the finished script passes: {:?}",
+        result.message
+    );
+    assert_eq!(executor.source.as_deref(), Some("return 1;"));
+    let kinds: Vec<&str> = result.spans.iter().map(|s| s.kind.as_str()).collect();
+    assert!(
+        kinds.contains(&"script_started") && kinds.contains(&SCRIPT_FINISHED_KIND),
+        "the script spans ride: {kinds:?}"
+    );
+    assert!(
+        !kinds.contains(&SCRIPT_BUDGET_KIND),
+        "a finished run carries no budget span: {kinds:?}"
+    );
+    let started = result
+        .spans
+        .iter()
+        .find(|s| s.kind.as_str() == "script_started")
+        .expect("the started span");
+    assert_eq!(started.attrs.get("budget_operations"), Some(&json!(200)));
+    assert_eq!(started.attrs.get("budget_seconds"), Some(&json!(30.0)));
+    let ended = result
+        .spans
+        .iter()
+        .find(|s| s.kind.as_str() == SCRIPT_FINISHED_KIND)
+        .expect("the finished span");
+    assert_eq!(ended.attrs.get("ops_used"), Some(&json!(3)));
+    assert_eq!(
+        ended.attrs.get("status"),
+        Some(&json!("finished")),
+        "the fold's readers see the end kind"
+    );
+    let step = result
+        .spans
+        .iter()
+        .find(|s| s.kind.as_str() == PIPELINE_STEP_KIND)
+        .expect("the step span");
+    assert_eq!(
+        step.attrs.get("passed"),
+        Some(&json!(true)),
+        "the standard reader sees the pass too"
+    );
+
+    // An errored run aborts the pipeline with the reason.
+    let mut executor = ScriptExecutor {
+        source: None,
+        step: Some((
+            1,
+            ScriptEnd::Error,
+            false,
+            Some("the script failed: spiral.park denied".into()),
+        )),
+    };
+    let result = run_steps(&def, &mut executor, None, None, ts, zero_clock, "factory-1");
+    assert!(!result.ok, "an errored script fails the run");
+    assert!(
+        result
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("the script failed"),
+        "the reason is named: {:?}",
+        result.message
+    );
+
+    // A budget ending aborts with its own kind of span.
+    let mut executor = ScriptExecutor {
+        source: None,
+        step: Some((
+            200,
+            ScriptEnd::Budget,
+            false,
+            Some("the script hit its 30-second ceiling".into()),
+        )),
+    };
+    let result = run_steps(&def, &mut executor, None, None, ts, zero_clock, "factory-1");
+    assert!(!result.ok, "a budgeted script fails the run");
+    let kinds: Vec<&str> = result.spans.iter().map(|s| s.kind.as_str()).collect();
+    assert!(
+        kinds.contains(&SCRIPT_BUDGET_KIND),
+        "the budget span rides: {kinds:?}"
+    );
 }

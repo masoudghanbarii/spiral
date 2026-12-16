@@ -3148,10 +3148,21 @@ version = "1.0.0"
 dependencies = [
  "serde_json",
  "spiral-core",
+ "spiral-script",
  "spiral-store",
  "spiral-test-timing",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "spiral-script"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "spiral-core",
+ "spiral-test-timing",
 ]
 
 [[package]]

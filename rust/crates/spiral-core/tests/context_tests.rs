@@ -504,6 +504,7 @@ fn the_modes_map_names_every_capability_the_factory_declares() {
         intake: Mode::Off,
         delivery: Mode::Off,
         optimize: Mode::Off,
+        script: spiral_core::factory::Mode::Off,
     };
     let map = modes_map(&modes);
     assert_eq!(map.get("release").map(String::as_str), Some("shadow"));

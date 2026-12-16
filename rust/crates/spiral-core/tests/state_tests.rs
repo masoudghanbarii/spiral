@@ -1989,3 +1989,45 @@ fn a_review_snapshot_never_moves_the_state() {
     assert_eq!(state_of(&view), Some(ItemState::Building));
     assert_eq!(view.reviewer_decision.as_deref(), Some("approved"));
 }
+
+// ------------------------------------------------- script spans (#201)
+
+/// The script step's spans (issue #201) fold as records: they move no
+/// item state — the fold's readers for pipeline steps stay exact, and
+/// a script run's started/ended spans are unknown kinds to them.
+#[test]
+fn script_spans_fold_inert() {
+    let kinds = [
+        "script_started",
+        "script_finished",
+        "script_error",
+        "script_budget_exhausted",
+    ];
+    for kind in kinds {
+        // A script span alone: no state moves (its run number is a
+        // record, the fold's run list takes it like any other span).
+        let view = one(
+            "2026-12-15T10:00:00Z",
+            kind,
+            json!({ "status": "finished" }),
+        );
+        assert_eq!(view.state, None, "{kind} folds no state");
+
+        // A decided item's state survives a script span after it.
+        let spans = vec![
+            sp("2026-12-15T10:00:00Z", "queued", Some(3), json!({})),
+            sp(
+                "2026-12-15T10:01:00Z",
+                kind,
+                Some(3),
+                json!({ "pipeline": "tally", "step": "tally" }),
+            ),
+        ];
+        let view = fold(&spans);
+        assert_eq!(
+            state_of(&view),
+            Some(ItemState::Queued),
+            "{kind} keeps the fold stable"
+        );
+    }
+}

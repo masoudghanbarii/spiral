@@ -70,6 +70,13 @@ pub struct Modes {
     /// (issue #118 pitfall 2).
     #[serde(default)]
     pub optimize: Mode,
+    /// The script-automation ladder (issue #201): `off` refuses every
+    /// script step, `shadow` runs scripts with their mutating SDK
+    /// operations as recorded rehearsals (no effect), `on` runs
+    /// scripts with exactly the permissions of the invoking task.
+    /// Optional key; factories default to off.
+    #[serde(default)]
+    pub script: Mode,
 }
 
 /// The `[promotion]` table of `factory.toml` (ADR-0001 D10): how many
@@ -98,6 +105,14 @@ pub struct Budgets {
     /// dropped (`queue_full_drop`, issue #40; default 12).
     #[serde(default = "default_max_pending")]
     pub max_pending: u64,
+    /// The wall-clock ceiling of ONE script step's run, in seconds
+    /// (issue #201; default 30).
+    #[serde(default = "default_script_seconds")]
+    pub script_seconds: u64,
+    /// The SDK-operation budget of ONE script step's run: how many
+    /// `spiral.*` calls a script may make (issue #201; default 200).
+    #[serde(default = "default_script_operations")]
+    pub script_operations: u64,
 }
 
 /// The default of the optional `[budgets]` `cooldown_seconds` (issue #40).
@@ -108,6 +123,16 @@ fn default_cooldown_seconds() -> u64 {
 /// The default of the optional `[budgets]` `max_pending` (issue #40).
 fn default_max_pending() -> u64 {
     12
+}
+
+/// The default of the optional `[budgets]` `script_seconds` (issue #201).
+fn default_script_seconds() -> u64 {
+    30
+}
+
+/// The default of the optional `[budgets]` `script_operations` (issue #201).
+fn default_script_operations() -> u64 {
+    200
 }
 
 /// The `[models]` table of `factory.toml`: the model chain, first usable
@@ -1033,6 +1058,14 @@ pub struct Ceilings {
     pub run_minutes: u64,
     pub runs_per_hour: u64,
     pub improve_max_open: u64,
+    /// The ceiling for `budgets.script_seconds` (issue #201) and
+    /// `budgets.script_operations` (issue #201). Optional keys: an
+    /// absent (or 0) ceiling sets none, so older invariants.toml
+    /// files keep parsing unchanged.
+    #[serde(default)]
+    pub script_seconds: u64,
+    #[serde(default)]
+    pub script_operations: u64,
 }
 
 /// The frozen invariants, `factory/invariants.toml` (ADR-0001 D11).
@@ -1159,6 +1192,37 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             ));
         }
         if value > ceiling {
+            errors.push(format!(
+                "factory.toml: {name} is {value}, above the invariants.toml ceiling {ceiling} \
+                 (e.g. a value at or below {ceiling})"
+            ));
+        }
+    }
+
+    // The script budgets (issue #201): positive, and each measured
+    // against its optional ceiling — a ceiling of 0 (unset) means the
+    // ceiling applies not.
+    let script_budgets = [
+        (
+            "budgets.script_seconds",
+            factory.budgets.script_seconds,
+            invariants.ceilings.script_seconds,
+            30,
+        ),
+        (
+            "budgets.script_operations",
+            factory.budgets.script_operations,
+            invariants.ceilings.script_operations,
+            200,
+        ),
+    ];
+    for (name, value, ceiling, example) in script_budgets {
+        if value == 0 {
+            errors.push(format!(
+                "factory.toml: {name} must be greater than 0 (e.g. {name} = {example})"
+            ));
+        }
+        if ceiling > 0 && value > ceiling {
             errors.push(format!(
                 "factory.toml: {name} is {value}, above the invariants.toml ceiling {ceiling} \
                  (e.g. a value at or below {ceiling})"

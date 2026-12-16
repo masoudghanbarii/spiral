@@ -83,6 +83,7 @@ fn empty_factory() -> Factory {
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".into()],
         modes: spiral_core::factory::Modes {
+            script: spiral_core::factory::Mode::Off,
             optimize: spiral_core::factory::Mode::Off,
             delivery: spiral_core::factory::Mode::Off,
             verify: Mode::Shadow,
@@ -93,6 +94,8 @@ fn empty_factory() -> Factory {
         },
         promotion: spiral_core::factory::Promotion { after: 5 },
         budgets: spiral_core::factory::Budgets {
+            script_seconds: 30,
+            script_operations: 200,
             retries_per_item: 3,
             run_minutes: 60,
             runs_per_hour: 10,

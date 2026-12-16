@@ -382,6 +382,8 @@ fn invariants() -> spiral_core::factory::Invariants {
     spiral_core::factory::Invariants {
         schema: 1,
         ceilings: spiral_core::factory::Ceilings {
+            script_seconds: 0,
+            script_operations: 0,
             retries_per_item: 10,
             run_minutes: 120,
             runs_per_hour: 60,
@@ -459,6 +461,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".to_string()],
         modes: Modes {
+            script: Mode::Off,
             optimize: Mode::Off,
             delivery: Mode::Off,
             verify: Mode::On,
@@ -469,6 +472,8 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         },
         promotion: Promotion { after: 5 },
         budgets: Budgets {
+            script_seconds: 30,
+            script_operations: 200,
             retries_per_item: 3,
             run_minutes: 60,
             runs_per_hour: 10,

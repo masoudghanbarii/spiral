@@ -173,6 +173,7 @@ fn test_factory() -> Factory {
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".into()],
         modes: Modes {
+            script: Mode::Off,
             optimize: Mode::Off,
             delivery: Mode::Off,
             verify: Mode::On,
@@ -183,6 +184,8 @@ fn test_factory() -> Factory {
         },
         promotion: Promotion { after: 5 },
         budgets: Budgets {
+            script_seconds: 30,
+            script_operations: 200,
             retries_per_item: 3,
             run_minutes: 60,
             runs_per_hour: 10,

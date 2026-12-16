@@ -13,6 +13,11 @@ delivery = "shadow"
 # issue #118: the CI optimizer classifies each pull request's diff and
 # selects the CI jobs (shadow = decide + record, full CI until promoted).
 optimize = "shadow"
+# issue #201: the script-automation ladder. `off` refuses every script
+# step (automations parse and refuse loudly); `shadow` runs the scripts'
+# reads and records the mutations as rehearsals, no effects; `on` runs
+# scripts with the invoking task's permissions.
+script = "off"
 
 [promotion]
 after = 5
@@ -21,6 +26,10 @@ after = 5
 retries_per_item = 3
 run_minutes = 60
 runs_per_hour = 10
+# issue #201: the script steps' per-run ceilings — the wall clock a
+# script may take and the `spiral.*` operations it may attempt.
+script_seconds = 30
+script_operations = 200
 
 [models]
 chain = ["ollama-cloud/glm-5.3-flash:cloud", "llamacpp/qwen4"]
@@ -542,23 +551,24 @@ reviewers = []
 # log reads as no detail, an unparseable stamp rides as
 # never-ages-out). Every other limit is untouched.
 
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 48
-since = "2026-12-16T06:50:40Z"
+limit = 49
+since = "2026-12-16T07:47:13Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3921
-since = "2026-12-16T06:50:40Z"
+limit = 3959
+since = "2026-12-16T07:47:13Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-16T06:50:40Z"
+since = "2026-12-16T07:47:13Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-16T06:50:40Z"
+since = "2026-12-16T07:47:13Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

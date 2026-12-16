@@ -515,7 +515,15 @@ impl ActionCatalog {
         let target = target_of(action);
         self.authorize_entry(entry, target.as_deref(), run, path)
     }
-    fn authorize_entry(
+    /// Authorize one dispatch by catalog entry (issue #201): the same
+    /// gates the `decide::Action` path runs — cancellation, closing,
+    /// mode, scope, budget, merge gate — keyed by the entry the op maps
+    /// to and the tracker target the op names (the item key, when it
+    /// has one). The script SDK's permission check rides this: the
+    /// seam maps each `spiral.*` call to an entry and the op's target
+    /// and consults here before any effect. Public so the runner's
+    /// SDK seam cannot quietly re-implement the gates beside them.
+    pub fn authorize_entry(
         &self,
         entry: &ActionEntry,
         target: Option<&str>,

@@ -51,6 +51,24 @@ pub const PIPELINE_STEP_KIND: &str = "pipeline_step";
 /// The trace kind of one recorded loop iteration.
 pub const PIPELINE_LOOP_KIND: &str = "pipeline_loop_iteration";
 
+/// The script dialect version this reader stamps and speaks (issue
+/// #201). Every saved definition that carries script steps carries the
+/// stamp next to them: a reader that meets a *newer* stamp refuses the
+/// document loudly (migrate or refuse — never a misread), and one that
+/// meets a definition holding script steps without the stamp calls it
+/// invalid at validation.
+pub const SCRIPT_STEP_VERSION: u64 = 1;
+
+/// The trace kind of one script step's start record (issue #201).
+pub const SCRIPT_STARTED_KIND: &str = "script_started";
+/// The trace kind of one script step's finish record (issue #201).
+pub const SCRIPT_FINISHED_KIND: &str = "script_finished";
+/// The trace kind of one script step's error record (issue #201).
+pub const SCRIPT_ERROR_KIND: &str = "script_error";
+/// The trace kind of one script step's budget-exhaustion record
+/// (issue #201): the wall clock or the operation budget ran out.
+pub const SCRIPT_BUDGET_KIND: &str = "script_budget_exhausted";
+
 // ------------------------------------------------------------- document
 
 /// One pipeline definition: the ordered step list the control plane
@@ -67,6 +85,15 @@ pub struct PipelineDefinition {
     pub name: String,
     /// The steps, in the order they run.
     pub steps: Vec<PipelineStep>,
+    /// The script-dialect stamp (issue #201): written on every saved
+    /// definition that carries script steps, absent otherwise. A
+    /// reader meeting a stamp above [`SCRIPT_STEP_VERSION`] refuses
+    /// the document (`migrate or refuse`), one meeting script steps
+    /// without the stamp or with a lower stamp calls it invalid —
+    /// a script step is never silently misread as an empty prompt
+    /// step (the issue's revert pitfall).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_version: Option<u64>,
 }
 
 /// One pipeline step (issue #206): `kind: run` names a `run` action,
@@ -125,6 +152,60 @@ pub struct PipelineStep {
     /// executor runs after the body, before the break evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_iteration_hooks: Option<Vec<String>>,
+    /// A `script` step's JavaScript source (the SDK dialect, issue
+    /// #201), `{{name}}` placeholders inside string literals and
+    /// nowhere else — required on script steps, rejected elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    /// A `script` step's input literals, substituted into the source
+    /// at save and run time by the literal resolver (issue #201).
+    /// Required on no step; rejected on every kind but `script`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<ScriptInput>,
+}
+
+/// One script step's input literal (issue #201). A tagged scalar: the
+/// tag keeps a text value the spelling `"3"` and a numeric value the
+/// number 3 apart, so a resolved script never mistakes data for code.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "type", rename_all = "snake_case")]
+pub enum ScriptInput {
+    /// A text literal, substituted into the source escaped (the
+    /// resolver's rules: quotes, backticks, dollar signs, line
+    /// separators).
+    Text {
+        /// The placeholder name the script uses: `{{name}}`.
+        name: String,
+        /// The literal's value, verbatim.
+        value: String,
+    },
+    /// A numeric literal, an exact decimal spelling the resolver
+    /// re-checks (a placeholder resolves to text; a script converts
+    /// with `Number(…)` when arithmetic needs a number).
+    Number {
+        /// The placeholder name the script uses.
+        name: String,
+        /// The numeric spelling, e.g. `"3"` or `"2.5"`.
+        value: String,
+    },
+    /// A boolean literal.
+    Flag {
+        /// The placeholder name the script uses.
+        name: String,
+        /// The value.
+        value: bool,
+    },
+}
+
+impl ScriptInput {
+    /// The placeholder name.
+    pub fn name(&self) -> &str {
+        match self {
+            ScriptInput::Text { name, .. }
+            | ScriptInput::Number { name, .. }
+            | ScriptInput::Flag { name, .. } => name,
+        }
+    }
 }
 
 /// One loop step's break condition (issue #206), stored verbatim and
@@ -261,6 +342,32 @@ pub fn pipeline_errors(def: &PipelineDefinition) -> Vec<String> {
     if def.name.trim().is_empty() {
         errors.push("pipeline: the definition's name must not be empty".into());
     }
+    // The script stamp (issue #201): a definition that carries script
+    // steps must carry the stamp this reader writes, and only that one
+    // — a future stamp is refused with the migrate-or-refuse message,
+    // a missing or stale stamp is an invalid document. A definition
+    // without script steps carries no stamp (a stray stamp is an
+    // error, not a round-trip surprise).
+    let has_scripts = def.steps.iter().any(|step| step.kind == "script");
+    if has_scripts {
+        match def.script_version {
+            None => errors.push(format!(
+                "pipeline: a definition with script steps needs script_version \
+                 {SCRIPT_STEP_VERSION} (the stamp, issue #201)"
+            )),
+            Some(n) if n < SCRIPT_STEP_VERSION => errors.push(format!(
+                "pipeline: script_version {n} predates this reader ({SCRIPT_STEP_VERSION}); \
+                 migrate the definition or refuse it"
+            )),
+            Some(n) if n > SCRIPT_STEP_VERSION => errors.push(format!(
+                "pipeline: script_version {n} is ahead of this reader ({SCRIPT_STEP_VERSION}); \
+                 refuse and migrate — never misread"
+            )),
+            Some(_) => {}
+        }
+    } else if def.script_version.is_some() {
+        errors.push("pipeline: script_version without script steps".into());
+    }
     let mut names = BTreeSet::new();
     for step in &def.steps {
         errors.extend(step_errors(step, None));
@@ -272,6 +379,355 @@ pub fn pipeline_errors(def: &PipelineDefinition) -> Vec<String> {
         }
     }
     errors
+}
+
+/// The placeholder name's spelling: ASCII lead, letters/digits/underscore after.
+fn is_placeholder_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() || first == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// One `{{name}}` placeholder the scanner found, with the context the
+/// validator and the resolver need: `in_string` tells whether the
+/// placeholder sat inside a string literal (the only legal home),
+/// and `quote` the opening quote of that literal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placeholder {
+    /// The input's name, between the braces.
+    pub name: String,
+    /// The byte offset of the `{{`.
+    pub start: usize,
+    /// The byte offset just past the `}}`.
+    pub end: usize,
+    /// Whether the placeholder sat inside a string literal.
+    pub in_string: bool,
+    /// The quoting character of the surrounding string literal, when
+    /// `in_string` holds.
+    pub quote: char,
+}
+
+/// Scan a script source (issue #201): walk the text, tracking
+/// double- and single-quoted string literals (backslash escapes
+/// honoured; a backslash-escaped brace never opens a placeholder) and
+/// comments, and return every `{{name}}` placeholder with its
+/// string-literal state. Backtick code positions are the error: the
+/// SDK dialect has no template literals — its values move through
+/// string literals only, so a template literal in the source is a
+/// validation failure before it can ever become an interpolation
+/// vector (the issue's third pitfall, at the source boundary).
+pub fn scan_script(source: &str) -> Result<Vec<Placeholder>, String> {
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut placeholders = Vec::new();
+    let mut string_open: Option<(char, usize)> = None;
+    let mut i = 0;
+    while i < len {
+        let c = bytes[i];
+        match c {
+            b'/' if string_open.is_none() && i + 1 < len => {
+                if bytes[i + 1] == b'/' {
+                    // A line comment: skip to the end of the line.
+                    while i < len && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if bytes[i + 1] == b'*' {
+                    // A block comment: skip to its closing star-slash.
+                    let mut closed = false;
+                    i += 2;
+                    while i + 1 < len {
+                        if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                            closed = true;
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    if !closed {
+                        return Err("script: unterminated block comment".into());
+                    }
+                    continue;
+                }
+                i += 1;
+            }
+            b'"' | b'\'' if string_open.is_none() => {
+                string_open = Some((c as char, i));
+                i += 1;
+            }
+            b'\\' if string_open.is_some() => {
+                // The escape pair skips, and the escaped brace never
+                // opens a placeholder: `"\{\{"` is literal braces.
+                i += 2;
+            }
+            b'"' | b'\'' => {
+                if let Some((quote, _)) = string_open {
+                    if quote == c as char {
+                        string_open = None;
+                    }
+                }
+                i += 1;
+            }
+            b'`' if string_open.is_none() => {
+                return Err(
+                    "script: a script source must not use template literals (backticks); \
+                     inputs move through string literals only"
+                        .into(),
+                );
+            }
+            b'{' if i + 1 < len && bytes[i + 1] == b'{' && string_open.is_none() => {
+                // A code-position placeholder: reported with
+                // `in_string: false` — the validator rejects it (the
+                // bare-identifier pitfall), the resolver refuses it.
+                let rest = &source[i + 2..];
+                let close = rest.find("}}");
+                match close {
+                    Some(offset) => {
+                        let name = &rest[..offset];
+                        placeholders.push(Placeholder {
+                            name: name.to_string(),
+                            start: i,
+                            end: i + 2 + offset + 2,
+                            in_string: false,
+                            quote: '\0',
+                        });
+                        i += 2 + offset + 2;
+                    }
+                    None => return Err("script: unterminated placeholder `{{…`".into()),
+                }
+            }
+            _ if c == b'{' && string_open.is_none() => {
+                i += 1;
+            }
+            _ => {
+                // Inside a string literal: watch for the placeholder
+                // opener; else step one char (UTF-8 safe: we only
+                // compare ASCII bytes and step by bytes until the next
+                // ASCII-relevant position — non-ASCII bytes fall here).
+                if string_open.is_some() && c == b'{' && i + 1 < len && bytes[i + 1] == b'{' {
+                    let after = i + 2;
+                    let rest = &source[after.min(len)..];
+                    let close = rest.find('}');
+                    match close {
+                        Some(offset) => {
+                            let name = &rest[..offset];
+                            placeholders.push(Placeholder {
+                                name: name.to_string(),
+                                start: i,
+                                end: after + offset + 2,
+                                in_string: true,
+                                quote: string_open.map(|(quote, _)| quote).unwrap_or('\0'),
+                            });
+                            i = after + offset + 2;
+                        }
+                        None => return Err("script: unterminated placeholder `{{…`".into()),
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    if let Some((quote, _)) = string_open {
+        return Err(format!(
+            "script: unterminated string literal ({quote}… without its closer)"
+        ));
+    }
+    // A `{{` inside a string literal that scanned as a *closed*
+    // placeholder already pushed itself; malformed `{{` inside strings
+    // (no terminator before the literal's quote) fall out as text —
+    // the resolver treats them as literal text, never as names.
+    Ok(placeholders)
+}
+
+/// The script body's own validation report (issue #201): the scanner
+/// errors, the placeholders' placement and declared-input checks, in
+/// the step-agnostic form both the parse-time validator and the
+/// resolver reuse. `inputs` is the declared set (an empty slice means
+/// "no inputs declared").
+pub fn script_source_errors(source: &str, inputs: &[ScriptInput]) -> Vec<String> {
+    let mut errors = Vec::new();
+    let placeholders = match scan_script(source) {
+        Ok(list) => list,
+        Err(reason) => {
+            errors.push(reason);
+            return errors;
+        }
+    };
+    for placeholder in placeholders {
+        let name = placeholder.name.as_str();
+        if !is_placeholder_name(name) {
+            errors.push(format!(
+                "script: placeholder {{{{{name}}}}} is not an input name (letters, digits \
+                 and underscores, not starting with a digit)"
+            ));
+            continue;
+        }
+        if !placeholder.in_string {
+            errors.push(format!(
+                "script: placeholder {{{{{name}}}}} sits outside a string literal; a bare \
+                 input identifier is a validation error, not a value (issue #201 pitfall)"
+            ));
+            continue;
+        }
+        if !inputs.iter().any(|input| input.name() == name) {
+            errors.push(format!(
+                "script: placeholder {{{{{name}}}}} names no declared input"
+            ));
+        }
+    }
+    // The declared inputs: unique names, numbers carry a numeric
+    // spelling. An unused declared input is data, allowed.
+    let mut names = BTreeSet::new();
+    for input in inputs {
+        if !names.insert(input.name().to_string()) {
+            errors.push(format!(
+                "script: input {:?} is declared twice",
+                input.name()
+            ));
+        }
+        if let ScriptInput::Number { value, .. } = input {
+            if !is_numeric_spelling(value) {
+                errors.push(format!(
+                    "script: input {:?} is a number but {value:?} is not a numeric spelling",
+                    input.name()
+                ));
+            }
+        }
+    }
+    errors
+}
+
+/// The numeric spelling a `number` input accepts: an optional sign,
+/// digits, an optional fraction and exponent. Nothing that could turn
+/// code.
+fn is_numeric_spelling(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let body = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let mut had_digit = false;
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '0'..='9' => had_digit = true,
+            '.' => {
+                // Exactly one dot, digits on its left or right.
+                if chars.clone().any(|c| c == '.') {
+                    return false;
+                }
+                if !had_digit && !chars.clone().any(|c| c.is_ascii_digit()) {
+                    return false;
+                }
+            }
+            'e' | 'E' => {
+                if !had_digit {
+                    return false;
+                }
+                // The exponent: an optional sign then digits only.
+                let rest: String = chars.by_ref().collect();
+                let digits = rest.strip_prefix(['-', '+']).unwrap_or(&rest);
+                return !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+            }
+            _ => return false,
+        }
+    }
+    // A lone dot is not a number; the fraction needs its digits.
+    had_digit
+}
+
+/// The literal resolver (issue #201): substitute the declared inputs
+/// into the script source's `{{name}}` placeholders so the resolved
+/// text is inert — data, never code, never re-scanned. Every
+/// placeholder must sit inside a string literal (the bare-identifier
+/// rule) and name a declared input; numbers are re-checked against
+/// their spelling; text is escaped so the resolved output is literal:
+///
+/// - the surrounding quote and the backslash,
+/// - the backtick and the dollar sign (inert either way in quoted
+///   strings, escaped so a future reader cannot re-open them),
+/// - U+2028 and U+2029 (line separators the JavaScript spec treats
+///   as line terminators inside literals),
+/// - the real control characters (`\n`, `\r`, `\t`, and the rest as
+///   `\u00XX`) — a newline inside a single-quoted literal is a
+///   syntax error if it moves through raw.
+pub fn resolve_script_source(source: &str, inputs: &[ScriptInput]) -> Result<String, String> {
+    let placeholders = scan_script(source)?;
+    let mut resolved = source.to_string();
+    // Right to left: the earlier placeholders' offsets survive.
+    for placeholder in placeholders.iter().rev() {
+        let name = placeholder.name.as_str();
+        if !placeholder.in_string {
+            return Err(format!(
+                "script: placeholder {{{{{name}}}}} sits outside a string literal; the \
+                 resolver refuses it (issue #201 pitfall)"
+            ));
+        }
+        let Some(input) = inputs.iter().find(|input| input.name() == name) else {
+            return Err(format!(
+                "script: placeholder {{{{{name}}}}} names no declared input"
+            ));
+        };
+        let literal = match input {
+            ScriptInput::Text { value, .. } => escape_js_literal(value, placeholder.quote),
+            ScriptInput::Number { value, .. } => {
+                if !is_numeric_spelling(value) {
+                    return Err(format!(
+                        "script: input {name:?} is a number but {value:?} is not a numeric \
+                         spelling"
+                    ));
+                }
+                value.clone()
+            }
+            ScriptInput::Flag { value, .. } => value.to_string(),
+        };
+        resolved.replace_range(placeholder.start..placeholder.end, &literal);
+    }
+    Ok(resolved)
+}
+
+/// Escape one text value for embedding in a string literal the
+/// `quote` character opens (issue #201 pitfall 3): the four character
+/// classes (single quote, backtick, dollar sign, the U+2028 and
+/// U+2029 line separators) plus the backslash and the control
+/// characters, so the resolved output is inert and never re-scanned.
+pub fn escape_js_literal(value: &str, quote: char) -> String {
+    let mut out = String::with_capacity(value.len() + 16);
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => {
+                if quote == '\'' {
+                    out.push_str("\\'");
+                } else {
+                    out.push('\'');
+                }
+            }
+            '"' => {
+                if quote == '"' {
+                    out.push_str("\\\"");
+                } else {
+                    out.push('"');
+                }
+            }
+            '`' => out.push_str("\\`"),
+            '$' => out.push_str("\\$"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{0}'..='\u{1f}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// One step's own errors, `loop_name` naming the enclosing loop when
@@ -312,6 +768,25 @@ fn step_errors(step: &PipelineStep, loop_name: Option<&str>) -> Vec<String> {
                 errors.push(format!(
                     "pipeline: step {name:?}: gate checks must not be empty"
                 ));
+            }
+        }
+        "script" => {
+            // The script step's own rules (issue #201): a source that
+            // exists and validates, never a step that could be misread
+            // as an empty prompt step.
+            match step.script.as_deref().map(str::trim) {
+                None => errors.push(format!(
+                    "pipeline: step {name:?}: script steps need a script source"
+                )),
+                Some("") => errors.push(format!(
+                    "pipeline: step {name:?}: script steps need a script source (an empty \
+                     one reads as a silent prompt step and is refused)"
+                )),
+                Some(source) => {
+                    for reason in script_source_errors(source, &step.inputs) {
+                        errors.push(format!("pipeline: step {name:?}: {reason}"));
+                    }
+                }
             }
         }
         "loop" => {
@@ -376,7 +851,7 @@ fn step_errors(step: &PipelineStep, loop_name: Option<&str>) -> Vec<String> {
                     }
                     match gate_child.kind.as_str() {
                         "gate" => gate_seen = true,
-                        "run" | "loop" if gate_seen => errors.push(format!(
+                        "run" | "script" | "loop" if gate_seen => errors.push(format!(
                             "pipeline: loop {name}: the gate child {:?} must come after \
                              every run child (a gate decides this iteration's exit)",
                             gate_child.name
@@ -404,6 +879,8 @@ fn step_errors(step: &PipelineStep, loop_name: Option<&str>) -> Vec<String> {
             "break_when",
             "max_iterations",
             "per_iteration_hooks",
+            "script",
+            "inputs",
         ],
         "gate" => vec![
             "run",
@@ -415,8 +892,24 @@ fn step_errors(step: &PipelineStep, loop_name: Option<&str>) -> Vec<String> {
             "break_when",
             "max_iterations",
             "per_iteration_hooks",
+            "script",
+            "inputs",
         ],
-        "loop" => vec!["run", "check", "model", "harness", "before", "after"],
+        "loop" => vec![
+            "run", "check", "model", "harness", "before", "after", "script", "inputs",
+        ],
+        "script" => vec![
+            "run",
+            "check",
+            "model",
+            "harness",
+            "before",
+            "after",
+            "body",
+            "break_when",
+            "max_iterations",
+            "per_iteration_hooks",
+        ],
         _ => return errors,
     };
     for field in [
@@ -430,13 +923,17 @@ fn step_errors(step: &PipelineStep, loop_name: Option<&str>) -> Vec<String> {
         ("break_when", step.break_when.is_some()),
         ("max_iterations", step.max_iterations.is_some()),
         ("per_iteration_hooks", step.per_iteration_hooks.is_some()),
+        ("script", step.script.is_some()),
+        ("inputs", !step.inputs.is_empty()),
     ] {
         if field.1 && wrong_for_kind.contains(&field.0) {
             // The field's home kind: checks to gates, the loop's
-            // body fields to loops, everything else to runs.
+            // body fields to loops, script source and inputs to
+            // scripts, everything else to runs.
             let owner = match field.0 {
                 "check" => "gate",
                 "body" | "break_when" | "max_iterations" | "per_iteration_hooks" => "loop",
+                "script" | "inputs" => "script",
                 _ => "run",
             };
             errors.push(format!(
@@ -511,6 +1008,17 @@ pub trait PipelineExecutor {
     /// Judge one gate check; the iteration's run outcomes so far reach
     /// the gate in body order, so the trailing gate can end the loop.
     fn check(&mut self, check: &str, passed_runs: &[bool]) -> ChildOutcome;
+    /// Run one script step (issue #201): the executor owns the
+    /// embedded interpreter, the SDK operations, and the budgets —
+    /// it grants its budget from the factory's `[budgets]` and
+    /// stamps it on the returned [`ScriptRun`] for the spans. The
+    /// engine only folds the result into spans. The default seam
+    /// supplies no script execution — an explicit unsupported
+    /// outcome, never an empty success.
+    fn script(&mut self, step: &PipelineStep) -> ScriptRun {
+        let _ = step;
+        ScriptRun::unsupported()
+    }
     /// The workspace existence probe for the `file` break condition.
     fn file_exists(&self, path: &str) -> bool;
 }
@@ -537,6 +1045,86 @@ impl ChildOutcome {
             message: None,
         }
     }
+}
+
+/// One script step's run budget (issue #201): the wall-clock and
+/// operation ceilings the host grants the interpreter, out of the
+/// factory's `[budgets]` (`script_seconds`, `script_operations`)
+/// under the run's own permission envelope.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScriptBudget {
+    /// The wall-clock ceiling, seconds.
+    pub seconds: f64,
+    /// The SDK-operation ceiling: at most this many `spiral.*` calls.
+    pub operations: u32,
+}
+
+/// How one script run ended (issue #201), the span it becomes:
+/// `Finished` → [`SCRIPT_FINISHED_KIND`], `Error` →
+/// [`SCRIPT_ERROR_KIND`], `Budget` → [`SCRIPT_BUDGET_KIND`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptEnd {
+    /// The script ran to its end (or returned) and passed.
+    Finished,
+    /// The script failed: a malformed source at run time, a denied
+    /// operation, an interpreter error.
+    Error,
+    /// The wall clock or the operation budget ran out — the run stops
+    /// there, never a hang, never a silent half-effect.
+    Budget,
+}
+
+/// One script step's run result (issue #201): the child outcome the
+/// pipeline engine reads, the operation count and elapsed time the
+/// spans stamp, the ending, and the budget the script was granted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptRun {
+    /// The outcome (`ran`: the seam actually executed; `pass`: the
+    /// script did not report failure).
+    pub outcome: ChildOutcome,
+    /// The SDK operations the script performed.
+    pub ops_used: u32,
+    /// The wall seconds the script ran.
+    pub elapsed_s: f64,
+    /// How the run ended.
+    pub ended: ScriptEnd,
+    /// The budget the script was granted.
+    pub budget: Option<ScriptBudget>,
+}
+
+impl ScriptRun {
+    /// A seam that supplies no script execution (the trait's default):
+    /// an explicit unsupported outcome, never an empty success.
+    pub fn unsupported() -> ScriptRun {
+        ScriptRun {
+            outcome: ChildOutcome {
+                ran: false,
+                pass: false,
+                message: Some("the executor supplies no script seam".into()),
+            },
+            ops_used: 0,
+            elapsed_s: 0.0,
+            ended: ScriptEnd::Error,
+            budget: None,
+        }
+    }
+
+    /// Whether the script counted as passing (it ran and did not fail).
+    pub fn passed(&self) -> bool {
+        self.outcome.ran && self.outcome.pass
+    }
+}
+
+/// A `{{name}}` placeholder's declared input, resolved to its JS
+/// value (issue #201): the interpreter's `inputs` object entry.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputValue {
+    /// A text value.
+    Text(String),
+    /// A numeric value (parsed from the input's spelling).
+    Number(f64),
+    /// A boolean value.
+    Flag(bool),
 }
 
 /// One loop run's result (issue #206 handoff 7).
@@ -676,6 +1264,55 @@ pub fn run_pipeline(
                     };
                 }
             }
+            "script" => {
+                // The script step (issue #201): the seam runs the
+                // embedded interpreter with the SDK operations; the
+                // engine folds the result into the script's own
+                // started/end spans plus the standard pipeline-step
+                // outcome span, so every reader that knows pipeline
+                // steps sees the outcome too.
+                let start_ts = ts();
+                let run_result = executor.script(step);
+                spans.extend(script_spans(
+                    def,
+                    step,
+                    &run_result,
+                    item,
+                    run,
+                    start_ts,
+                    ts(),
+                    factory_version,
+                ));
+                spans.push(step_span(
+                    def,
+                    step,
+                    &run_result.outcome,
+                    item,
+                    run,
+                    ts(),
+                    factory_version,
+                ));
+                if !run_result.passed() {
+                    return PipelineRunResult {
+                        ok: false,
+                        message: Some(format!(
+                            "pipeline {}: script {:?} {}: {}",
+                            def.name,
+                            step.name,
+                            match run_result.ended {
+                                ScriptEnd::Error => "failed",
+                                ScriptEnd::Budget => "hit its budget",
+                                ScriptEnd::Finished => "did not run",
+                            },
+                            run_result
+                                .outcome
+                                .message
+                                .unwrap_or_else(|| "no note".into())
+                        )),
+                        spans,
+                    };
+                }
+            }
             "loop" => {
                 let loop_result = run_loop(
                     def,
@@ -759,6 +1396,9 @@ fn run_loop(
         .and_then(|when| when.resolve(&step.name).ok());
     let started = clock_s();
     let mut spans = Vec::new();
+    // The script children's own started/end spans (issue #201): they
+    // fold into the loop's collected spans, in the order they ran.
+    let mut child_spans = Vec::new();
     let mut iterations = 0_u32;
     for iteration in 0..max {
         iterations = iteration + 1;
@@ -778,6 +1418,22 @@ fn run_loop(
                     outcome
                 }
                 "gate" => executor.check(child.check.as_deref().unwrap_or_default(), &run_passes),
+                "script" => {
+                    let start_ts = ts();
+                    let run_result = executor.script(child);
+                    let mut script_run_spans = script_spans(
+                        def,
+                        child,
+                        &run_result,
+                        item,
+                        run,
+                        start_ts,
+                        ts(),
+                        factory_version,
+                    );
+                    child_spans.append(&mut script_run_spans);
+                    run_result.outcome
+                }
                 _ => ChildOutcome {
                     ran: false,
                     pass: false,
@@ -850,6 +1506,7 @@ fn run_loop(
                 }
             }
         };
+        spans.append(&mut child_spans);
         spans.push(loop_span(
             def,
             step,
@@ -889,6 +1546,7 @@ fn run_loop(
     }
     // The cap without a break is an ending too — the `exhausted` span
     // the live fold reads as done.
+    spans.append(&mut child_spans);
     spans.push(loop_span(
         def,
         step,
@@ -945,6 +1603,113 @@ fn status_leak(status: &str) -> &'static str {
         "broke_expression" => "broke_expression",
         "broke_timeout" => "broke_timeout",
         _ => "ran",
+    }
+}
+
+/// One script step's spans (issue #201): a [`SCRIPT_STARTED_KIND`]
+/// record before the run's outcome is known — the trace shows the run
+/// even one that later errors or hits its budget — and then exactly
+/// one end record, [`SCRIPT_FINISHED_KIND`], [`SCRIPT_ERROR_KIND`] or
+/// [`SCRIPT_BUDGET_KIND`], with the operation count, the elapsed wall
+/// time and the budget the run was granted. The engine owns no clock
+/// and runs nothing: `start_ts` is the start tick's stamp, `ts` the
+/// end tick's; the budget stamped is the one the executor granted
+/// (`None` = none was granted, which the end record still shows).
+#[allow(clippy::too_many_arguments)]
+pub fn script_spans(
+    def: &PipelineDefinition,
+    step: &PipelineStep,
+    outcome: &ScriptRun,
+    item: Option<&ItemRef>,
+    run: Option<u64>,
+    start_ts: String,
+    ts: String,
+    factory_version: &str,
+) -> Vec<Span> {
+    let budget = outcome.budget.as_ref();
+    let end_kind = match outcome.ended {
+        ScriptEnd::Finished => SCRIPT_FINISHED_KIND,
+        ScriptEnd::Error => SCRIPT_ERROR_KIND,
+        ScriptEnd::Budget => SCRIPT_BUDGET_KIND,
+    };
+    let mut start_attrs = Map::new();
+    start_attrs.insert("pipeline".into(), json!(def.name));
+    start_attrs.insert("step".into(), json!(step.name));
+    if let Some(budget) = budget {
+        start_attrs.insert("budget_seconds".into(), json!(budget.seconds));
+        start_attrs.insert("budget_operations".into(), json!(budget.operations));
+    }
+    let started = Span::new(
+        span_id(
+            "spiral",
+            &format!("script_started:{}:{}", def.name, step.name),
+        ),
+        start_ts,
+        item.cloned(),
+        run,
+        Stage::Run,
+        SCRIPT_STARTED_KIND,
+        "spiral",
+        factory_version,
+        start_attrs,
+    );
+    let mut attrs = Map::new();
+    attrs.insert("pipeline".into(), json!(def.name));
+    attrs.insert("step".into(), json!(step.name));
+    attrs.insert("status".into(), json!(status_leak_script(outcome.ended)));
+    attrs.insert("passed".into(), json!(outcome.passed()));
+    attrs.insert("ops_used".into(), json!(outcome.ops_used));
+    attrs.insert("elapsed_s".into(), json!(outcome.elapsed_s));
+    if let Some(budget) = budget {
+        attrs.insert("budget_seconds".into(), json!(budget.seconds));
+        attrs.insert("budget_operations".into(), json!(budget.operations));
+    }
+    if let Some(message) = &outcome.outcome.message {
+        attrs.insert("message".into(), json!(message));
+    }
+    if outcome.ended == ScriptEnd::Budget {
+        match budget {
+            Some(b) => attrs.insert(
+                "exhausted".into(),
+                json!(if outcome.elapsed_s >= b.seconds {
+                    "seconds"
+                } else {
+                    "operations"
+                }),
+            ),
+            None => attrs.insert("exhausted".into(), json!("unknown")),
+        };
+    }
+    let ended = Span::new(
+        span_id(
+            "spiral",
+            &format!(
+                "script_{}:{}:{}",
+                status_leak_script(outcome.ended),
+                def.name,
+                step.name
+            ),
+        ),
+        ts,
+        item.cloned(),
+        run,
+        Stage::Run,
+        end_kind,
+        "spiral",
+        factory_version,
+        attrs,
+    );
+    vec![started, ended]
+}
+
+/// The status word one script end stamps (`finished`/`error`/
+/// `budget_exhausted`) — the span's `attrs.status`, and the raw span
+/// id's seed.
+fn status_leak_script(ended: ScriptEnd) -> &'static str {
+    match ended {
+        ScriptEnd::Finished => "finished",
+        ScriptEnd::Error => "error",
+        ScriptEnd::Budget => "budget_exhausted",
     }
 }
 

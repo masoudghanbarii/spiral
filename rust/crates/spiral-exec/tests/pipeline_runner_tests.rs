@@ -95,6 +95,8 @@ fn retry_step() -> PipelineStep {
             break_when: None,
             max_iterations: None,
             per_iteration_hooks: None,
+            script: None,
+            inputs: Vec::new(),
         }]),
         break_when: Some(spiral_core::pipeline::BreakWhen {
             when: "expression".into(),
@@ -104,6 +106,8 @@ fn retry_step() -> PipelineStep {
         }),
         max_iterations: Some(3),
         per_iteration_hooks: None,
+        script: None,
+        inputs: Vec::new(),
     }
 }
 
@@ -112,6 +116,7 @@ fn definition(steps: Vec<PipelineStep>) -> PipelineDefinition {
         schema: PIPELINE_SCHEMA,
         name: "verify-retry".into(),
         steps,
+        script_version: None,
     }
 }
 
@@ -288,6 +293,8 @@ fn top_level_step_spans_are_appended() {
         break_when: None,
         max_iterations: None,
         per_iteration_hooks: None,
+        script: None,
+        inputs: Vec::new(),
     }]);
     let mut actions = ScriptActions::passing(&["set_status"]);
     let result = run_pipeline_def(
@@ -497,4 +504,425 @@ fn the_bridge_is_the_pure_engine_with_a_real_seam() {
     };
     let direct = run_pipeline(&def, &mut pure, None, None, ts, || 0.0, FACTORY);
     assert!(direct.ok);
+}
+
+// ------------------------------------------------ script steps (#201)
+
+use spiral_core::factory::Mode;
+use spiral_core::pipeline::{script_source_errors, ScriptInput, SCRIPT_STEP_VERSION};
+use spiral_exec::pipeline_runner::ScriptGrant;
+
+/// A script step with its source and inputs.
+fn script_step(source: &str, inputs: Vec<ScriptInput>) -> PipelineStep {
+    PipelineStep {
+        kind: "script".into(),
+        name: "tally".into(),
+        run: None,
+        check: None,
+        model: None,
+        harness: None,
+        before: None,
+        after: None,
+        body: None,
+        break_when: None,
+        max_iterations: None,
+        per_iteration_hooks: None,
+        script: Some(source.into()),
+        inputs,
+    }
+}
+
+fn script_def(source: &str, inputs: Vec<ScriptInput>) -> PipelineDefinition {
+    PipelineDefinition {
+        schema: PIPELINE_SCHEMA,
+        name: "tally".into(),
+        steps: vec![script_step(source, inputs)],
+        script_version: Some(SCRIPT_STEP_VERSION),
+    }
+}
+
+/// The backend behind the SDK seam: the canned queue/item answers, the
+/// calls it saw, in order. Reads and mutations are recorded apart so
+/// the rehearsal tests can tell them apart.
+struct SdkBackend {
+    grant: ScriptGrant,
+    calls: Vec<String>,
+    payloads: Mutex<Vec<(String, serde_json::Value)>>,
+}
+
+impl SdkBackend {
+    fn with_grant(mode: Mode, budget: Option<spiral_core::pipeline::ScriptBudget>) -> SdkBackend {
+        SdkBackend {
+            grant: ScriptGrant {
+                mode,
+                budget,
+                context: spiral_core::action_catalog::RunContext::new(mode),
+            },
+            calls: Vec::new(),
+            payloads: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn shadow(budget: Option<spiral_core::pipeline::ScriptBudget>) -> SdkBackend {
+        SdkBackend::with_grant(Mode::Shadow, budget)
+    }
+
+    fn payload(&self, op: &str) -> Option<serde_json::Value> {
+        self.payloads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(name, _)| name == op)
+            .map(|(_, payload)| payload.clone())
+    }
+}
+
+impl PipelineActions for SdkBackend {
+    fn run(&mut self, _action: &str) -> Result<bool, String> {
+        Err("the script pipeline runs no run steps".into())
+    }
+
+    fn check(&mut self, _check: &str, _passed_runs: &[bool]) -> Result<bool, String> {
+        Err("the script pipeline runs no gate checks".into())
+    }
+
+    fn file_exists(&self, _path: &str) -> bool {
+        false
+    }
+
+    fn script_grant(&self) -> ScriptGrant {
+        self.grant.clone()
+    }
+
+    fn script_sdk(
+        &mut self,
+        op: &str,
+        payload: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        self.calls.push(op.to_string());
+        self.payloads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((op.to_string(), payload.clone()));
+        match op {
+            "queue" => Ok(serde_json::json!([
+                { "key": "spiral#201", "state": "queued" },
+                { "key": "spiral#202", "state": "parked" },
+            ])),
+            "item" => Ok(serde_json::json!({ "key": "x", "state": "decided" })),
+            _ => Ok(serde_json::Value::Null),
+        }
+    }
+}
+
+/// The store read-back for the script's item: the ended span's attrs.
+fn script_span_of(store: &TraceStore, kind: &str) -> Span {
+    let trace = store.read_item(&item());
+    trace
+        .spans
+        .iter()
+        .find(|span| span.kind == kind)
+        .expect(kind)
+        .clone()
+}
+
+/// The ladder off refuses the script step loudly: the store holds the
+/// refused ending, the SDK never answered, the run stops with the
+/// promotion message — never a silent no-op.
+#[test]
+fn off_ladder_refuses_script_steps_loudly() {
+    let dir = temp_dir("script-off");
+    let store = TraceStore::open(&dir).expect("the store");
+    let mut backend = SdkBackend::with_grant(Mode::Off, None);
+    let result = run_pipeline_def(
+        &script_def("return 1;", Vec::new()),
+        &mut backend,
+        &store,
+        Some(&item()),
+        Some(4),
+        ts,
+        || 0.0,
+        FACTORY,
+    );
+    assert!(!result.ok, "the off ladder refuses: {:?}", result.message);
+    assert!(
+        result
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("the script ladder is off"),
+        "the refusal names the ladder: {:?}",
+        result.message
+    );
+    // The store holds the error span (the record of the refusal).
+    let ended = script_span_of(&store, "script_error");
+    assert_eq!(ended.attrs.get("status"), Some(&serde_json::json!("error")));
+    // The backend was never consulted.
+    assert!(
+        backend.calls.is_empty(),
+        "no SDK op ran: {:?}",
+        backend.calls
+    );
+}
+
+/// The shadow ladder performs the reads (observing harms nothing) and
+/// rehearses the mutations — no effect leaves the seam; the trace
+/// records the rehearsal and the run passes.
+#[test]
+fn shadow_ladder_reads_for_real_and_rehearses_mutations() {
+    let dir = temp_dir("script-shadow");
+    let store = TraceStore::open(&dir).expect("the store");
+    let mut backend = SdkBackend::shadow(Some(spiral_core::pipeline::ScriptBudget {
+        seconds: 5.0,
+        operations: 20,
+    }));
+    let result = run_pipeline_def(
+        &script_def(
+            r#"var items = spiral.queue(); var parked = 0;
+               for (var i = 0; i < items.length; i = i + 1) {
+                   if (items[i].state === "parked") { spiral.park(items[i].key, "rehearsal"); parked = parked + 1; }
+               }
+               spiral.note("tallied the queue"); return parked;"#,
+            Vec::new(),
+        ),
+        &mut backend,
+        &store,
+        Some(&item()),
+        Some(7),
+        ts,
+        || 0.0,
+        FACTORY,
+    );
+    assert!(result.ok, "the rehearsal passes: {:?}", result.message);
+    // The read reached the world; the mutations did not.
+    assert_eq!(backend.calls, vec!["queue".to_string()]);
+    // The step's outcome message names the rehearsal.
+    assert!(
+        result.message.as_deref().unwrap_or_default().is_empty(),
+        "a passing pipeline leaves no failure message"
+    );
+    // The store's JSONL trace: the started and finished spans carry
+    // the budget and the rehearsal's outcome.
+    let finished = script_span_of(&store, "script_finished");
+    assert_eq!(
+        finished.attrs.get("status"),
+        Some(&serde_json::json!("finished"))
+    );
+    assert_eq!(finished.attrs.get("ops_used"), Some(&serde_json::json!(3)));
+    assert_eq!(
+        finished.attrs.get("budget_operations"),
+        Some(&serde_json::json!(20))
+    );
+    let message = finished
+        .attrs
+        .get("message")
+        .and_then(|v| v.as_str())
+        .expect("the rehearsal note");
+    assert!(
+        message.contains("shadow rehearsal") && message.contains("no effects performed"),
+        "the rehearsal is on the record: {message}"
+    );
+    let started = script_span_of(&store, "script_started");
+    assert_eq!(
+        started.attrs.get("budget_seconds"),
+        Some(&serde_json::json!(5.0))
+    );
+}
+
+/// The resolved input literal reaches the SDK op as data — the
+/// escaping matrix end to end: a hostile text value moves through the
+/// quoted placeholder and arrives intact and inert, not re-scanned
+/// and not re-opened.
+#[test]
+fn resolved_input_literals_reach_the_sdk_as_data() {
+    let dir = temp_dir("script-inputs");
+    let store = TraceStore::open(&dir).expect("the store");
+    let mut backend = SdkBackend::shadow(Some(spiral_core::pipeline::ScriptBudget {
+        seconds: 5.0,
+        operations: 4,
+    }));
+    let inputs = vec![ScriptInput::Text {
+        name: "tag".into(),
+        value: "o'Bri\u{2028}a`b${c}".into(),
+    }];
+    let errors = script_source_errors(r#"spiral.metrics({tag: "{{tag}}"}); return 1;"#, &inputs);
+    assert!(
+        errors.is_empty(),
+        "the quoted placeholder validates: {errors:?}"
+    );
+    let result = run_pipeline_def(
+        &script_def(r#"spiral.metrics({tag: "{{tag}}"}); return 1;"#, inputs),
+        &mut backend,
+        &store,
+        Some(&item()),
+        Some(2),
+        ts,
+        || 0.0,
+        FACTORY,
+    );
+    assert!(
+        result.ok,
+        "the metrics call is a read and goes through: {:?}",
+        result.message
+    );
+    // The value arrived intact — the escapes dissolved into literal
+    // text, all four classes inert.
+    let payload = backend.payload("metrics").expect("the metrics payload");
+    assert_eq!(
+        payload,
+        serde_json::json!({ "tag": "o'Bri\u{2028}a`b${c}" })
+    );
+}
+
+/// The on ladder forwards everything — reads and mutations — under the
+/// run's permission checks: parked and retried work items reach the
+/// backend, and the op counter tallies every call.
+#[test]
+fn on_ladder_forwards_the_sdk_ops() {
+    let dir = temp_dir("script-on");
+    let store = TraceStore::open(&dir).expect("the store");
+    let mut backend = SdkBackend::with_grant(
+        Mode::On,
+        Some(spiral_core::pipeline::ScriptBudget {
+            seconds: 5.0,
+            operations: 10,
+        }),
+    );
+    let result = run_pipeline_def(
+        &script_def(
+            r#"spiral.verdict("spiral#201", "accept", "fine");
+               spiral.park("spiral#202", "waiting");
+               spiral.retry("spiral#201", "once");
+               return 1;"#,
+            Vec::new(),
+        ),
+        &mut backend,
+        &store,
+        Some(&item()),
+        Some(8),
+        ts,
+        || 0.0,
+        FACTORY,
+    );
+    assert!(result.ok, "the on ladder runs: {:?}", result.message);
+    assert_eq!(
+        backend.calls,
+        vec!["verdict", "park", "retry"]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<String>>()
+    );
+    let payloads = backend
+        .payloads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    assert_eq!(
+        payloads[0].1,
+        serde_json::json!({ "key": "spiral#201", "overall": "accept", "note": "fine" })
+    );
+    // The outcome is a plain pass, no rehearsal note.
+    let finished = script_span_of(&store, "script_finished");
+    assert!(
+        finished.attrs.get("message").is_none(),
+        "a plain pass carries no rehearsal note"
+    );
+}
+
+/// A denied op ends the script loudly: the scope check refuses the
+/// op before any effect, the interpreter turns the denial into a
+/// script error, and the run stops with the denial named.
+#[test]
+fn denied_sdk_op_ends_the_script_with_the_error() {
+    let dir = temp_dir("script-denied");
+    let store = TraceStore::open(&dir).expect("the store");
+    let mut grant = SdkBackend::with_grant(
+        Mode::On,
+        Some(spiral_core::pipeline::ScriptBudget {
+            seconds: 5.0,
+            operations: 10,
+        }),
+    );
+    // The run declares exactly one tracker target: the parked key
+    // outside it is denied before any effect.
+    let mut scope = std::collections::BTreeSet::new();
+    scope.insert("spiral#201".to_string());
+    grant.grant.context = spiral_core::action_catalog::RunContext {
+        mode: Mode::On,
+        cancelled: false,
+        closing: false,
+        budget_exhausted: false,
+        in_scope: Some(scope),
+        gate_open: false,
+    };
+    let result = run_pipeline_def(
+        &script_def(
+            r#"spiral.park("spiral#999", "out of scope"); return 1;"#,
+            Vec::new(),
+        ),
+        &mut grant,
+        &store,
+        Some(&item()),
+        Some(9),
+        ts,
+        || 0.0,
+        FACTORY,
+    );
+    assert!(
+        !result.ok,
+        "a denied op fails the run: {:?}",
+        result.message
+    );
+    assert!(
+        result
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("denied"),
+        "the denial is named: {:?}",
+        result.message
+    );
+    // The denied op counted (the attempt consumed the budget) but
+    // reached no backend.
+    assert!(grant.calls.is_empty(), "the denied op never ran");
+    let ended = script_span_of(&store, "script_error");
+    let message = ended
+        .attrs
+        .get("message")
+        .and_then(|v| v.as_str())
+        .expect("the denial message");
+    assert!(
+        message.contains("out_of_scope") || message.contains("not in scope"),
+        "the denial reason rides: {message}"
+    );
+}
+
+/// Without a granted operations budget the SDK refuses every call: a
+/// grant without a budget cannot spend mutations it never got.
+#[test]
+fn ungranted_budget_refuses_the_sdk_calls() {
+    let dir = temp_dir("script-no-budget");
+    let store = TraceStore::open(&dir).expect("the store");
+    let mut backend = SdkBackend::shadow(None);
+    let result = run_pipeline_def(
+        &script_def("spiral.queue(); return 1;", Vec::new()),
+        &mut backend,
+        &store,
+        Some(&item()),
+        Some(3),
+        ts,
+        || 0.0,
+        FACTORY,
+    );
+    assert!(!result.ok, "no budget, no ops: {:?}", result.message);
+    assert!(
+        result
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("no operation budget"),
+        "the refusal names the missing budget: {:?}",
+        result.message
+    );
+    assert!(backend.calls.is_empty());
 }
