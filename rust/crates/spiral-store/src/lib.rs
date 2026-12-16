@@ -25,6 +25,7 @@ pub mod stage_history;
 pub mod stage_index;
 pub mod switch_store;
 pub mod sync;
+pub mod sync_plan;
 pub mod template_store;
 pub mod trace;
 pub mod trace_batch;

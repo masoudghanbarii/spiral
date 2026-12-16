@@ -30,6 +30,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use serde_json::{Map, Value};
+
 /// Directory names under the store home (ADR-0001 D4).
 pub(crate) const TRACES: &str = "traces";
 /// Directory name for per-source ingest positions (ADR-0001 D4).
@@ -118,6 +120,14 @@ impl TraceStore {
     /// The store home, under which `traces/` and `cursors/` live.
     pub fn home(&self) -> &Path {
         &self.home
+    }
+
+    /// The lock-free read-only handle on this store (issue #198): the
+    /// same home, no `append`, no cursor writes. The planning half of a
+    /// reconciliation pass receives only this, so the type system holds
+    /// the read-only promise instead of a convention.
+    pub fn reader(&self) -> TraceStoreReader {
+        TraceStoreReader::open(&self.home)
     }
 
     /// The file holding one item's spans:
@@ -339,37 +349,206 @@ impl TraceStore {
     /// Every work item that has a trace file, sorted owner, repo, issue.
     /// Unreadable or odd entries are skipped, never fatal.
     pub fn list_items(&self) -> io::Result<Vec<ItemRef>> {
-        let mut items = Vec::new();
-        for entry in fs::read_dir(self.home.join(TRACES))?.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name == FLEET || !entry.path().is_dir() {
-                continue;
-            }
-            // `owner__repo`: GitHub owners (users and orgs) never contain
-            // underscores, so the first separator is the boundary; repos
-            // may contain `__` and stay intact.
-            let Some((owner, repo)) = name.split_once("__") else {
+        list_items_under(&self.home.join(TRACES))
+    }
+}
+
+// -------------------------------------------------- the lock-free reader
+
+/// The lock-free, read-only handle on the trace store (issue #198): the
+/// type the planning half receives, so it structurally *cannot* mutate —
+/// the reader carries no `append`, no cursor writes, no directory
+/// creation, and no lock a writer ever takes. Reads go straight to the
+/// trace files the way every reader always has; absent files read as
+/// empty, and an absent store home reads as an empty store (nothing is
+/// created on the way). A live writer concurrently appending to the same
+/// store neither fails nor stalls a reader: appends take the per-store
+/// append mutex [^lock] and nothing else, and reads take nothing at all —
+/// a fresh line landing beside a reader's scan is either seen (already
+/// parsable) or missed (the next pass reads it), never a torn read, and
+/// [ADR-0001 D4]'s duplicate drop makes either outcome safe.
+///
+/// Issue #198's structural separation: the planner's functions accept
+/// only this type; the mutating half ([`TraceStore::append`], the cursor
+/// writes) stays with the apply functions that take a real
+/// [`TraceStore`]. The planning module imports no function that writes
+/// to the store.
+///
+/// [^lock]: the in-process mutex the dedup scan and the append share —
+/// itself not a filesystem lock, and invisible to this reader.
+#[derive(Debug, Clone)]
+pub struct TraceStoreReader {
+    home: PathBuf,
+}
+
+impl TraceStoreReader {
+    /// A reader over `home`. Nothing is created, touched or locked; a
+    /// home (or `traces/`) that does not exist reads as an empty store.
+    pub fn open(home: impl Into<PathBuf>) -> TraceStoreReader {
+        TraceStoreReader { home: home.into() }
+    }
+
+    /// The store home, under which `traces/` and `cursors/` live.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// The one item's trace file, as the item-download route reads it
+    /// (issue #124): `traces/<owner>__<repo>/<issue>.jsonl`.
+    pub fn item_file_path(&self, item: &ItemRef) -> PathBuf {
+        self.home
+            .join(TRACES)
+            .join(format!("{}__{}", item.owner, item.repo))
+            .join(format!("{}.jsonl", item.issue))
+    }
+
+    /// Everything about one work item. An item never seen returns an empty
+    /// trace, so readers never fail on absence (ADR-0001 D4); malformed
+    /// lines are skipped and counted.
+    pub fn read_item(&self, item: &ItemRef) -> ItemTrace {
+        read_file(&self.item_file_path(item))
+    }
+
+    /// The strict read: the same spans, but a malformed line is an error
+    /// instead of a counted skip.
+    pub fn read_item_strict(&self, item: &ItemRef) -> io::Result<ItemTrace> {
+        read_file_strict(&self.item_file_path(item))
+    }
+
+    /// Every work item that has a trace file, sorted owner, repo, issue.
+    /// Unreadable or odd entries are skipped, never fatal.
+    pub fn list_items(&self) -> io::Result<Vec<ItemRef>> {
+        list_items_under(&self.home.join(TRACES))
+    }
+
+    /// The all-items bulk fetch (issue #179), through the reader: one
+    /// query, one read per trace file. An absent `traces/` is an empty
+    /// fetch, not an error — the never-created store reads empty.
+    pub fn read_all_items(&self) -> io::Result<crate::trace_batch::BatchTraces> {
+        match fs::read_dir(self.home.join(TRACES)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(crate::trace_batch::BatchTraces {
+                traces: Default::default(),
+                stats: crate::trace_batch::BatchStats {
+                    store_ops: 1,
+                    files_read: 0,
+                },
+            }),
+            _ => crate::trace_batch::read_all(&self.home),
+        }
+    }
+
+    /// The named-identifier bulk fetch, through the reader.
+    pub fn read_items(&self, items: &[ItemRef]) -> crate::trace_batch::BatchTraces {
+        crate::trace_batch::read_named(&self.home, items, crate::trace_batch::DEFAULT_CHUNK)
+    }
+
+    /// One fleet day's spans, or an empty trace when the day was never
+    /// written. Malformed lines are skipped and counted.
+    pub fn read_fleet(&self, date: &str) -> ItemTrace {
+        read_file(
+            &self
+                .home
+                .join(TRACES)
+                .join(FLEET)
+                .join(format!("{date}.jsonl")),
+        )
+    }
+
+    /// The strict read of one fleet day.
+    pub fn read_fleet_strict(&self, date: &str) -> io::Result<ItemTrace> {
+        read_file_strict(
+            &self
+                .home
+                .join(TRACES)
+                .join(FLEET)
+                .join(format!("{date}.jsonl")),
+        )
+    }
+
+    /// Every span of every fleet day, oldest day first.
+    pub fn fleet_spans(&self) -> Vec<Span> {
+        let mut files: Vec<PathBuf> = match fs::read_dir(self.home.join(TRACES).join(FLEET)) {
+            Ok(entries) => entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+                .collect(),
+            Err(_) => return Vec::new(),
+        };
+        files.sort();
+        let mut spans = Vec::new();
+        for file in files {
+            spans.extend(read_file(&file).spans);
+        }
+        spans
+    }
+
+    /// Every fleet day the store holds, as the `yyyy-mm-dd` stem of its
+    /// `traces/_fleet/` file, sorted. Odd entries are skipped, never
+    /// fatal.
+    pub fn fleet_dates(&self) -> Vec<String> {
+        let mut dates = Vec::new();
+        let Ok(entries) = fs::read_dir(self.home.join(TRACES).join(FLEET)) else {
+            return dates;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(date) = name.strip_suffix(".jsonl") else {
                 continue;
             };
-            for file in fs::read_dir(entry.path())?.flatten() {
-                let file_name = file.file_name();
-                let file_name = file_name.to_string_lossy();
-                let Some(issue) = file_name.strip_suffix(".jsonl") else {
-                    continue;
-                };
-                if let Ok(issue) = issue.parse::<u64>() {
-                    items.push(ItemRef {
-                        owner: owner.into(),
-                        repo: repo.into(),
-                        issue,
-                    });
-                }
+            if date_of(date).is_ok() {
+                dates.push(date.to_string());
             }
         }
-        items.sort();
-        Ok(items)
+        dates.sort();
+        dates
     }
+
+    /// One named cursor file under `cursors/` (e.g. `daemon.json`), read
+    /// with the ingest pass's differentiated outcomes: a missing file is
+    /// an empty map, a malformed one is `InvalidData`, anything else
+    /// propagates. Read-only — the reader never writes a cursor back.
+    pub fn cursor_map(&self, name: &str) -> io::Result<Map<String, Value>> {
+        load_cursors(&self.home.join(CURSORS).join(name))
+    }
+}
+
+/// Every work item that has a trace file under `traces/`, sorted owner,
+/// repo, issue. Unreadable or odd entries are skipped, never fatal. The
+/// one listing both store halves share — [`TraceStore::list_items`] and
+/// [`TraceStoreReader::list_items`] read the same walk verbatim, and the
+/// batch layer's all-items query keeps its own shaped twin.
+pub(crate) fn list_items_under(traces_dir: &Path) -> io::Result<Vec<ItemRef>> {
+    let mut items = Vec::new();
+    for entry in fs::read_dir(traces_dir)?.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == FLEET || !entry.path().is_dir() {
+            continue;
+        }
+        // `owner__repo`: GitHub owners (users and orgs) never contain
+        // underscores, so the first separator is the boundary; repos
+        // may contain `__` and stay intact.
+        let Some((owner, repo)) = name.split_once("__") else {
+            continue;
+        };
+        for file in fs::read_dir(entry.path())?.flatten() {
+            let file_name = file.file_name();
+            let file_name = file_name.to_string_lossy();
+            let Some(issue) = file_name.strip_suffix(".jsonl") else {
+                continue;
+            };
+            if let Ok(issue) = issue.parse::<u64>() {
+                items.push(ItemRef {
+                    owner: owner.into(),
+                    repo: repo.into(),
+                    issue,
+                });
+            }
+        }
+    }
+    items.sort();
+    Ok(items)
 }
 
 /// The `yyyy-mm-dd` date prefix of a timestamp, which is where fleet files
@@ -467,4 +646,25 @@ fn enforce_dir_mode(dir: &Path, mode: u32) -> io::Result<()> {
         fs::set_permissions(dir, fs::Permissions::from_mode(mode))?;
     }
     Ok(())
+}
+
+/// One named cursor map from its `cursors/` file, differentiating the
+/// read outcomes (issue #220's error-differentiation pitfall): a missing
+/// file is an empty cursor — the one reset condition; any other I/O
+/// error (permission denied, a failing device) is propagated so the
+/// caller never mistakes a genuine fault for a fresh store; and a
+/// malformed document is an `InvalidData` error, never a silent
+/// blanking. The read half of the cursor file (the write half — atomic
+/// temporary-file rewrite — stays with `ingest`, an apply-side
+/// convenience): issue #198's reader is cursors read-only.
+pub(crate) fn load_cursors(path: &Path) -> io::Result<Map<String, Value>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(e),
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(value) => Ok(value.as_object().cloned().unwrap_or_default()),
+        Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
+    }
 }

@@ -2884,3 +2884,86 @@ fn test_pipelines_status_folds_loop_spans() {
     assert_eq!(status, 404);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// ------------------------------------------------- the lock-free reads (#198)
+
+/// The board is a pure reader (issue #198): a GET on a home that does not
+/// exist answers the empty board with 200, tags the payload with a
+/// parseable attempt id, and — the structural side of the promise —
+/// creates nothing: the read never grew directories, never took a lock
+/// the writer holds, never wrote a cursor.
+#[test]
+fn test_workitems_reader_answers_empty_and_creates_nothing() {
+    let home = tmp_path("workitems-reader-empty");
+    // The home deliberately does not exist: the pre-daemon world.
+    let payload = server::workitems_payload(&home);
+    assert!(payload["items"].as_array().unwrap().is_empty());
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+    let attempt = payload["attempt_id"].as_str().expect("the attempt id");
+    assert_eq!(
+        attempt.len(),
+        26,
+        "the attempt id is 26 characters: {attempt}"
+    );
+    assert_eq!(
+        spiral_core::sync_plan::SyncAttemptId::parse(attempt).map(|id| id.as_str().to_string()),
+        Some(attempt.to_string()),
+        "the payload's attempt id parses back"
+    );
+    assert!(
+        !std::path::Path::new(&home).exists(),
+        "a board read must not create the store home"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The sanitized taxonomy at the user-facing edge (issue #198): a
+/// genuinely failed internal read is a classified error — the JSON
+/// carries the taxonomy sentence, the class name and the attempt id, and
+/// never the raw cause (that stays in the log, spelled beside the same
+/// attempt id by the server's `eprintln!`). The endpoint never fails the
+/// request: 200 with the error body.
+#[test]
+fn test_workitems_internal_error_is_sanitized_and_attempt_tagged() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tmp_path("workitems-reader-error");
+    std::fs::create_dir_all(std::path::PathBuf::from(&home).join("traces"))
+        .expect("the traces dir");
+    let traces = std::path::PathBuf::from(&home).join("traces");
+    std::fs::set_permissions(&traces, std::fs::Permissions::from_mode(0o000))
+        .expect("unwrite the traces dir for the test");
+
+    let payload = server::workitems_payload(&home);
+    std::fs::set_permissions(&traces, std::fs::Permissions::from_mode(0o700))
+        .expect("restore for cleanup");
+
+    assert!(payload["items"].as_array().unwrap().is_empty());
+    let error = payload["error"].as_str().expect("the error field");
+    let attempt = payload["attempt_id"].as_str().expect("the attempt id");
+    assert_eq!(
+        attempt.len(),
+        26,
+        "the attempt id is 26 characters: {attempt}"
+    );
+    assert_eq!(
+        spiral_core::sync_plan::SyncAttemptId::parse(attempt).map(|id| id.as_str().to_string()),
+        Some(attempt.to_string()),
+        "the failed request's attempt id parses back"
+    );
+    assert_eq!(payload["error_class"], serde_json::json!("internal"));
+    assert!(
+        error.contains(attempt),
+        "the taxonomy sentence carries the attempt id: {error}"
+    );
+    assert!(
+        !error.to_lowercase().contains("denied") && !error.to_lowercase().contains("os error"),
+        "never the raw cause — that is the log's detail: {error}"
+    );
+    // The log side spells the cause beside the same attempt id (the
+    // correlation seam, mirrored from `SyncPlanError::detail`).
+    let detail = format!("internal: the sync pass failed (attempt {attempt})");
+    assert_eq!(error, detail, "the classified sentence, attempt included");
+
+    let _ = std::fs::remove_dir_all(&home);
+}

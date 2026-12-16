@@ -41,11 +41,13 @@ use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
 use spiral_core::span::{span_id, ts_key, ItemRef, Span, Stage};
 use spiral_core::stage_history::{latest_run_status, parse_stage, RunStatus, CHAIN_DEPTH};
 use spiral_core::state::{self, ItemView};
+use spiral_core::sync_plan::{SyncAttemptId, SyncPlanError};
 use spiral_core::trigger_engine::{EventKind, TriggerAction, TriggerRule};
 use spiral_store::pipeline_store;
 use spiral_store::run_logs;
 use spiral_store::stage_history as stage_store;
-use spiral_store::trace::{spiral_home, TraceStore};
+use spiral_store::sync_plan::new_sync_attempt_id;
+use spiral_store::trace::{spiral_home, TraceStore, TraceStoreReader};
 use spiral_store::trigger_state;
 
 use crate::batch;
@@ -1135,23 +1137,43 @@ pub fn workitems_payload(home: &str) -> Value {
     } else {
         PathBuf::from(home)
     };
-    let on_error = |message: String| {
+    // The request's attempt id (issue #198): every error this payload
+    // carries is tagged with it, so the JSON the dashboard shows and the
+    // full-cause line in the server's log are correlated by the same id.
+    let attempt = new_sync_attempt_id();
+    let on_error = |attempt: &SyncAttemptId, reason: String| {
+        // The sanitized surface (issue #198): the safe taxonomy sentence
+        // — bounded to the field's historical 200-char shape — plus the
+        // classification name and the attempt id. The failure's cause
+        // (`reason`) never rides the payload; it goes to the log beside
+        // the same attempt id, where a full cause belongs.
+        let taxonomy = SyncPlanError::Internal {
+            attempt: attempt.clone(),
+            reason,
+        };
+        eprintln!("workitems {}", taxonomy.detail());
         serde_json::json!({
             "items": [],
             "parse_errors": 0,
-            "error": message.chars().take(200).collect::<String>(),
+            "error": taxonomy.safe_message().chars().take(200).collect::<String>(),
+            "error_class": taxonomy.classification().name(),
+            "attempt_id": attempt.as_str(),
         })
     };
-    let store = match TraceStore::open(&home) {
-        Ok(store) => store,
-        Err(e) => return on_error(format!("trace store: {e}")),
-    };
+    // The lock-free read-only handle (issue #198): the board is a pure
+    // reader — no store home is created here (a GET that arrives before
+    // the first daemon pass cannot create directories), no cursor is
+    // touched, and a concurrent writer appending to the store neither
+    // fails nor stalls this read.
+    let reader = TraceStoreReader::open(&home);
     // The batch query layer (issue #179): every item's trace in one bulk
     // fetch — one store query replacing the listing + per-item reads the
     // endpoint used to run against a growing fleet.
-    let batch = match store.read_all_items() {
+    let batch = match reader.read_all_items() {
         Ok(batch) => batch,
-        Err(e) => return on_error(format!("trace store listing: {e}")),
+        Err(e) => {
+            return on_error(&attempt, format!("trace store listing: {e}"));
+        }
     };
     let trace_reads = batch.stats.store_ops;
     let (spans_by_item, parse_errors) = batch.into_spans();
@@ -1246,6 +1268,11 @@ pub fn workitems_payload(home: &str) -> Value {
         // the fleet. The N+1 regression seam; the desktop's freshness
         // signal.
         "trace_reads": trace_reads,
+        // The request's attempt id (issue #198): every error response of
+        // this endpoint carries the same id, and the server's log line
+        // spells the failure's cause beside it — one id correlates the
+        // JSON surface with the daemon log.
+        "attempt_id": attempt.as_str(),
     })
 }
 
