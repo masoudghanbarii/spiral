@@ -578,6 +578,17 @@ pub struct IntakeJob {
     /// wired); the queued span carries it as `attrs.owner`, the run
     /// spans inherit it.
     pub owner: Option<String>,
+    /// The resolved runner fleet (issue #208): what the job's own
+    /// workspace resolved to at enqueue time — the target's explicit
+    /// selection, the workspace's own configuration or the labeled
+    /// fallback, decided then, stamped on the queued span as
+    /// `attrs.runner` (beside `attrs.runner_via` at the edges) and
+    /// never silently re-resolved at the dispatch. The dispatch-side
+    /// re-validation judges the OWNER's authority (the directory), not
+    /// the fleet, so a fleet change never rewrites a queued job's
+    /// destination mid queue. `None` only on jobs built before the
+    /// resolution wired.
+    pub runner: Option<String>,
     /// The manual force-start flag (issue #141): the run was invoked by
     /// an operator, not by a gate — the pre-analysis checks never ran
     /// for it, and the enqueue went out with elevated priority. The
@@ -667,6 +678,17 @@ pub enum SkipReason {
     /// The dot-prefixed special repositories (`.github` among them) are
     /// valid; they never land here.
     BadRepoSlug,
+    /// The resolved runner fleet refuses the principal (issue #208):
+    /// the workspace's resolution landed on a restricted fleet and the
+    /// run's owner (the resolved email, issue #126) is not among its
+    /// members — or the restricted fleet's resolution carried no
+    /// principal at all. Deterministic: the same input denies with the
+    /// same reason every time, never a sibling member or another
+    /// fleet. The gate is wiring-dependent (the fleet declarations and
+    /// the directory both read at the edge), so the intake judges it,
+    /// the pure `admit` does not; the fleet and the failure's reason
+    /// ride the span's `fleet` and `access_reason` attributes.
+    FleetUnauthorized,
 }
 
 impl SkipReason {
@@ -676,7 +698,7 @@ impl SkipReason {
     /// `bad_signature`, `not_routed`, `claimed_elsewhere`,
     /// `registry_unavailable`, `owner_unresolved`, `agent_self_identity`,
     /// `bot_identity`, `runs_per_item`, `bad_repo_slug`, `already_admitted`,
-    /// `admission_unavailable`.
+    /// `admission_unavailable`, `fleet_unauthorized`.
     pub fn as_str(&self) -> &'static str {
         match self {
             SkipReason::RepoNotWatched => "repo_not_watched",
@@ -698,6 +720,7 @@ impl SkipReason {
             SkipReason::BadRepoSlug => "bad_repo_slug",
             SkipReason::AlreadyAdmitted => "already_admitted",
             SkipReason::AdmissionUnavailable => "admission_unavailable",
+            SkipReason::FleetUnauthorized => "fleet_unauthorized",
         }
     }
 
@@ -1139,10 +1162,14 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         // An owner-less target needs no resolution; a target with one
         // has it resolved by the intake (the directory-dependent gate)
         // before the job is queued.
-        // An owner-less target needs no resolution; a target with one
-        // has it resolved by the intake (the directory-dependent gate)
-        // before the job is queued.
         owner: None,
+        // The runner resolution (issue #208) happens at the intake
+        // edge, where the workspace's own `local.toml` configuration
+        // rides: the priority order (the target's explicit selection,
+        // the workspace default, the labeled fallback) is judged there,
+        // before the job enters the queue — never re-resolved silently
+        // at the dispatch.
+        runner: None,
         // The gate pipeline's queue is the automatic path: no manual
         // force-start flag on any job it queues.
         force_start: false,
@@ -1250,6 +1277,16 @@ pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
     let labels = payload_label_names(job.payload.as_ref());
     if !labels.is_empty() {
         attrs.insert("labels".into(), json!(labels));
+    }
+    // The resolved runner (issue #208): the fleet the job's own
+    // workspace resolved to, decided at enqueue and stamped for every
+    // later surface (the queue rows, the scorecards' runner). The edges
+    // stamp `runner_via` beside it — the resolution's step, so a
+    // changed workspace default lands on the record, never silently.
+    if let Some(runner) = job.runner.as_deref().map(str::trim) {
+        if !runner.is_empty() {
+            attrs.insert("runner".into(), json!(runner));
+        }
     }
     let mut span = intake_span(
         format!("queued|{}", job.delivery),

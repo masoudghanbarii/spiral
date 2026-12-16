@@ -1024,6 +1024,12 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
         provenance: spiral_store::provenance::ProvenanceIndex::new(),
         github: Some(&fake),
         runner: None,
+        selection: spiral_core::runner_resolve::RunnerSelection::default(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(|_: &str| None),
+        )),
     };
 
     // The clock: the open, the event's judgement, the break.
@@ -1181,6 +1187,12 @@ macro_rules! contention_loop {
             marker: "<!-- probe-runner -->".to_string(),
             provenance: spiral_store::provenance::ProvenanceIndex::new(),
             github: Some(&$fake),
+            selection: spiral_core::runner_resolve::RunnerSelection::default(),
+            workspace_runners: Default::default(),
+            runner_default: String::new(),
+            selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+                Box::new(|_: &str| None),
+            )),
             runner: None,
         };
         let $factory = factory_of(&$root);
@@ -1555,6 +1567,7 @@ fn the_branch_watch_anchors_a_waiting_run_too() {
         queued_epoch: 1.0,
         payload: None,
         owner: None,
+        runner: None,
         force_start: false,
     });
     let mut known = std::collections::HashMap::new();
@@ -1668,6 +1681,12 @@ fn a_self_identified_followup_is_stamped_with_the_inflight_run() {
         provenance: spiral_store::provenance::ProvenanceIndex::new(),
         github: Some(&fake),
         runner: None,
+        selection: spiral_core::runner_resolve::RunnerSelection::default(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(|_: &str| None),
+        )),
     };
     // The in-flight slot the runner thread keeps: run 452, unpinned.
     wiring.queue.set_current(Some(spiral_exec::runner::Current {
@@ -2531,6 +2550,205 @@ fn the_daemon_prints_the_overlap_before_the_relay_gate() {
     clean(&sibling);
 }
 
+// --------------------------------------------------- fleet access (#208)
+
+/// The wiring of one factory's fleet half (issue #208): the test repo's
+/// target explicitly selecting a restricted `sec` fleet, the target's
+/// owner the principal, the fleet's members as spelled.
+fn fleet_wiring<'a>(
+    queue: &spiral_exec::runner::JobQueue,
+    fake: &'a spiral_exec::github::FakeGitHub,
+    members: &[&str],
+) -> RunnerWiring<'a> {
+    let mut selection = spiral_core::runner_resolve::RunnerSelection::default();
+    selection
+        .targets
+        .insert("masoudghanbarii/spiral".to_string(), "sec".to_string());
+    selection.owners.insert(
+        "masoudghanbarii/spiral".to_string(),
+        "owner@example.com".to_string(),
+    );
+    selection.fleets.insert(
+        "sec".to_string(),
+        spiral_core::factory::RunnerFleet {
+            name: "sec".to_string(),
+            members: members.iter().map(|m| m.to_string()).collect(),
+        },
+    );
+    let fleets = selection.fleets.clone();
+    RunnerWiring {
+        queue: queue.clone(),
+        chain: vec!["test/model".to_string()],
+        marker: "<!-- probe-runner -->".to_string(),
+        provenance: spiral_store::provenance::ProvenanceIndex::new(),
+        github: Some(fake),
+        selection,
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(move |name: &str| fleets.get(name).cloned()),
+        )),
+        runner: None,
+    }
+}
+
+#[test]
+fn an_event_for_a_fleet_its_owner_is_no_member_of_never_queues() {
+    let home = temp_dir("fleet-deny-home");
+    ensure(&home);
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("fleet-deny-root");
+    ensure(&root);
+    write_factory(&root, "on");
+    let store = store_of(&home);
+
+    let source = FakeEventSource::new_broken(
+        [envelope_line("del-fleet-1", 41, D41), String::new()],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source), None]);
+    let stop_opener = opener.clone();
+    let fake = spiral_exec::github::FakeGitHub::new();
+    let wiring_queue = spiral_exec::runner::JobQueue::new();
+    let wiring = fleet_wiring(&wiring_queue, &fake, &["other@example.com"]);
+
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: None,
+    };
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "fleet-version",
+        owners: &owners,
+        definition: "test-checkout",
+        sync: None,
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
+
+    // The event never queues: one skipped span carries the fleet it
+    // named and the stable access reason — seen recorded, no ack
+    // comment, no label, no rerun onto another fleet.
+    assert_eq!(state.queue.len(), 0);
+    let spans = store.read_item(&item_of(41)).spans;
+    let skipped = spans
+        .iter()
+        .find(|span| span.kind == "skipped")
+        .expect("the event's skip span");
+    assert_eq!(
+        skipped.attrs.get("reason").and_then(|v| v.as_str()),
+        Some("fleet_unauthorized")
+    );
+    assert_eq!(
+        skipped.attrs.get("fleet").and_then(|v| v.as_str()),
+        Some("sec")
+    );
+    assert_eq!(
+        skipped.attrs.get("access_reason").and_then(|v| v.as_str()),
+        Some("not_a_member")
+    );
+    assert!(fake.comments().is_empty());
+
+    clean(&home);
+    clean(&root);
+}
+
+#[test]
+fn a_member_owner_queues_under_the_targets_fleet() {
+    let home = temp_dir("fleet-ok-home");
+    ensure(&home);
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("fleet-ok-root");
+    ensure(&root);
+    write_factory(&root, "on");
+    let store = store_of(&home);
+
+    let source = FakeEventSource::new_broken(
+        [envelope_line("del-fleet-2", 41, D41), String::new()],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source), None]);
+    let stop_opener = opener.clone();
+    let fake = spiral_exec::github::FakeGitHub::new();
+    let wiring_queue = spiral_exec::runner::JobQueue::new();
+    let wiring = fleet_wiring(&wiring_queue, &fake, &["owner@example.com"]);
+
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: None,
+    };
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "fleet-version",
+        owners: &owners,
+        definition: "test-checkout",
+        sync: None,
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
+
+    // The owner is a member: the event queues, and the record names
+    // the fleet with its resolution's step (the target's own pick).
+    assert_eq!(state.queue.len(), 1);
+    let queued = store
+        .read_item(&item_of(41))
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "queued")
+        .expect("the queued record");
+    assert_eq!(
+        queued.attrs.get("runner").and_then(|v| v.as_str()),
+        Some("sec")
+    );
+    assert_eq!(
+        queued.attrs.get("runner_via").and_then(|v| v.as_str()),
+        Some("target")
+    );
+
+    clean(&home);
+    clean(&root);
+}
+
 // ---------------------------------------------------------------------------
 // The durable event-admission ledger (issue #249)
 // ---------------------------------------------------------------------------
@@ -2561,6 +2779,12 @@ fn the_durable_ledger_refuses_a_redelivery_after_the_jobs_are_gone() {
         marker: "<!-- probe-runner -->".to_string(),
         provenance: spiral_store::provenance::ProvenanceIndex::new(),
         github: Some(&fake),
+        selection: spiral_core::runner_resolve::RunnerSelection::default(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(|_: &str| None),
+        )),
         runner: None,
     };
     let clock = Rc::new(RefCell::new(1.0f64));
@@ -2646,6 +2870,12 @@ fn the_durable_ledger_refuses_a_redelivery_after_the_jobs_are_gone() {
         marker: "<!-- probe-runner -->".to_string(),
         provenance: spiral_store::provenance::ProvenanceIndex::new(),
         github: Some(&fake2),
+        selection: spiral_core::runner_resolve::RunnerSelection::default(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(|_: &str| None),
+        )),
         runner: None,
     };
     let mut now_fn2 = {

@@ -345,6 +345,7 @@ pub fn job(item: &ItemRef, retry_span: &Span, payload: Option<Value>, epoch: f64
         queued_epoch: epoch,
         payload,
         owner: None,
+        runner: None,
         force_start: false,
     }
 }

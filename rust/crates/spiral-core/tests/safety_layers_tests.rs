@@ -214,6 +214,7 @@ fn test_factory() -> Factory {
             guard_delta: 0.1,
         },
         frozen: Frozen { paths: vec![] },
+        runner_fleets: Vec::new(),
         target: vec![Target {
             repo: "masoudghanbarii/spiral".into(),
             default_branch: "master".into(),
@@ -224,6 +225,7 @@ fn test_factory() -> Factory {
             deploy_workflow: None,
             rollback_input: None,
             owner: None,
+            runner: None,
             human_review: false,
             reviewers: vec![],
             confidence_gate: None,

@@ -802,6 +802,7 @@ fn job(queued_epoch: f64) -> IntakeJob {
         payload: None,
         owner: None,
         force_start: false,
+        runner: Option::None,
     }
 }
 
@@ -814,6 +815,8 @@ fn runner_home() -> spiral_core::runner::RunnerHome {
         label: "agent-run".into(),
         marker: spiral_core::runner::DEFAULT_MARKER.into(),
         opencode_path: String::new(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
     }
 }
 
@@ -840,6 +843,8 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         context: Default::default(),
         skills: Default::default(),
         diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
     }
 }
 

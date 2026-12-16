@@ -405,6 +405,8 @@ fn answered(run: u64) -> Scorecard {
         issue_url: None,
         failure_reason: None,
         failed_step: None,
+        runner: None,
+        owner: None,
     }
 }
 

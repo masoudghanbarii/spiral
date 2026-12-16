@@ -60,6 +60,7 @@ pub mod review;
 pub mod run_summary;
 pub mod runbook;
 pub mod runner;
+pub mod runner_resolve;
 pub mod scheduler;
 pub mod scorecard;
 pub mod signatures;

@@ -513,12 +513,14 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
             human_review: false,
             reviewers: vec![],
             confidence_gate: None,
+            runner: None,
         }],
         quality_budget: None,
         permissions,
         merge: None,
         diff_guard: Default::default(),
         scheduling: Default::default(),
+        runner_fleets: Vec::new(),
     }
 }
 

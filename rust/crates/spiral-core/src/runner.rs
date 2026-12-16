@@ -481,6 +481,46 @@ pub fn report_comment(phase: Phase, run: u64, model: &str, message: &str, marker
     }
 }
 
+/// The dequeue-time denial (issue #208): a dispatched run was refused
+/// before anything ran — the mid-queue owner re-validation
+/// (`owner_unresolved`: the authority the intake queued under no longer
+/// resolves against the account directory — unknown, inactive, not
+/// human, disconnected, unreadable) and the fleet re-check
+/// (`no_principal`, `not_a_member` — `crate::runner_resolve`'s stable
+/// codes). The run never leased a credential, never labelled anything,
+/// never spoke: the trail carries this one span. Its signature signs on
+/// `reason` alone (the stable code, never the prose), so the same
+/// refusal — and every refusal of the same shape — carries the same
+/// signature every time.
+pub fn run_denied_span(
+    item: &ItemRef,
+    run: u64,
+    ts: &str,
+    factory_version: &str,
+    reason: &str,
+    owner: Option<&str>,
+    detail: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("reason".into(), json!(reason));
+    if let Some(owner) = owner.map(str::trim).filter(|entry| !entry.is_empty()) {
+        attrs.insert("owner".into(), json!(owner));
+    }
+    let detail = detail.trim();
+    if !detail.is_empty() {
+        attrs.insert("detail".into(), json!(detail));
+    }
+    runner_span(
+        format!("run_denied:{}:{run}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "run_denied",
+        attrs,
+        factory_version,
+    )
+}
+
 // ------------------------------------------------------------------ home
 
 /// The runner's configuration out of `$SPIRAL_HOME`/`local.toml`
@@ -502,6 +542,16 @@ pub struct RunnerHome {
     /// `opencode_path`: the builder's binary — a full path or a `PATH`
     /// name; empty is `opencode` on `PATH`.
     pub opencode_path: String,
+    /// `[workspace_runners]` (issue #208): full name `owner/repo` → the
+    /// workspace's own runner — the resolution's step 2, the
+    /// per-workspace override. An entry with an empty value (or an
+    /// empty key) counts as none for that workspace, never as a name.
+    pub workspace_runners: BTreeMap<String, String>,
+    /// `runner_default` (issue #208): the workspace-wide default — the
+    /// resolution's step 2 when the repo names no override. Empty means
+    /// the workspace names none, so the resolution falls through to the
+    /// labeled fallback.
+    pub runner_default: String,
 }
 
 /// The runner configuration out of a `local.toml` text (issue #41).
@@ -511,7 +561,7 @@ pub struct RunnerHome {
 pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
     #[derive(Debug, Default, ::serde::Deserialize)]
     struct Local {
-        /// Only `[repos]` and the four flat keys matter here.
+        /// Only `[repos]` and the flat keys matter here.
         #[serde(default)]
         repos: BTreeMap<String, String>,
         #[serde(default)]
@@ -522,6 +572,12 @@ pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
         marker: String,
         #[serde(default)]
         opencode_path: String,
+        /// The workspace's own runner map (issue #208).
+        #[serde(default)]
+        workspace_runners: BTreeMap<String, String>,
+        /// The workspace's wide default (issue #208).
+        #[serde(default)]
+        runner_default: String,
     }
     let table = ::toml::from_str::<Local>(text).ok()?;
     let trim = |value: String| value.trim().to_string();
@@ -539,6 +595,14 @@ pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
         label: or_default(table.agent_run_label, DEFAULT_LABEL),
         marker: or_default(table.marker, DEFAULT_MARKER),
         opencode_path: trim(table.opencode_path),
+        workspace_runners: table
+            .workspace_runners
+            .into_iter()
+            .filter(|(name, _)| !name.trim().is_empty())
+            .map(|(name, runner)| (name.trim().to_string(), trim(runner)))
+            .filter(|(_, runner)| !runner.is_empty())
+            .collect(),
+        runner_default: trim(table.runner_default),
     })
 }
 
@@ -616,6 +680,11 @@ pub fn run_started_span(
     factory_version: &str,
     agent: Option<&str>,
     issue_url: Option<&str>,
+    // The runner fleet (issue #208): the job's own resolution, decided
+    // at enqueue and carried through — the scorecards read it off this
+    // span, so the dispatch's fleet (and any change in the workspace's
+    // defaults) surfaces per run. A blank name never lands.
+    runner: Option<&str>,
     owner: Option<&str>,
     base_branch: Option<&str>,
 ) -> Span {
@@ -645,6 +714,14 @@ pub fn run_started_span(
         let trimmed = url.trim();
         if !trimmed.is_empty() {
             attrs.insert("issue_url".into(), json!(trimmed));
+        }
+    }
+    // The runner fleet (issue #208): the job's enqueue-time resolution,
+    // the same spelling the queued span carried.
+    if let Some(runner) = runner {
+        let trimmed = runner.trim();
+        if !trimmed.is_empty() {
+            attrs.insert("runner".into(), json!(trimmed));
         }
     }
     // The owner identity (issue #126): the resolved email the queued
@@ -1397,6 +1474,7 @@ mod tests {
             Some("https://github.com/octo/spiral/issues/17"),
             None,
             None,
+            None,
         );
         let internal = span.attrs.get("log").and_then(Value::as_str).unwrap();
         let external = span.attrs.get("issue_url").and_then(Value::as_str).unwrap();
@@ -1426,6 +1504,7 @@ mod tests {
                 "v0.2.0",
                 None,
                 url,
+                None,
                 None,
                 None,
             );
@@ -1581,6 +1660,7 @@ mod tests {
             "20261210T205655Z-run12-spiral-i41.log",
             "2026-12-10T20:56:55Z",
             "v0.2.0",
+            None,
             None,
             None,
             None,

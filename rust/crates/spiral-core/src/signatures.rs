@@ -72,6 +72,9 @@ const SAMPLE_LIMIT: usize = 5;
 ///     verdict, signing on its `reason` alone,
 ///   - `anti_churn` (issue #180), the anti-churn gate's rejected-diff
 ///     verdict, its detail the class's reason the `note` spells,
+///   - `run_denied` (issue #208), the dispatch-time refusal — the
+///     mid-queue owner re-validation or the fleet's access check —
+///     signing on its stable `reason` code alone,
 ///   - `diff_size_exceeded` (issue #243), the diff-size guardrail's
 ///     oversized-changeset verdict, signing on its `reason` alone.
 ///
@@ -97,6 +100,10 @@ pub fn signature(span: &Span) -> Option<String> {
         "action_failed" | "parked" | "rolled_back" | "escaped_defect" => true,
         "empty_run" => true,
         "anti_churn" => true,
+        // The dispatch-time denial (issue #208): the run was refused
+        // before it started, on the reason alone — the same refusal
+        // always carries the same signature.
+        "run_denied" => true,
         "diff_size_exceeded" => true,
         _ => false,
     };

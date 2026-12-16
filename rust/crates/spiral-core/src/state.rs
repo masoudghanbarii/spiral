@@ -704,6 +704,11 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             "deploy_healthy" => state = Some(ItemState::Live),
             "rolled_back" => state = Some(ItemState::RolledBack),
             "parked" => state = Some(ItemState::Parked),
+            // The dispatch-time denial (issue #208): a queued run
+            // refused before it started — the owner's authority lapsed
+            // mid queue, or the fleet's access said no — parks the
+            // item, deterministic in both directions.
+            "run_denied" => state = Some(ItemState::Parked),
             "issue_closed" => state = Some(ItemState::Closed),
             "issue_reopened" => {
                 view.reopened = true;

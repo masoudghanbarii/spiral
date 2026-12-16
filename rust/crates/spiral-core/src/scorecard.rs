@@ -257,6 +257,19 @@ pub struct Scorecard {
     /// for every other outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_step: Option<String>,
+    /// The runner fleet the run dispatched onto (`attrs.runner` of the
+    /// run's `run_started` span, issue #208) — the job's own
+    /// workspace's resolution, decided at enqueue and stamped on both
+    /// the queued and the run spans. `None` for runs before the
+    /// resolution wired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    /// The runs' accountable owner (`attrs.owner` of the run's
+    /// `run_started` span, issue #126's spelling) — the resolved email
+    /// the job queued under, surfaced for the fleet-access questions
+    /// (issue #208). `None` for an owner-less target's runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -392,6 +405,8 @@ fn score_run(
         issue_url: None,
         failure_reason: None,
         failed_step: None,
+        runner: None,
+        owner: None,
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
@@ -445,6 +460,12 @@ fn score_run(
                 // from the run number or the item ref. A blank one is
                 // as good as none.
                 card.issue_url = attr_url(&span.attrs);
+                // The run's fleet and owner (issue #208, issue #126),
+                // straight off the same span — the dispatch-time
+                // spellings, never re-derived. A blank is as good as
+                // none.
+                card.runner = attr_str(&span.attrs, "runner");
+                card.owner = attr_str(&span.attrs, "owner");
             }
             "model_retry" => {
                 card.fallbacks += 1;

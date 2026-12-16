@@ -44,6 +44,7 @@ fn target(repo: &str) -> Target {
         owner: None,
         reviewers: Vec::new(),
         confidence_gate: None,
+        runner: None,
     }
 }
 

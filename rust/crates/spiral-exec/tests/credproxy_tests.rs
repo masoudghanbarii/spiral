@@ -676,6 +676,7 @@ fn job(queued_epoch: f64) -> IntakeJob {
         payload: None,
         owner: None,
         force_start: false,
+        runner: Option::None,
     }
 }
 
@@ -688,6 +689,8 @@ fn home() -> RunnerHome {
         label: "agent-run".into(),
         marker: spiral_core::runner::DEFAULT_MARKER.into(),
         opencode_path: String::new(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
     }
 }
 
@@ -750,6 +753,8 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
         context: Default::default(),
         skills: Default::default(),
         diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
     }
 }
 
@@ -775,6 +780,8 @@ fn no_proxy_config() -> RunnerConfig {
         context: Default::default(),
         skills: Default::default(),
         diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
     }
 }
 

@@ -63,6 +63,7 @@ fn job_for(number: u64, queued_epoch: f64) -> IntakeJob {
         payload: None,
         owner: None,
         force_start: false,
+        runner: None,
     }
 }
 
@@ -90,6 +91,7 @@ fn job(queued_epoch: f64) -> IntakeJob {
         payload: None,
         owner: None,
         force_start: false,
+        runner: Option::None,
     }
 }
 
@@ -114,6 +116,8 @@ fn home() -> spiral_core::runner::RunnerHome {
         label: "agent-run".into(),
         marker: spiral_core::runner::DEFAULT_MARKER.into(),
         opencode_path: String::new(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
     }
 }
 
@@ -141,6 +145,8 @@ fn config(chain: &[&str]) -> RunnerConfig {
         context: Default::default(),
         skills: Default::default(),
         diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
     }
 }
 
@@ -4018,4 +4024,205 @@ fn an_unconfigured_rotation_dispatches_unpinned_without_parking() {
         "an unpinned run carries no turn"
     );
     assert!(parked_spans(&trace).is_empty(), "nothing parked");
+}
+
+// ---------------------------------------------- runner access checks (#208)
+
+/// A one-account directory in a unique temp path (issue #208): the
+/// dispatch-time re-validation's subject.
+fn owner_dir(label: &str) -> PathBuf {
+    let dir = temp_dir(label);
+    let store = spiral_store::owner_directory::OwnerDirectory::open_dir(&dir)
+        .expect("the account directory opens");
+    store
+        .add(spiral_core::owners::Account::human(
+            1,
+            "owner@example.com",
+            "Masoud Ghanbari",
+        ))
+        .expect("the account joins");
+    dir
+}
+
+/// The manual-run selection wiring (issue #208): no explicit target
+/// selections, the given owner and declared fleets, the workspace
+/// default naming its fleet.
+fn wired_selection(
+    owner: Option<&str>,
+    fleet: &str,
+    members: &[&str],
+) -> spiral_core::runner_resolve::RunnerSelection {
+    let mut selection = spiral_core::runner_resolve::RunnerSelection::default();
+    if let Some(owner) = owner {
+        selection.owners.insert(REPO.to_string(), owner.to_string());
+    }
+    selection.fleets.insert(
+        fleet.to_string(),
+        spiral_core::factory::RunnerFleet {
+            name: fleet.to_string(),
+            members: members.iter().map(|m| m.to_string()).collect(),
+        },
+    );
+    selection
+}
+
+#[test]
+fn a_lapsed_owner_never_starts_the_run() {
+    let queue = JobQueue::new();
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let store = store("access-lapsed");
+    let dir = owner_dir("access-lapsed");
+    let mut cfg = config(&["alpha"]);
+    cfg.owner_directory = Some(dir);
+    // The job queued under an owner the directory no longer lists:
+    // the account was removed between the intake and the dequeue.
+    let mut job = job(998.0);
+    job.owner = Some("removed@example.com".to_string());
+    let mut now = clock(&[1000.0]);
+
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &job, 1300, None, &mut now,
+    );
+
+    match &outcome {
+        RunOutcome::Denied { repo, reason } => {
+            assert_eq!(repo, REPO);
+            assert_eq!(reason, "owner_unresolved");
+        }
+        other => panic!("expected a dispatch denial, got {other:?}"),
+    }
+    // The denial is the whole of the dispatch: one `run_denied` span
+    // with its stable reason — no run_started, no labels, no comments,
+    // no build attempt, and nothing ever leased.
+    let spans = store.read_item(&item()).spans;
+    assert_eq!(spans.len(), 1, "only the denial span: {:?}", spans);
+    assert_eq!(spans[0].kind, "run_denied");
+    assert_eq!(spans[0].run, Some(1300));
+    assert_eq!(
+        spans[0].attrs.get("reason").and_then(|v| v.as_str()),
+        Some("owner_unresolved")
+    );
+    assert_eq!(
+        spans[0].attrs.get("owner").and_then(|v| v.as_str()),
+        Some("removed@example.com")
+    );
+    assert_eq!(agent.build_calls(), 0);
+    assert!(gh.comments().is_empty());
+    assert!(gh.labels().is_empty());
+    assert!(queue.is_empty(), "the denial never re-queues the job");
+}
+
+#[test]
+fn an_owner_in_good_still_standing_runs() {
+    let queue = JobQueue::new();
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("access-standing");
+    // The re-validation is wired, and the queued owner still resolves:
+    // the run dispatches exactly as before the feature.
+    let dir = owner_dir("access-standing");
+    let mut cfg = config(&["alpha"]);
+    cfg.owner_directory = Some(dir);
+    let mut job = job(998.0);
+    job.owner = Some("owner@example.com".to_string());
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1001.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &job, 1301, None, &mut now,
+    );
+
+    match &outcome {
+        RunOutcome::Finished { status, .. } if status == "success" => {}
+        other => panic!("the run finished successfully, got {other:?}"),
+    }
+    assert!(store
+        .read_item(&item())
+        .spans
+        .iter()
+        .any(|span| span.kind == "run_started"));
+    assert_eq!(agent.build_calls(), 1);
+    assert!(queue.is_empty(), "run_one never queues by itself");
+}
+
+#[test]
+fn an_unauthorized_manual_run_never_queues() {
+    let queue = JobQueue::new();
+    let gh = FakeGitHub::new();
+    let store = store("access-fleet");
+    // The workspace's own default names a restricted fleet the item's
+    // owner is no member of: the resolution refuses before anything
+    // queues — one `run_denied` span, no ack comment, no queue entry.
+    let mut cfg = config(&["alpha"]);
+    cfg.home
+        .workspace_runners
+        .insert(REPO.to_string(), "sec".to_string());
+    cfg.runner_selection = Some(wired_selection(
+        Some("owner@example.com"),
+        "sec",
+        &["other@example.com"],
+    ));
+    store
+        .append(&force_span(&item(), 100.0))
+        .expect("the force-start span lands");
+
+    assert_eq!(reconcile_manual_runs(&queue, &gh, &store, &cfg, 130.0), 0);
+    assert!(queue.is_empty());
+    assert!(gh.comments().is_empty());
+    let spans = store.read_item(&item()).spans;
+    assert_eq!(spans.len(), 2, "the ticket's denial: {:?}", spans);
+    assert_eq!(spans[1].kind, "run_denied");
+    assert_eq!(spans[1].run, Some(0), "no run was ever assigned");
+    assert_eq!(
+        spans[1].attrs.get("reason").and_then(|v| v.as_str()),
+        Some("not_a_member")
+    );
+    assert_eq!(
+        spans[1].attrs.get("owner").and_then(|v| v.as_str()),
+        Some("owner@example.com")
+    );
+    // The ticket reads served: a later pass never re-litigates it, and
+    // nothing new lands on the trail.
+    assert!(spiral_core::force_start::pickup(&spans).is_none());
+    assert_eq!(reconcile_manual_runs(&queue, &gh, &store, &cfg, 230.0), 0);
+    assert_eq!(store.read_item(&item()).spans.len(), 2);
+}
+
+#[test]
+fn an_authorized_manual_run_queues_under_its_fleet() {
+    let queue = JobQueue::new();
+    let gh = FakeGitHub::new();
+    let store = store("access-fleet-ok");
+    // The same resolution with the owner still a member: the manual
+    // run queues, and the record — and the job — carry the fleet.
+    let mut cfg = config(&["alpha"]);
+    cfg.home
+        .workspace_runners
+        .insert(REPO.to_string(), "sec".to_string());
+    cfg.runner_selection = Some(wired_selection(
+        Some("owner@example.com"),
+        "sec",
+        &["owner@example.com"],
+    ));
+    store
+        .append(&force_span(&item(), 100.0))
+        .expect("the force-start span lands");
+
+    assert_eq!(reconcile_manual_runs(&queue, &gh, &store, &cfg, 130.0), 1);
+    let (run_job, _) = queue.try_pop().expect("the manual run queued");
+    assert_eq!(run_job.runner.as_deref(), Some("sec"));
+    let queued = store
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "queued")
+        .expect("the enqueue's own record");
+    assert_eq!(
+        queued.attrs.get("runner").and_then(|v| v.as_str()),
+        Some("sec")
+    );
+    assert_eq!(
+        queued.attrs.get("runner_via").and_then(|v| v.as_str()),
+        Some("workspace")
+    );
 }

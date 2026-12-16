@@ -126,6 +126,7 @@ fn empty_factory() -> Factory {
         frozen: spiral_core::factory::Frozen {
             paths: vec!["scripts/ci.sh".into()],
         },
+        runner_fleets: Vec::new(),
         target: Vec::new(),
         quality_budget: None,
         // Issue #157: no manifest in the fixture — the permission
@@ -1277,6 +1278,7 @@ fn the_standing_merge_waits_for_the_gated_review_round() {
         reviewers: vec!["masoudghanbarii".into()],
         confidence_gate: None,
         max_diff_lines: None,
+        runner: None,
     });
     factory.merge_policy = spiral_core::factory::MergePolicy {
         enabled: true,

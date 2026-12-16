@@ -81,6 +81,7 @@ fn test_factory() -> Factory {
             guard_delta: 0.1,
         },
         frozen: Frozen { paths: vec![] },
+        runner_fleets: Vec::new(),
         target: vec![Target {
             repo: "masoudghanbarii/spiral".into(),
             default_branch: "master".into(),
@@ -91,6 +92,7 @@ fn test_factory() -> Factory {
             deploy_workflow: None,
             rollback_input: None,
             owner: None,
+            runner: None,
             human_review: false,
             reviewers: vec![],
             confidence_gate: None,
@@ -461,6 +463,7 @@ fn admit_skips_duplicate_delivery() {
             payload: event.body.clone(),
             owner: None,
             force_start: false,
+            runner: Option::None,
         })
     );
     state.record_queued(
@@ -473,6 +476,7 @@ fn admit_skips_duplicate_delivery() {
             payload: event.body.clone(),
             owner: None,
             force_start: false,
+            runner: Option::None,
         },
         0.0,
     );
@@ -536,6 +540,7 @@ fn admit_skips_the_daemon_marker_comment() {
             payload: human.body.clone(),
             owner: None,
             force_start: false,
+            runner: Option::None,
         })
     );
 }
@@ -607,6 +612,7 @@ fn admit_skips_cooldown() {
             payload: other.body.clone(),
             owner: None,
             force_start: false,
+            runner: Option::None,
         })
     );
     // Just past the window, the same item queues again.
@@ -623,6 +629,7 @@ fn admit_skips_cooldown() {
             payload: later.body.clone(),
             owner: None,
             force_start: false,
+            runner: Option::None,
         })
     );
 }
@@ -657,6 +664,7 @@ fn admit_skips_hourly_cap() {
             payload: event.body.clone(),
             owner: None,
             force_start: false,
+            runner: Option::None,
         })
     );
 }
@@ -734,6 +742,7 @@ fn admit_queues_when_every_gate_passes() {
             payload: event.body.clone(),
             owner: None,
             force_start: false,
+            runner: Option::None,
         })
     );
 }
@@ -879,6 +888,7 @@ fn the_event_level_spans_carry_their_facts() {
             payload: None,
             owner: None,
             force_start: false,
+            runner: Option::None,
         },
         TS,
         FACTORY_VERSION,
@@ -1080,6 +1090,7 @@ fn the_queued_span_carries_the_owner_when_the_job_has_one() {
         payload: None,
         owner: owner.map(str::to_string),
         force_start: false,
+        runner: Option::None,
     };
     let with = queued_span(&job(Some("who@example.com")), TS, FACTORY_VERSION);
     assert_eq!(
@@ -1269,6 +1280,7 @@ fn the_count_ledger_is_windowed_and_pruned() {
         payload: None,
         owner: None,
         force_start: false,
+        runner: Option::None,
     };
     state.record_queued(job("del-w1", 100.0), 100.0);
     state.record_queued(job("del-w2", 200.0), 200.0);

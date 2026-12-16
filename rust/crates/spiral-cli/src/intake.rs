@@ -61,6 +61,7 @@ use spiral_core::lifecycle::iso;
 use spiral_core::loop_guard::GuardReason;
 use spiral_core::owners::{AccountDirectory as OwnerAccountDirectory, TargetOwners};
 use spiral_core::provenance::{creating_run, RunFlight};
+use spiral_core::runner_resolve::{RunnerSelection, RunnerSelector};
 use spiral_core::serde_json::json;
 use spiral_core::span::Span;
 use spiral_core::sync::{
@@ -77,6 +78,8 @@ use spiral_store::owner_directory::OwnerDirectory;
 use spiral_store::provenance::ProvenanceIndex;
 use spiral_store::sync::SyncStore;
 use spiral_store::trace::{spiral_home, TraceStore};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::serve;
@@ -496,6 +499,9 @@ fn build_runner_wiring<'a>(
             return None;
         }
     };
+    // The runner resolution's factory half (issue #208): built once,
+    // the runner config and the wiring's selector both share it.
+    let selection = spiral_core::runner_resolve::RunnerSelection::from_factory(factory);
     let config = builder_runner::RunnerConfig {
         home: runner_home,
         chain,
@@ -608,6 +614,16 @@ fn build_runner_wiring<'a>(
             .runbook
             .as_ref()
             .and_then(|runbook| runbook.delivery.clone()),
+        // The dequeue-time owner re-validation (issue #208): the
+        // spiral home's account directory, the same store the intake's
+        // owner resolutions read — a revoked account denies at the
+        // dequeue itself, before any credential is leased.
+        owner_directory: Some(home.join("owner_directory")),
+        // The factory half of the runner resolution (issue #208): the
+        // targets' explicit selections, their owners and the declared
+        // fleets — the manual-run reconcile resolves through it, with
+        // the workspace half on `self.home`.
+        runner_selection: Some(selection.clone()),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();
@@ -686,6 +702,17 @@ fn build_runner_wiring<'a>(
         provenance: ProvenanceIndex::new(),
         github: Some(github),
         runner: Some(runner),
+        // The runner resolution (issue #208): the factory half was
+        // built for the runner config already; the workspace half
+        // rides the runner home's own maps, both read once here.
+        selection: selection.clone(),
+        workspace_runners: config.home.workspace_runners.clone(),
+        runner_default: config.home.runner_default.clone(),
+        selector: {
+            let fleets = selection.fleets.clone();
+            let lookup: FleetLookup = Box::new(move |name: &str| fleets.get(name).cloned());
+            RefCell::new(RunnerSelector::new(lookup))
+        },
     })
 }
 
@@ -1247,6 +1274,22 @@ pub struct RunnerWiring<'a> {
     /// every GitHub touch in the runner: a failed ack never unqueues a
     /// job. The tests' fakes and `gh` both speak [`GitHub`].
     pub github: Option<&'a dyn GitHub>,
+    /// The runner resolution (issue #208): the factory half — the
+    /// targets' explicit `[target].runner` selections, their owners,
+    /// the declared `[[runner_fleets]]` — every event's job resolves
+    /// and is authorized through these (with the workspace half below)
+    /// at the admit edge, and an event the fleet refuses queues not.
+    pub selection: RunnerSelection,
+    /// The workspace's per-repo runner overrides — the `local.toml`
+    /// `[workspace_runners]` map, the resolution's step 2.
+    pub workspace_runners: BTreeMap<String, String>,
+    /// The workspace-wide default runner — the `local.toml`
+    /// `runner_default`, the resolution's step 2 flat spelling.
+    pub runner_default: String,
+    /// The memoizing fleet selector (issue #208): built once for the
+    /// loop's lifetime, so automations sharing a fleet cost one
+    /// underlying read per process, not one per event.
+    pub selector: RefCell<RunnerSelector<FleetLookup>>,
     /// The runner thread's handle (issue #155): the reload cycle joins
     /// it after `begin_drain` — join can only return once `serve` has
     /// returned, which is only between synchronous runs, so a joined
@@ -1255,6 +1298,10 @@ pub struct RunnerWiring<'a> {
     /// spawned.
     pub runner: Option<std::thread::JoinHandle<()>>,
 }
+
+/// The fleet lookup the wiring's selector memoizes (issue #208): a
+/// boxed closure over the factory's declared fleet map.
+type FleetLookup = Box<dyn Fn(&str) -> Option<spiral_core::factory::RunnerFleet>>;
 
 /// The judged frame's context (issues #40 and #127): everything a
 /// frame's events are judged against — the trace store the spans land
@@ -1997,6 +2044,54 @@ fn judge_signed(
                         state.record_durable_entry(lead.as_entry());
                     }
                 }
+                // The runner resolution (issue #208): the job's own
+                // workspace decides its fleet at the enqueue edge —
+                // the target's explicit selection, then the workspace's
+                // own configuration (the `local.toml` maps), then the
+                // labeled fallback — with the fleet's access check
+                // against the run's owner (the resolved email, issue
+                // #126). A refused resolution rejects this event
+                // deterministically — one `skipped` span carrying the
+                // fleet and the stable reason, never a sibling member,
+                // never another fleet — and no other target ever feels
+                // it.
+                let mut runner_via: Option<&'static str> = None;
+                if let Some(wiring) = runner {
+                    let repo_full = format!("{}/{}", job.item.owner, job.item.repo);
+                    let mut selector = wiring.selector.borrow_mut();
+                    match wiring.selection.resolve_and_authorize(
+                        &mut selector,
+                        &wiring.workspace_runners,
+                        &wiring.runner_default,
+                        &repo_full,
+                        job.owner.as_deref(),
+                    ) {
+                        Ok(resolution) => {
+                            job.runner = Some(resolution.runner.clone());
+                            runner_via = Some(resolution.source.as_str());
+                        }
+                        Err((_, error)) => {
+                            state.record_seen(&webhook.delivery, epoch);
+                            let mut span = skipped_span(
+                                webhook,
+                                SkipReason::FleetUnauthorized,
+                                None,
+                                &stamp(epoch),
+                                version,
+                            );
+                            span.attrs.insert("fleet".into(), json!(error.fleet()));
+                            span.attrs
+                                .insert("access_reason".into(), json!(error.code()));
+                            append(store, &span);
+                            // Master's split (the per-webhook
+                            // `judge_signed`, issue #249): no loop
+                            // remains to `continue` — the function
+                            // owns exactly one webhook, and a refused
+                            // resolution ends it here.
+                            return;
+                        }
+                    }
+                }
                 // The queue carries the bookkeeping with it (the seen
                 // record, the item's last-enqueue time, the hourly cap
                 // window).
@@ -2004,6 +2099,13 @@ fn judge_signed(
                 let mut queued = queued_span(&job, &stamp(epoch), version);
                 if let Some(found) = &provenance {
                     found.apply_to(&mut queued);
+                }
+                // The resolution's step (issue #208): the queued span
+                // names where the job's fleet came from — a changed
+                // workspace default (and especially a changed fallback)
+                // is a visible event, never a silent reassignment.
+                if let Some(via) = runner_via {
+                    queued.attrs.insert("runner_via".into(), json!(via));
                 }
                 append(store, &queued);
                 if let Some(wiring) = runner {

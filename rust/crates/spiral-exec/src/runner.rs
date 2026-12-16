@@ -32,10 +32,11 @@ use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::{
     agent_exit_span, display_model, empty_run_span, model_retry_span, next_model,
-    render_builder_prompt, report_comment, run_elapsed_warning_span, run_finished_span,
-    run_log_name, run_started_span, worktree_name, BuilderJob, Phase, RunnerHome,
-    RUNNER_PROMPT_MAX_CHARS,
+    render_builder_prompt, report_comment, run_denied_span, run_elapsed_warning_span,
+    run_finished_span, run_log_name, run_started_span, worktree_name, BuilderJob, Phase,
+    RunnerHome, RUNNER_PROMPT_MAX_CHARS,
 };
+use spiral_core::runner_resolve::{RunnerSelection, RunnerSelector};
 use spiral_core::scheduler::{self as scheduler, SchedItem};
 use spiral_core::skills::SkillSet;
 use spiral_core::span::{ItemRef, Span};
@@ -175,6 +176,21 @@ pub struct RunnerConfig {
     /// branch's head SHA. `None` (the table absent) runs exactly as
     /// before: no extra steps, no extra spans.
     pub runbook: Option<spiral_core::runbook::DeliveryPlaybook>,
+    /// The account directory the dequeue-time owner re-validation
+    /// re-reads (issue #208): the spiral home's `owner_directory/`
+    /// path, wired from the intake's own spiral home. `None` (an
+    /// unwired directory, and every test before the feature) checks
+    /// nothing — exactly the pre-#208 behavior: an owner the intake
+    /// resolved rides the job un-validated at the dequeue.
+    pub owner_directory: Option<PathBuf>,
+    /// The factory half of the runner resolution (issue #208): the
+    /// targets' explicit selections, their owners and the declared
+    /// fleets — what `reconcile_manual_runs` (the manual-run enqueue
+    /// path) resolves through, with the workspace half read off
+    /// `self.home`. `None` (and every test before the feature) queues
+    /// manual runs without a runner label — the dispatch-side denial
+    /// then checks only the owner's authority.
+    pub runner_selection: Option<RunnerSelection>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -262,6 +278,21 @@ pub enum RunOutcome {
         /// the item's trail).
         reason: String,
     },
+    /// The dispatch was refused (issue #208) before anything ran: the
+    /// mid-queue owner re-validation found the queued owner's authority
+    /// lapsed (the account left the directory, went inactive, non-human
+    /// or disconnected — or the directory could not be read, fail
+    /// closed), or the fleet access check said no. One `run_denied`
+    /// span is on the trail, signed on its stable `reason`; no
+    /// credential was leased for the refused run — never a fallback to
+    /// a sibling's credential, and never a silent rerun onto another
+    /// fleet.
+    Denied {
+        /// The repo full name the run was for.
+        repo: String,
+        /// The stable denial reason (the span's `reason` code).
+        reason: String,
+    },
 }
 
 impl RunOutcome {
@@ -287,6 +318,12 @@ impl RunOutcome {
             )),
             RunOutcome::TokenRefused { repo, reason } => Some(format!(
                 "{repo}: the scoped token was refused ({reason}), the run never started"
+            )),
+            // The dispatch-time denial (issue #208) refuses before any
+            // lease or label as well, and its own `run_denied` span is
+            // already on the trail — never a second record.
+            RunOutcome::Denied { repo, reason } => Some(format!(
+                "{repo}: the run was denied ({reason}), it never started"
             )),
         }
     }
@@ -922,6 +959,51 @@ pub fn run_one(
     // span's attr is simply absent), never blocked.
     let base_branch = checkout_base_branch(repo_dir);
 
+    // The mid-queue owner re-validation (issue #208): the owner the
+    // job queued under must still carry its authority when the run is
+    // dequeued, re-read from the account directory at the dispatch
+    // itself — the same five conditions the intake resolved under
+    // (a revoked account, an inactive or non-human or disconnected
+    // member, an unreadable directory). Fail closed, deterministic:
+    // the denial carries the stable `owner_unresolved` reason, one
+    // `run_denied` span, and crucially NOTHING ELSE — no credential
+    // lease (a sibling's never stands in), no labels, no comments, no
+    // rerun onto another fleet. The span signs on the reason alone, so
+    // the same refusal always carries the same signature.
+    {
+        let use_owner_dir = job
+            .owner
+            .as_deref()
+            .map(str::trim)
+            .filter(|owner| !owner.is_empty())
+            .is_some()
+            && config.owner_directory.is_some();
+        if use_owner_dir {
+            match owner_authority(config, job) {
+                Ok(()) => {}
+                Err(detail) => {
+                    let ts = iso(Some(now())).unwrap_or_default();
+                    append(
+                        store,
+                        &run_denied_span(
+                            item,
+                            run,
+                            &ts,
+                            &config.factory_version,
+                            OWNER_UNRESOLVED_REASON,
+                            job.owner.as_deref(),
+                            &detail,
+                        ),
+                    );
+                    return RunOutcome::Denied {
+                        repo: repo_full,
+                        reason: OWNER_UNRESOLVED_REASON.to_string(),
+                    };
+                }
+            }
+        }
+    }
+
     // The credential lease (issue #102): each agent run requests a
     // lease before starting. A refused lease never starts the run —
     // no span, no label, no comment, and nothing orphaned (the
@@ -1062,6 +1144,7 @@ pub fn run_one(
         version,
         pinned.map(|p| p.agent_id.as_str()),
         material.issue_url.as_deref(),
+        job.runner.as_deref(),
         job.owner.as_deref(),
         base_branch.as_deref(),
     );
@@ -2384,6 +2467,47 @@ fn append(store: &TraceStore, span: &spiral_core::span::Span) {
     }
 }
 
+// --------------------------------------------------- dispatch denial (#208)
+
+/// The stable reason the mid-queue owner re-validation denies with
+/// (issue #208): one code, on every span the check produces, so the
+/// repeated refusal carries one signature.
+pub const OWNER_UNRESOLVED_REASON: &str = "owner_unresolved";
+
+/// The owner's authority, re-read at the dequeue itself (issue #208):
+/// the same five conditions the intake resolved under, freshly — an
+/// owner the account directory no longer resolves (`unknown_email`,
+/// `inactive_member`, `not_human`, `not_connected`), a directory that
+/// reads not, or a defective one (duplicate accounts), all deny. Fail
+/// closed and deterministic: an authority the dispatch cannot confirm
+/// is an authority the dispatch does not assume. `Ok(())` for a job
+/// with no owner (pre-#126 targets) and for an unwired directory — the
+/// pre-#208 shapes, exactly as they behaved.
+fn owner_authority(config: &RunnerConfig, job: &IntakeJob) -> Result<(), String> {
+    let Some(owner) = job
+        .owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|owner| !owner.is_empty())
+    else {
+        return Ok(());
+    };
+    let Some(directory) = &config.owner_directory else {
+        return Ok(());
+    };
+    let store = spiral_store::owner_directory::OwnerDirectory::open_dir(directory)
+        .map_err(|e| format!("the account directory reads not: {e}"))?;
+    let accounts = store
+        .accounts()
+        .map_err(|e| format!("the account directory reads not: {e}"))?;
+    let directory = spiral_core::owners::AccountDirectory::build(accounts)
+        .map_err(|e| format!("the account directory is defective: {e}"))?;
+    match directory.resolve(owner) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 // ------------------------------------------------------ the drive loop
 
 /// How often the drive loop re-reads the store for un-served manual-run
@@ -2552,18 +2676,88 @@ pub fn reconcile_manual_runs(
         }) {
             continue;
         }
-        let job = spiral_core::force_start::job(&item, &force_span.id, now);
+        let mut job = spiral_core::force_start::job(&item, &force_span.id, now);
+        let repo_key = format!("{}/{}", item.owner, item.repo);
+        // The manual path resolves like every other enqueue (issue
+        // #208): the target's explicit selection, the workspace's own
+        // configuration, the labeled fallback — with the fleet's
+        // access check against the target's own owner (the principal
+        // the manual job carries no resolved copy of). A refusal is
+        // deterministic and never a rerun: one `run_denied` span on
+        // the trail (stable `reason` signing), no queue entry, no ack
+        // comment, and the ticket reads served forever (`pickup`
+        // counts the denial).
+        let via = match &config.runner_selection {
+            None => {
+                // No selections wired — exactly the pre-#208 behavior:
+                // the manual job queues without a runner label.
+                None
+            }
+            Some(selection) => {
+                let fleets = selection.fleets.clone();
+                let mut selector = RunnerSelector::new(move |name: &str| fleets.get(name).cloned());
+                // Run number 0 marks the refusal: no queue entry was
+                // ever assigned a run.
+                let run = 0;
+                match selection.resolve_and_authorize(
+                    &mut selector,
+                    &config.home.workspace_runners,
+                    &config.home.runner_default,
+                    &repo_key,
+                    None,
+                ) {
+                    Ok(resolution) => {
+                        job.runner = Some(resolution.runner.clone());
+                        Some(resolution)
+                    }
+                    Err((_, error)) => {
+                        let ts = iso(Some(now)).unwrap_or_default();
+                        append(
+                            store,
+                            &run_denied_span(
+                                &item,
+                                run,
+                                &ts,
+                                &config.factory_version,
+                                error.code(),
+                                selection.owners.get(&repo_key).map(String::as_str),
+                                &error.to_string(),
+                            ),
+                        );
+                        eprintln!(
+                            "spiral runner: manual run {item} denied: {} ({})",
+                            error.code(),
+                            error
+                        );
+                        continue;
+                    }
+                }
+            }
+        };
         let (run, position) = queue.push_elevated(job.clone());
-        append(
-            store,
-            &spiral_core::force_start::queued_span(
-                &item,
-                run,
-                force_span,
-                now,
-                &config.factory_version,
-            ),
+        let mut queued = spiral_core::force_start::queued_span(
+            &item,
+            run,
+            force_span,
+            now,
+            &config.factory_version,
         );
+        // The runner resolution (issue #208): the fleet and the
+        // resolution's step ride the record — `runner` always (the job
+        // carries), `runner_via` when the selection resolved it (an
+        // unwired selection leaves the label off, as before).
+        if let Some(runner) = job.runner.as_deref() {
+            queued
+                .attrs
+                .insert("runner".into(), serde_json::json!(runner));
+        }
+        if let Some(resolution) = &via {
+            queued.attrs.insert(
+                "runner_via".into(),
+                serde_json::json!(resolution.source.as_str()),
+            );
+        }
+        append(store, &queued);
         // The ack comment (issue #41's shape), warn-only: the operator
         // sees the elevated position and the current run, the run takes
         // the queue's front when the current one exits.

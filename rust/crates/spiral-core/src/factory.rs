@@ -387,6 +387,15 @@ pub struct Target {
     /// not an email is rejected, never silently substituted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The runner fleet the target's runs dispatch to (issue #208):
+    /// the target's explicit selection — the resolved priority's step
+    /// 1, ahead of the workspace's own configuration and the labeled
+    /// fallback. Optional; absent means the workspace decides. A name
+    /// must be one of the `[[runner_fleets]]` declarations (`validate`),
+    /// so a fleet typo is a configuration error, never a silent
+    /// reassignment at dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
     /// The human review gate (issue #129): `true` holds every merge of
     /// this target between a passed verification and a live human
     /// approval (the item sits in the `ReviewPending` state). Optional;
@@ -847,6 +856,18 @@ pub struct Factory {
     /// The `[[target]]` tables, in file order; absent means no target.
     #[serde(default)]
     pub target: Vec<Target>,
+    /// The `[[runner_fleets]]` tables (issue #208): the named runner
+    /// fleets the workspace's automations dispatch to, each with the
+    /// optional `members` access list — a fleet that names members
+    /// admits only its members (the resolved owner email it is checked
+    /// against), a fleet without members narrows nothing, and an
+    /// undeclared name restricts nothing, so every fleet the automations
+    /// already use keeps working: the check's blast radius is exactly
+    /// the declarations someone added. Absent means no fleets are
+    /// declared — every existing factory stays valid, and every
+    /// dispatch resolves through the same priority with no restriction.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runner_fleets: Vec<RunnerFleet>,
     /// The `[intake_routing]` table (issue #127): the event sources
     /// this definition is responsible for. Absent is the wildcard:
     /// every event of every target, exactly the pre-routing intake.
@@ -965,6 +986,25 @@ impl Factory {
         self.target.iter().find(|t| t.repo == repo)
     }
 
+    /// The declared runner fleets as a name-keyed map (issue #208): the
+    /// resolver's lookup shape. First declaration wins over a duplicate
+    /// (never reachable — [`validate`] rejects the file before any
+    /// dispatch reads this).
+    pub fn fleet_map(&self) -> std::collections::BTreeMap<String, RunnerFleet> {
+        self.runner_fleets
+            .iter()
+            .map(|fleet| (fleet.name.clone(), fleet.clone()))
+            .collect()
+    }
+
+    /// The target's explicit runner selection for `repo`, trimmed
+    /// (issue #208): `None` when the target is unknown or names no
+    /// runner. The resolver's priority step 1.
+    pub fn target_runner(&self, repo: &str) -> Option<&str> {
+        self.target(repo)
+            .and_then(|target| target.runner.as_deref())
+    }
+
     /// The definition serialized back to TOML text (issue #126), one
     /// export's whole content: every field the parse accepts, the
     /// round-trip the export's consumers rely on (`parse(to_toml(f))`
@@ -1004,6 +1044,26 @@ impl Invariants {
     pub fn parse(text: &str) -> Result<Invariants, String> {
         toml::from_str(text).map_err(|e| format!("invariants.toml: {e}"))
     }
+}
+
+/// One `[[runner_fleets]]` declaration of `factory.toml` (issue #208):
+/// a named runner fleet the workspace's automations dispatch to, with
+/// the members it gives access to. The `name` is the same string
+/// `[[target]].runner` (target selection) and `local.toml`
+/// (`runner_default`, `[workspace_runners]`) spell; `members` is the
+/// access check's scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerFleet {
+    /// The fleet name, as the selections spell it.
+    pub name: String,
+    /// The fleet's principals (issue #126's spelling — owner emails,
+    /// never opaque account ids). A fleet that names members admits
+    /// only its members; an empty list is the wildcard: no restriction,
+    /// and every existing automation keeps dispatching. Repeated
+    /// members are harmless (the check is a contains).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
 }
 
 /// Every problem between the two files, collected (ADR-0001 D9/D11):
@@ -1295,6 +1355,75 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                  empty reviewers pool",
                 i, target.repo
             ));
+        }
+    }
+
+    // The runner fleet declarations (issue #208): names are the
+    // selections' vocabulary, so an empty or repeated name is an error;
+    // a member is an email-shaped principal (the resolved owner's
+    // spelling), never an opaque account id — the ids of one system do
+    // not mean anything in another.
+    let mut seen_fleets: Vec<&String> = Vec::new();
+    for (i, fleet) in factory.runner_fleets.iter().enumerate() {
+        if fleet.name.trim().is_empty() {
+            errors.push(format!("factory.toml: runner_fleets[{i}].name is empty"));
+        }
+        if seen_fleets.contains(&&fleet.name) {
+            errors.push(format!(
+                "factory.toml: runner_fleets[{i}].name {:?} appears more than once",
+                fleet.name
+            ));
+        }
+        seen_fleets.push(&fleet.name);
+        for (j, member) in fleet.members.iter().enumerate() {
+            if member.trim().is_empty() {
+                errors.push(format!(
+                    "factory.toml: runner_fleets[{i}].members[{j}] is empty"
+                ));
+                continue;
+            }
+            if let Some(problem) = crate::owners::owner_problem(member) {
+                errors.push(format!(
+                    "factory.toml: runner_fleets[{i}].members[{j}] {member:?} {problem}"
+                ));
+            }
+        }
+    }
+
+    // The targets' explicit runner selections (issue #208): a name must
+    // be a declared fleet (a typo is a configuration error, never a
+    // silent reassignment at dispatch), and a restricted selection
+    // needs its target's own owner at compile time — the resolution's
+    // dispatch-time principal is the resolved owner, so a fleet that
+    // names members is unresolvable for a target without one.
+    for (i, target) in factory.target.iter().enumerate() {
+        let Some(runner) = target.runner.as_deref().map(str::trim) else {
+            continue;
+        };
+        if runner.is_empty() {
+            errors.push(format!(
+                "factory.toml: target[{i}].repo {:?} names an empty runner",
+                target.repo
+            ));
+            continue;
+        }
+        match factory
+            .runner_fleets
+            .iter()
+            .find(|fleet| fleet.name == runner)
+        {
+            None => errors.push(format!(
+                "factory.toml: target[{i}].runner {runner:?} is not a declared \
+                 [[runner_fleets]] name",
+            )),
+            Some(fleet) => {
+                if !fleet.members.is_empty() && target.owner.is_none() {
+                    errors.push(format!(
+                        "factory.toml: target[{i}].runner {runner:?} is restricted to \
+                         members, but the target names no owner to check against",
+                    ));
+                }
+            }
         }
     }
 

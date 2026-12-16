@@ -64,6 +64,7 @@ fn job_with_payload(queued_epoch: f64, body: &str) -> IntakeJob {
         })),
         owner: None,
         force_start: false,
+        runner: None,
     }
 }
 
@@ -76,6 +77,8 @@ fn home() -> RunnerHome {
         label: "agent-run".into(),
         marker: spiral_core::runner::DEFAULT_MARKER.into(),
         opencode_path: String::new(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
     }
 }
 
@@ -118,6 +121,8 @@ fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerCon
         context: Default::default(),
         skills: SkillSet { skills, principles },
         diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
     }
 }
 

@@ -266,6 +266,14 @@ reviewers = []
 # and the envelope's core and loop regressions add 33 panicking calls
 # (`.unwrap()`/expect verdicts; the production write is fail-soft).
 # Every other limit is untouched.
+# issue #208: the ratchet moves for the per-workspace runner
+# resolution — the resolver's unit regressions (the priority order,
+# the access check, the memoizing selector, the factory selections)
+# and the loop regressions (the dispatch denial and its control, the
+# manual-run reconcile's refusal and its queue, the intake edge's
+# fleet skip and its member pass) add 16 panicking calls (fixtures and
+# verdicts only; the production denial paths stay fail-soft). Every
+# other limit is untouched.
 # issue #139: the ratchet moves for the webhook loop guard — the
 # guard module's own unit regressions, the intake gate, span builder
 # and count-ledger tests, the config's parse/round-trip tests and the
@@ -496,23 +504,24 @@ reviewers = []
 # (a bounded attempt records and counts, never a panic past the
 # transport). Every other limit is untouched.
 
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 41
-since = "2026-12-16T00:34:22Z"
+since = "2026-12-16T02:27:00Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3755
-since = "2026-12-16T00:34:22Z"
+limit = 3771
+since = "2026-12-16T02:27:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-16T00:34:22Z"
+since = "2026-12-16T02:27:00Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-16T00:34:22Z"
+since = "2026-12-16T02:27:00Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

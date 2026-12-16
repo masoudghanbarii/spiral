@@ -298,6 +298,7 @@ mod tests {
             queued_epoch: 0.0,
             payload: event.body.clone(),
             owner: None,
+            runner: None,
             force_start: false,
         };
         assert_eq!(admission_key_from_job(&job).as_deref(), Some(key.as_str()));
@@ -313,6 +314,7 @@ mod tests {
             queued_epoch: 0.0,
             payload: None,
             owner: None,
+            runner: None,
             force_start: false,
         };
         assert_eq!(admission_key_from_job(&job), None);

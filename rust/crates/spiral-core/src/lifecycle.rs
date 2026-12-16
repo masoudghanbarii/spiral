@@ -1460,6 +1460,12 @@ pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<
             // neither (the pre-#210 logs serialise exactly as before).
             "agent": e.get("agent").cloned().unwrap_or(Value::Null),
             "turn": e.get("turn").cloned().unwrap_or(Value::Null),
+            // The resolved owner and runner (issues #126, #208): the
+            // queue's own record of who the run rides for and the
+            // fleet it resolved onto — null when the queue carried
+            // neither (the pre-#208 logs serialise exactly as before).
+            "owner": e.get("owner").cloned().unwrap_or(Value::Null),
+            "runner": e.get("runner").cloned().unwrap_or(Value::Null),
             "position": e.get("queue_size").cloned().unwrap_or(Value::Null),
             "elapsed_s": match (ts, Some(now)) {
                 (Some(t), Some(n)) => serde_json::json!(round1((n - t).max(0.0))),

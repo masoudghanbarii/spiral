@@ -126,6 +126,7 @@ fn trail() -> Vec<Span> {
             None,
             None,
             None,
+            None,
         ),
     ]
 }
