@@ -1,6 +1,6 @@
 ---
 issue: 206
-pr: 0
+pr: 726
 area: core
 status: shipped
 date: 2026-12-16
