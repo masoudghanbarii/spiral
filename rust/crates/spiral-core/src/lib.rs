@@ -47,6 +47,7 @@ pub mod intake;
 pub mod intake_registry;
 pub mod intent;
 pub mod lifecycle;
+pub mod linkage;
 pub mod loop_guard;
 pub mod merge_gate;
 pub mod merge_permissions;

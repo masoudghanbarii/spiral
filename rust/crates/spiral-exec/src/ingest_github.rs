@@ -17,6 +17,7 @@
 //! `spiral_exec::github`, and this module only reads through it and
 //! appends.
 
+use crate::executor::parked_span;
 use crate::github::{Check, GitHub, PullRequest};
 use serde_json::{json, Map, Value};
 use spiral_core::confidence;
@@ -381,6 +382,18 @@ fn ingest_item(
     let repo = format!("{}/{}", item.owner, item.repo);
     let branch = format!("agent/issue-{}", item.issue);
 
+    // -- the source issue, hoisted (issue #172) -----------------------------
+    // One read, before any pull-request work: the linkage gate below
+    // anchors a closing reference to this very issue, so an unreadable
+    // one (deleted, or the read failing the pass's budget) must fail the
+    // item with its counted error BEFORE anything is written — the pass
+    // never anchors a reference to an issue it could not name. The
+    // closed-issue fact later consumes this same read, exactly as before.
+    let issue = match gh.issue(&repo, item.issue) {
+        Ok(issue) => issue,
+        Err(e) => return Err(format!("issue {}: {e}", item.issue)),
+    };
+
     // -- the pull request of the builder's branch --------------------------
     let pr = match gh.pr_for_branch(&repo, &branch) {
         Ok(pr) => pr,
@@ -401,6 +414,64 @@ fn ingest_item(
                 vec![("pr", json!(pr.number)), ("sha", json!(pr.head_sha))],
             ),
         )?;
+
+        // -- the linkage enforcement (issue #172) ---------------------------
+        // The publish path's gate: what gets merged must close its issue.
+        // The gate writes the missing reference itself (`appended`),
+        // corrects a misdirected one in place (`corrected`), and lets an
+        // already-correct body through untouched (`found`); the audit
+        // span records the action and the two body digests, never the
+        // bodies. A reference to the work item is written even when the
+        // issue already stands closed (handoff 6 — the platform cannot
+        // auto-close it twice); the span's `issue_state` carries the
+        // closed state as the warning.
+        let linkage = spiral_core::linkage::enforce_pr_linkage(
+            pr.body.as_deref().unwrap_or_default(),
+            item.issue,
+        );
+        emit(
+            store,
+            report,
+            Some(pr_linkage_span(
+                now,
+                item,
+                factory_version,
+                &repo,
+                pr.number,
+                &issue.state,
+                &linkage,
+            )),
+        )?;
+        if linkage.action != spiral_core::linkage::LinkageAction::Found {
+            // The bounded retry (issue #172): `LINKAGE_EDIT_ATTEMPTS`
+            // real write attempts, no sleep between them — then the item
+            // parks with its diagnostic and the error is counted, never
+            // silent. Nothing past the gate is read for the item this
+            // pass: an unlinked pull request publishes nothing.
+            let mut last: Option<String> = None;
+            for _ in 0..spiral_core::linkage::LINKAGE_EDIT_ATTEMPTS {
+                match gh.edit_pull_request(&repo, pr.number, &linkage.body) {
+                    Ok(()) => {
+                        last = None;
+                        break;
+                    }
+                    Err(e) => last = Some(e.to_string()),
+                }
+            }
+            if let Some(e) = last {
+                let note = format!(
+                    "pr-linkage edit for pr {} failed after {} attempts: {e}",
+                    pr.number,
+                    spiral_core::linkage::LINKAGE_EDIT_ATTEMPTS
+                );
+                emit(
+                    store,
+                    report,
+                    Some(parked_span(item, &pr.head_sha, &note, now, factory_version)),
+                )?;
+                return Err(format!("pr_linkage {repo} pr {}: {e}", pr.number));
+            }
+        }
 
         // `ci_completed`: every check on the head SHA is completed —
         // `success` when all of them succeeded, `failure` otherwise.
@@ -734,27 +805,25 @@ fn ingest_item(
     }
 
     // -- the closed issue (an independent GitHub fact) ----------------------
-    match gh.issue(&repo, item.issue) {
-        Ok(issue) => {
-            if issue.state == "closed" {
-                if let Some(closed_at) = &issue.closed_at {
-                    emit(
-                        store,
-                        report,
-                        fact_span(
-                            &format!("issue_closed:{repo}:{}:{closed_at}", item.issue),
-                            Some(closed_at),
-                            Some(item),
-                            Stage::Merge,
-                            "issue_closed",
-                            factory_version,
-                            Vec::<(&str, Value)>::new(),
-                        ),
-                    )?;
-                }
-            }
+    // The read was hoisted to the top (issue #172): an unreadable issue
+    // fails the item before any pull-request work; a readable closed one
+    // lands its `issue_closed` fact exactly as before.
+    if issue.state == "closed" {
+        if let Some(closed_at) = &issue.closed_at {
+            emit(
+                store,
+                report,
+                fact_span(
+                    &format!("issue_closed:{repo}:{}:{closed_at}", item.issue),
+                    Some(closed_at),
+                    Some(item),
+                    Stage::Merge,
+                    "issue_closed",
+                    factory_version,
+                    Vec::<(&str, Value)>::new(),
+                ),
+            )?;
         }
-        Err(e) => return Err(format!("issue {}: {e}", item.issue)),
     }
 
     // -- the release that shipped the item (Merged and unreleased only) -----
@@ -791,6 +860,44 @@ fn ingest_item(
     }
 
     Ok(())
+}
+
+/// The linkage gate's audit span (issue #172): the pass's own action, so
+/// the source is `spiral` (`review::SOURCE`) — never `github`, the label
+/// of the *facts* this pass reads; a gate decision is not a GitHub fact,
+/// and the `github`-source filters must not see it. The timestamp is the
+/// ingest time (the write is the pass's own, ADR-0001 D3), the id stable
+/// per PR so a later pass with the enforced body appends nothing
+/// (ADR-0001 D4 — the first-observed outcome is what the store keeps).
+/// The attrs carry the pr, the source issue's state as it stood (a closed
+/// issue still gets its reference; the state rides as the warning), the
+/// action name and the two body digests — hashes, never the bodies.
+fn pr_linkage_span(
+    now: &str,
+    item: &ItemRef,
+    factory_version: &str,
+    repo: &str,
+    pr: u64,
+    issue_state: &str,
+    linkage: &spiral_core::linkage::Linkage,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("pr".into(), json!(pr));
+    attrs.insert("issue_state".into(), json!(issue_state));
+    attrs.insert("action".into(), json!(linkage.action.name()));
+    attrs.insert("sha_before".into(), json!(linkage.sha_before));
+    attrs.insert("sha_after".into(), json!(linkage.sha_after));
+    Span::new(
+        span_id(review::SOURCE, &format!("pr_linkage:{repo}:{pr}")),
+        now.to_string(),
+        Some(item.clone()),
+        None,
+        Stage::Verify,
+        "pr_linkage",
+        review::SOURCE,
+        factory_version,
+        attrs,
+    )
 }
 
 /// What the flag gate told the merge block (issue #238): `Hold` (the
@@ -1009,7 +1116,7 @@ fn ordered(ts: &str) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::{FakeGitHub, Issue, PullRequest, Release, Run};
+    use crate::github::{Check, FakeGitHub, GhError, Issue, PullRequest, Release, Run};
     use spiral_core::span::ItemRef;
     use std::fs;
     use std::path::PathBuf;
@@ -1133,7 +1240,10 @@ mod tests {
         );
 
         assert_eq!(report.considered, 1);
-        assert_eq!(report.appended, 2, "pr_opened and ci_completed");
+        assert_eq!(
+            report.appended, 3,
+            "pr_opened, the linkage audit, ci_completed (issue #172)"
+        );
         assert_eq!(report.duplicates, 0);
         assert_eq!(report.errors, 0);
 
@@ -1194,7 +1304,10 @@ mod tests {
             None,
             NOW,
         );
-        assert_eq!(first.appended, 2);
+        assert_eq!(
+            first.appended, 3,
+            "pr_opened, the linkage audit, ci_completed"
+        );
 
         // The first pass's `pr_opened` fold moved the item to `Verifying`
         // — still considered, and every fact is now a store duplicate.
@@ -1211,9 +1324,321 @@ mod tests {
         );
         assert_eq!(second.considered, 1);
         assert_eq!(second.appended, 0);
-        assert_eq!(second.duplicates, 2);
+        assert_eq!(
+            second.duplicates, 3,
+            "the facts and the linkage audit (a fixed body) dedupe"
+        );
         assert_eq!(second.errors, 0);
         assert_eq!(github_spans(&store, &it).len(), 2, "no lines added");
+        assert_eq!(linkage_spans(&store, &it).len(), 1, "the audit sits once");
+    }
+
+    // ------------------------------------------------------- the publish
+    // ------------------------------------------------- path's link (#172)
+
+    /// A PR reference for the linkage tests: the agent's body rides `titled`
+    /// on top of the open-PR shape the other tests use.
+    fn pr_open_with_body(number: u64, body: &str) -> PullRequest {
+        PullRequest::open(number, "abc123", "2026-12-10T10:00:00Z")
+            .titled("[issue] the change", body)
+    }
+
+    /// Regression test for pitfall 1 (the agent omits the reference): the
+    /// gate writes the missing `Closes #N` itself, records `appended`,
+    /// and the audit span carries the two body digests — never the bodies.
+    #[test]
+    fn the_gate_appends_the_reference_the_agent_left_out() {
+        let home = TempHome::new("linkage-append");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+
+        let gh = FakeGitHub::new().with_pr(
+            "octo/sp",
+            "agent/issue-7",
+            pr_open_with_body(5, "Ship the ingest gate.\n\n- adds the span"),
+        );
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+
+        assert_eq!(report.errors, 0);
+        let edits = gh.pr_edits();
+        assert_eq!(edits.len(), 1, "the gate wrote the body once");
+        assert_eq!(
+            edits[0].body,
+            "Ship the ingest gate.\n\n- adds the span\n\nCloses #7"
+        );
+        assert_eq!(edits[0].repo, "octo/sp");
+        assert_eq!(edits[0].pr, 5);
+        // The stored truth reads back enforced, exactly as GitHub would.
+        let reread = gh.pr("octo/sp", 5).expect("the reread").expect("present");
+        assert_eq!(
+            reread.body.as_deref(),
+            Some("Ship the ingest gate.\n\n- adds the span\n\nCloses #7"),
+        );
+        let linkage = &linkage_spans(&store, &it)[0];
+        assert_eq!(linkage.id, span_id("spiral", "pr_linkage:octo/sp:5"));
+        assert_eq!(linkage.ts, NOW, "the gate's action is pass-stamped");
+        assert_eq!(linkage.stage, Stage::Verify);
+        assert_eq!(
+            attr(linkage, "action"),
+            Some(&json!("appended")),
+            "the body arrived without its reference"
+        );
+        assert_eq!(
+            attr(linkage, "issue_state"),
+            Some(&json!("open")),
+            "the issue the pass could name is open"
+        );
+        assert_ne!(
+            attr(linkage, "sha_before"),
+            attr(linkage, "sha_after"),
+            "the digests moved with the write"
+        );
+    }
+
+    /// Regression test for pitfall 2 (duplicate reference): a body that
+    /// already carries the correct closing reference is never rewritten —
+    /// no write goes out, and the audit span records `found`.
+    #[test]
+    fn the_gate_never_duplicates_a_correct_reference() {
+        let home = TempHome::new("linkage-found");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+
+        let gh = FakeGitHub::new().with_pr(
+            "octo/sp",
+            "agent/issue-7",
+            pr_open_with_body(5, "Ship the ingest gate.\n\nCloses #7"),
+        );
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+
+        assert_eq!(report.errors, 0);
+        assert!(
+            gh.pr_edits().is_empty(),
+            "a linked body needs no write at all"
+        );
+        assert_eq!(gh.calls(), 3, "the issue, the branch's PR, the checks");
+        let linkage = &linkage_spans(&store, &it)[0];
+        assert_eq!(attr(linkage, "action"), Some(&json!("found")));
+        assert_eq!(
+            attr(linkage, "sha_before"),
+            attr(linkage, "sha_after"),
+            "the agent's body was already right"
+        );
+    }
+
+    /// Regression test for pitfall 3 (wrong issue number): a reference
+    /// naming another issue is corrected in place — the keyword and the
+    /// rest of the body stand, only the number changes — and the audit
+    /// records `corrected`.
+    #[test]
+    fn the_gate_corrects_a_reference_to_the_wrong_issue() {
+        let home = TempHome::new("linkage-correct");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+
+        let gh = FakeGitHub::new().with_pr(
+            "octo/sp",
+            "agent/issue-7",
+            pr_open_with_body(5, "Ship the ingest gate.\n\nfixes #99, refs #7"),
+        );
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+
+        assert_eq!(report.errors, 0);
+        let edits = gh.pr_edits();
+        assert_eq!(edits.len(), 1, "the gate rewrote the misdirected body");
+        assert_eq!(edits[0].body, "Ship the ingest gate.\n\nfixes #7, refs #7");
+        let linkage = &linkage_spans(&store, &it)[0];
+        assert_eq!(attr(linkage, "action"), Some(&json!("corrected")));
+    }
+
+    /// Regression test for pitfall 4 (silent failure): a body write that
+    /// fails through the whole bounded retry parks the item with the
+    /// diagnostic `parked` span and the counted error — and nothing past
+    /// the gate is read for it (no ci fact, never a merge).
+    #[test]
+    fn a_linkage_write_failure_parks_the_item_with_its_diagnostic() {
+        let home = TempHome::new("linkage-park");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+
+        let flaw = GhError::Failed {
+            stderr: "API rate limit exceeded".into(),
+        };
+        let gh = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-7",
+                pr_open_with_body(5, "Ship the ingest gate."),
+            )
+            .with_checks(
+                "octo/sp",
+                5,
+                vec![Check::completed("ci", "success", "2026-12-10T10:30:00Z")],
+            )
+            .with_pr_edit_failures(
+                "octo/sp",
+                5,
+                vec![Some(flaw.clone()), Some(flaw.clone()), Some(flaw)],
+            );
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+
+        assert_eq!(report.errors, 1, "the failed item is counted, not silent");
+        assert_eq!(
+            report.appended, 3,
+            "pr_opened, the linkage audit, the park span"
+        );
+        // The diagnostic: the `parked` span, with what failed in the note.
+        let parked = store
+            .read_item(&it)
+            .spans
+            .into_iter()
+            .find(|span| span.kind == "parked")
+            .expect("the diagnostic park exists");
+        assert_eq!(parked.stage, Stage::Verify);
+        assert_eq!(
+            parked.id,
+            span_id("spiral", "parked:park:octo/sp#7"),
+            "the executor park's own id, so a repeat pass dedupes"
+        );
+        let note = attr(&parked, "note").and_then(Value::as_str).expect("note");
+        assert!(
+            note.contains("pr-linkage edit for pr 5 failed after 3 attempts"),
+            "{note}"
+        );
+        assert!(note.contains("API rate limit exceeded"), "{note}");
+        // Nothing past the gate: the ci fact waits for a linked body.
+        assert!(
+            store
+                .read_item(&it)
+                .spans
+                .iter()
+                .all(|span| span.kind != "ci_completed"),
+            "the unlinked pull request publishes nothing"
+        );
+
+        // A failure the bounded retry gets through: two failing answers
+        // and the third attempt lands — no error, no park, one write.
+        let home2 = TempHome::new("linkage-retry");
+        let st = open_store(&home2);
+        let other = item("octo/sp#8");
+        seed(&st, &other, "run_started", "2026-12-10T09:00:00Z", &[]);
+        let retry = GhError::Failed {
+            stderr: "flaky".into(),
+        };
+        let gh = FakeGitHub::new()
+            .with_pr("octo/sp", "agent/issue-8", pr_open_with_body(6, "Ship it."))
+            .with_pr_edit_failures("octo/sp", 6, vec![Some(retry.clone()), Some(retry)]);
+        let report = ingest_github(&st, &gh, &[], &[], &views(&st), FACTORY, None, None, NOW);
+        assert_eq!(report.errors, 0, "the bounded retry got through");
+        assert_eq!(gh.pr_edits().len(), 1, "the write landed once, not per try");
+        assert!(
+            st.read_item(&other)
+                .spans
+                .iter()
+                .all(|span| span.kind != "parked"),
+            "a retried-through write never parks"
+        );
+    }
+
+    /// Regression test for pitfall 5 (issue already closed): the gate
+    /// still writes the reference and records no error — the platform
+    /// simply does not auto-close a closed issue — and the span carries
+    /// the closed state as the warning.
+    #[test]
+    fn a_closed_issue_still_gets_its_reference_without_an_error() {
+        let home = TempHome::new("linkage-closed");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        seed(&store, &it, "run_started", "2026-12-10T09:00:00Z", &[]);
+
+        let gh = FakeGitHub::new()
+            .with_pr(
+                "octo/sp",
+                "agent/issue-7",
+                pr_open_with_body(5, "Ship the ingest gate."),
+            )
+            .with_issue(
+                "octo/sp",
+                7,
+                Issue::closed("the work", "octo", "2026-12-10T09:30:00Z"),
+            );
+        let report = ingest_github(
+            &store,
+            &gh,
+            &[],
+            &[],
+            &views(&store),
+            FACTORY,
+            None,
+            None,
+            NOW,
+        );
+
+        assert_eq!(report.errors, 0, "a closed issue is no failure");
+        let edits = gh.pr_edits();
+        assert_eq!(
+            edits.len(),
+            1,
+            "the reference is still appended (the handoff's read)"
+        );
+        assert!(edits[0].body.ends_with("\n\nCloses #7"));
+        let linkage = &linkage_spans(&store, &it)[0];
+        assert_eq!(
+            attr(linkage, "issue_state"),
+            Some(&json!("closed")),
+            "the closed state rides the span as the warning"
+        );
+        // The closed issue's own fact keeps its place in the fold.
+        assert!(
+            github_spans(&store, &it)
+                .iter()
+                .any(|span| span.kind == "issue_closed"),
+            "the issue_closed fact is recorded as before"
+        );
     }
 
     #[test]
@@ -1271,8 +1696,8 @@ mod tests {
 
         assert_eq!(report.considered, 1);
         assert_eq!(
-            report.appended, 5,
-            "pr_opened, ci_completed, pr_merged, issue_closed, release_published"
+            report.appended, 6,
+            "pr_opened, the linkage audit, ci_completed, pr_merged, issue_closed, release_published"
         );
         assert_eq!(report.errors, 0);
 
@@ -1338,13 +1763,23 @@ mod tests {
         }
     }
 
-    /// All the item's `spiral`-source spans (the confidence records).
+    /// The item's confidence spans (issue #211) — the three `spiral`-sourced
+    /// kinds the confidence pass writes, by kind (the source alone is
+    /// shared with every `spiral` span now: the review rounds, the flag
+    /// kinds, the linkage audit of issue #172).
     fn confidence_spans(store: &TraceStore, item: &ItemRef) -> Vec<Span> {
+        use confidence::{CHECK_WRITE_FAILED, MERGE_CONFIDENCE, MERGE_REFUSED, SOURCE};
         store
             .read_item(item)
             .spans
             .into_iter()
-            .filter(|span| span.source == confidence::SOURCE)
+            .filter(|span| {
+                span.source == SOURCE
+                    && matches!(
+                        span.kind.as_str(),
+                        MERGE_CONFIDENCE | MERGE_REFUSED | CHECK_WRITE_FAILED
+                    )
+            })
             .collect()
     }
 
@@ -1944,7 +2379,10 @@ mod tests {
         // `ci_completed` recorded as usual — the verification is not the
         // gate's business — but no `pr_merged` fact: the merge is held
         // out of the trace, so the item never reaches the release.
-        assert_eq!(report.appended, 3, "pr_opened, ci_completed, parked");
+        assert_eq!(
+            report.appended, 4,
+            "pr_opened, the linkage audit, ci_completed, parked"
+        );
         assert_eq!(spans.len(), 2, "no pr_merged behind a park");
         assert!(spans.iter().any(|span| span.kind == "pr_opened"));
         assert!(spans.iter().any(|span| span.kind == "ci_completed"));
@@ -1996,7 +2434,10 @@ mod tests {
             None,
             NOW,
         );
-        assert_eq!(first.appended, 3, "pr_opened, ci_completed, the park span");
+        assert_eq!(
+            first.appended, 4,
+            "pr_opened, the linkage audit, ci_completed, the park span"
+        );
         let second = ingest_github(
             &store,
             &gh,
@@ -2009,7 +2450,10 @@ mod tests {
             NOW,
         );
         assert_eq!(second.appended, 0, "the park span never repeats");
-        assert_eq!(second.duplicates, 3, "pr_opened, ci_completed, parked");
+        assert_eq!(
+            second.duplicates, 4,
+            "pr_opened, ci_completed, parked, and the linkage audit"
+        );
         assert_eq!(flag_spans(&store, &it).len(), 1);
     }
 
@@ -2050,7 +2494,10 @@ mod tests {
             NOW,
         );
         assert_eq!(report.errors, 0);
-        assert_eq!(report.appended, 4, "ci_completed, pr_merged, evaluated");
+        assert_eq!(
+            report.appended, 5,
+            "pr_opened, the linkage audit, ci_completed, pr_merged, evaluated"
+        );
 
         let spans = github_spans(&store, &it);
         let merged = spans.iter().find(|span| span.kind == "pr_merged");
@@ -2195,7 +2642,10 @@ mod tests {
             None,
             NOW,
         );
-        assert_eq!(report.appended, 3, "pr_opened, ci_completed, pr_merged");
+        assert_eq!(
+            report.appended, 4,
+            "pr_opened, the linkage audit, ci_completed, pr_merged"
+        );
         assert!(flag_spans(&store, &it).is_empty());
         let spans = github_spans(&store, &it);
         assert!(spans.iter().any(|span| span.kind == "pr_merged"));
@@ -2237,7 +2687,10 @@ mod tests {
             None,
             NOW,
         );
-        assert_eq!(report.appended, 3, "pr_opened, ci_completed, pr_merged");
+        assert_eq!(
+            report.appended, 4,
+            "pr_opened, the linkage audit, ci_completed, pr_merged"
+        );
         assert!(flag_spans(&store, &it).is_empty());
     }
 
@@ -2271,8 +2724,8 @@ mod tests {
         );
 
         assert_eq!(
-            report.appended, 2,
-            "pr_opened, pr_merged — no ci (no checks), no release"
+            report.appended, 3,
+            "pr_opened, the linkage audit, pr_merged — no ci (no checks), no release"
         );
         assert!(!github_spans(&store, &it)
             .iter()
@@ -2293,7 +2746,10 @@ mod tests {
         );
         assert_eq!(second.considered, 1);
         assert_eq!(second.appended, 0);
-        assert_eq!(second.duplicates, 2);
+        assert_eq!(
+            second.duplicates, 3,
+            "the merge fact and the linkage audit (body now linked) dedupe"
+        );
     }
 
     #[test]
@@ -2364,10 +2820,15 @@ mod tests {
         assert_eq!(report.errors, 1, "one item failed, not the pass");
         assert_eq!(
             report.appended,
-            1, // the failing item's error, not the pass
-            "the good item's pr_opened still appended"
+            2, // the failing item never got past its issue read
+            "the good item's pr_opened and its linkage audit both appended"
         );
         assert!(github_spans(&store, &good).len() == 1);
+        assert_eq!(
+            linkage_spans(&store, &good).len(),
+            1,
+            "the linkage gate stood before the failure had any say about it"
+        );
         assert!(
             github_spans(&store, &bad).is_empty(),
             "the failed item appended nothing"
@@ -2408,7 +2869,10 @@ mod tests {
             None,
             NOW,
         );
-        assert_eq!(report.appended, 1, "pr_opened only");
+        assert_eq!(
+            report.appended, 2,
+            "pr_opened and the linkage audit: no ci fact, the rollup is incomplete"
+        );
         assert!(!github_spans(&store, &it)
             .iter()
             .any(|span| span.kind == "ci_completed"));
@@ -2425,7 +2889,10 @@ mod tests {
             );
             let report =
                 ingest_github(&st, &empty, &[], &[], &views(&st), FACTORY, None, None, NOW);
-            assert_eq!(report.appended, 1, "still only pr_opened");
+            assert_eq!(
+                report.appended, 2,
+                "pr_opened and the linkage audit: an empty rollup speaks no ci fact"
+            );
             assert!(!github_spans(&st, &it)
                 .iter()
                 .any(|span| span.kind == "ci_completed"));
@@ -2500,9 +2967,16 @@ mod tests {
             None,
             NOW,
         );
-        assert_eq!(report.appended, 0);
+        assert_eq!(
+            report.appended, 1,
+            "the linkage audit alone: the fact's timestamp was unusable"
+        );
         assert_eq!(report.errors, 0, "a skipped fact is not a failed item");
         assert_eq!(report.considered, 1);
+        assert!(
+            github_spans(&store, &it).is_empty(),
+            "no unusable fact is stored"
+        );
     }
 
     #[test]
@@ -3043,7 +3517,21 @@ mod tests {
             .read_item(item)
             .spans
             .into_iter()
-            .filter(|span| span.source == "spiral")
+            .filter(|span| {
+                spiral_core::review::is_review_span(span) || span.kind == "merge_blocked"
+            })
+            .collect()
+    }
+
+    /// The `pr_linkage` audit spans of one item currently in the store
+    /// (issue #172) — the pass's own action, `spiral`-sourced, so the
+    /// gate's filter and the GitHub-fact filter both pass them by.
+    fn linkage_spans(store: &TraceStore, item: &ItemRef) -> Vec<Span> {
+        store
+            .read_item(item)
+            .spans
+            .into_iter()
+            .filter(|span| span.kind == "pr_linkage")
             .collect()
     }
 
@@ -3112,8 +3600,8 @@ mod tests {
         );
         assert_eq!(second.appended, 0);
         assert_eq!(
-            second.duplicates, 1,
-            "the open round never re-requests; only the re-read facts dedupe"
+            second.duplicates, 2,
+            "the open round never re-requests; the re-read facts and the linkage audit dedupe"
         );
         assert_eq!(gate_spans(&store, &it).len(), 1);
     }
@@ -3276,8 +3764,8 @@ mod tests {
                 .read_item(&it)
                 .spans
                 .iter()
-                .all(|span| span.source != "spiral"),
-            "no review span, no round, no block"
+                .all(|span| !spiral_core::review::is_review_span(span)),
+            "no review span, no round, no block (the linkage audit is none of them)"
         );
         assert!(
             store

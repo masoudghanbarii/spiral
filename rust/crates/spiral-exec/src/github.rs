@@ -338,6 +338,11 @@ pub trait GitHub {
         base: &str,
         body: &str,
     ) -> Result<PullRequest, GhError>;
+    /// Set one pull request's body (issue #172): the publish path's
+    /// linkage enforcement — the pass appends or corrects the closing
+    /// reference when the agent's body lacks it. Returns only the
+    /// write's outcome; the next read sees the new body.
+    fn edit_pull_request(&self, repo: &str, pr: u64, body: &str) -> Result<(), GhError>;
     /// The open issues of `repo` carrying `label` (issue #37): the
     /// engine analysis reads its own improvement issues back, to skip
     /// the signatures one open issue already covers. In gh's order.
@@ -858,6 +863,19 @@ pub struct MergeCall {
     pub sha: String,
 }
 
+/// One `edit_pull_request` call, recorded by [`FakeGitHub`]
+/// (issue #172): the linkage gate's body write, exactly as the pass
+/// asked for it — the appended or corrected reference included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrEditCall {
+    /// The repository the PR lives in, `owner/name`.
+    pub repo: String,
+    /// The pull request whose body was set.
+    pub pr: u64,
+    /// The new body, exactly as asked.
+    pub body: String,
+}
+
 /// One repository-hook call, recorded by [`FakeGitHub`] (issue #108):
 /// the hook effect the sync asked for, in call order. The secret is
 /// *never* recorded — a create call's shape is the url, never the
@@ -906,6 +924,12 @@ type PrCreateFlaws = std::cell::RefCell<
     std::collections::BTreeMap<(String, String), std::collections::VecDeque<Option<GhError>>>,
 >;
 
+/// The queued failure responses of `edit_pull_request`, keyed per
+/// `(repo, pr)` (issue #172) — the edit-flaw twin of [`PrCreateFlaws`].
+type PrEditFlaws = std::cell::RefCell<
+    std::collections::BTreeMap<(String, u64), std::collections::VecDeque<Option<GhError>>>,
+>;
+
 /// The id the fake's first comment answers (issue #235): posted and
 /// preset comments alike number from 9500, clear of the created issues
 /// (1000+), the created hooks (9000+) and the created check runs
@@ -922,7 +946,10 @@ const FAKE_COMMENT_ID_BASE: u64 = 9500;
 /// state caused no GitHub calls at all.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeGitHub {
-    prs: std::collections::BTreeMap<(String, String), Vec<PullRequest>>,
+    /// The pull requests per `(repo, branch)`, newest first. `RefCell`
+    /// (issue #172): the edit's body rewrite reads back on the next
+    /// read — the dedupe path an appended reference takes.
+    prs: std::cell::RefCell<std::collections::BTreeMap<(String, String), Vec<PullRequest>>>,
     checks: std::collections::BTreeMap<(String, u64), Vec<Check>>,
     issues: std::collections::BTreeMap<(String, u64), Issue>,
     releases: std::collections::BTreeMap<String, Vec<Release>>,
@@ -1027,11 +1054,20 @@ pub struct FakeGitHub {
     /// each creation attempt on that pair consumes one; an exhausted
     /// queue creates the PR. `None` on the attempt means success.
     pr_create_flaws: PrCreateFlaws,
+    /// Every `edit_pull_request` call, in call order (issue #172): the
+    /// linkage gate's body writes, so a test asserts exactly what the
+    /// pass wrote and where.
+    pr_edits: std::cell::RefCell<Vec<PrEditCall>>,
+    /// The queued failure responses per `(repo, pr)` (issue #172): each
+    /// edit attempt on that pair consumes one; an exhausted queue edits
+    /// the PR. `None` on the attempt means success.
+    pr_edit_flaws: PrEditFlaws,
     /// The per-PR by-number reads (issue #182): the reconciliation pass's
     /// `gh pr view <nr>` — the configured truths. An unconfigured
     /// (repo, number) answers `None` (the host carries no answer for one
-    /// it has removed).
-    prs_by_number: std::collections::BTreeMap<(String, u64), PullRequest>,
+    /// it has removed). `RefCell` (issue #172) so the edit's body
+    /// rewrite reads back on the next read.
+    prs_by_number: std::cell::RefCell<std::collections::BTreeMap<(String, u64), PullRequest>>,
     /// The queued per-PR read flaws (issue #182): each `pr()` call
     /// consumes one queued error and fails with it before doing anything
     /// else; an exhausted queue lets the call through — the same shape
@@ -1072,13 +1108,16 @@ impl FakeGitHub {
     }
 
     /// Configure the pull request of one branch.
-    pub fn with_pr(mut self, repo: &str, branch: &str, pr: PullRequest) -> Self {
+    pub fn with_pr(self, repo: &str, branch: &str, pr: PullRequest) -> Self {
         self.prs
+            .borrow_mut()
             .entry((repo.into(), branch.into()))
             .or_default()
             .push(pr.clone());
         // The by-number read sees the same truth (issue #182).
-        self.prs_by_number.insert((repo.into(), pr.number), pr);
+        self.prs_by_number
+            .borrow_mut()
+            .insert((repo.into(), pr.number), pr);
         self
     }
 
@@ -1087,6 +1126,24 @@ impl FakeGitHub {
     /// the rate-limit and the unreachable reads precisely.
     pub fn with_pr_read_flaw(self, flaw: GhError) -> Self {
         self.pr_read_flaws.borrow_mut().push_back(flaw);
+        self
+    }
+
+    /// Queue the edit answers for one `(repo, pr)` pair (issue #172):
+    /// each `edit_pull_request` attempt on that pair consumes one —
+    /// the bounded retry's flaky rate-limits (`Some(Err(..))` each) or
+    /// a configured success (`None`). An exhausted or absent queue
+    /// lets the edit through; only the edits that land are recorded in
+    /// [`FakeGitHub::pr_edits`] and rewritten into the stored bodies.
+    pub fn with_pr_edit_failures(
+        self,
+        repo: &str,
+        pr: u64,
+        failures: Vec<Option<GhError>>,
+    ) -> Self {
+        self.pr_edit_flaws
+            .borrow_mut()
+            .insert((repo.into(), pr), failures.into());
         self
     }
 
@@ -1319,6 +1376,15 @@ impl FakeGitHub {
         self.pr_creates.borrow().clone()
     }
 
+    /// The pull-request edit calls so far, in call order (issue #172):
+    /// every body write the linkage gate asked for — the appended and
+    /// the corrected references alike. Failed attempts never record
+    /// (the write the retry never got through is `pr_edit_flaws`' story,
+    /// told by the park span it leaves).
+    pub fn pr_edits(&self) -> Vec<PrEditCall> {
+        self.pr_edits.borrow().clone()
+    }
+
     /// The merge calls so far, in call order (issue #229): every
     /// standing-merge authorization effect the runner asked for.
     pub fn merges(&self) -> Vec<MergeCall> {
@@ -1437,6 +1503,7 @@ impl GitHub for FakeGitHub {
         self.fail(repo)?;
         Ok(self
             .prs
+            .borrow()
             .get(&(repo.to_string(), branch.to_string()))
             .and_then(|prs| {
                 prs.iter()
@@ -1454,7 +1521,12 @@ impl GitHub for FakeGitHub {
         if let Some(flaw) = self.pr_read_flaws.borrow_mut().pop_front() {
             return Err(flaw);
         }
-        if let Some(found) = self.prs_by_number.get(&(repo.to_string(), number)).cloned() {
+        if let Some(found) = self
+            .prs_by_number
+            .borrow()
+            .get(&(repo.to_string(), number))
+            .cloned()
+        {
             return Ok(Some(found));
         }
         // The branch-keyed storage (`pr_for_branch`'s `prs`): a test may
@@ -1462,6 +1534,7 @@ impl GitHub for FakeGitHub {
         // and a miss stays the no-answer answer (`None`).
         Ok(self
             .prs
+            .borrow()
             .iter()
             .filter(|((key_repo, _), _)| key_repo == repo)
             .flat_map(|(_, prs)| prs.iter())
@@ -2113,6 +2186,41 @@ impl GitHub for FakeGitHub {
         Ok(answer)
     }
 
+    /// Set one pull request's body (issue #172): the queued flaw for
+    /// `(repo, pr)` answers first — the flaky write the bounded retry
+    /// fights through — then the fake records the call and rewrites the
+    /// stored bodies (by branch and by number), so the next read sees
+    /// the edit the way the real GitHub would.
+    fn edit_pull_request(&self, repo: &str, pr: u64, body: &str) -> Result<(), GhError> {
+        self.fail(repo)?;
+        let next_flaw = self
+            .pr_edit_flaws
+            .borrow_mut()
+            .get_mut(&(repo.to_string(), pr))
+            .and_then(|flaws| flaws.pop_front());
+        if let Some(Some(fail)) = next_flaw {
+            return Err(fail);
+        }
+        for branch_prs in self.prs.borrow_mut().values_mut() {
+            for stored in branch_prs.iter_mut().filter(|stored| stored.number == pr) {
+                stored.body = Some(body.into());
+            }
+        }
+        if let Some(stored) = self
+            .prs_by_number
+            .borrow_mut()
+            .get_mut(&(repo.to_string(), pr))
+        {
+            stored.body = Some(body.into());
+        }
+        self.pr_edits.borrow_mut().push(PrEditCall {
+            repo: repo.into(),
+            pr,
+            body: body.into(),
+        });
+        Ok(())
+    }
+
     /// Merge the pull request (issue #229): the pinned-commit guard
     /// first — the configured pull request's head and state answer for
     /// the adapter's fresh read, a moved head or a non-open pull
@@ -2127,7 +2235,11 @@ impl GitHub for FakeGitHub {
         // merge refuses (fail closed).
         let Some(PullRequest {
             state, head_sha, ..
-        }) = self.prs_by_number.get(&(repo.to_string(), pr)).cloned()
+        }) = self
+            .prs_by_number
+            .borrow()
+            .get(&(repo.to_string(), pr))
+            .cloned()
         else {
             return Err(GhError::Failed {
                 stderr: format!("pr merge: pr view {pr}: no such pull request"),
@@ -3137,6 +3249,24 @@ impl GitHub for GhCli {
             created_at: String::new(),
             merged_at: None,
         })
+    }
+
+    /// Set one pull request's body (issue #172): `gh pr edit <pr>
+    /// --body <body> -R <repo>` — the linkage gate's write, one call,
+    /// the outcome the bounded retry reads. No read back: the next
+    /// pass's `pr view` carries the new body the same way the real
+    /// GitHub would.
+    fn edit_pull_request(&self, repo: &str, pr: u64, body: &str) -> Result<(), GhError> {
+        let args = vec![
+            "pr".to_string(),
+            "edit".to_string(),
+            pr.to_string(),
+            "--body".to_string(),
+            body.to_string(),
+            "-R".to_string(),
+            repo.to_string(),
+        ];
+        self.gh_run(&args)
     }
 
     /// Merge the pull request (issue #229): the standing merge

@@ -974,8 +974,16 @@ fn ci_summary(checks: &[Check]) -> String {
 /// The `parked` span (issue #29, ADR-0001 D6.6): kind `parked`, stage
 /// `verify`, the parked note and SHA in `attrs`, the item folding back to
 /// `Parked`. The id rides on the parking action's key, so a repeat park —
-/// a bug the key guard should prevent — deduplicates anyway.
-fn parked_span(item: &ItemRef, sha: &str, note: &str, now: &str, factory_version: &str) -> Span {
+/// a bug the key guard should prevent — deduplicates anyway. The ingest
+/// pass parks through this same shape (issue #172: a publish-path
+/// enforcement that cannot finish its write parks the item).
+pub(crate) fn parked_span(
+    item: &ItemRef,
+    sha: &str,
+    note: &str,
+    now: &str,
+    factory_version: &str,
+) -> Span {
     let key = format!("park:{item}");
     let mut attrs = Map::new();
     attrs.insert("item".into(), json!(item));
