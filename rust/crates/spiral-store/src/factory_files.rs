@@ -118,6 +118,114 @@ pub fn load_builder_prompt(repo_root: &Path) -> io::Result<String> {
     fs::read_to_string(repo_root.join(FACTORY_DIR).join(BUILDER_PROMPT))
 }
 
+/// The principle registry's directory, relative to `factory/` (issue
+/// #153): one principle per file, one short paragraph each.
+const PRINCIPLES_DIR: &str = "principles";
+/// The skill registry's directory, relative to `factory/` (issue #153):
+/// one skill definition per file.
+const SKILLS_DIR: &str = "skills";
+
+/// The skill and principle definitions one startup carries (issue #153):
+/// the two registries loaded together, both optional (a factory without
+/// the directories routes nothing) and never half-loaded — a registry
+/// file that fails to parse or validate loads nothing.
+pub fn load_skillset(repo_root: &Path) -> Result<spiral_core::skills::SkillSet, LoadError> {
+    let principles = load_principles(repo_root);
+    let skills = load_skills(repo_root);
+    match (principles, skills) {
+        (Ok(principles), Ok(skills)) => Ok(spiral_core::skills::SkillSet { skills, principles }),
+        (left, right) => {
+            let mut errors = Vec::new();
+            for result in [left.map(|_| ()), right.map(|_| ())] {
+                if let Err(e) = result {
+                    errors.extend(e.errors);
+                }
+            }
+            Err(LoadError { errors })
+        }
+    }
+}
+
+/// Every principle file (issue #153), `factory/principles/*.toml` under
+/// `repo_root`, sorted by file name, each parsed and validated against
+/// the schema — every problem collected, the registry loaded as a
+/// whole or not at all. A missing directory is an empty registry (a
+/// factory without principles injects none); a directory that carries
+/// one bad file is a [`LoadError`] naming every bad file and every
+/// registry-level problem.
+pub fn load_principles(repo_root: &Path) -> Result<Vec<spiral_core::skills::Principle>, LoadError> {
+    let texts = match registry_dir(repo_root, PRINCIPLES_DIR) {
+        Ok(texts) => texts,
+        Err(e) => return Err(LoadError::one(e)),
+    };
+    let mut principles = Vec::new();
+    let mut errors = Vec::new();
+    for (name, text) in texts {
+        match spiral_core::skills::Principle::parse(&text) {
+            Ok(principle) => principles.push(principle),
+            Err(problem) => errors.push(format!("{PRINCIPLES_DIR}/{name}: {problem}")),
+        }
+    }
+    errors.extend(spiral_core::skills::registry_errors(&[], &principles));
+    if errors.is_empty() {
+        Ok(principles)
+    } else {
+        Err(LoadError { errors })
+    }
+}
+
+/// Every skill file (issue #153), `factory/skills/*.toml` under
+/// `repo_root`, the same shape [`load_principles`] loads the
+/// principles' with.
+pub fn load_skills(
+    repo_root: &Path,
+) -> Result<Vec<spiral_core::skills::SkillDefinition>, LoadError> {
+    let texts = match registry_dir(repo_root, SKILLS_DIR) {
+        Ok(texts) => texts,
+        Err(e) => return Err(LoadError::one(e)),
+    };
+    let mut skills = Vec::new();
+    let mut errors = Vec::new();
+    for (name, text) in texts {
+        match spiral_core::skills::SkillDefinition::parse(&text) {
+            Ok(skill) => skills.push(skill),
+            Err(problem) => errors.push(format!("{SKILLS_DIR}/{name}: {problem}")),
+        }
+    }
+    errors.extend(spiral_core::skills::registry_errors(&skills, &[]));
+    if errors.is_empty() {
+        Ok(skills)
+    } else {
+        Err(LoadError { errors })
+    }
+}
+
+/// One registry directory's TOML files, `(file name, file text)` pairs
+/// sorted by name. A missing directory is no files at all; every other
+/// read failure is a problem.
+fn registry_dir(repo_root: &Path, dir: &str) -> Result<Vec<(String, String)>, String> {
+    let path = repo_root.join(FACTORY_DIR).join(dir);
+    let entries = match fs::read_dir(&path) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{dir}/ reads not: {e}")),
+    };
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".toml") && entry.path().is_file() {
+            names.push((name, entry.path()));
+        }
+    }
+    names.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut texts = Vec::new();
+    for (name, path) in names {
+        let text = fs::read_to_string(&path).map_err(|e| format!("{dir}/{name} reads not: {e}"))?;
+        texts.push((name, text));
+    }
+    Ok(texts)
+}
+
 /// Every regular file under `factory/`, recursively, as `(path relative to
 /// `factory/` with `/` separators, content)` pairs, sorted by path.
 /// Subdirectories are walked; anything that is not a regular file (a

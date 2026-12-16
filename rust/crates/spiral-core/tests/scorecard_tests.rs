@@ -55,6 +55,46 @@ fn answered_run(run: u64) -> Vec<Span> {
     ]
 }
 
+/// The normal chain: start, the agent's exit, the runner's finish.
+fn answered_run_with_exit(run: u64) -> Vec<Span> {
+    let mut spans = answered_run(run);
+    // Inserted after the start: `scorecards` is order-independent.
+    spans.push(sp(
+        "2026-12-10T09:45:00Z",
+        "agent_exit",
+        Some(run),
+        json!({"exit_code": 0, "duration_s": 2700.0}),
+    ));
+    spans
+}
+
+/// A run the empty-run gate failed at the wire (issue #177): the agent
+/// left, its worktree read empty, the runner recorded the finish as
+/// `failed` — no `empty_run` span here yet (the caller appends it).
+fn failed_empty_run(run: u64) -> Vec<Span> {
+    vec![
+        sp("2026-12-10T09:00:00Z", "run_started", Some(run), json!({})),
+        sp(
+            "2026-12-10T09:45:00Z",
+            "agent_exit",
+            Some(run),
+            json!({"exit_code": 0, "duration_s": 2700.0}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(run),
+            json!({"status": "failed"}),
+        ),
+    ]
+}
+
+/// A runless-fact span inside run 5's window (GitHub-derived facts
+/// carry no run number).
+fn fit_ts(ts: &str, kind: &str, attrs: serde_json::Value) -> Span {
+    fact(ts, kind, attrs)
+}
+
 // ------------------------------------------------------------ the table
 
 /// `item` and `run` are the scorecard's identity.
@@ -122,6 +162,161 @@ fn scorecard_of_unattributed_spans_has_no_source_identity() {
     ]);
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0].source_identity, None);
+}
+
+// ------------------------------------------------- action failures (#151)
+
+/// The criterion-7 regression (issue #151): a run whose discrete actions
+/// include a `failed` action is never reported as fully successful. The
+/// card counts the failures and a successful finish without a pull
+/// request scores `Failed` — the green-run-with-failures mask, the
+/// scorecard's mirror of the item fold's mask.
+#[test]
+fn a_failed_action_counts_on_the_card_and_masks_the_answered_outcome() {
+    let mut spans = answered_run(5);
+    // Two actions, one good and one failed: the run is not clean.
+    spans.push(sp(
+        "2026-12-10T09:20:00Z",
+        "action_failed",
+        Some(5),
+        json!({
+            "action": "file_edit",
+            "target": "rust/crates/spiral-core/src/state.rs",
+            "status": "succeeded",
+        }),
+    ));
+    spans.push(sp(
+        "2026-12-10T09:30:00Z",
+        "action_failed",
+        Some(5),
+        json!({
+            "action": "command",
+            "target": "cargo test -p spiral-core",
+            "status": "failed",
+            "reason": "exit 101",
+        }),
+    ));
+    let card = &scorecards(&spans)[0];
+    assert_eq!(card.action_failures, 1);
+    assert_eq!(card.action_ambiguous, 0);
+    assert_eq!(card.outcome, Outcome::Failed, "not fully successful");
+}
+
+/// An ambiguous action (an empty change list, say) also keeps the run
+/// from scoring `Answered`: surfaced on the card, never a silent
+/// success (issue #151).
+#[test]
+fn an_ambiguous_action_counts_on_the_card_and_masks_the_answered_outcome() {
+    let mut spans = answered_run(6);
+    spans.push(sp(
+        "2026-12-10T09:30:00Z",
+        "action_failed",
+        Some(6),
+        json!({
+            "action": "file_edit",
+            "target": "README.md",
+            "status": "ambiguous",
+        }),
+    ));
+    let card = &scorecards(&spans)[0];
+    assert_eq!(card.action_failures, 0);
+    assert_eq!(card.action_ambiguous, 1);
+    assert_eq!(card.outcome, Outcome::Failed, "not fully successful");
+}
+
+/// A run whose actions all carry the explicit `succeeded` status stays
+/// `Answered`: the mask is the failure mask, not an action-count mask.
+#[test]
+fn succeeded_actions_do_not_mask_the_answered_outcome() {
+    let mut spans = answered_run(7);
+    spans.push(sp(
+        "2026-12-10T09:20:00Z",
+        "action_failed",
+        Some(7),
+        json!({
+            "action": "tool_call",
+            "target": "verifier:pr-90",
+            "status": "succeeded",
+        }),
+    ));
+    let card = &scorecards(&spans)[0];
+    assert_eq!(card.action_failures, 0);
+    assert_eq!(card.action_ambiguous, 0);
+    assert_eq!(card.outcome, Outcome::Answered);
+}
+
+/// A `Shipped` run keeps its repo fact (the merge is real) — the mask
+/// corrects only the agent-reported success (issue #151), and the card
+/// still carries the in-run failure count.
+#[test]
+fn the_action_mask_corrects_only_the_agent_reported_success() {
+    let mut spans = answered_run(5);
+    spans.push(sp(
+        "2026-12-10T09:30:00Z",
+        "pr_opened",
+        Some(5),
+        json!({"pr": 90}),
+    ));
+    spans.push(fact("2026-12-10T10:30:00Z", "pr_merged", json!({})));
+    spans.push(sp(
+        "2026-12-10T10:20:00Z",
+        "action_failed",
+        Some(5),
+        json!({
+            "action": "file_edit",
+            "target": "docs/capabilities.md",
+            "status": "failed",
+            "reason": "patch does not apply",
+        }),
+    ));
+    let card = &scorecards(&spans)[0];
+    assert_eq!(card.action_failures, 1);
+    assert_eq!(card.outcome, Outcome::Shipped);
+}
+
+/// A runless `action_failed` span inside the run's time window lands on
+/// the run's card (the ADR-0001 F6 window attribution).
+#[test]
+fn a_runless_failed_action_inside_the_window_counts_on_the_run() {
+    let mut spans = answered_run(5);
+    spans.push(fact(
+        "2026-12-10T09:40:00Z",
+        "action_failed",
+        json!({
+            "action": "tool_call",
+            "target": "linter",
+            "status": "failed",
+        }),
+    ));
+    let card = &scorecards(&spans)[0];
+    assert_eq!(card.action_failures, 1);
+    assert_eq!(card.outcome, Outcome::Failed);
+}
+
+/// A runless `action_failed` span before the run's window belongs to no
+/// card (the same rule every runless span obeys — the window opens at
+/// `run_started` and, with no later run, never closes).
+#[test]
+fn a_runless_failed_action_outside_the_window_counts_on_no_run() {
+    let mut spans = answered_run(5);
+    spans.push(fact(
+        "2026-12-10T08:30:00Z",
+        "action_failed",
+        json!({
+            "action": "tool_call",
+            "target": "linter",
+            "status": "failed",
+        }),
+    ));
+    assert_eq!(scorecards(&spans)[0].action_failures, 0);
+}
+
+/// A pre-#151 card (no action spans) carries zero counters: additive
+/// fields, the shape of the old lines plus two zeros.
+#[test]
+fn cards_without_action_spans_carry_zero_counters() {
+    assert_eq!(scorecards(&answered_run(5))[0].action_failures, 0);
+    assert_eq!(scorecards(&answered_run(5))[0].action_ambiguous, 0);
 }
 
 /// `model` is `attrs.model` of the last `run_started` or `model_retry`
@@ -463,6 +658,137 @@ fn in_flight_wins_over_a_merge() {
     assert_eq!(cards[0].outcome, Outcome::InFlight);
 }
 
+// --------------------------------- the lifecycle resilience classes
+
+/// `interrupted` (issue #257): an `agent_exit` span with no following
+/// `run_finished` — the agent left, the finish was never recorded (the
+/// run's process died with the daemon, the stale-restart population) —
+/// and the outcome is the stop the trace proves on its own, never a
+/// live in-flight and never a failure.
+#[test]
+fn outcome_interrupted_when_the_agent_left_without_a_finish() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp(
+            "2026-12-10T09:40:00Z",
+            "agent_exit",
+            Some(5),
+            json!({"exit_code": 137, "duration_s": 2400.0}),
+        ),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::Interrupted);
+    assert!(!cards[0].outcome.is_failure());
+    assert_eq!(cards[0].finished_ts, None);
+}
+
+/// A live in-flight run stays `in_flight`: no `agent_exit` has arrived
+/// yet, only the start (and whatever mid-run facts).
+#[test]
+fn a_run_without_an_agent_exit_is_still_in_flight() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp(
+            "2026-12-10T09:30:00Z",
+            "run_elapsed_warning",
+            Some(5),
+            json!({"minutes": 3}),
+        ),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::InFlight);
+}
+
+/// `agent_exit` followed by `run_finished` is the normal chain — the
+/// interrupted class is only for the agent left with no finish.
+#[test]
+fn an_agent_exit_with_a_finish_is_not_interrupted() {
+    let cards = scorecards(&answered_run_with_exit(5));
+    assert_eq!(cards[0].outcome, Outcome::Answered);
+}
+
+/// `no_change_needed` (issue #257): the empty-run gate's own span has
+/// been the run's only negative fact — a recorded finish (the wire's
+/// `failed`, issue #177), no pull request, no red CI, no failed
+/// verdict, no failed or ambiguous action. The measured no-op is a
+/// stop the classifier never calls a failure. The item-side flip the
+/// gate performed (issue #177) is untouched: that fold reads the span
+/// itself, not the outcome.
+#[test]
+fn outcome_no_change_needed_on_the_measured_empty_run() {
+    let mut spans = failed_empty_run(5);
+    spans.push(fit_ts(
+        "2026-12-10T09:50:00Z",
+        "empty_run",
+        json!({"reason": "empty-run"}),
+    ));
+    let cards = scorecards(&spans);
+    assert_eq!(cards[0].outcome, Outcome::NoChangeNeeded);
+    assert!(!cards[0].outcome.is_failure());
+}
+
+/// The empty-run span alone does not soften a run that failed for its
+/// own reasons too: a red CI turn alongside the measured empty
+/// worktree is a real failure, not a no-change stop.
+#[test]
+fn an_empty_run_with_red_ci_still_fails() {
+    let mut spans = failed_empty_run(5);
+    spans.push(fit_ts(
+        "2026-12-10T09:50:00Z",
+        "empty_run",
+        json!({"reason": "empty-run"}),
+    ));
+    spans.push(fact(
+        "2026-12-10T09:55:00Z",
+        "ci_completed",
+        json!({"conclusion": "failure"}),
+    ));
+    let cards = scorecards(&spans);
+    assert_eq!(cards[0].outcome, Outcome::Failed);
+    assert!(cards[0].outcome.is_failure());
+}
+
+/// A failed action beside the measured empty worktree is a real
+/// failure too — the empty-run span is no excuse.
+#[test]
+fn an_empty_run_with_a_failed_action_still_fails() {
+    let mut spans = failed_empty_run(5);
+    spans.push(fit_ts(
+        "2026-12-10T09:50:00Z",
+        "empty_run",
+        json!({"reason": "empty-run"}),
+    ));
+    spans.push(fit_ts(
+        "2026-12-10T09:52:00Z",
+        "action_failed",
+        json!({"action": "commit", "status": "failed"}),
+    ));
+    let cards = scorecards(&spans);
+    assert_eq!(cards[0].outcome, Outcome::Failed);
+    assert!(cards[0].outcome.is_failure());
+}
+
+/// One `agent_exit` without a finish in a *later* run of the item does
+/// not disturb an earlier finished run: the class is per run.
+#[test]
+fn an_interrupted_run_of_one_run_number_leaves_the_others() {
+    let mut spans = answered_run_with_exit(1);
+    spans.push(sp(
+        "2026-12-10T12:00:00Z",
+        "run_started",
+        Some(2),
+        json!({}),
+    ));
+    spans.push(sp(
+        "2026-12-10T12:30:00Z",
+        "agent_exit",
+        Some(2),
+        json!({"exit_code": 15}),
+    ));
+    let cards = scorecards(&spans);
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0].outcome, Outcome::Answered);
+    assert_eq!(cards[1].outcome, Outcome::Interrupted);
+}
+
 // ----------------------------------------------------- run windows
 
 /// Spans without a run number are attributed to the run whose time
@@ -658,6 +984,12 @@ fn scorecard_serialises_snake_case_with_every_field() {
     let value: Value = serde_json::to_value(&scorecards(&flying)[0]).unwrap();
     assert_eq!(value["outcome"], json!("in_flight"));
     assert_eq!(value["first_pass_ci"], json!(false));
+    // The classification (issue #217): folded beside the outcome, the
+    // in-flight card's answers spelled out.
+    assert_eq!(
+        value["classification"],
+        json!({"is_failure": false, "is_terminal": false, "category": "in_progress"})
+    );
     for key in [
         "item",
         "run",
@@ -668,9 +1000,12 @@ fn scorecard_serialises_snake_case_with_every_field() {
         "ci_red",
         "first_pass_ci",
         "verdicts_failed",
+        "action_failures",
+        "action_ambiguous",
         "duration_s",
         "time_to_green_s",
         "outcome",
+        "classification",
         "finished_ts",
     ] {
         assert!(value.get(key).is_some(), "missing key {key}");
@@ -690,6 +1025,193 @@ fn scorecard_serialises_snake_case_with_every_field() {
 #[test]
 fn an_empty_trace_has_no_scorecards() {
     assert!(scorecards(&[]).is_empty());
+}
+
+// ------------------------------- the runner-spelled stop statuses (#217)
+
+/// The runner's own `interrupted` spelling (issue #217): the finish's
+/// status names the stop — a limit kill or a signal kill — and the
+/// outcome is the same non-failure stop the trace-proven class (issue
+/// #257) answers. The legacy `timeout` spelling reads the same.
+#[test]
+fn the_runners_interrupted_status_scores_interrupted() {
+    for status in ["interrupted", "timeout"] {
+        let cards = scorecards(&[
+            sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+            sp(
+                "2026-12-10T10:00:00Z",
+                "run_finished",
+                Some(5),
+                json!({"status": status}),
+            ),
+        ]);
+        assert_eq!(cards[0].outcome, Outcome::Interrupted, "{status}");
+        assert!(!cards[0].classification.is_failure, "{status}");
+        assert_eq!(cards[0].finished_ts, Some("2026-12-10T10:00:00Z".into()));
+    }
+}
+
+/// The kill outranks everything else in the window (a killed run's red
+/// CI or failed actions say nothing about the finish the harness
+/// wrote): `interrupted` is never masked into `Failed`.
+#[test]
+fn an_interrupted_status_is_never_masked_by_negative_facts() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "interrupted"}),
+        ),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::Interrupted);
+}
+
+/// The runner's `split` spelling (issue #217): the agent marked the
+/// work a deliberate split — a terminal non-failure stop the
+/// classifier never calls a failure.
+#[test]
+fn the_runners_split_status_scores_split() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "split"}),
+        ),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::Split);
+    assert!(!cards[0].outcome.is_failure());
+    assert!(cards[0].classification.is_terminal);
+    assert_eq!(
+        cards[0].classification.category,
+        spiral_core::scorecard::OutcomeCategory::NonFailureStop
+    );
+}
+
+/// The split mark is masked by the run's own negative facts: red CI on
+/// a marked run is a real failure — the agent's word never hides one.
+#[test]
+fn a_split_status_with_negative_facts_is_masked_failed() {
+    for mask in [
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "verdict",
+            json!({"overall": "fail"}),
+        ),
+    ] {
+        let mut spans = vec![sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(5),
+            json!({}),
+        )];
+        spans.push(mask);
+        spans.push(sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "split"}),
+        ));
+        let cards = scorecards(&spans);
+        assert_eq!(cards[0].outcome, Outcome::Failed);
+        assert!(cards[0].classification.is_failure);
+    }
+}
+
+/// The runner's `no_change_needed` spelling (issue #217): the agent's
+/// mark agreeing with the measured no-op scores the same stop the
+/// empty-run gate's own span (issue #257) answers.
+#[test]
+fn the_runners_no_change_needed_status_scores_no_change_needed() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "no_change_needed"}),
+        ),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::NoChangeNeeded);
+    assert!(!cards[0].outcome.is_failure());
+}
+
+/// And the no-change-needed mark is masked by negative facts, exactly
+/// like the split mark.
+#[test]
+fn a_no_change_needed_status_with_negative_facts_is_masked_failed() {
+    let cards = scorecards(&[
+        sp("2026-12-10T09:00:00Z", "run_started", Some(5), json!({})),
+        fact(
+            "2026-12-10T09:30:00Z",
+            "ci_completed",
+            json!({"conclusion": "failure"}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(5),
+            json!({"status": "no_change_needed"}),
+        ),
+    ]);
+    assert_eq!(cards[0].outcome, Outcome::Failed);
+}
+
+/// The classifier's whole table (issue #217): one row per outcome, the
+/// four categories, `is_failure` true exactly for `failed`.
+#[test]
+fn classify_outcome_answers_the_whole_outcome_table() {
+    use spiral_core::scorecard::{classify_outcome, Outcome, OutcomeCategory};
+    let rows = [
+        (Outcome::InFlight, false, false, OutcomeCategory::InProgress),
+        (Outcome::Shipped, false, true, OutcomeCategory::Success),
+        (Outcome::Answered, false, true, OutcomeCategory::Success),
+        (
+            Outcome::Parked,
+            false,
+            true,
+            OutcomeCategory::NonFailureStop,
+        ),
+        (
+            Outcome::PermissionDenied,
+            false,
+            true,
+            OutcomeCategory::NonFailureStop,
+        ),
+        (
+            Outcome::Interrupted,
+            false,
+            true,
+            OutcomeCategory::NonFailureStop,
+        ),
+        (Outcome::Split, false, true, OutcomeCategory::NonFailureStop),
+        (
+            Outcome::NoChangeNeeded,
+            false,
+            true,
+            OutcomeCategory::NonFailureStop,
+        ),
+        (Outcome::Failed, true, true, OutcomeCategory::Failure),
+    ];
+    for (outcome, is_failure, is_terminal, category) in rows {
+        let classification = classify_outcome(outcome);
+        assert_eq!(classification.is_failure, is_failure, "{outcome:?}");
+        assert_eq!(classification.is_terminal, is_terminal, "{outcome:?}");
+        assert_eq!(classification.category, category, "{outcome:?}");
+    }
 }
 
 // --------------------------------------------------- the epoch helper
@@ -802,4 +1324,36 @@ fn scorecard_leaves_the_url_unset_when_the_run_carries_none() {
             as_json
         );
     }
+}
+
+/// The pinned rotation member and its turn (issue #210): read off the
+/// run's own `run_started` span — both fields independently, `None`
+/// on an unpinned run.
+#[test]
+fn the_scorecard_names_the_pinned_member_and_turn() {
+    let pinned = vec![
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(9),
+            json!({"agent": "agent-a", "turn": 3, "model": "ollama-cloud/m"}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(9),
+            json!({"status": "success"}),
+        ),
+    ];
+    let cards = scorecards(&pinned);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].agent.as_deref(), Some("agent-a"));
+    assert_eq!(cards[0].turn, Some(3));
+
+    // The unpinned run (the pre-#210 posture and the duplicate's): the
+    // fields simply stay None.
+    let cards = scorecards(&answered_run(11));
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].agent.is_none());
+    assert!(cards[0].turn.is_none());
 }

@@ -68,6 +68,7 @@ fn job(queued_epoch: f64) -> IntakeJob {
         payload: None,
         owner: None,
         force_start: false,
+        runner: Option::None,
     }
 }
 
@@ -81,23 +82,36 @@ fn home() -> spiral_core::runner::RunnerHome {
         label: "agent-run".into(),
         marker: spiral_core::runner::DEFAULT_MARKER.into(),
         opencode_path: String::new(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
     }
 }
 
 /// A single-model config.
 fn config() -> RunnerConfig {
     RunnerConfig {
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
+        permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        effort: None,
+        advisor: None,
+        advisors: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
+        skills: Default::default(),
+        diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
     }
 }
 
@@ -847,7 +861,8 @@ fn a_timed_out_run_still_reclaims_its_sandbox() {
         outcome,
         spiral_exec::runner::RunOutcome::Finished {
             run: 9,
-            status: "timeout".into()
+            // The limit kill reads as the interrupted stop (issue #217).
+            status: "interrupted".into()
         }
     );
     assert_eq!(
@@ -856,7 +871,9 @@ fn a_timed_out_run_still_reclaims_its_sandbox() {
             "begin".to_string(),
             "lease:sb-fake-1".to_string(),
             "heartbeat".to_string(),
-            "teardown:timeout".to_string()
+            // The teardown key follows the finish's status spelling —
+            // the limit kill is the interrupted stop (issue #217).
+            "teardown:interrupted".to_string()
         ],
         "reclaim in every outcome"
     );

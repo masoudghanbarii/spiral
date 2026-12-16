@@ -41,15 +41,17 @@
 //! spawning (ADR-0001 D2). Time enters through `Msg::Tick` (unix
 //! seconds), never from a clock read here.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use crate::decide::{base_mode, effective_mode, Capability, ACTION_SHADOW, CONTRADICTION};
+use crate::dora::DoraReport;
 use crate::experiment::{experiments_from_spans, Experiment};
 use crate::factory::{Budgets, Factory, Mode};
 use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
+use crate::observability::IntegrationsView;
 use crate::run_summary::{self, SnapshotStatus};
-use crate::scorecard::{attr_str, scorecards, Outcome, Scorecard};
+use crate::scorecard::{attr_arr, attr_str, scorecards, Outcome, Scorecard};
 use crate::signatures::{top_signatures, SignatureCount};
 use crate::span::{ts_key, ItemRef, Span, Stage};
 use crate::stage_history::parse_stage;
@@ -148,13 +150,23 @@ pub fn group_of(state: ItemState) -> StateGroup {
     match state {
         ItemState::Building | ItemState::Verifying => StateGroup::Running,
         // The review gate (issue #129): waiting on a human, not moving.
-        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending => StateGroup::Waiting,
+        // A split (issue #217) waits for the rest of the work the same
+        // way — a partial run is not done and not failed.
+        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending | ItemState::Partial => {
+            StateGroup::Waiting
+        }
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
         | ItemState::Closed
         | ItemState::Answered => StateGroup::Done,
-        ItemState::Failed | ItemState::Parked | ItemState::RolledBack => StateGroup::Attention,
+        // An interrupted run (issue #217) is a non-failure stop, but it
+        // did stop mid-flight with nothing queued after it — the
+        // operator decides whether to rerun. Attention, distinct from
+        // `Failed` everywhere the state spells itself out.
+        ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Interrupted => {
+            StateGroup::Attention
+        }
     }
 }
 
@@ -222,12 +234,23 @@ pub struct FleetRow {
     pub attention: usize,
     /// Every item of the repo, all groups and stateless ones included.
     pub total: usize,
+    /// The row sits on live items (issue #214): `false` for a repo the
+    /// user picked this session whose runner disconnected — the fold
+    /// currently has nothing under it. A zeroed `false` row is the
+    /// chosen repo still on the list, not a live row.
+    pub live: bool,
 }
 
 impl FleetRow {
     /// The glyph of the row's most urgent group (ADR-0001 A2):
     /// attention, then running, then waiting, then done.
     pub fn glyph(&self) -> &'static str {
+        // The chosen repo keeps its row through a runner disconnect
+        // (issue #214): an offline row is marked, not mistaken for a
+        // finished one.
+        if !self.live {
+            return "◌";
+        }
         if self.attention > 0 {
             StateGroup::Attention.glyph()
         } else if self.running > 0 {
@@ -243,7 +266,18 @@ impl FleetRow {
 /// The fleet, one [`FleetRow`] per repo (ADR-0001 A2), sorted by repo.
 /// Items the fold lost the identity of have no repo to sit under and are
 /// skipped. Pure: takes data and returns data.
-pub fn fleet(items: &[ItemView]) -> Vec<FleetRow> {
+///
+/// The known-repo choices (issue #214) are the selection-integrity half:
+/// a repo the user explicitly picked in this session stays in the list
+/// even when a runner disconnect emptied it — the fold's live items
+/// decide nothing about the row's existence. A known repo the store
+/// currently has nothing under shows as a zeroed [`FleetRow`] with
+/// `live: false`; the sidebar keeps its way back to the chosen repo and
+/// the `SetRepo` marks still match, so a disconnect never pushes the
+/// operator towards "All repos" (the wrong-target step) or another
+/// repo's rows. An unknown repo reappears the moment its items do —
+/// pure live data, as before.
+pub fn fleet(items: &[ItemView], known_repos: &BTreeSet<String>) -> Vec<FleetRow> {
     fn record(row: &mut FleetRow, view: &ItemView) {
         row.total += 1;
         if let Some(state) = view.state {
@@ -264,12 +298,26 @@ pub fn fleet(items: &[ItemView]) -> Vec<FleetRow> {
             None => {
                 let mut row = FleetRow {
                     repo: item.repo.clone(),
+                    live: true,
                     ..FleetRow::default()
                 };
                 record(&mut row, view);
                 rows.push(row);
             }
         }
+    }
+    // The user's known choices outlive the store's fold (issue #214):
+    // repositories only live data produces are absent from the rows above;
+    // a known one keeps its row.
+    for repo in known_repos {
+        if rows.iter().any(|row| row.repo == *repo) {
+            continue;
+        }
+        rows.push(FleetRow {
+            repo: repo.clone(),
+            live: false,
+            ..FleetRow::default()
+        });
     }
     rows.sort_by(|a, b| a.repo.cmp(&b.repo));
     rows
@@ -634,6 +682,65 @@ pub fn summary(span: &Span) -> String {
         "action_done" => attr_str(&span.attrs, "capability")
             .map(|capability| format!("{capability} done"))
             .unwrap_or_else(|| "action done".to_string()),
+        "contention" => {
+            // The guard's verdict (issue #224): one line names the
+            // resolution, the contender and the state it was seen in —
+            // the facts the item view folds too.
+            let resolution = attr_str(&span.attrs, "resolution").unwrap_or_else(|| "?".into());
+            let state = attr_str(&span.attrs, "existing_state");
+            let contender = match span.attrs.get("existing_run").and_then(Value::as_u64) {
+                Some(run) => match state.as_deref() {
+                    Some(state) => format!("run {run} ({state})"),
+                    None => format!("run {run}"),
+                },
+                None => match state.as_deref() {
+                    Some(state) => state.to_string(),
+                    None => "the active run".to_string(),
+                },
+            };
+            match span.attrs.get("retired_run").and_then(Value::as_u64) {
+                Some(retired) => {
+                    format!("rerun contended: {resolution} · retired run {retired} · {contender}")
+                }
+                None => format!("rerun contended: {resolution} · {contender}"),
+            }
+        }
+        "base_branch_changed" => {
+            // The context's branch move (issue #224): the old branch and
+            // the new one, beside the run it will affect.
+            match (attr_str(&span.attrs, "old"), attr_str(&span.attrs, "new")) {
+                (Some(old), Some(new)) => format!("base branch {old} → {new}"),
+                (Some(old), None) | (None, Some(old)) => format!("base branch · {old}"),
+                (None, None) => "base branch changed".to_string(),
+            }
+        }
+        // The permission gate's two verdicts (issue #157): the
+        // structured diagnostic reads as words — the capability, the
+        // scope it would have carried, the setting that enables it.
+        "permission_denied" => {
+            let capability = attr_str(&span.attrs, "capability");
+            let scope = attr_str(&span.attrs, "scope");
+            let config_path = attr_str(&span.attrs, "config_path");
+            match (capability, scope, config_path) {
+                (Some(capability), Some(scope), Some(config_path)) => format!(
+                    "permission denied: `{capability}` needs scope `{scope}` \
+                     — enable it at `{config_path}`"
+                ),
+                (Some(capability), None, _) => format!("permission denied: {capability}"),
+                _ => "permission denied".to_string(),
+            }
+        }
+        "permission_granted" => {
+            let capabilities = attr_arr(&span.attrs, "capabilities");
+            let scopes = attr_arr(&span.attrs, "scopes");
+            match (capabilities, scopes) {
+                (Some(capabilities), Some(scopes)) => {
+                    format!("permission granted: {capabilities} · scopes {scopes}")
+                }
+                (Some(capabilities), None) => format!("permission granted: {capabilities}"),
+                _ => "permission granted".to_string(),
+            }
+        }
         other => {
             let attrs = serde_json::to_string(&span.attrs).unwrap_or_default();
             if attrs == "{}" {
@@ -670,7 +777,14 @@ pub fn failure(span: &Span) -> bool {
     match span.kind.as_str() {
         "ci_completed" => attr_str(&span.attrs, "conclusion").as_deref() == Some("failure"),
         "verdict" => attr_str(&span.attrs, "overall").as_deref() == Some("fail"),
-        "action_failed" => true,
+        // The in-run action record (issue #151): `attrs.status` is
+        // authoritative — an explicitly `succeeded` action is not a
+        // failure signature, a failed or ambiguous one is (a record
+        // without a status, the pre-#151 executor dialect, stays one).
+        "action_failed" => attr_str(&span.attrs, "status").as_deref() != Some("succeeded"),
+        // The permission gate's verdict (issue #157): a denial is the
+        // failure class of this run; a grant is never one.
+        "permission_denied" => true,
         _ => false,
     }
 }
@@ -751,13 +865,18 @@ pub fn group_header(group: &TimelineGroup, scorecards: &[Scorecard]) -> String {
     }
 }
 
-/// One [`Outcome`]'s one word (issue #17's outcome vocabulary).
+/// One [`Outcome`]'s one word (issue #17's outcome vocabulary, the
+/// issue #257 classes included).
 fn outcome_word(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::InFlight => "in flight",
         Outcome::Shipped => "shipped",
         Outcome::Parked => "parked",
         Outcome::Answered => "answered",
+        Outcome::PermissionDenied => "permission denied",
+        Outcome::Interrupted => "interrupted",
+        Outcome::Split => "split",
+        Outcome::NoChangeNeeded => "no changes needed",
         Outcome::Failed => "failed",
     }
 }
@@ -1277,6 +1396,74 @@ pub enum Screen {
     /// current handoff pointers, the stage and dispatch counts, and the
     /// rule-creation/deletion form the operator manages them with.
     Triggers,
+    /// The merge-gate tripwire view (issue #235): the committed rule
+    /// set and mode, the glob-gap warnings, and every recorded hold
+    /// and observation — the observe mode's read the operator promotes
+    /// the gate from.
+    MergeGate,
+    /// The DORA metrics view (issue #239): the four delivery metrics —
+    /// lead time, deployment frequency, change failure rate, time to
+    /// restore — folded per repository per ISO week, with the
+    /// incompleteness and unlinked-revert buckets beside them.
+    Dora,
+    /// The integrations console (issue #209): the observability
+    /// catalog's destinations and the fan-out's per-destination
+    /// delivery health, with the transitions-by-state counters.
+    Integrations,
+}
+
+/// The merge-gate screen's rule row (issue #235): core's copy of the
+/// definition's rule — the paint never names the factory types.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergeGateRuleView {
+    /// The rule's id.
+    pub id: String,
+    /// The rule's reason, verbatim.
+    pub reason: String,
+    /// The path globs (empty when the rule matches no paths).
+    pub path_globs: Vec<String>,
+    /// The keyword literals (empty when the rule matches no content).
+    pub content_patterns: Vec<String>,
+    /// The size thresholds, as `+N` / `-N` spellings; `None` when the
+    /// rule carries none.
+    pub max_added: Option<u64>,
+    pub max_removed: Option<u64>,
+    /// The exclude globs.
+    pub exclude_paths: Vec<String>,
+}
+
+/// One recorded gate outcome (issue #235): a hold or an observation —
+/// the item (when the span carried one), the evaluated head, the fired
+/// rule ids, the run and the stamp.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergeGateOutcome {
+    pub item: Option<String>,
+    pub sha: String,
+    pub rules: Vec<String>,
+    pub run: Option<u64>,
+    pub ts: String,
+}
+
+/// The merge-gate screen's data (issue #235): what a
+/// `Msg::MergeGateLoaded` delivered — the committed mode and rules,
+/// the glob-gap warnings of that rule set, and the gate's recorded
+/// outcomes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergeGateView {
+    /// The committed mode, lowercase: `off`, `observe` or `enforce`.
+    /// `off` with no rules is an absent tripwire — the screen says so.
+    pub mode: String,
+    /// The committed rules, in definition order.
+    pub rules: Vec<MergeGateRuleView>,
+    /// The glob-gap warnings (pitfall 7): the known sensitive paths no
+    /// rule's globs cover.
+    pub warnings: Vec<String>,
+    /// Every `merge_gate_held` span, oldest first.
+    pub holds: Vec<MergeGateOutcome>,
+    /// Every `merge_gate_observed` span, oldest first.
+    pub observations: Vec<MergeGateOutcome>,
+    /// How many `merge_gate_evaluated` spans the traces hold.
+    pub evaluations: usize,
 }
 
 /// The triggers screen's data (issue #131): what a `Msg::TriggersLoaded`
@@ -1345,6 +1532,15 @@ pub struct AppState {
     /// sidebar, [`Filter::group`] from the toggles, [`Filter::query`]
     /// from the search field.
     pub filter: Filter,
+    /// The selection-integrity memory (issue #214): every repo the user
+    /// explicitly picked this session (`Msg::SetRepo(Some(..))`), held
+    /// apart from the fold's live items. A load that arrives without a
+    /// chosen repo's items (a runner disconnect) never rewrites
+    /// [`Filter::repo`] and never removes its sidebar row ([`fleet`]
+    /// keeps a `live: false` row) — the user's choice survives the
+    /// disconnect and the reconnect, and no status poll ever retargets
+    /// the list to whatever happens to be live right now.
+    pub known_repos: BTreeSet<String>,
     /// The selected work item, if any — the inspector's subject.
     pub selected: Option<ItemRef>,
     /// The reactor health shown in the top bar.
@@ -1388,6 +1584,15 @@ pub struct AppState {
     /// The trigger rules view (issue #131), once `Msg::TriggersLoaded`
     /// delivered it; `None` until the first load — the screen says so.
     pub triggers: Option<TriggersView>,
+    /// The merge-gate view (issue #235), once `Msg::MergeGateLoaded`
+    /// delivered it; `None` until the first load — the screen says so.
+    pub merge_gate: Option<MergeGateView>,
+    /// The DORA metrics report (issue #239), once `Msg::DoraLoaded`
+    /// delivered it; `None` until the first load — the screen says so.
+    pub dora: Option<DoraReport>,
+    /// The integrations view (issue #209), once `Msg::IntegrationsLoaded`
+    /// delivered it; `None` until the first load — the screen says so.
+    pub integrations: Option<IntegrationsView>,
     /// The selected item's manual-run press (issue #141), still in its
     /// brief confirmation window: the item pressed and the tick it was
     /// pressed at. The button pulses for [`FORCE_START_ACK_SECONDS`]
@@ -1499,6 +1704,16 @@ pub enum Msg {
     /// `Effect::LoadTriggers` finished: the rules view, or the read
     /// error the screen shows.
     TriggersLoaded(Result<TriggersView, String>),
+    /// `Effect::LoadMergeGate` finished (issue #235): the tripwire's
+    /// view, or the read error the screen shows.
+    MergeGateLoaded(Result<MergeGateView, String>),
+    /// `Effect::LoadDora` finished (issue #239): the per-repository
+    /// weekly DORA report, or the read error the screen shows.
+    DoraLoaded(Result<DoraReport, String>),
+    /// `Effect::LoadIntegrations` finished (issue #209): the
+    /// integrations view — the resolved catalog and the fan-out's
+    /// delivery health — or the read error the screen shows.
+    IntegrationsLoaded(Result<IntegrationsView, String>),
     /// The operator typed into the triggers screen's create form: the
     /// whole draft, replaced.
     SetTriggerDraft(TriggerDraft),
@@ -1597,6 +1812,19 @@ pub enum Effect {
     /// handoff pointers and the counts, answered with
     /// `Msg::TriggersLoaded`.
     LoadTriggers,
+    /// Read the merge-gate view (issue #235): the committed mode and
+    /// rules of the checkout's factory, the glob-gap warnings, and the
+    /// gate's recorded outcomes off the traces, answered with
+    /// `Msg::MergeGateLoaded`.
+    LoadMergeGate,
+    /// Read the DORA metrics report (issue #239): the whole trace
+    /// store folded into per-repository ISO-week rows, answered with
+    /// `Msg::DoraLoaded`.
+    LoadDora,
+    /// Read the integrations view (issue #209): the resolved catalog
+    /// plus the persisted delivery health, answered with
+    /// `Msg::IntegrationsLoaded`.
+    LoadIntegrations,
     /// Create one trigger rule through the worker (issue #131): the
     /// rules are configuration, not spans — the app's read-only
     /// contract on the trace store (ADR-0001 D15) constrains the spans
@@ -2025,6 +2253,15 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     effects.push(Effect::LoadDetail(selected.clone()));
                 }
             }
+            // Selection integrity (issue #214): a load is live-availability
+            // data arriving from a status poll. It never rewrites the
+            // user's repo choice or the known-choices memory — a load that
+            // lost the chosen repo's items (its runner disconnected) leaves
+            // `filter.repo` and `known_repos` exactly as they were, and the
+            // sidebar keeps the repo's row (a `live: false` [`FleetRow`]).
+            // The retargeting the pits describe — a poll replacing a
+            // picked choice with what is live right now — cannot happen
+            // from here; only `Msg::SetRepo` rewrites the choice.
             state.items = items;
             effects
         }
@@ -2053,6 +2290,14 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::SetRepo(repo) => {
+            // The selection-integrity rule (issue #214): only the user's
+            // own message rewrites the repo choice. Recording the pick
+            // grows the known-choices memory ([`AppState::known_repos`])
+            // — the sidebar then keeps the repo on the list even when a
+            // later load arrives without it.
+            if let Some(repo) = &repo {
+                state.known_repos.insert(repo.clone());
+            }
             state.filter.repo = repo;
             // The visible list loses nothing the fold can recompute; no
             // effect (a reload) is needed for a pure re-filter.
@@ -2241,6 +2486,39 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // (run `spiral triggers up`) instead of a view — keep the
             // last good view so a transient read failure does not blank
             // the screen.
+            Vec::new()
+        }
+        Msg::MergeGateLoaded(Ok(view)) => {
+            // A fresh view replaces everything the screen holds.
+            state.merge_gate = Some(view);
+            Vec::new()
+        }
+        Msg::MergeGateLoaded(Err(_)) => {
+            // The view does not read: the screen shows the hint instead
+            // — keep the last good view so a transient read failure
+            // does not blank the screen.
+            Vec::new()
+        }
+        Msg::DoraLoaded(Ok(report)) => {
+            // A fresh report replaces everything the screen holds.
+            state.dora = Some(report);
+            Vec::new()
+        }
+        Msg::DoraLoaded(Err(_)) => {
+            // The report does not read: the screen shows the hint
+            // instead — keep the last good report so a transient read
+            // failure does not blank the screen.
+            Vec::new()
+        }
+        Msg::IntegrationsLoaded(Ok(view)) => {
+            // A fresh view replaces everything the screen holds.
+            state.integrations = Some(view);
+            Vec::new()
+        }
+        Msg::IntegrationsLoaded(Err(_)) => {
+            // The view does not read: the screen shows the hint
+            // instead — keep the last good view so a transient read
+            // failure does not blank the screen.
             Vec::new()
         }
         Msg::SetTriggerDraft(draft) => {
@@ -2660,6 +2938,7 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
             "show_factory" => show_screen(state, Screen::Factory),
             "show_triggers" => show_screen(state, Screen::Triggers),
             "show_work_items" => show_screen(state, Screen::WorkItems),
+            "show_integrations" => show_screen(state, Screen::Integrations),
             _ => Vec::new(),
         }
     }
@@ -2685,6 +2964,12 @@ fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
         vec![Effect::LoadFactory]
     } else if screen == Screen::Triggers {
         vec![Effect::LoadTriggers]
+    } else if screen == Screen::MergeGate {
+        vec![Effect::LoadMergeGate]
+    } else if screen == Screen::Dora {
+        vec![Effect::LoadDora]
+    } else if screen == Screen::Integrations {
+        vec![Effect::LoadIntegrations]
     } else {
         Vec::new()
     }
@@ -2801,13 +3086,17 @@ fn step_selection(state: &mut AppState, direction: isize) {
 pub fn glyph(state: ItemState) -> &'static str {
     match state {
         ItemState::Building | ItemState::Verifying => "●",
-        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending => "○",
+        // A split (issue #217) waits for the rest of its work.
+        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending | ItemState::Partial => "○",
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
         | ItemState::Closed
         | ItemState::Answered => "✓",
-        ItemState::Failed | ItemState::Parked | ItemState::RolledBack => "⚡",
+        // An interrupted run (issue #217) needs the operator.
+        ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Interrupted => {
+            "⚡"
+        }
     }
 }
 
@@ -3224,7 +3513,7 @@ mod tests {
             view("a/spiral#14", None, "2026-12-01T05:00:00Z"),
         ];
 
-        let rows = fleet(&items);
+        let rows = fleet(&items, &BTreeSet::new());
         assert_eq!(rows.len(), 2, "one row per repo");
 
         // Sorted by repo: acme before spiral.
@@ -3257,16 +3546,28 @@ mod tests {
     #[test]
     fn fleet_glyph_walks_the_urgency_order() {
         // Attention first …
-        let parked = fleet(&[view("r/x#1", Some(ItemState::Parked), TS)]);
+        let parked = fleet(
+            &[view("r/x#1", Some(ItemState::Parked), TS)],
+            &BTreeSet::new(),
+        );
         assert_eq!(parked[0].glyph(), "⚡");
         // … then running, over waiting and done …
-        let building = fleet(&[view("r/x#1", Some(ItemState::Building), TS)]);
+        let building = fleet(
+            &[view("r/x#1", Some(ItemState::Building), TS)],
+            &BTreeSet::new(),
+        );
         assert_eq!(building[0].glyph(), "●");
         // … then waiting …
-        let queued = fleet(&[view("r/x#1", Some(ItemState::Queued), TS)]);
+        let queued = fleet(
+            &[view("r/x#1", Some(ItemState::Queued), TS)],
+            &BTreeSet::new(),
+        );
         assert_eq!(queued[0].glyph(), "○");
         // … and done last.
-        let done = fleet(&[view("r/x#1", Some(ItemState::Merged), TS)]);
+        let done = fleet(
+            &[view("r/x#1", Some(ItemState::Merged), TS)],
+            &BTreeSet::new(),
+        );
         assert_eq!(done[0].glyph(), "✓");
     }
 
@@ -3277,7 +3578,104 @@ mod tests {
             state: Some(ItemState::Building),
             ..Default::default()
         }];
-        assert!(fleet(&items).is_empty(), "no repo to sit under, no row");
+        assert!(
+            fleet(&items, &BTreeSet::new()).is_empty(),
+            "no repo to sit under, no row"
+        );
+    }
+
+    // ----------------------------------------------- selection integrity
+    // (issue #214): the user's repository choices are known choices,
+    // held apart from the fold's live availability. A runner disconnect
+    // empties the store's rows; the choice, its known row and the
+    // selection survive it, and nothing retargets to the live repos.
+
+    #[test]
+    fn fleet_keeps_a_known_repo_after_a_disconnect() {
+        // The runner disconnected: the fold has no row under `acme`.
+        let items = vec![view("a/spiral#11", Some(ItemState::Building), TS)];
+        let known = BTreeSet::from(["acme".to_string()]);
+        let rows = fleet(&items, &known);
+        assert_eq!(rows.len(), 2, "the chosen repo keeps its row");
+        assert_eq!(rows[0].repo, "acme");
+        assert!(!rows[0].live, "an empty known row is the offline shape");
+        assert_eq!(
+            (
+                rows[0].running,
+                rows[0].waiting,
+                rows[0].attention,
+                rows[0].total
+            ),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(rows[1].repo, "spiral");
+        assert!(rows[1].live, "a row over items is live");
+    }
+
+    #[test]
+    fn fleet_drops_no_live_rows_for_unknown_repos() {
+        // The known memory decides nothing about a repo live data
+        // never produced: without a known choice the fold behaves
+        // exactly as before (issue #214's guard is additive).
+        let items = vec![view("a/spiral#11", Some(ItemState::Building), TS)];
+        let rows = fleet(&items, &BTreeSet::new());
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].live);
+    }
+
+    #[test]
+    fn an_offline_known_row_is_marked_not_mistaken_for_done() {
+        // The disconnect's zeroed row carries the offline glyph, not
+        // the done glyph — a runner's absence is not a success (issue
+        // #214).
+        let known = BTreeSet::from(["acme".to_string()]);
+        let rows = fleet(&[], &known);
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].live);
+        assert_eq!(rows[0].glyph(), "◌");
+    }
+
+    #[test]
+    fn set_repo_records_the_choice_and_loads_never_rewrite_it() {
+        let mut state = AppState::default();
+        update(&mut state, Msg::SetRepo(Some("acme".into())));
+        assert!(
+            state.known_repos.contains("acme"),
+            "the pick is the known memory's entry"
+        );
+        // The runner disconnects: the next load arrives without any
+        // `acme` item, and the user's choice stands. No poll and no
+        // fold rewrites it (issue #214).
+        let items = vec![view("a/spiral#11", Some(ItemState::Building), TS)];
+        update(&mut state, Msg::ItemsLoaded(items));
+        assert_eq!(state.filter.repo.as_deref(), Some("acme"));
+        assert!(state.known_repos.contains("acme"));
+        // The reconnect arrives the same way: the old choice still
+        // holds, and a live `acme` row is back.
+        update(
+            &mut state,
+            Msg::ItemsLoaded(vec![view("b/acme#3", Some(ItemState::Building), TS)]),
+        );
+        assert_eq!(state.filter.repo.as_deref(), Some("acme"));
+        assert!(state.known_repos.contains("acme"));
+    }
+
+    #[test]
+    fn a_disconnected_choice_gathers_no_live_items() {
+        // The chosen repo is empty; the central panel answers with its
+        // own rows only — the never-retarget rule. The user sees an
+        // empty list, never another repo's items.
+        let known = BTreeSet::from(["acme".to_string()]);
+        assert!(known.contains("acme"));
+        let items = vec![view("a/spiral#11", Some(ItemState::Building), TS)];
+        let filter = Filter {
+            repo: Some("acme".into()),
+            ..Filter::default()
+        };
+        assert!(
+            visible(&items, &filter).is_empty(),
+            "the empty choice shows nothing else"
+        );
     }
 
     #[test]
@@ -3826,6 +4224,14 @@ mod tests {
             None,
             json!({})
         )));
+        // The issue-#151 record's explicit `succeeded` status: recorded,
+        // but not a failure signature.
+        assert!(!failure(&sp(
+            "2026-12-01T09:20:00Z",
+            "action_failed",
+            None,
+            json!({ "status": "succeeded" })
+        )));
         // None of the usual happy-path spans.
         assert!(!failure(&sp(
             "2026-12-01T09:00:00Z",
@@ -3993,6 +4399,10 @@ mod tests {
             Outcome::Shipped => "shipped",
             Outcome::Parked => "parked",
             Outcome::Answered => "answered",
+            Outcome::PermissionDenied => "permission denied",
+            Outcome::Interrupted | Outcome::NoChangeNeeded | Outcome::Split => {
+                unreachable!("the folded run below is failed")
+            }
             Outcome::Failed => "failed",
         };
         assert_eq!(group_header(&groups[0], &cards), format!("Run 11 · {word}"));
@@ -4085,6 +4495,10 @@ mod tests {
                     Outcome::Shipped => "shipped",
                     Outcome::Parked => "parked",
                     Outcome::Answered => "answered",
+                    Outcome::PermissionDenied => "permission denied",
+                    Outcome::Interrupted | Outcome::NoChangeNeeded | Outcome::Split => {
+                        unreachable!("the folded run below is failed")
+                    }
                     Outcome::Failed => "failed",
                 }
             )
@@ -5002,11 +5416,15 @@ mod tests {
             run: 1,
             factory: factory.to_string(),
             model: None,
+            agent: None,
+            turn: None,
             fallbacks: 0,
             ci_runs: 0,
             ci_red: 0,
             first_pass_ci: None,
             verdicts_failed: 0,
+            action_failures: 0,
+            action_ambiguous: 0,
             duration_s: None,
             time_to_green_s: None,
             outcome: if shipped {
@@ -5014,10 +5432,19 @@ mod tests {
             } else {
                 Outcome::InFlight
             },
+            classification: crate::scorecard::classify_outcome(if shipped {
+                Outcome::Shipped
+            } else {
+                Outcome::InFlight
+            }),
             finished_ts: Some(finished_ts.to_string()),
             escaped: false,
             source_identity: None,
             issue_url: None,
+            failure_reason: None,
+            failed_step: None,
+            runner: None,
+            owner: None,
         }
     }
 

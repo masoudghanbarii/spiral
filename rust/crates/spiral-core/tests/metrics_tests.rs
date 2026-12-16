@@ -33,18 +33,27 @@ fn card(
         run: 1,
         factory: factory.to_string(),
         model: None,
+        agent: None,
+        turn: None,
         fallbacks: 0,
         ci_runs: 0,
         ci_red: 0,
         first_pass_ci,
         verdicts_failed,
+        action_failures: 0,
+        action_ambiguous: 0,
         duration_s,
         time_to_green_s: None,
         outcome,
+        classification: spiral_core::scorecard::classify_outcome(outcome),
         finished_ts: finished_ts.map(String::from),
         escaped,
         source_identity: None,
         issue_url: None,
+        failure_reason: None,
+        failed_step: None,
+        runner: None,
+        owner: None,
     }
 }
 
@@ -172,6 +181,11 @@ fn fleet_metrics_computes_every_field() {
         near(metrics.fail_rate.expect("rate set"), 1.0 / 6.0),
         "fail_rate"
     );
+    // no change and interrupted (issue #257): the window has neither
+    // class yet — both rates are defined and zero, never hidden behind
+    // a null.
+    assert_eq!(metrics.no_change_rate, Some(0.0));
+    assert_eq!(metrics.interrupted_rate, Some(0.0));
     // escaped: 1 escaped shipped run of 3.
     assert!(
         near(metrics.escaped_defect_rate.expect("rate set"), 1.0 / 3.0),
@@ -200,6 +214,9 @@ fn fleet_metrics_computes_every_field() {
             "verifier_pass_rate",
             "park_rate",
             "fail_rate",
+            "no_change_rate",
+            "interrupted_rate",
+            "split_rate",
             "escaped_defect_rate",
             "runs_per_shipped_item",
             "median_duration_s",
@@ -219,6 +236,9 @@ fn empty_input_has_null_rates() {
     assert_eq!(metrics.verifier_pass_rate, None);
     assert_eq!(metrics.park_rate, None);
     assert_eq!(metrics.fail_rate, None);
+    assert_eq!(metrics.no_change_rate, None);
+    assert_eq!(metrics.interrupted_rate, None);
+    assert_eq!(metrics.split_rate, None);
     assert_eq!(metrics.escaped_defect_rate, None);
     assert_eq!(metrics.runs_per_shipped_item, None);
     assert_eq!(metrics.median_duration_s, None);
@@ -247,6 +267,8 @@ fn zero_denominator_rates_are_null() {
     assert_eq!(metrics.first_pass_ci_rate, None);
     assert_eq!(metrics.fail_rate, Some(1.0), "the failed run over itself");
     assert_eq!(metrics.park_rate, Some(0.0));
+    assert_eq!(metrics.no_change_rate, Some(0.0));
+    assert_eq!(metrics.interrupted_rate, Some(0.0));
 
     // A shipped run with no verdict data: verifier rate is defined (0
     // failed verdicts), the escaped rate is defined (0.0), the CI rate
@@ -287,6 +309,112 @@ fn in_flight_runs_are_excluded_from_every_field() {
     // All in flight: the same as an empty input.
     let only_inflight = vec![inflight("c/sp#9", "F1"), inflight("c/sp#9", "F1")];
     assert_eq!(fleet_metrics(&only_inflight), fleet_metrics(&[]));
+}
+
+/// The issue #257 classes are non-failure stops: interrupted and
+/// no-change-needed runs stay in the window (an interrupted run "in
+/// flight" forever would hide from every rate) but never count as
+/// failures — they bucket into their own rates instead.
+#[test]
+fn interrupted_and_no_change_are_stops_never_failures() {
+    // Two interrupted runs, one no-change run: three window runs, no
+    // failure anywhere, both stops visible in their own rates.
+    let cards = vec![
+        card(
+            "a/sp#1",
+            "F1",
+            Outcome::Interrupted,
+            None,
+            None,
+            0,
+            false,
+            None,
+        ),
+        card(
+            "a/sp#2",
+            "F1",
+            Outcome::Interrupted,
+            None,
+            None,
+            0,
+            false,
+            None,
+        ),
+        card(
+            "b/sp#3",
+            "F2",
+            Outcome::NoChangeNeeded,
+            Some("2026-12-01T10:00:00Z"),
+            None,
+            0,
+            false,
+            Some(60.0),
+        ),
+    ];
+    let metrics = fleet_metrics(&cards);
+    assert_eq!(metrics.runs, 3, "the stops are window members");
+    assert_eq!(metrics.fail_rate, Some(0.0), "a stop is not a failure");
+    assert!(metrics.no_change_rate.is_some_and(|r| near(r, 1.0 / 3.0)));
+    assert!(metrics.interrupted_rate.is_some_and(|r| near(r, 2.0 / 3.0)));
+
+    // An interrupted-only window is rated — never the empty-input shape
+    // an in-flight-only window is.
+    let only_interrupted = vec![inflight("c/sp#9", "F1"), cards[0].clone()];
+    let metrics = fleet_metrics(&only_interrupted);
+    assert_eq!(metrics.runs, 1);
+    assert_eq!(metrics.interrupted_rate, Some(1.0));
+    assert_eq!(metrics.fail_rate, Some(0.0));
+}
+
+/// The split class (issue #217) mirrors the interrupted one: splits
+/// stay in the window, never count as failures, and bucket into their
+/// own `split_rate` beside the issue #257 rates.
+#[test]
+fn splits_are_stops_never_failures_and_rate_on_their_own() {
+    let cards = vec![
+        card(
+            "a/sp#1",
+            "F1",
+            Outcome::Split,
+            Some("2026-12-01T10:00:00Z"),
+            None,
+            0,
+            false,
+            Some(120.0),
+        ),
+        card(
+            "a/sp#2",
+            "F2",
+            Outcome::Split,
+            Some("2026-12-01T11:00:00Z"),
+            None,
+            0,
+            false,
+            Some(90.0),
+        ),
+        card(
+            "b/sp#3",
+            "F2",
+            Outcome::Failed,
+            Some("2026-12-01T12:00:00Z"),
+            Some(false),
+            1,
+            false,
+            Some(100.0),
+        ),
+    ];
+    let metrics = fleet_metrics(&cards);
+    assert_eq!(metrics.runs, 3, "the split stays a window member");
+    assert!(metrics.fail_rate.is_some_and(|r| near(r, 1.0 / 3.0)));
+    assert!(metrics.split_rate.is_some_and(|r| near(r, 2.0 / 3.0)));
+
+    // A split-only window is rated too — the rate never reads as the
+    // empty-input shape.
+    let only_split = vec![cards[0].clone()];
+    let metrics = fleet_metrics(&only_split);
+    assert_eq!(metrics.runs, 1);
+    assert_eq!(metrics.split_rate, Some(1.0));
+    assert_eq!(metrics.fail_rate, Some(0.0));
 }
 
 /// The median of an even number of values is the mean of the two middle
@@ -344,6 +472,32 @@ fn missing_escaped_field_treated_as_false() {
     let metrics = fleet_metrics(&[card]);
     assert_eq!(metrics.escaped_defect_rate, Some(0.0));
     assert_eq!(metrics.items_shipped, 1);
+}
+
+/// A pre-#217 scorecard (no `classification` field) parses too (issue
+/// #217): the missing field deserialises as the neutral in-flight
+/// default — never a fabricated failure — while a re-folded card always
+/// writes the real one.
+#[test]
+fn missing_classification_field_treated_as_neutral() {
+    let without_classification = serde_json::json!({
+        "item": "a/sp#1", "run": 1, "factory": "F1", "model": null,
+        "fallbacks": 0, "ci_runs": 1, "ci_red": 0, "first_pass_ci": true,
+        "verdicts_failed": 0, "duration_s": 10.0, "time_to_green_s": 5.0,
+        "outcome": "shipped", "escaped": false,
+        "finished_ts": "2026-12-01T10:00:00Z",
+    });
+    let card: Scorecard = serde_json::from_str(without_classification.to_string().as_str())
+        .expect("the pre-#217 shape parses");
+    assert_eq!(
+        card.classification,
+        spiral_core::scorecard::OutcomeClassification {
+            is_failure: false,
+            is_terminal: false,
+            category: spiral_core::scorecard::OutcomeCategory::InProgress,
+        },
+        "the neutral default, never a fabricated failure"
+    );
 }
 
 /// `last_n_items` selects by item, not by run: every run of a selected

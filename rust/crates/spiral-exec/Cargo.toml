@@ -10,9 +10,15 @@ serde_json = "1"
 toml = "0.9"
 spiral-core = { path = "../spiral-core" }
 spiral-store = { path = "../spiral-store" }
+# issue #156: the bounded-run poll loop drives the injectable clock —
+# the wall clock ships (`WallClock`), the tests inject the virtual one,
+# so the suite's timing never leans on real time. A workspace path
+# crate: std only, no third-party code (ADR-0001 D13).
+spiral-test-timing = { path = "../spiral-test-timing" }
 
 # Third-party dependencies stay within the ADR-0001 D13 list (serde /
 # serde_json / toml); spiral-exec needs serde_json for the gh --json output.
 
 [dev-dependencies]
 tempfile = "3"
+spiral-test-timing = { path = "../spiral-test-timing" }

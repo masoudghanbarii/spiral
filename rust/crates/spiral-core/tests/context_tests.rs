@@ -38,6 +38,7 @@ fn job() -> spiral_core::runner::BuilderJob {
         event: "issues".into(),
         action: "opened".into(),
         comment: None,
+        follow_up: None,
     }
 }
 
@@ -52,6 +53,7 @@ fn config() -> ContextConfig {
         capability_modes: [("verify".to_string(), "shadow".to_string())]
             .into_iter()
             .collect(),
+        runbook_scheduled: None,
     }
 }
 
@@ -90,6 +92,7 @@ fn trail() -> Vec<Span> {
             None,
             None,
             None,
+            None,
             "2026-12-10T20:57:10Z",
             VERSION,
         ),
@@ -119,6 +122,8 @@ fn trail() -> Vec<Span> {
             "20261210T205655Z-run7-spiral-i41.log",
             "2026-12-10T22:00:00Z",
             VERSION,
+            None,
+            None,
             None,
             None,
             None,
@@ -617,5 +622,76 @@ fn the_empty_override_reason_is_one_public_constant() {
     assert_eq!(
         spiral_core::context::EMPTY_OVERRIDE_REASON,
         "empty_override"
+    );
+}
+
+// ----------------------------------------------------- envelope (issue #153)
+
+#[test]
+fn the_envelope_serializes_without_the_new_keys_when_no_skill_rode() {
+    // Backward compatibility (issue #153): the default envelope — no
+    // skill selected, no principles — serializes to exactly the keys
+    // issue #136's shape has; the routing fields exist only when a
+    // selection rode.
+    use spiral_core::context::{assemble, ContextConfig};
+    use spiral_core::runner::BuilderJob;
+    let job = BuilderJob {
+        repo: "masoudghanbarii/spiral".into(),
+        number: 153,
+        issue_url: None,
+        title: "The skill registry".into(),
+        state: "open".into(),
+        author: "masoudghanbarii".into(),
+        labels: vec!["enhancement".into()],
+        assignees: vec![],
+        body: "## Acceptance criteria\n- [x] one".into(),
+        event: "issues".into(),
+        action: "opened".into(),
+        comment: None,
+        follow_up: None,
+    };
+    let envelope = assemble(
+        &job,
+        None,
+        &[],
+        ContextConfig {
+            prompt_budget_chars: 1,
+            run_timeout_seconds: 1,
+            model_chain: vec![],
+            factory_version: "factory-x".into(),
+            frozen_paths: vec![],
+            capability_modes: Default::default(),
+            runbook_scheduled: None,
+        },
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&envelope).expect("serializes"))
+            .expect("the envelope is JSON");
+    assert!(json.get("skill").is_none(), "{json}");
+    assert!(json.get("principles").is_none(), "no principles key either");
+
+    // The injection sets them once the router decided.
+    let mut envelope = envelope;
+    let decision = spiral_core::skills::SkillDecision::Selected {
+        name: "plan-feature".into(),
+        version: 1,
+        description: "the feature skill".into(),
+        condition: 1,
+        stop_rules: vec!["state(merged)".into()],
+    };
+    spiral_core::skills::inject(&mut envelope, &decision, &[]);
+    let json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&envelope).expect("serializes"))
+            .expect("the envelope is JSON");
+    assert_eq!(json["skill"]["name"], "plan-feature");
+    assert_eq!(json["skill"]["condition"], 1);
+    assert!(json.get("principles").is_none(), "no principles, no key");
+    // And the JSON round-trips back into the envelope type.
+    let back: spiral_core::context::ContextEnvelope =
+        serde_json::from_value(json["skill"].as_object().map(|_| json.clone()).unwrap())
+            .expect("the extended envelope deserializes");
+    assert_eq!(
+        back.skill.as_ref().expect("the skill rode").name,
+        "plan-feature"
     );
 }

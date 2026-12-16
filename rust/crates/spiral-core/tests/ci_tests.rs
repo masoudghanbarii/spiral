@@ -354,8 +354,8 @@ fn the_committed_check_identifiers_resolve_in_this_checkout() {
     let members = workspace_members(&manifest_text);
     assert_eq!(
         members.len(),
-        5,
-        "the workspace declares its five members: {members:?}"
+        6,
+        "the workspace declares its six members: {members:?}"
     );
     // Each member is a real crate directory of the `rust/` workspace.
     for member in &members {

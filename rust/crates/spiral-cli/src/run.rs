@@ -106,6 +106,9 @@ pub fn run(flags: &[String]) -> i32 {
     let home = spiral_home();
     let agent = OpenCodeRunner::from_home(&home);
     let prober = CurlProber::new();
+    // The required-check readiness warning of issue #237: once per
+    // process, on the first pass that has in-flight work.
+    let mut required_check_warned = false;
     loop {
         // 1. Load the factory. An invalid factory is a configuration
         // problem, not a retry: print it and exit 2 (issue #26).
@@ -150,13 +153,65 @@ pub fn run(flags: &[String]) -> i32 {
                 &factory.trusted_authors,
                 &views,
                 &factory_version,
+                factory.flags.as_ref(),
+                factory.confidence_gate.as_ref(),
                 &now,
             );
+            // The required-check readiness warning (issue #237): the
+            // verifier's verdict holds a merge only while branch
+            // protection requires the `spiral/verify` status check. Once
+            // per process, when in-flight work exists (an empty store's
+            // pass reads nothing and calls nothing), each target with
+            // in-flight work is read; a missing or unreadable required
+            // check warns — the operator's factory-definition duty, the
+            // run never fails on it.
+            if !views.is_empty() && !required_check_warned {
+                required_check_warned = true;
+                warn_required_checks(&gh, &factory, &views);
+            }
             if report.errors > 0 {
                 eprintln!(
                     "spiral run: GitHub ingest had {} item error(s)",
                     report.errors
                 );
+            }
+        }
+
+        // 2c. The Git sync plane's reconciliation (issue #182): the
+        // bounded pass over the open PR rows, due-gated by the reconcile
+        // state's own gap and backoff. The `sync/` artifact's absence is
+        // silence (the observe-first activation, `spiral sync up`); a
+        // replica holding the coordination lock skips the pass and the
+        // next one takes it.
+        let sync_store = spiral_store::sync::SyncStore::open(&home);
+        if sync_store.present() {
+            // The sync store's fold: the same one-pass read the ingest
+            // ran above (the batch layer's query), now for the reconcile
+            // decisions of this pass.
+            if let Ok(views) = views_from_store(&store) {
+                match spiral_exec::sync_reconcile::run_reconcile_pass(
+                    spiral_exec::sync_reconcile::ReconcilePass {
+                        store: &store,
+                        sync_store: &sync_store,
+                        gh: &gh,
+                        targets: &factory.target,
+                        views: &views,
+                        bounds: spiral_core::sync::ReconcileBounds::default(),
+                        force: false,
+                        now: spiral_core::scorecard::rfc3339_utc_to_epoch(&now).unwrap_or_default(),
+                        now_utc: &now,
+                        factory_version: &factory_version,
+                    },
+                ) {
+                    Ok(report) if report.has_errors() => {
+                        eprintln!(
+                            "spiral run: reconcile surfaced {} sync error row(s)",
+                            report.errors.len()
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!("spiral run: reconcile: {e}"),
+                }
             }
         }
 
@@ -174,6 +229,50 @@ pub fn run(flags: &[String]) -> i32 {
         // the pass's span history feeds the verdict rules (issue #29).
         let (done_keys, evidence) = action_history(&store);
         let mut actions = decide::decide(&views, &done_keys, &evidence, &factory);
+        // 4b. The delivery playbook's gate (issue #231): every folded
+        // item the gate currently refuses — a blocking step without a
+        // passing outcome for its head SHA — gets its refusal span in
+        // the store, deduped by id, so the evidence of the later passes
+        // carries the hold whatever the parked decision did. Recorded
+        // before the actions execute, exactly like the decisions above.
+        if let Some(playbook) = factory
+            .runbook
+            .as_ref()
+            .and_then(|book| book.delivery.as_ref())
+        {
+            for (item, view) in &views {
+                let Some(sha) = view.head_sha.as_deref().filter(|sha| !sha.is_empty()) else {
+                    continue;
+                };
+                let gate = spiral_core::runbook::check_delivery_gate(
+                    playbook,
+                    &spiral_core::runbook::item_spans(&evidence, item),
+                    sha,
+                );
+                let span = match spiral_core::runbook::gate_blocked_span(
+                    &gate,
+                    item,
+                    sha,
+                    &now,
+                    &factory_version,
+                ) {
+                    Some(span) => span,
+                    None => continue,
+                };
+                match store.append(&span) {
+                    Ok(AppendStatus::Appended) => eprintln!(
+                        "spiral run: runbook gate refused {}: {}",
+                        item,
+                        span.attrs
+                            .get("reason")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(""),
+                    ),
+                    Ok(AppendStatus::Duplicate) => {}
+                    Err(e) => eprintln!("spiral run: runbook gate span: {e}"),
+                }
+            }
+        }
         // 4b. The post-release watch (issue #34, ADR-0001 D7): probes,
         // rollbacks, healthy confirmations and rollback issues per
         // watched target, decided from the same span history — its
@@ -206,7 +305,7 @@ pub fn run(flags: &[String]) -> i32 {
             // is decided into this loop, and the catalog seals one if
             // it ever is.
             let run_ctx = RunContext::guarded(mode, scope.iter().cloned());
-            match executor::execute(
+            let outcome = executor::execute(
                 action,
                 &run_ctx,
                 &store,
@@ -218,7 +317,22 @@ pub fn run(flags: &[String]) -> i32 {
                 &now,
                 &factory_version,
                 None,
-            ) {
+            );
+            // The delivery playbook's review outcomes (issue #231): a
+            // verifier pass that judged is the verify stage's fresh,
+            // distinct-agent review the playbook's independent-review
+            // steps ask for. Its verdict — read off the trail the
+            // executor just wrote — records one passing (or failing)
+            // outcome per blocking review step, head SHA stamped, so
+            // the gate either holds on an honest failure or releases
+            // on the next fold. A factory without a playbook records
+            // nothing.
+            if let (Action::RunVerifier { item, sha, .. }, executor::Outcome::Done) =
+                (action, &outcome)
+            {
+                record_review_outcomes(&factory, &store, item, sha, &now, &factory_version);
+            }
+            match outcome {
                 Outcome::Done => done += 1,
                 Outcome::Shadow => shadow += 1,
                 Outcome::Failed => failed += 1,
@@ -294,22 +408,49 @@ pub fn run(flags: &[String]) -> i32 {
         // `improve.every_hours`, read from the newest `analysis_run`
         // span. The pass reuses the analyze command's flow, under the
         // improve capability's effective mode; its counts ride in the
-        // pass's own `analysis_run` span only.
+        // pass's own `analysis_run` span only. The RSI runbook's
+        // circuit breakers (issue #231) read the pass first: a tripped
+        // breaker parks the loop with its reason span and starts
+        // nothing, until the state folds back under the thresholds.
         if spiral_core::signatures::analysis_due(&evidence, &now, factory.improve.every_hours) {
-            let counts = crate::analyze::analyze_pass(
-                &store,
-                &gh,
-                &agent,
-                &factory,
-                &factory_version,
-                &now,
-                false,
-            );
-            if counts.opened > 0 || counts.shadow > 0 || counts.failed > 0 {
-                eprintln!(
-                    "spiral run: analysis opened {}, shadowed {}, failed {} (unusable {}, rejected {})",
-                    counts.opened, counts.shadow, counts.failed, counts.unusable, counts.rejected
-                );
+            let mut rsi_reason = None;
+            if let Some(rsi) = factory.runbook.as_ref().and_then(|book| book.rsi.as_ref()) {
+                let state = spiral_core::runbook::rsi_state_from_spans(&evidence);
+                if let spiral_core::runbook::CircuitGate::Tripped { reason } =
+                    spiral_core::runbook::check_rsi_runbook(rsi, &state)
+                {
+                    rsi_reason = Some(reason);
+                }
+            }
+            match rsi_reason {
+                Some(reason) => {
+                    let span =
+                        spiral_core::runbook::rsi_parked_span(&reason, &now, &factory_version);
+                    match store.append(&span) {
+                        Ok(AppendStatus::Appended) => {
+                            eprintln!("spiral run: rsi loop parked: {reason}")
+                        }
+                        Ok(AppendStatus::Duplicate) => {}
+                        Err(e) => eprintln!("spiral run: rsi parked span: {e}"),
+                    }
+                }
+                None => {
+                    let counts = crate::analyze::analyze_pass(
+                        &store,
+                        &gh,
+                        &agent,
+                        &factory,
+                        &factory_version,
+                        &now,
+                        false,
+                    );
+                    if counts.opened > 0 || counts.shadow > 0 || counts.failed > 0 {
+                        eprintln!(
+                            "spiral run: analysis opened {}, shadowed {}, failed {} (unusable {}, rejected {})",
+                            counts.opened, counts.shadow, counts.failed, counts.unusable, counts.rejected
+                        );
+                    }
+                }
             }
         }
 
@@ -381,15 +522,18 @@ pub(crate) fn factory_scope(factory: &Factory) -> BTreeSet<String> {
 /// repeat effect from happening. The release decisions read the span
 /// history too, for the soaked items and the last rollback (issue #33).
 pub(crate) fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>) {
-    let mut spans = Vec::new();
-    match store.list_items() {
-        Ok(items) => {
-            for item in items {
-                spans.extend(store.read_item(&item).spans);
-            }
+    let mut spans = match store.read_all_items() {
+        Ok(batch) => batch
+            .into_spans()
+            .0
+            .into_values()
+            .flatten()
+            .collect::<Vec<Span>>(),
+        Err(e) => {
+            eprintln!("spiral run: could not list work items: {e}");
+            Vec::new()
         }
-        Err(e) => eprintln!("spiral run: could not list work items: {e}"),
-    }
+    };
     // The fleet file holds the item-less spans — the watch's probes and
     // deploy facts, and the watch actions' own key-guarding spans
     // (issue #34) — and they decide like any other span.
@@ -405,6 +549,114 @@ pub(crate) fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>)
         }
     }
     (done_keys, spans)
+}
+
+/// The delivery playbook's review outcomes (issue #231): read the
+/// verdict the just-finished verifier pass wrote for the item's head
+/// SHA off the trace, and record one `runbook_step` outcome per
+/// blocking independent-review step the factory's playbook declares —
+/// passed when the verdict judged in the item's favor, failed when it
+/// did not — head SHA stamped, deduplicated by the span id. A factory
+/// without a playbook (or a pass the store could not re-read) records
+/// nothing: a step outcome exists only when a step was actually
+/// judged.
+fn record_review_outcomes(
+    factory: &Factory,
+    store: &TraceStore,
+    item: &ItemRef,
+    sha: &str,
+    now: &str,
+    factory_version: &str,
+) {
+    let Some(playbook) = factory
+        .runbook
+        .as_ref()
+        .and_then(|runbook| runbook.delivery.as_ref())
+        .filter(|playbook| {
+            playbook.steps.iter().any(|step| {
+                step.step_type == spiral_core::runbook::StepType::IndependentReview
+                    && step.gate == spiral_core::runbook::GatePolicy::Block
+            })
+        })
+    else {
+        return;
+    };
+    let spans = store.read_item(item).spans;
+    let passed = spiral_core::runbook::item_spans(&spans, item)
+        .iter()
+        .filter(|span| span.attrs.get("sha").and_then(Value::as_str) == Some(sha))
+        .filter_map(spiral_core::verify::verdict_from_span)
+        .next_back()
+        .map(|verdict| {
+            matches!(
+                verdict.overall,
+                spiral_core::verify::Overall::Pass | spiral_core::verify::Overall::Skipped
+            )
+        });
+    let Some(passed) = passed else {
+        return;
+    };
+    for span in spiral_core::runbook::review_outcome_spans(
+        playbook,
+        passed,
+        item,
+        sha,
+        now,
+        factory_version,
+    ) {
+        match store.append(&span) {
+            Ok(AppendStatus::Appended) | Ok(AppendStatus::Duplicate) => {}
+            Err(e) => eprintln!("spiral run: runbook review outcome span: {e}"),
+        }
+    }
+}
+
+/// The required-check readiness warning of issue #237: for each factory
+/// target, the branch protection's required status checks are read (once
+/// per process, from the run pass, with in-flight work on the store) and
+/// a target whose protection does not require the `spiral/verify` check —
+/// or whose protection cannot be read — warns on stderr. A warning only:
+/// the run pass carries on; the check is the operator side of
+/// ADR-0001 D6.4's verdict-as-commit-status, documented in
+/// `factory/factory.toml`.
+fn warn_required_checks(gh: &dyn GitHub, factory: &Factory, views: &[(ItemRef, ItemView)]) {
+    for target in &factory.target {
+        // A target with no in-flight work (no item of its own in the
+        // pass's views) is not being verified right now; its warning
+        // waits for the first pass where work exists.
+        let busy = views
+            .iter()
+            .any(|(item, _)| format!("{}/{}", item.owner, item.repo) == target.repo);
+        if !busy {
+            continue;
+        }
+        match gh.required_status_checks(&target.repo, &target.default_branch) {
+            Ok(contexts) => {
+                if !contexts
+                    .iter()
+                    .any(|context| context == decide::VERIFY_CONTEXT)
+                {
+                    eprintln!(
+                        "spiral run: warning: branch protection on {}/{} does not require \
+                         the {} status check (requires {:?}): the verifier's verdict does \
+                         not hold a merge — see factory/factory.toml (issue #237)",
+                        target.repo,
+                        target.default_branch,
+                        decide::VERIFY_CONTEXT,
+                        contexts,
+                    );
+                }
+            }
+            Err(e) => eprintln!(
+                "spiral run: warning: could not read branch protection for {}/{} ({}): \
+                 configure it to require the {} status check (issue #237)",
+                target.repo,
+                target.default_branch,
+                e,
+                decide::VERIFY_CONTEXT,
+            ),
+        }
+    }
 }
 
 /// One escaped-defect linking pass (issue #35, ADR-0001 D8): the store's
@@ -424,18 +676,15 @@ fn link_defect_pass(
     now: &str,
 ) -> (usize, usize) {
     // The store's item spans, as the linker reads them: per item, in the
-    // reader's order (`ts`, then `id`).
-    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
-    let items = match store.list_items() {
-        Ok(items) => items,
+    // reader's order (`ts`, then `id`) — the batch fetch's one pass
+    // (issue #179).
+    let spans_by_item: BTreeMap<ItemRef, Vec<Span>> = match store.read_all_items() {
+        Ok(batch) => batch.into_spans().0,
         Err(e) => {
             eprintln!("spiral run: escaped-defect linking: could not list work items: {e}");
             return (0, 0);
         }
     };
-    for item in items {
-        spans_by_item.insert(item.clone(), store.read_item(&item).spans);
-    }
     let links = link_defects(views, &spans_by_item, &store.fleet_spans());
     let (mut linked, mut recorded) = (0usize, 0usize);
     for link in links {
@@ -512,18 +761,15 @@ fn experiment_pass(
     factory_version: &str,
     now: &str,
 ) {
-    // The item traces, the scorecards they fold into, and the ledger.
-    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
-    let items = match store.list_items() {
-        Ok(items) => items,
+    // The item traces, the scorecards they fold into, and the ledger —
+    // the batch fetch's one pass (issue #179).
+    let spans_by_item: BTreeMap<ItemRef, Vec<Span>> = match store.read_all_items() {
+        Ok(batch) => batch.into_spans().0,
         Err(e) => {
             eprintln!("spiral run: experiment ledger: could not list work items: {e}");
             return;
         }
     };
-    for item in items {
-        spans_by_item.insert(item.clone(), store.read_item(&item).spans);
-    }
     let all_scorecards: Vec<Scorecard> = spans_by_item
         .values()
         .flat_map(|spans| scorecards(spans))
@@ -1141,5 +1387,51 @@ mod experiments {
                 .any(|span| span.kind == "action_done" || span.kind == "action_shadow"),
             "off appends no action span"
         );
+    }
+}
+
+#[cfg(test)]
+mod required_checks {
+    //! The run pass's startup warning: a target with in-flight work has
+    //! its branch protection read once per process, and a protection
+    //! that does not require the `spiral/verify` check (or cannot be
+    //! read) warns — a warning only, never a run error.
+
+    use super::*;
+    use spiral_exec::github::FakeGitHub;
+
+    /// One read for the busy target, none for a quiet one: the warning
+    /// waits for the first pass where work exists (an empty store's pass
+    /// reads nothing, and no test touches the network — ADR-0001 D2).
+    #[test]
+    fn the_warning_reads_protected_branches_only_where_work_exists() {
+        let factory = test_factory(); // its one target is `octo/sp`
+        let busy_views = vec![("octo/sp#7".parse::<ItemRef>().unwrap(), ItemView::default())];
+
+        let gh = FakeGitHub::new().with_required_checks(
+            "octo/sp",
+            "master",
+            vec!["spiral/verify".into(), "ci/full".into()],
+        );
+        warn_required_checks(&gh, &factory, &busy_views);
+        assert_eq!(gh.calls(), 1, "one protected-branch read for the target");
+
+        let quiet = FakeGitHub::new().with_required_checks(
+            "octo/sp",
+            "master",
+            vec!["spiral/verify".into()],
+        );
+        warn_required_checks(&quiet, &factory, &[]);
+        assert_eq!(
+            quiet.calls(),
+            0,
+            "no in-flight work, no protection read, no warning"
+        );
+
+        // An unprotected (unreadable) branch warns too — the error path
+        // is a warning, and the run carries on either way.
+        let unprotected = FakeGitHub::new();
+        warn_required_checks(&unprotected, &factory, &busy_views);
+        assert_eq!(unprotected.calls(), 1);
     }
 }

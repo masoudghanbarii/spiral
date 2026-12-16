@@ -31,6 +31,7 @@ use spiral_core::run_summary::{
 use spiral_core::scorecard::{Outcome, Scorecard};
 use spiral_core::serde_json::json;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
+use std::collections::BTreeSet;
 
 const REF: &str = "masoudghanbarii/spiral#24";
 
@@ -385,18 +386,27 @@ fn answered(run: u64) -> Scorecard {
         run,
         factory: String::new(),
         model: None,
+        agent: None,
+        turn: None,
         fallbacks: 0,
         ci_runs: 0,
         ci_red: 0,
         first_pass_ci: None,
         verdicts_failed: 0,
+        action_failures: 0,
+        action_ambiguous: 0,
         duration_s: None,
         time_to_green_s: None,
         outcome: Outcome::Answered,
+        classification: spiral_core::scorecard::classify_outcome(Outcome::Answered),
         finished_ts: None,
         escaped: false,
         source_identity: None,
         issue_url: None,
+        failure_reason: None,
+        failed_step: None,
+        runner: None,
+        owner: None,
     }
 }
 
@@ -567,7 +577,7 @@ fn the_counts_speak_for_the_runs_not_the_groups() {
         Some(13),
         json!({ "status": "success", "duration_s": 8.0 }),
     )];
-    let rows = fleet(&[d.view, detail(&item(), &solo).view]);
+    let rows = fleet(&[d.view, detail(&item(), &solo).view], &BTreeSet::new());
     assert_eq!(rows.len(), 1, "one repo, both items folded into it");
     assert_eq!(
         rows[0].total, 2,

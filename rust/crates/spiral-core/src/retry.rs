@@ -15,6 +15,18 @@
 //!     retry — a new span linked to the same work item, never a rewrite
 //!     of the failed run's history (the store is append-only).
 //!
+//! Since issue #174 the retry also carries steering: the span's attrs
+//! may name [`FOLLOW_UP_ATTR`] — the operator's follow-up message — and
+//! the serving half reads it back into the next attempt's prompt:
+//!
+//!   - [`pickup`], whether a retry span is still un-served (no later
+//!     `run_started` or `queued` names it served) — the cross-process
+//!     queue ticket, the same shape `force_start::pickup` gives;
+//!   - [`job`], the queue entry an un-served pickup becomes — the same
+//!     work item, normal priority, the follow-up riding its payload;
+//!   - [`queued_span`], the enqueue's own serve marker, carrying the
+//!     retry's facts (`of_run`, note, follow-up) onto the trace.
+//!
 //! The fold (`state::fold`) reads the appended span: a `retry_initiated`
 //! after a failed run re-queues the item, so a later attempt (the
 //! daemon's or the loop's) drives it again, and every span of the
@@ -25,10 +37,14 @@
 //! edge concern (`spiral-cli::serve` owns it); the core only sees the
 //! spans.
 
-use crate::span::Span;
+use crate::intake::IntakeJob;
+use crate::lifecycle;
+use crate::scorecard::{classify_outcome, Outcome};
+use crate::span::{span_id, ItemRef, Span, Stage};
 use crate::stage_history::{run_statuses, RunStatus};
 use crate::state::{fold, ItemState};
 use serde::Serialize;
+use serde_json::Value;
 
 /// The span kind the server appends on a successful retry (issue #115).
 /// The kind is open (ADR-0001 D4); the state fold maps it: a failed
@@ -37,6 +53,40 @@ pub const RETRY_KIND: &str = "retry_initiated";
 
 /// The `attrs` key carrying the failed run the retry restarts.
 pub const OF_RUN_ATTR: &str = "of_run";
+
+/// The `attrs` key carrying the operator's follow-up steering (issue
+/// #174): the message a rerun carries so the next attempt receives it
+/// beside the original work item, never instead of it. The retry span
+/// carries it from the API body, the serve marker and the run's own
+/// `run_started` span inherit it, and the prompt renders it as its own
+/// block.
+pub const FOLLOW_UP_ATTR: &str = "follow_up";
+
+/// The scorecard outcome one run status reads as (issue #217): the
+/// same class vocabulary spelled at the run-status layer, so the retry
+/// decision consults `classify_outcome` — the single source of truth —
+/// instead of string-comparing a bare `failed`. The mapping is exact
+/// per status.
+fn outcome_of(status: RunStatus) -> Outcome {
+    match status {
+        RunStatus::InFlight => Outcome::InFlight,
+        RunStatus::Success => Outcome::Answered,
+        RunStatus::Interrupted => Outcome::Interrupted,
+        RunStatus::Split => Outcome::Split,
+        RunStatus::NoChangeNeeded => Outcome::NoChangeNeeded,
+        RunStatus::Failed => Outcome::Failed,
+    }
+}
+
+/// The scorecard outcome one run status reads as (issue #217): the
+/// Whether a run status is a real failure — the retry path's
+/// production call site of the classifier (issue #217): a failed run
+/// may restart, a non-failure stop (interrupted, split, no-change
+/// needed) may not — "did a run fail?" is the classifier's answer, and
+/// the retry decision is exactly a consumer of it.
+fn is_failure_status(status: RunStatus) -> bool {
+    classify_outcome(outcome_of(status)).is_failure
+}
 
 /// Why a retry may not start right now (issue #115's known pitfalls).
 /// The codes are the API's `reason` spellings.
@@ -150,7 +200,10 @@ pub fn plan(spans: &[Span]) -> Result<RetryPlan, Rejection> {
     for span in spans {
         if span.kind == "run_finished" {
             if let Some(run) = span.run {
-                if statuses.get(&run) == Some(&RunStatus::Failed) {
+                // The classifier (issue #217): the candidate must be a
+                // real failure — the non-failure stops (interrupted,
+                // split, no-change-needed) never restart.
+                if is_failure_status(statuses.get(&run).copied().unwrap_or(RunStatus::InFlight)) {
                     last_failed = Some((run, Some(span.ts.clone())));
                 }
             }
@@ -241,6 +294,106 @@ pub fn status(spans: &[Span]) -> RetryStatus {
     }
 }
 
+/// The retry still owed to the operator (issue #174): the item's latest
+/// `retry_initiated` span while no later span says the queue served it —
+/// a `run_started` (the attempt picked it up) or a `queued` (the
+/// reconcile's own serve marker, the way the runner's reconcile writes
+/// it) both answer. This is the intake-side reconcile's pickup key: the
+/// invocation surfaces (the dashboard button, the API) only ever append
+/// the span; the runner queue lives in the intake process, so the span
+/// is the cross-process queue ticket, and this read is what turns it
+/// into one queue entry for the failed attempt's rerun. Idempotent by
+/// construction: as soon as any consumer records the pickup, the `Some`
+/// goes away.
+pub fn pickup(spans: &[Span]) -> Option<&Span> {
+    let at = spans.iter().rposition(|span| span.kind == RETRY_KIND)?;
+    let rest = &spans[at + 1..];
+    let served = rest
+        .iter()
+        .any(|span| span.kind == "run_started" || span.kind == "queued");
+    (!served).then_some(&spans[at])
+}
+
+/// The follow-up text one retry span carries (issue #174), trimmed and
+/// never empty — the attrs read the API body's `follow_up`.
+pub fn follow_up_of(span: &Span) -> Option<String> {
+    span.attrs
+        .get(FOLLOW_UP_ATTR)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+/// The queue entry one un-served [`pickup`] becomes (issue #174): the
+/// failed run's rerun is a normal queue job — no elevated priority, the
+/// same work item (never a new one), no manual flag. The `payload` is
+/// the prompt material the serving half built for the rerun (the
+/// issue's webhook shape — title, body, state, author, URL — with the
+/// follow-up riding its own key), so the next attempt receives the
+/// original work item's context alongside the steering text; `None`
+/// renders the prompt the way an empty payload always has. The delivery
+/// is the retry span's own id — unique per invocation, so the dispatch
+/// turn-taking sees one event per request.
+#[must_use]
+pub fn job(item: &ItemRef, retry_span: &Span, payload: Option<Value>, epoch: f64) -> IntakeJob {
+    IntakeJob {
+        item: item.clone(),
+        event: "retry".into(),
+        action: "retry".into(),
+        delivery: retry_span.id.clone(),
+        queued_epoch: epoch,
+        payload,
+        owner: None,
+        runner: None,
+        force_start: false,
+    }
+}
+
+/// The enqueue's own record of the retry serve (issue #174): kind
+/// `queued`, on the same work item, carrying the run number the queue
+/// assigned and the retry's own facts beside the auto path's queued
+/// epoch — `of_run` (the failed run restarted), the note and the
+/// follow-up from the retry span. This span is also the pickup's served
+/// marker: once the reconcile has written it, the same ticket reads
+/// served forever, and an intake restart (queue memory lost) re-serves
+/// only a ticket whose job never started.
+///
+/// The stamp is the one subtlety (the force-start serve marker's rule):
+/// trace readers order canonically by `ts`, then `id` — and ids are
+/// opaque hashes, so a marker stamped in the same second as its ticket
+/// could canonically sort *before* it and read back unserved forever.
+/// The stamp therefore always moves at least one whole second past the
+/// retry span's own stamp — strictly after, whichever of the reconcile
+/// clock and the request clock ran later.
+#[must_use]
+pub fn queued_span(item: &ItemRef, run: u64, retry_span: &Span, epoch: f64, factory: &str) -> Span {
+    let retry_epoch =
+        lifecycle::to_epoch_scalar(Some(&serde_json::json!(retry_span.ts))).unwrap_or(0.0);
+    let epoch = epoch.max(retry_epoch) + 1.0;
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("queued_epoch".into(), serde_json::json!(epoch));
+    attrs.insert("event".into(), serde_json::json!("retry"));
+    attrs.insert("action".into(), serde_json::json!("retry"));
+    attrs.insert("run".into(), serde_json::json!(run));
+    for key in [OF_RUN_ATTR, "note", FOLLOW_UP_ATTR] {
+        if let Some(value) = retry_span.attrs.get(key) {
+            attrs.insert(key.into(), value.clone());
+        }
+    }
+    Span::new(
+        span_id("spiral", &format!("queued|retry:{}", retry_span.id)),
+        lifecycle::iso(Some(epoch)).unwrap_or_else(|| format!("{epoch}")),
+        Some(item.clone()),
+        None,
+        Stage::Intake,
+        "queued",
+        "spiral",
+        factory,
+        attrs,
+    )
+}
+
 /// The most recent failed run in store order (the [`plan`] fallback the
 /// status echoes), when one is on file.
 fn last_failed_run(spans: &[Span]) -> Option<u64> {
@@ -248,7 +401,9 @@ fn last_failed_run(spans: &[Span]) -> Option<u64> {
     let mut last: Option<u64> = None;
     for span in spans {
         if let Some(run) = span.run {
-            if statuses.get(&run) == Some(&RunStatus::Failed) {
+            // The classifier (issue #217): same call site shape as
+            // `plan` — only a real failure is the retry's target run.
+            if is_failure_status(statuses.get(&run).copied().unwrap_or(RunStatus::InFlight)) {
                 last = Some(run);
             }
         }

@@ -43,6 +43,7 @@ fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
         daemon_log: daemon_log.unwrap_or("").to_string(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: String::new(),
     }
 }
@@ -428,6 +429,72 @@ fn test_workitems_empty_store_is_empty_list_with_200() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The N+1 regression seam (issue #179): a 100-item fleet answers the
+/// queue snapshot with a **constant** number of store read operations —
+/// `trace_reads` counts them, one bulk fetch regardless of fleet size —
+/// while every row still agrees with the per-item reference the old
+/// read loop computed (fold + the store-file item fill, `run_count` from
+/// the fold's run list), and parse errors still surface.
+#[test]
+fn test_workitems_hundred_item_store_batches_the_reads() {
+    let home = tmp_path("workitems-batch-100");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for n in 1..=100u64 {
+            let item = format!("masoudghanbarii/spiral#{n}");
+            store
+                .append(&work_span(
+                    &item,
+                    Some(100 + n),
+                    &format!("2026-12-10T21:{:02}:{:02}Z", n % 60, n / 60),
+                    "run_started",
+                    serde_json::json!({}),
+                ))
+                .unwrap();
+            store
+                .append(&work_span(
+                    &item,
+                    Some(100 + n),
+                    &format!("2026-12-10T22:{:02}:{:02}Z", n % 60, n / 60),
+                    "queued",
+                    serde_json::json!({}),
+                ))
+                .unwrap();
+        }
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    // The constant: one bulk fetch's store operations — the per-item
+    // pattern this replaced would read 101 (the listing + one per item).
+    assert!(
+        payload["trace_reads"].as_u64().unwrap() <= 4,
+        "the queue snapshot must stay O(1) in store operations, got {}",
+        payload["trace_reads"]
+    );
+    // The whole fleet came through, each row agreeing with the per-item
+    // reference (`fold` of that item's file): state, runs, last activity.
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 100);
+    let store = TraceStore::open(std::path::PathBuf::from(&home)).unwrap();
+    for row in items {
+        let label = row["item"].as_str().unwrap();
+        let trace = store.read_item(&label.parse().unwrap());
+        let view = spiral_core::state::fold(&trace.spans);
+        assert_eq!(row["state"], "building");
+        assert_eq!(row["run_count"], serde_json::json!(view.runs.len()));
+        assert_eq!(row["last_ts"], serde_json::to_value(&view.last_ts).unwrap());
+    }
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// GET /api/actions (issue #207): the shared runner action catalog's
 /// snapshot — the schema, the one-time construction count and one row
 /// per runner action with its capability and permission class. Static
@@ -452,7 +519,7 @@ fn test_api_actions_serves_the_catalog_snapshot() {
         "the snapshot is built once, never per request"
     );
     let entries = actions["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 10, "one row per runner action");
+    assert_eq!(entries.len(), 11, "one row per runner action");
     let release = entries
         .iter()
         .find(|e| e["name"] == "publish_release")
@@ -478,6 +545,76 @@ fn test_api_actions_serves_the_catalog_snapshot() {
     let (status2, body2, _) = get(port, "/api/actions");
     assert_eq!(status2, 200);
     assert_eq!(body, body2, "the snapshot is stable across reads");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The batch fetch's per-item parity over a **mixed** store — present,
+/// malformed lines and the row build's additive keys — against the
+/// endpoint the per-item loop served, on the same bytes of store (issue
+/// #179): the payload's read-shape keys are unchanged except the new
+/// additive `trace_reads`.
+#[test]
+fn test_workitems_payload_parity_with_the_per_item_reference() {
+    let home = tmp_path("workitems-batch-parity");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // Two well-formed items and one bad line mid-file: the tolerant
+        // reader and the error count must ride through the batch fetch.
+        for (item, ts, kind) in [
+            ("masoudghanbarii/spiral#1", "2026-12-10T21:00:00Z", "queued"),
+            (
+                "masoudghanbarii/spiral#2",
+                "2026-12-10T21:01:00Z",
+                "run_started",
+            ),
+            ("masoudghanbarii/spiral#2", "2026-12-10T21:02:00Z", "queued"),
+        ] {
+            store
+                .append(&work_span(item, Some(7), ts, kind, serde_json::json!({})))
+                .unwrap();
+        }
+        let bad = std::fs::OpenOptions::new()
+            .append(true)
+            .open(std::path::Path::new(&home).join("traces/masoudghanbarii__spiral/2.jsonl"))
+            .unwrap();
+        use std::io::Write as _;
+        writeln!(&bad, "{{\"ts\": broken").unwrap();
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["parse_errors"], serde_json::json!(1));
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    // Per-item reference, the old loop's exact computation.
+    let store = TraceStore::open(std::path::PathBuf::from(&home)).unwrap();
+    for row in items {
+        let label = row["item"].as_str().unwrap();
+        let trace = store.read_item(&label.parse().unwrap());
+        let mut view = spiral_core::state::fold(&trace.spans);
+        if view.item.is_none() {
+            view.item = Some(label.parse().unwrap());
+        }
+        assert_eq!(row["state"], serde_json::to_value(view.state).unwrap());
+        assert_eq!(row["last_ts"], serde_json::to_value(&view.last_ts).unwrap());
+        assert_eq!(row["runs"], serde_json::to_value(&view.runs).unwrap());
+        // The row build's additive keys are all present.
+        for key in [
+            "run_count",
+            "latest_run_status",
+            "last_outcome",
+            "retry",
+            "manual_run",
+        ] {
+            assert!(row.get(key).is_some(), "row lost the {key} key");
+        }
+    }
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -1039,6 +1176,47 @@ fn test_workitems_legacy_card_omits_the_attribution_keys() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Page contract (issue #260): the active-run poll backs off — a fixed
+/// interval poll on `/api/lifecycle` is replaced by the exponential
+/// backoff controller, fast while runs are in flight or queued, doubling
+/// up to the idle ceiling while the fleet sleeps.
+#[test]
+fn test_page_contract_active_run_poll_backoff() {
+    let text = spiral_cli::page::PAGE;
+    for needle in [
+        "POLL_FAST_MS=5000",
+        "POLL_MAX_MS=48000",
+        "let pollDelayMs=POLL_FAST_MS",
+        "function schedulePoll(){",
+        "pollDelayMs=((d.in_flight&&d.in_flight.length)||(d.queue&&d.queue.length))?",
+        "POLL_FAST_MS:Math.min(pollDelayMs*2,POLL_MAX_MS);",
+        "finally{schedulePoll();}}",
+        "5s while runs are active, backoff while idle",
+    ] {
+        assert!(text.contains(needle), "page misses {needle}");
+    }
+    // The backoff's growth is real: the doubling is wired into the idle
+    // branch, and the fixed-interval poll for the active-run view is gone.
+    assert!(
+        text.contains("pollDelayMs*2,POLL_MAX_MS"),
+        "the idle cadence doubles"
+    );
+    assert!(
+        !text.contains("setInterval(poll,"),
+        "the active-run poll must not be a fixed setInterval"
+    );
+    // A failed read snaps back to the fast cadence, never the idle one.
+    assert!(
+        text.contains("pollDelayMs=POLL_FAST_MS;}"),
+        "failure path returns to the fast cadence"
+    );
+    // The activity reset is the ternary's true branch: active beats idle.
+    assert!(
+        text.find("?POLL_FAST_MS:Math.min(").is_some(),
+        "activity snaps the cadence back before any doubling"
+    );
+}
+
 /// Page contract (issue #103): the pipeline board, the debounced stage
 /// filter and the stage-history wiring are present in the served page.
 #[test]
@@ -1217,6 +1395,92 @@ fn test_retry_endpoint_requeues_a_failed_run() {
     assert_eq!(row["retry"]["pending"], serde_json::json!(true));
     assert_eq!(row["retry"]["attempt_run"], serde_json::Value::Null);
     assert_eq!(row["latest_run_status"], serde_json::json!("failed"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A retry carrying the follow-up steering (issue #174) rides the SAME
+/// retry POST — no new route, the reply path the button already speaks —
+/// and lands on the `retry_initiated` span's attrs beside `note`; a
+/// blank or non-string follow-up is simply none, the note's lenient
+/// shape.
+#[test]
+fn test_retry_endpoint_carries_the_follow_up_steering() {
+    let home = tmp_path("retry-followup");
+    let (port, _) = retry_dashboard(home.clone());
+    // The steering rides the existing retry endpoint — the reply path.
+    let (status, body, _) = post(
+        port,
+        RETRY_PATH,
+        b"{\"note\": \"again\", \"follow_up\": \"skip the flaky suite, parser only\"}",
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&"masoudghanbarii/spiral#115".parse().unwrap());
+    let retry_span = trace
+        .spans
+        .iter()
+        .find(|s| s.kind == "retry_initiated")
+        .expect("the retry span");
+    assert_eq!(
+        retry_span.attrs["follow_up"],
+        serde_json::json!("skip the flaky suite, parser only"),
+        "the steering is on the trace record"
+    );
+    assert_eq!(retry_span.attrs["note"], serde_json::json!("again"));
+    // The lenient shape: blank reads none.
+    let home2 = tmp_path("retry-followup-blank");
+    let (port2, _) = retry_dashboard(home2.clone());
+    let (status, _, _) = post(port2, RETRY_PATH, br#"{"follow_up": "   "}"#);
+    assert_eq!(status, 200);
+    let trace2 = TraceStore::open(&home2).unwrap();
+    let trace2 = trace2.read_item(&"masoudghanbarii/spiral#115".parse().unwrap());
+    let retry2 = trace2
+        .spans
+        .iter()
+        .find(|s| s.kind == "retry_initiated")
+        .expect("the retry span");
+    assert!(retry2.attrs.get("follow_up").is_none());
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&home2);
+}
+
+/// The in-flight guard answers steering too (issue #174's pitfall): a
+/// follow-up against a work item whose run is in the building state is
+/// rejected 409 `attempt_in_flight` — and nothing is appended.
+#[test]
+fn test_retry_refuses_a_follow_up_on_a_run_in_flight() {
+    let home = tmp_path("retry-followup-flight");
+    let item = "masoudghanbarii/spiral#115";
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for (ts, kind, attrs) in [
+            ("2026-12-10T21:00:00Z", "queued", serde_json::json!({})),
+            ("2026-12-10T21:30:00Z", "run_started", serde_json::json!({})),
+            ("2026-12-11T21:30:00Z", "run_started", serde_json::json!({})),
+        ] {
+            store
+                .append(&work_span(item, Some(51), ts, kind, attrs))
+                .unwrap();
+        }
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    let (status, body, _) = post(port, RETRY_PATH, br#"{"follow_up": "focus the parser"}"#);
+    assert_eq!(status, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("attempt_in_flight"));
+    // Nothing was appended: steering never attaches to a live run.
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&"masoudghanbarii/spiral#115".parse().unwrap());
+    assert!(
+        !trace.spans.iter().any(|s| s.kind == "retry_initiated"),
+        "no retry span exists"
+    );
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -2022,5 +2286,272 @@ fn test_reviews_post_refuses_malformed_bodies() {
     assert_eq!(status, 200);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert!(payload["reviews"].as_array().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// ---------------------------------------------------------- merge gate (#235)
+
+/// The merge-gate read route (issue #235): a GET needs `read:merge_gate`
+/// and the resource is in the shipped scope vocabulary; POST is
+/// un-routed (a None permission, the 501 Python parity) — the gate is
+/// read-only, holds live in the traces, never in a dashboard write.
+#[test]
+fn test_merge_gate_route_is_read_only() {
+    let read = server::route_permission("GET", "/api/merge_gate", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "merge_gate");
+    assert!(server::route_permission("POST", "/api/merge_gate", "").is_none());
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:merge_gate"));
+}
+
+/// One span without an item: the fleet shape the gate's holds ride
+/// (the hold is per head, not per work item).
+fn fleet_span(ts: &str, kind: &str, attrs: serde_json::Value) -> Span {
+    Span::new(
+        span_id("daemon", &format!("{ts}{kind}")),
+        ts.into(),
+        None,
+        None,
+        Stage::Intake,
+        kind,
+        "daemon",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+/// The merge-gate endpoint reads the gate's outcomes off the traces:
+/// the item-bound observations, the fleet holds and the evaluated
+/// count, next to the committed mode and rules the checkout's factory
+/// carries (none loadable here: honest `off` + empty, issue #235).
+#[test]
+fn test_merge_gate_lists_holds_observations_and_evaluations() {
+    let home = tmp_path("merge-gate-read");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#235",
+                None,
+                "2026-12-10T10:00:00Z",
+                "merge_gate_observed",
+                serde_json::json!({
+                    "sha": "abc123def4567890",
+                    "rules": ["frozen-paths", "workflow-content"],
+                }),
+            ))
+            .unwrap();
+        store
+            .append(&fleet_span(
+                "2026-12-10T11:00:00Z",
+                "merge_gate_held",
+                serde_json::json!({
+                    "sha": "beef42beef42beef42",
+                    "rules": ["oversized-diff"],
+                }),
+            ))
+            .unwrap();
+        for ts in ["2026-12-10T09:00:00Z", "2026-12-10T09:01:00Z"] {
+            store
+                .append(&fleet_span(
+                    ts,
+                    "merge_gate_evaluated",
+                    serde_json::json!({"mode": "observe", "rules": [], "sha": "feed00"}),
+                ))
+                .unwrap();
+        }
+        // A work span of another kind never lands in the gate's read.
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#235",
+                Some(2),
+                "2026-12-10T10:30:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/merge_gate");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    // No loadable factory in the test's working directory: the
+    // tripwire reads honestly off.
+    assert_eq!(payload["mode"], serde_json::json!("off"));
+    assert_eq!(payload["rules"], serde_json::json!([]));
+    assert_eq!(payload["warnings"], serde_json::json!([]));
+    // The one fleet hold and the one item-bound observation, each row
+    // naming the head, the fired rules and the item.
+    assert_eq!(payload["holds"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        payload["holds"][0],
+        serde_json::json!({
+            "item": null,
+            "sha": "beef42beef42beef42",
+            "rules": ["oversized-diff"],
+            "run": null,
+            "ts": "2026-12-10T11:00:00Z",
+        })
+    );
+    assert_eq!(payload["observations"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        payload["observations"][0]["item"],
+        serde_json::json!("masoudghanbarii/spiral#235")
+    );
+    assert_eq!(
+        payload["observations"][0]["sha"],
+        serde_json::json!("abc123def4567890")
+    );
+    assert_eq!(payload["evaluations"], serde_json::json!(2));
+
+    // Read-only at the HTTP surface too: POST stays the 501 parity.
+    let (status, body, _) = post(port, "/api/merge_gate", b"{}");
+    assert_eq!(status, 501);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["error"],
+        serde_json::json!("unsupported method")
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The scheduling route is read-only (issue #242): the plan is a read,
+/// the reorders happen in the runner's own process — no dashboard
+/// write ever reaches the waiting line.
+#[test]
+fn test_scheduling_route_is_read_only() {
+    let read = server::route_permission("GET", "/api/scheduling", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "scheduling");
+    assert!(server::route_permission("POST", "/api/scheduling", "").is_none());
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:scheduling"));
+}
+
+/// The DORA route is read-only (issue #239): the weekly metrics fold
+/// off the traces — a GET needs `read:dora`, and nothing writes.
+#[test]
+fn test_dora_route_is_read_only() {
+    let read = server::route_permission("GET", "/api/dora", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "dora");
+    assert!(server::route_permission("POST", "/api/dora", "").is_none());
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:dora"));
+}
+
+/// The scheduling endpoint reads the fleet's snapshots and the plan
+/// preview off the traces (issue #242): the queued item (its labels
+/// read from the queued span) waits and the pass dispatches it, the
+/// retry-spent item parks on the default limit; the configuration
+/// reads honestly empty where no factory loads.
+#[test]
+fn test_scheduling_lists_fleet_and_plan_preview() {
+    let home = tmp_path("scheduling-read");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // The queued item with the labels its queued event carried.
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#901",
+                None,
+                "2026-12-15T10:00:00Z",
+                "queued",
+                serde_json::json!({"labels": ["ui", "web"], "event": "issues",
+                    "action": "opened"}),
+            ))
+            .unwrap();
+        // The retry-spent item: three failed verdicts on the default
+        // limit of 3, then its run's unsuccessful close (the fold
+        // settles Failed) and the queued span of the re-admission —
+        // the line member the pass plans (waiting, spent).
+        for attempt in 0..3u64 {
+            store
+                .append(&work_span(
+                    "masoudghanbarii/spiral#902",
+                    Some(1),
+                    format!("2026-12-15T10:01:0{attempt}Z").as_str(),
+                    "verdict",
+                    serde_json::json!({"overall": "fail", "attempt": attempt}),
+                ))
+                .unwrap();
+        }
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#902",
+                Some(1),
+                "2026-12-15T10:01:09Z",
+                "run_finished",
+                serde_json::json!({"status": "failed"}),
+            ))
+            .unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#902",
+                None,
+                "2026-12-15T10:02:00Z",
+                "queued",
+                serde_json::json!({"labels": [], "event": "issues", "action": "reopened"}),
+            ))
+            .unwrap();
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/scheduling");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    // The loadable factory is absent here: the configuration reads the
+    // inert default and the load names its problem, never a guess.
+    assert!(payload["config"].is_null());
+    assert_eq!(payload["validation_errors"], serde_json::json!([]));
+    assert!(!payload["load_errors"].as_array().unwrap().is_empty());
+    // The fleet read: both items label- and state-truthful, both in
+    // the preview's waiting line.
+    let fleet = payload["fleet"].as_array().unwrap();
+    assert_eq!(fleet.len(), 2);
+    assert_eq!(
+        fleet[0]["item"],
+        serde_json::json!("masoudghanbarii/spiral#901")
+    );
+    assert_eq!(fleet[0]["labels"], serde_json::json!(["ui", "web"]));
+    assert_eq!(fleet[0]["state"], serde_json::json!("queued"));
+    assert_eq!(fleet[0]["waiting"], serde_json::json!(true));
+    assert_eq!(
+        fleet[1]["item"],
+        serde_json::json!("masoudghanbarii/spiral#902")
+    );
+    assert_eq!(fleet[1]["state"], serde_json::json!("queued"));
+    assert_eq!(fleet[1]["retries"], serde_json::json!(3));
+    assert_eq!(fleet[1]["waiting"], serde_json::json!(true));
+    // The plan preview: the queued item dispatches, the spent one
+    // parks on the default limit.
+    let plan = &payload["plan"];
+    assert_eq!(plan["considered"], serde_json::json!(2));
+    assert_eq!(
+        plan["dispatch"][0]["item"],
+        serde_json::json!("masoudghanbarii/spiral#901")
+    );
+    assert_eq!(
+        plan["park"][0],
+        serde_json::json!({
+            "item": "masoudghanbarii/spiral#902",
+            "retries": 3,
+            "limit": 3,
+        })
+    );
+
+    // Read-only at the HTTP surface too: POST stays the 501 parity.
+    let (status, body, _) = post(port, "/api/scheduling", b"{}");
+    assert_eq!(status, 501);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["error"],
+        serde_json::json!("unsupported method")
+    );
     let _ = std::fs::remove_dir_all(&home);
 }

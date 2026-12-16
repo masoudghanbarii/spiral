@@ -14,20 +14,28 @@
 //! `spiral verify quality` is the ratcheting code-quality budget
 //! (issue #116). `spiral template` / `spiral workspace init` are the
 //! workspace template registry and initialization (issue #128).
-//! `spiral` with no subcommand prints usage and exits 2.
+//! `spiral help` prints the grouped command listing (issue #236); a
+//! dispatcher-level failure (unknown or missing subcommand) prints one
+//! structured JSON error line on stderr and exits 2 — never the help text.
 
 use spiral_cli::analyze;
 use spiral_cli::assignment;
 use spiral_cli::automation;
+use spiral_cli::batch;
 use spiral_cli::ci;
 use spiral_cli::credproxy;
+use spiral_cli::dora;
 use spiral_cli::experiment;
 use spiral_cli::factory;
+use spiral_cli::gate;
+use spiral_cli::help;
 use spiral_cli::hooks;
 use spiral_cli::ingest;
 use spiral_cli::intake;
 use spiral_cli::metrics;
 use spiral_cli::migrate;
+use spiral_cli::models;
+use spiral_cli::observe;
 use spiral_cli::owner;
 use spiral_cli::release_check;
 use spiral_cli::report;
@@ -35,6 +43,7 @@ use spiral_cli::run;
 use spiral_cli::score;
 use spiral_cli::serve::{self, Options, StartError};
 use spiral_cli::stage_index;
+use spiral_cli::sync;
 use spiral_cli::template;
 use spiral_cli::triggers;
 use spiral_cli::update;
@@ -46,12 +55,14 @@ fn main() {
         Some("serve") => serve_cmd(&argv[1..]),
         Some("ci") => std::process::exit(ci::run(&argv[1..])),
         Some("assignment") => std::process::exit(assignment::run(&argv[1..])),
+        Some("batch") => std::process::exit(batch::run(&argv[1..])),
         Some("automation") => std::process::exit(automation::run(&argv[1..])),
         Some("credproxy") => std::process::exit(credproxy::run(&argv[1..])),
         Some("ingest") => std::process::exit(ingest::run(&argv[1..])),
         Some("intake") => std::process::exit(intake::run(&argv[1..])),
         Some("report") => std::process::exit(report::run(&argv[1..])),
         Some("factory") => std::process::exit(factory::run(&argv[1..])),
+        Some("gate") => std::process::exit(gate::run(&argv[1..])),
         Some("hooks") => std::process::exit(hooks::run(&argv[1..])),
         Some("run") => std::process::exit(run::run(&argv[1..])),
         Some("analyze") => std::process::exit(analyze::run(&argv[1..])),
@@ -59,8 +70,11 @@ fn main() {
         Some("release-check") => std::process::exit(release_check::run(&argv[1..])),
         Some("score") => std::process::exit(score::run(&argv[1..])),
         Some("stage-index") => std::process::exit(stage_index::run(&argv[1..])),
+        Some("sync") => std::process::exit(sync::run(&argv[1..])),
         Some("triggers") => std::process::exit(triggers::run(&argv[1..])),
         Some("metrics") => std::process::exit(metrics::run(&argv[1..])),
+        Some("dora") => std::process::exit(dora::run(&argv[1..])),
+        Some("models") => std::process::exit(models::run(&argv[1..])),
         Some("migrate") => std::process::exit(migrate::run(&argv[1..])),
         Some("owner") => std::process::exit(owner::run(&argv[1..])),
         Some("template") => std::process::exit(template::run(&argv[1..])),
@@ -68,19 +82,34 @@ fn main() {
         Some("verify") => std::process::exit(verify::run(&argv[1..])),
         Some("update") => std::process::exit(update::run(&argv[1..])),
         Some("--version") | Some("-V") => println!("{}", update::version_string()),
-        Some("-h") | Some("--help") | Some("help") => print!("{}", serve::USAGE),
+        // Grouped help (issue #236): the listing renders under category
+        // headings; `help <subcommand>` prints one command's entry.
+        Some("--help") | Some("-h") => print!("{}", help::render()),
+        Some("help") => match argv.get(1).map(String::as_str) {
+            None => print!("{}", help::render()),
+            Some(name) => match help::render_command(name) {
+                Some(text) => print!("{}", text),
+                None => help::fail(
+                    help::UNKNOWN_SUBCOMMAND,
+                    &format!("spiral: no such subcommand: {}", name),
+                    &[("subcommand", name)],
+                ),
+            },
+        },
         Some(other) => {
-            eprint!(
-                "spiral: unrecognized subcommand: {}\n\n{}",
-                other,
-                serve::USAGE
-            );
-            std::process::exit(2);
+            // Structured error edge (issue #236): one JSON line on stderr
+            // — code, message, context — and exit 2. Never the help text.
+            help::fail(
+                help::UNKNOWN_SUBCOMMAND,
+                &format!("spiral: unrecognized subcommand: {}", other),
+                &[("subcommand", other)],
+            )
         }
-        None => {
-            eprint!("spiral: expected a subcommand\n\n{}", serve::USAGE);
-            std::process::exit(2);
-        }
+        None => help::fail(
+            help::MISSING_SUBCOMMAND,
+            "spiral: expected a subcommand",
+            &[],
+        ),
     }
 }
 
@@ -102,6 +131,8 @@ fn serve_cmd(flags: &[String]) {
     // mutates its own copy too)
     let bind = options.bind.clone();
     let port = options.port;
+    let observability = options.observability.clone();
+    let home = serve::resolve_home(&options).to_path_buf();
     let httpd = match serve::AgentDashboard::new(&bind, port, options) {
         Ok(h) => h,
         Err(StartError::ForeignBind(host)) => {
@@ -116,6 +147,16 @@ fn serve_cmd(flags: &[String]) {
 
     let port = httpd.local_port();
     println!("spiral serve: http://127.0.0.1:{}/  (loopback only)", port);
+    // The observability fan-out (issue #209): off without a catalog,
+    // loud about a broken one, the sampler detached behind the
+    // serve_forever loop below.
+    println!(
+        "spiral serve: {}",
+        observe::boot_observability(
+            &home,
+            (!observability.is_empty()).then_some(observability.as_str())
+        )
+    );
     // SIGINT terminates the process (Python caught KeyboardInterrupt to close
     // the socket politely); the ephemeral listener needs no cleanup here.
     httpd.serve_forever();

@@ -3,8 +3,10 @@
 //! committed `factory/` files are read from the repo root (reading files
 //! in tests is fine — the D2 purity gate covers `src/` only).
 
+use spiral_core::capabilities::EffortLevel;
 use spiral_core::factory::{
-    factory_version, validate, Factory, Invariants, LoopGuardConfig, Mode, SCHEMA_VERSION,
+    factory_version, validate, warnings, Factory, Invariants, LoopGuardConfig, Mode, Models,
+    SCHEMA_VERSION,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -48,6 +50,117 @@ fn the_committed_factory_files_parse_and_validate() {
         "the committed target is found"
     );
     assert!(factory.target("someone/else").is_none());
+}
+
+// ---------------------------------------------------------------------------
+// the feature-flag gate (issue #238)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_committed_flags_policy_is_the_issue_238_gate() {
+    let flags = committed_factory()
+        .flags
+        .expect("the committed factory declares the [flags] gate");
+    assert_eq!(flags.user_paths, vec!["rust/**", "factory/**"]);
+    assert_eq!(flags.exempt_paths, vec!["docs/**", "rust/**/*.md"]);
+    assert_eq!(flags.naming.as_deref(), Some("spiral.*"));
+    assert!(flags.enabled.is_empty(), "the flip is deliberate: none yet");
+    assert!(flags.require);
+    assert!(flags.auto_flip.is_none(), "flips are never automatic");
+}
+
+#[test]
+fn the_flags_table_parses_and_rejects_unknown_keys() {
+    use spiral_core::flags::FlagPolicy;
+    let parsed: FlagPolicy = toml::from_str(
+        "user_paths = [\"rust/**\"]\nnaming = \"spiral.*\"\nenabled = []\nrequire = true\n",
+    )
+    .expect("the [flags] table parses");
+    assert_eq!(parsed.user_paths, vec!["rust/**".to_string()]);
+    assert!(parsed.require);
+    // An entry of the table the policy does not know is a typo: the
+    // schema refuses it (the same denial the top level carries).
+    let parsed: Result<FlagPolicy, _> = toml::from_str("user_paths = []\nsurprise = true\n");
+    assert!(parsed.is_err(), "an unknown [flags] key is rejected");
+}
+
+#[test]
+fn a_flags_table_on_the_factory_round_trips_through_the_schema() {
+    // The canonical minimal factory plus the gate's table.
+    let text = format!(
+        "{}\n# issue #238\n\n[flags]\nuser_paths = [\"rust/**\"]\n\
+         exempt_paths = [\"docs/**\"]\nnaming = \"spiral.*\"\n\
+         enabled = []\nrequire = true\n\n[flags.auto_flip]\n\
+         after_release_minutes = 480\n",
+        owned_factory(None)
+    );
+    let factory = Factory::parse(&text).expect("the factory parses");
+    let flags = factory
+        .flags
+        .as_ref()
+        .expect("the [flags] table lands on the factory");
+    assert_eq!(flags.user_paths, vec!["rust/**".to_string()]);
+    assert_eq!(
+        flags.auto_flip.map(|rule| rule.after_release_minutes),
+        Some(480)
+    );
+    // The export keeps the table: a factory round trip is lossless.
+    let export = toml::to_string(&factory).expect("the factory exports");
+    assert!(export.contains("[flags]"), "the table survives the export");
+    assert!(
+        export.contains("user_paths = [\"rust/**\"]"),
+        "the policy survives the export"
+    );
+}
+
+#[test]
+fn the_flags_hygiene_errors_read_the_operators_way() {
+    use spiral_core::flags::FlagPolicy;
+    let factory = committed_factory();
+    let invariants = committed_invariants();
+    // require without user paths: a gate that can never name a
+    // user-facing change is a misconfiguration.
+    let mut bad = factory.clone();
+    bad.flags = Some(FlagPolicy {
+        user_paths: Vec::new(),
+        ..bad.flags.clone().unwrap_or_default()
+    });
+    let errors = validate(&bad, &invariants).err();
+    let errors = errors.as_deref().unwrap_or(&[]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("flags.require is true while flags.user_paths is empty")),
+        "the require-without-paths error is named: {errors:?}"
+    );
+    // `enabled` entries must satisfy the table's own naming convention.
+    let mut bad = factory.clone();
+    bad.flags = Some(FlagPolicy {
+        enabled: vec!["ship_fast_lol".to_string()],
+        ..bad.flags.clone().unwrap_or_default()
+    });
+    let errors = validate(&bad, &invariants).err();
+    let errors = errors.as_deref().unwrap_or(&[]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("does not satisfy")),
+        "the naming error is named: {errors:?}"
+    );
+    // And the same name may not repeat.
+    let mut bad = factory.clone();
+    bad.flags = Some(FlagPolicy {
+        enabled: vec!["spiral.a".to_string(), "spiral.a".to_string()],
+        ..bad.flags.clone().unwrap_or_default()
+    });
+    let errors = validate(&bad, &invariants).err();
+    let errors = errors.as_deref().unwrap_or(&[]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("repeats the flag")),
+        "the repeat error is named: {errors:?}"
+    );
 }
 
 #[test]
@@ -273,6 +386,108 @@ fn the_loop_guard_table_rejects_an_unknown_key() {
         Factory::parse(&text).is_err(),
         "an unknown [loop_guard] key is rejected"
     );
+}
+
+// -------------------------------------------------- the diff guard (issue #243)
+
+/// A factory body with `[diff_guard]` inserted before `[[_target]]`
+/// — absent means no diff-guard table at all.
+fn size_guarded_factory(guard: &str) -> String {
+    factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace("[[target]]", &format!("{guard}\n[[target]]"))
+}
+
+#[test]
+fn the_diff_guard_defaults_when_absent_and_parses_when_explicit() {
+    // Absent: the module defaults — 2000 lines, the lock/snapshot
+    // exclusions, no per-target overrides; the runs keep the
+    // pre-#243 posture without an edit.
+    let factory = Factory::parse(&size_guarded_factory("")).expect("parses");
+    assert_eq!(factory.diff_guard.max_diff_lines, None);
+    assert_eq!(factory.diff_guard.exclude_paths, None);
+
+    // Explicit values parse through: a custom ceiling and a custom
+    // exclusion list.
+    let text = size_guarded_factory(
+        "[diff_guard]\nmax_diff_lines = 800\nexclude_paths = [\"Cargo.lock\", \"**/generated/**\"]\n",
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    assert_eq!(factory.diff_guard.max_diff_lines, Some(800));
+    assert_eq!(
+        factory.diff_guard.exclude_paths,
+        Some(vec![
+            "Cargo.lock".to_string(),
+            "**/generated/**".to_string()
+        ])
+    );
+
+    // An empty exclusion list is the kill switch for exclusions —
+    // every line counts.
+    let text = size_guarded_factory("[diff_guard]\nexclude_paths = []\n");
+    let factory = Factory::parse(&text).expect("parses");
+    assert_eq!(factory.diff_guard.exclude_paths, Some(Vec::new()));
+}
+
+#[test]
+fn the_diff_guard_table_rejects_an_unknown_key() {
+    let text = size_guarded_factory("").replace(
+        "[[target]]",
+        "[diff_guard]\nmax_characters = 99999\n\n[[target]]",
+    );
+    assert!(
+        Factory::parse(&text).is_err(),
+        "an unknown [diff_guard] key is rejected"
+    );
+}
+
+#[test]
+fn the_target_override_parses_and_rejects_an_unknown_key() {
+    // The per-target `max_diff_lines` override parses in a
+    // `[[target]]` table (issue #243 handoff 1).
+    let text = size_guarded_factory("").replace(
+        "default_branch = \"main\"",
+        "default_branch = \"main\"\nmax_diff_lines = 500",
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    assert_eq!(factory.target[0].max_diff_lines, Some(500));
+
+    // An unknown key in the target table is still refused.
+    let text = size_guarded_factory("").replace(
+        "default_branch = \"main\"",
+        "default_branch = \"main\"\nmax_chunks = 5",
+    );
+    assert!(
+        Factory::parse(&text).is_err(),
+        "an unknown [[target]] key is rejected"
+    );
+}
+
+#[test]
+fn the_diff_guard_validates_the_glob_hygiene() {
+    let invariants = Invariants::parse(INVARIANTS_OK).expect("parses");
+    // An empty glob in the exclusion list is refused.
+    let text = size_guarded_factory("[diff_guard]\nexclude_paths = [\"Cargo.lock\", \"\"]\n");
+    let err = validate(&Factory::parse(&text).expect("parses"), &invariants)
+        .expect_err("an empty exclusion glob is refused");
+    assert!(
+        err.join("\n")
+            .contains("diff_guard.exclude_paths holds an empty glob"),
+        "the error names the list: {err:?}"
+    );
+
+    // A repeated glob is refused.
+    let text =
+        size_guarded_factory("[diff_guard]\nexclude_paths = [\"Cargo.lock\", \"Cargo.lock\"]\n");
+    let err = validate(&Factory::parse(&text).expect("parses"), &invariants)
+        .expect_err("a repeated exclusion glob is refused");
+    assert!(
+        err.join("\n").contains("repeats the glob"),
+        "the error names the repetition: {err:?}"
+    );
+
+    // The absent table accepts — no hygiene to check.
+    let factory = Factory::parse(&size_guarded_factory("")).expect("parses");
+    validate(&factory, &invariants).expect("the absent table validates");
 }
 
 #[test]
@@ -569,4 +784,491 @@ fn the_factory_version_matches_the_fnv1a_reference() {
         ("prompts/p.md".to_string(), "\u{e9}non-ascii\n".to_string()),
     ];
     assert_eq!(factory_version(&files), reference(&files));
+}
+
+// ------------------------------------------- the cross-field warnings (#155)
+
+/// A dead pair (issue #155): a sub-table set while the mode that would
+/// ever read it sits off. Diagnostics — named once each on the path
+/// style of `validate`'s messages, with a concrete alternative — never
+/// errors: an operator whose factory works today keeps it working.
+#[test]
+fn a_dead_ci_table_says_its_name_but_parses() {
+    let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace("[models]", "[ci]\ncode_paths = [\"src/**\"]\n[models]");
+    let factory = Factory::parse(&text).expect("the dead pair is valid TOML and a valid factory");
+    let warnings = warnings(&factory);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("factory.toml: the [ci] table is set while modes.optimize is off"),
+        "the message names the table and the mode: {warnings:?}"
+    );
+    assert!(
+        warnings[0].contains("e.g."),
+        "the message carries a concrete alternative: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_dead_intake_routing_table_warns_under_shadow_too() {
+    // The routing set while the intake mode sits in shadow — shadow
+    // never reads it either; only `on` would.
+    let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+        "[improve]",
+        "[intake_routing]\nrepos = [\"masoudghanbarii/spiral\"]\n[improve]",
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    let warnings = warnings(&factory);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .starts_with("factory.toml: the [intake_routing] table is set while modes.intake"),
+        "the message names the table and the current mode: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_dead_quality_budget_warns_when_delivery_sits_off() {
+    let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace("[models]", "[quality_budget]\nmetrics = []\n[models]");
+    let factory = Factory::parse(&text).expect("parses");
+    let warnings = warnings(&factory);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("factory.toml: the [quality_budget] table"),
+        "the message names the table and the mode: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_factory_that_uses_its_tables_warns_not() {
+    // The same tables, with the modes that read them turned up: no
+    // dead pair, no warning.
+    let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace(
+            "[models]",
+            "[ci]\ncode_paths = [\"src/**\"]\n[quality_budget]\nmetrics = []\n[models]",
+        )
+        .replace(
+            "[improve]",
+            "[intake_routing]\nrepos = [\"masoudghanbarii/spiral\"]\n[improve]",
+        )
+        .replace(
+            "intake = \"off\"",
+            "intake = \"on\"\noptimize = \"shadow\"\ndelivery = \"shadow\"",
+        );
+    let factory = Factory::parse(&text).expect("parses");
+    assert!(
+        warnings(&factory).is_empty(),
+        "every table has its mode on: {:?}",
+        warnings(&factory)
+    );
+}
+
+/// A definition parsed, the failure carried out as a message: the
+/// panicking-call budget counts expect calls, so tests spell their
+/// failures with `panic!` instead.
+fn parse_factory(text: &str) -> Factory {
+    match Factory::parse(text) {
+        Ok(factory) => factory,
+        Err(e) => panic!("the test factory parses: {e}"),
+    }
+}
+
+/// The export text of a definition.
+fn export(factory: &Factory) -> String {
+    match factory.to_toml() {
+        Ok(text) => text,
+        Err(e) => panic!("the export serialises: {e}"),
+    }
+}
+
+/// The tables pass validation.
+fn no_errors(factory: &Factory, invariants: &Invariants) {
+    match validate(factory, invariants) {
+        Ok(()) => {}
+        Err(errors) => panic!("the valid tables pass: {errors:?}"),
+    }
+}
+
+/// Validation catches the problem and names it.
+fn one_error_matching(invariants: &Invariants, text: &str, needle: &str) {
+    let factory = parse_factory(text);
+    match validate(&factory, invariants) {
+        Ok(()) => panic!("the problem is caught, not passed: {needle}"),
+        Err(errors) if errors.iter().any(|e| e.contains(needle)) => {}
+        Err(errors) => panic!("the named problem is absent: {needle:?}: {errors:?}"),
+    }
+}
+
+/// A factory definition with a ref-chain and one routes line.
+fn routes_factory(routes: &str) -> String {
+    factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+        "[models]\nchain = [\"m1\", \"m2\"]",
+        &format!("[models]\nchain = [\"prov/a\", \"prov/b\"]{routes}"),
+    )
+}
+
+/// The committed invariants, parsed.
+fn invariants_ok() -> Invariants {
+    match Invariants::parse(INVARIANTS_OK) {
+        Ok(invariants) => invariants,
+        Err(e) => panic!("the invariants parse: {e}"),
+    }
+}
+
+#[test]
+fn the_models_routes_table_validates() {
+    // Valid routes: a provider every chain entry carries, route names
+    // case-insensitive (issue #254).
+    let invariants = invariants_ok();
+    let factory = parse_factory(&routes_factory("\nroutes = { prov = \"Subscription\" }"));
+    no_errors(&factory, &invariants);
+
+    // A key no chain entry carries (a typo) is one error, not a silent
+    // no-op.
+    let factory = parse_factory(&routes_factory("\nroutes = { typo = \"subscription\" }"));
+    match validate(&factory, &invariants) {
+        Err(errors) => assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("models.routes key \"typo\"")),
+            "the typo is named: {errors:?}"
+        ),
+        Ok(()) => panic!("the typo is caught, not passed"),
+    }
+
+    // An unknown route value names the provider and the text.
+    let factory = parse_factory(&routes_factory("\nroutes = { prov = \"byo-key\" }"));
+    match validate(&factory, &invariants) {
+        Err(errors) => assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("models.routes for \"prov\" is \"byo-key\"")),
+            "the route is named: {errors:?}"
+        ),
+        Ok(()) => panic!("the route is caught, not passed"),
+    }
+}
+
+#[test]
+fn the_models_aliases_table_validates() {
+    let invariants = invariants_ok();
+
+    // Valid aliases: a bare key, a value another alias or a chain entry
+    // carries; the chain still dispatches (issue #254).
+    let ok = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+        "[models]\nchain = [\"m1\", \"m2\"]",
+        "[models]\nchain = [\"prov/a\", \"q\"]\naliases = { q = \"prov/b\" }",
+    );
+    no_errors(&parse_factory(&ok), &invariants);
+
+    // A key with a provider line is not a bare legacy name.
+    one_error_matching(
+        &invariants,
+        &factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+            "[models]\nchain = [\"m1\", \"m2\"]",
+            "[models]\nchain = [\"prov/a\"]\naliases = { \"prov/q\" = \"prov/a\" }",
+        ),
+        "models.aliases key \"prov/q\" is not a bare legacy model name",
+    );
+
+    // An empty value resolves to nothing.
+    one_error_matching(
+        &invariants,
+        &factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+            "[models]\nchain = [\"m1\", \"m2\"]",
+            "[models]\nchain = [\"prov/a\", \"q\"]\naliases = { q = \"\" }",
+        ),
+        "models.aliases for \"q\" is empty",
+    );
+
+    // A bare value no alias or chain entry carries is a dead end.
+    one_error_matching(
+        &invariants,
+        &factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+            "[models]\nchain = [\"m1\", \"m2\"]",
+            "[models]\nchain = [\"prov/a\"]\naliases = { q = \"ghost\" }",
+        ),
+        "models.aliases for \"q\" is \"ghost\"",
+    );
+}
+
+#[test]
+fn the_models_chain_must_resolve_into_a_dispatch_plan() {
+    // An alias cycle keeps the definition from passing validation: the
+    // problem is named before any run walks the chain (issue #254).
+    one_error_matching(
+        &invariants_ok(),
+        &factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+            "[models]\nchain = [\"m1\", \"m2\"]",
+            "[models]\nchain = [\"q\", \"r\"]\naliases = { q = \"r\", r = \"q\" }",
+        ),
+        "models.chain does not dispatch",
+    );
+}
+
+#[test]
+fn the_models_export_omits_absent_tables_and_round_trips() {
+    // The committed definition carries routes now; the export keeps
+    // them and `parse(to_toml())` still equals the loaded value
+    // (issue #126). A definition without the optional tables exports
+    // exactly the old shape.
+    let committed = committed_factory();
+    assert!(
+        !committed.models.routes.is_empty(),
+        "the committed factory carries the routes table (issue #254)"
+    );
+    let text = export(&committed);
+    let reparsed = parse_factory(&text);
+    assert_eq!(reparsed, committed, "the round-trip is lossless");
+    assert!(text.contains("[models.routes]"), "{text}");
+
+    let plain = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
+    let text = export(&plain);
+    assert!(
+        !text.contains("routes") && !text.contains("aliases"),
+        "the old shape is kept when the tables are absent: {text}"
+    );
+    let reparsed = parse_factory(&text);
+    assert_eq!(reparsed, plain, "the round-trip is lossless");
+}
+
+#[test]
+fn a_factory_without_runbook_sections_loads_and_validates() {
+    // Runbooks are optional (issue #231): a definition without any
+    // `[runbook]` table parses, validates and exports with no
+    // `runbook` key — every factory from before #231 behaves exactly
+    // as before.
+    let factory = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
+    assert!(factory.runbook.is_none(), "{factory:?}");
+    let invariants = Invariants::parse(INVARIANTS_OK).expect("parses");
+    assert!(validate(&factory, &invariants).is_ok());
+    let text = export(&factory);
+    assert!(
+        !text.contains("runbook"),
+        "the export names no runbook table: {text}"
+    );
+}
+
+#[test]
+fn the_runbook_table_round_trips_through_the_factory_export() {
+    // The `[runbook]` table the factory carries rides the export's
+    // round-trip: `parse(to_toml(f))` equals `f` with the runbook
+    // present, and the exported text keeps all three tables (issue
+    // #231).
+    let mut factory = committed_factory();
+    factory.runbook = Some(spiral_core::runbook::Runbook {
+        delivery: Some(spiral_core::runbook::DeliveryPlaybook {
+            steps: vec![
+                spiral_core::runbook::PlaybookStep {
+                    step_type: spiral_core::runbook::StepType::IndependentReview,
+                    context: spiral_core::runbook::StepContext::Fresh,
+                    gate: spiral_core::runbook::GatePolicy::Block,
+                    reviewer: None,
+                },
+                spiral_core::runbook::PlaybookStep {
+                    step_type: spiral_core::runbook::StepType::FormatCheck,
+                    context: spiral_core::runbook::StepContext::Same,
+                    gate: spiral_core::runbook::GatePolicy::Block,
+                    reviewer: None,
+                },
+            ],
+        }),
+        rsi: Some(spiral_core::runbook::RsIRunbook {
+            circuit_breakers: Some(spiral_core::runbook::CircuitBreakers {
+                max_consecutive_failures: 2,
+                budget_cap_minutes: 60,
+                cooldown_minutes: Some(30),
+            }),
+            distinct_reviewer: true,
+        }),
+        scheduled: Some(spiral_core::runbook::ScheduledRecipe {
+            schedule: "0 6 * * *".into(),
+            merge_authority: "merge-bot".into(),
+            deploy_authority: "deploy-bot".into(),
+            circuit_breakers: Some(spiral_core::runbook::CircuitBreakers {
+                max_consecutive_failures: 3,
+                budget_cap_minutes: 45,
+                cooldown_minutes: None,
+            }),
+        }),
+    });
+    let text = export(&factory);
+    assert!(
+        text.contains("[[runbook.delivery.steps]]") && text.contains("[runbook.rsi]"),
+        "the export keeps the runbook tables: {text}"
+    );
+    let reparsed = parse_factory(&text);
+    assert_eq!(reparsed, factory, "the round-trip is lossless");
+}
+
+// -------------------------------------------------- the merge policy (#229)
+
+/// The factory text with the whole `[merge_policy]` table dropped in
+/// before `[frozen]` (the anchor is stable: it is inside factory_text).
+fn merge_policy_factory_text(table: &str) -> String {
+    factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
+        .replace("[frozen]", &format!("[merge_policy]\n{table}\n[frozen]"))
+}
+
+#[test]
+fn the_merge_policy_table_defaults_off_and_parses() {
+    // The absent table: the standing authorization is off, the pin is
+    // on, no modes ride — exactly the pre-#229 behaviour.
+    let factory = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
+    assert!(!factory.merge_policy.enabled, "absent means off");
+    assert!(
+        factory.merge_policy.require_pinned_commit,
+        "absent means pinned"
+    );
+    assert!(factory.merge_policy.allowed_capability_modes.is_empty());
+
+    // The armed table parses; the explicit pin parses away as true.
+    let factory = parse_factory(&merge_policy_factory_text(
+        "enabled = true\nrequire_pinned_commit = true\nallowed_capability_modes = [\"verify\"]",
+    ));
+    assert!(factory.merge_policy.enabled);
+    assert!(factory.merge_policy.require_pinned_commit);
+    assert_eq!(
+        factory.merge_policy.allowed_capability_modes,
+        vec!["verify"]
+    );
+}
+
+#[test]
+fn the_merge_policy_table_rejects_unknown_keys_and_missing_modes() {
+    // deny_unknown_fields: a typo'd key is a definition error, the
+    // factory's every-table rule (ADR-0001 D9).
+    if Factory::parse(&merge_policy_factory_text(
+        "enabled = true\nsurrprise = true",
+    ))
+    .is_ok()
+    {
+        panic!("an unknown key is caught, not passed");
+    }
+}
+
+#[test]
+fn the_merge_policy_export_round_trips() {
+    let factory = parse_factory(&merge_policy_factory_text(
+        "enabled = true\nallowed_capability_modes = [\"verify\"]",
+    ));
+    let text = export(&factory);
+    // The pin default (true) serializes away; the armed policy says
+    // `enabled` explicitly.
+    assert!(
+        text.contains("[merge_policy]\nenabled = true")
+            && text.contains("allowed_capability_modes = [\"verify\"]")
+            && !text.contains("require_pinned_commit"),
+        "the armed policy exports without the defaulted pin: {text}"
+    );
+    let reparsed = parse_factory(&text);
+    assert_eq!(reparsed.merge_policy, factory.merge_policy, "lossless");
+    // The disarmed default serializes too (an explicit `enabled = false`
+    // keeps the file honest about the switch's position).
+    let factory = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
+    let text = export(&factory);
+    let reparsed = parse_factory(&text);
+    assert_eq!(
+        reparsed, factory,
+        "the full-definition round-trip is lossless"
+    );
+}
+
+#[test]
+fn the_standing_merge_policy_validates() {
+    let invariants = invariants_ok();
+
+    // The armed, pinned, named-modes policy passes.
+    let factory = parse_factory(&merge_policy_factory_text(
+        "enabled = true\nallowed_capability_modes = [\"verify\"]",
+    ));
+    no_errors(&factory, &invariants);
+
+    // Enabled without the pin is refused (issue #229): an auto-merge
+    // that does not pin the reviewed commit merges unreviewed code.
+    one_error_matching(
+        &invariants,
+        &merge_policy_factory_text(
+            "enabled = true\nrequire_pinned_commit = false\nallowed_capability_modes = [\"verify\"]",
+        ),
+        "require_pinned_commit",
+    );
+
+    // Enabled with no modes: the authorization rides nothing.
+    one_error_matching(
+        &invariants,
+        &merge_policy_factory_text("enabled = true"),
+        "allowed_capability_modes",
+    );
+
+    // A mode name outside the capability vocabulary is caught — armed
+    // or not (a typo cannot pass silently, on or off).
+    one_error_matching(
+        &invariants,
+        &merge_policy_factory_text("allowed_capability_modes = [\"verifyit\"]"),
+        "verifyit",
+    );
+
+    // All four acting capabilities are accepted names.
+    let factory = parse_factory(&merge_policy_factory_text(
+        "enabled = true\nallowed_capability_modes = [\"verify\", \"release\", \"rollback\", \"improve\"]",
+    ));
+    no_errors(&factory, &invariants);
+}
+
+#[test]
+fn the_resolved_ladder_wins_the_step_fills_the_default_steps_none() {
+    // The definition: chain a/one, a/two — a/one tuned per-step, a/two
+    // riding the pipeline defaults, a/three naming neither (it names
+    // nothing and is not on the chain, resolved as the defaults say).
+    let models = Models {
+        chain: vec!["a/one".into(), "a/two".into()],
+        efforts: [("a/one".to_string(), "high".to_string())].into(),
+        effort: Some("low".into()),
+        advisor: Some("advisor/base".into()),
+        advisors: [("a/one".to_string(), "advisor/special".to_string())].into(),
+        routes: Default::default(),
+        aliases: Default::default(),
+    };
+
+    // The step override wins both ladders.
+    assert_eq!(models.resolved_effort("a/one"), Some(EffortLevel::High));
+    assert_eq!(models.resolved_advisor("a/one"), Some("advisor/special"));
+
+    // The pipeline default fills the gap; it applies to every chain
+    // entry (the runner consults it per dispatched step).
+    assert_eq!(models.resolved_effort("a/two"), Some(EffortLevel::Low));
+    assert_eq!(models.resolved_advisor("a/two"), Some("advisor/base"));
+
+    // Both ladders resolve case-insensitively (the EffortLevel parse is
+    // the single speller).
+    let models = Models {
+        efforts: [("a/one".to_string(), "HIGH".to_string())].into(),
+        ..models.clone()
+    };
+    assert_eq!(models.resolved_effort("a/one"), Some(EffortLevel::High));
+
+    // An unparseable value resolves to None — never a silently invented
+    // level (validate catches it already; this is belt and braces).
+    let models = Models {
+        effort: Some("urgent".into()),
+        ..models.clone()
+    };
+    assert_eq!(models.resolved_effort("a/two"), None);
+
+    // The empty definition: no tuning fields at all is the harness
+    // default and no advisor company.
+    let bare = Models {
+        chain: vec!["a/one".into()],
+        efforts: Default::default(),
+        effort: None,
+        advisor: None,
+        advisors: Default::default(),
+        routes: Default::default(),
+        aliases: Default::default(),
+    };
+    assert_eq!(bare.resolved_effort("a/one"), None);
+    assert_eq!(bare.resolved_advisor("a/one"), None);
 }

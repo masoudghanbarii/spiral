@@ -46,7 +46,7 @@ fn publish_release(repo: &str) -> Action {
 #[test]
 fn the_table_declares_one_entry_per_runner_action() {
     let catalog = ActionCatalog::new();
-    assert_eq!(catalog.entries().count(), 10, "one entry per variant");
+    assert_eq!(catalog.entries().count(), 11, "one entry per variant");
     let by_name: Vec<(&str, ActionClass)> = catalog
         .entries()
         .map(|e| (e.name, e.class))
@@ -56,6 +56,7 @@ fn the_table_declares_one_entry_per_runner_action() {
         ("run_verifier", ActionClass::ReadOnly),
         ("post_comment", ActionClass::Mutation),
         ("park", ActionClass::ReadOnly),
+        ("merge_pr", ActionClass::Mutation),
         ("publish_release", ActionClass::Merge),
         ("probe", ActionClass::ReadOnly),
         ("rollback", ActionClass::Mutation),
@@ -74,6 +75,7 @@ fn the_table_declares_one_entry_per_runner_action() {
         names,
         [
             "confirm_healthy",
+            "merge_pr",
             "open_improvement_issue",
             "open_issue",
             "park",

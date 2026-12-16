@@ -23,9 +23,11 @@ use spiral_core::trigger_engine::{EventKind, HandoffPointer, TriggerAction, Trig
 use spiral_core::{
     app::{
         detail, factory_view, glyph, update, AppState, Effect, FactoryView, Filter, InspectorTab,
-        Msg, PaletteState, ReactorHealth, RunTail, RunView, Screen, StateGroup, StreamHealth,
-        Toast, TriggerDraft, TriggersCounts, TriggersView,
+        MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PaletteState, ReactorHealth,
+        RunTail, RunView, Screen, StateGroup, StreamHealth, Toast, TriggerDraft, TriggersCounts,
+        TriggersView,
     },
+    dora::{DoraReport, DoraRow},
     factory::Factory,
     scorecard::{Outcome, Scorecard},
     serde_json::json,
@@ -119,6 +121,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         items,
         selected,
         filter: Filter::default(),
+        known_repos: Default::default(),
         health: ReactorHealth {
             last_ingest_ts: Some(TS.into()),
             stream: StreamHealth::Up,
@@ -134,6 +137,9 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         factory: None,
         factory_errors: None,
         triggers: None,
+        merge_gate: None,
+        dora: None,
+        integrations: None,
         trigger_draft: TriggerDraft::default(),
         toast: None,
         force_start_sent: None,
@@ -1338,18 +1344,27 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         run: 1,
         factory: factory_version.to_string(),
         model: None,
+        agent: None,
+        turn: None,
         fallbacks: 0,
         ci_runs: 0,
         ci_red: 0,
         first_pass_ci: None,
         verdicts_failed: 0,
+        action_failures: 0,
+        action_ambiguous: 0,
         duration_s: None,
         time_to_green_s: None,
         outcome: Outcome::Shipped,
+        classification: spiral_core::scorecard::classify_outcome(Outcome::Shipped),
         finished_ts: Some(finished_ts.to_string()),
         escaped: false,
         source_identity: None,
         issue_url: None,
+        failure_reason: None,
+        failed_step: None,
+        runner: None,
+        owner: None,
     }
 }
 
@@ -1865,4 +1880,283 @@ fn a_pressed_button_pulses_until_the_trace_answers() {
         Some("spiral serve is not reachable".into())
     );
     assert_eq!(err_state.toast.as_ref().map(|toast| toast.ok), Some(false));
+}
+
+// ------------------------------------------------------------ merge gate (#235)
+
+/// The merge-gate view the worker would have answered with: observe
+/// mode, two rules, one gap warning, one hold and one observation —
+/// every queried text unique in the tree.
+fn merge_gate_view() -> MergeGateView {
+    MergeGateView {
+        mode: "observe".into(),
+        rules: vec![
+            MergeGateRuleView {
+                id: "frozen-paths".into(),
+                reason: "the frozen-paths reason".into(),
+                path_globs: vec!["scripts/ci.sh".into()],
+                content_patterns: Vec::new(),
+                max_added: None,
+                max_removed: None,
+                exclude_paths: Vec::new(),
+            },
+            MergeGateRuleView {
+                id: "oversized-diff".into(),
+                reason: "the oversized-diff reason".into(),
+                path_globs: Vec::new(),
+                content_patterns: Vec::new(),
+                max_added: Some(400),
+                max_removed: None,
+                exclude_paths: Vec::new(),
+            },
+        ],
+        warnings: vec![
+            "no merge-gate rule's path_globs covers docs/design.md (the sensitive configuration)"
+                .into(),
+        ],
+        holds: vec![MergeGateOutcome {
+            item: None,
+            sha: "abcdef1234567890".into(),
+            rules: vec!["frozen-paths".into(), "oversized-diff".into()],
+            run: Some(3),
+            ts: TS.into(),
+        }],
+        observations: vec![MergeGateOutcome {
+            item: Some("masoudghanbarii/spiral#235".into()),
+            sha: "beef9876543210000".into(),
+            rules: vec!["workflow-content".into()],
+            run: None,
+            ts: TS.into(),
+        }],
+        evaluations: 2,
+    }
+}
+
+#[test]
+fn the_merge_gate_screen_lists_the_mode_rules_gaps_and_outcomes() {
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::MergeGate;
+    state.merge_gate = Some(merge_gate_view());
+    // The tall canvas keeps the outcome grids out of the cull.
+    let view = sized_harness(state, egui::vec2(1024.0, 2400.0));
+
+    // The heading (distinct from the sidebar's bare "Merge gate" row).
+    view.get_by_label("Merge gate review");
+    // The observe banner: the rehearsal the operator promotes from.
+    view.get_by_label_contains("Mode: observe");
+    // The rule rows: the ids and each rule's matcher text.
+    view.get_by_label("frozen-paths");
+    view.get_by_label("oversized-diff");
+    view.get_by_label("paths: scripts/ci.sh");
+    view.get_by_label("+400 cap");
+    // The gap warning names the uncovered path.
+    view.get_by_label_contains("docs/design.md");
+    // The outcome tables and the recorded evaluated count.
+    view.get_by_label("Holds (1)");
+    view.get_by_label("Observations (1)");
+    view.get_by_label("Evaluations recorded: 2");
+    // The hold's row: the fleet shape (no item), the truncated head and
+    // the fired rules joined.
+    view.get_by_label("(fleet)");
+    view.get_by_label("abcdef123456");
+    view.get_by_label("frozen-paths, oversized-diff");
+    // The observation's row names the item, its head and its rule.
+    view.get_by_label("masoudghanbarii/spiral#235");
+    view.get_by_label("beef98765432");
+    view.get_by_label("workflow-content");
+}
+
+#[test]
+fn the_merge_gate_screen_names_an_absent_tripwire() {
+    // No view yet: the screen says the read is on its way.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::MergeGate;
+    let view = harness(state);
+    view.get_by_label("Merge gate review");
+    view.get_by_label(
+        "No merge-gate view yet — the checkout's factory and the traces read on entry.",
+    );
+
+    // A view with no definition (mode off, no rules, nothing recorded)
+    // says the tripwire is off.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::MergeGate;
+    state.merge_gate = Some(MergeGateView {
+        mode: "off".into(),
+        ..MergeGateView::default()
+    });
+    let view = sized_harness(state, egui::vec2(1024.0, 768.0));
+    view.get_by_label(
+        "The checkout's factory defines no [merge_gate] rules — the tripwire is off.",
+    );
+}
+
+#[test]
+fn clicking_merge_gate_in_the_sidebar_switches_the_screen() {
+    // The taller canvas keeps the sidebar's newest bottom row clickable.
+    let mut view = sized_harness(state_with(three_items(), None), egui::vec2(1024.0, 1200.0));
+
+    // The sidebar entry switches the central panel to the gate.
+    view.get_by_label("Merge gate").click();
+    view.run();
+
+    assert_eq!(view.state().screen, Screen::MergeGate);
+    // The view arrives with the worker's load; until then the screen
+    // says so.
+    view.get_by_label(
+        "No merge-gate view yet — the checkout's factory and the traces read on entry.",
+    );
+}
+
+#[test]
+fn the_gate_view_folds_in_through_its_message() {
+    let mut state = state_with(three_items(), None);
+    let effects = update(&mut state, Msg::ShowScreen(Screen::MergeGate));
+
+    // Entering the screen asks the worker for the gate's read.
+    assert_eq!(state.screen, Screen::MergeGate);
+    assert_eq!(effects, vec![Effect::LoadMergeGate]);
+    assert_eq!(state.merge_gate, None);
+
+    // A successful read folds in whole.
+    let gate_view = merge_gate_view();
+    update(&mut state, Msg::MergeGateLoaded(Ok(gate_view.clone())));
+    assert_eq!(state.merge_gate, Some(gate_view));
+
+    // A failed read keeps the last good view: a transient read failure
+    // does not blank the screen.
+    update(&mut state, Msg::MergeGateLoaded(Err("store closed".into())));
+    assert!(state.merge_gate.is_some());
+}
+
+// ---------------------------------------------------------------- dora (#239)
+
+/// The DORA report the worker would have answered with: two
+/// repository-weeks — one with the four metrics filled, one clean —
+/// and one unlinked-revert warning. Every queried text unique in the
+/// tree.
+fn dora_report() -> DoraReport {
+    DoraReport {
+        rows: vec![
+            DoraRow {
+                repo: "masoudghanbarii/spiral".into(),
+                week: "2026-W49".into(),
+                iso_year: 2026,
+                iso_week: 49,
+                deployment_frequency: 2,
+                failed_changes: 1,
+                change_failure_rate: Some(0.5),
+                lead_time_median_s: Some(133_200.0),
+                lead_time_incomplete: 0,
+                incomplete_items: 1,
+                reverts: 1,
+                unlinked_reverts: 0,
+                restorations: 1,
+                time_to_restore_median_s: Some(172_800.0),
+                time_to_restore_incomplete: 0,
+            },
+            DoraRow {
+                repo: "octo/lib".into(),
+                week: "2026-W50".into(),
+                iso_year: 2026,
+                iso_week: 50,
+                deployment_frequency: 1,
+                failed_changes: 0,
+                change_failure_rate: Some(0.0),
+                lead_time_median_s: None,
+                lead_time_incomplete: 1,
+                incomplete_items: 0,
+                reverts: 0,
+                unlinked_reverts: 0,
+                restorations: 1,
+                time_to_restore_median_s: Some(3_600.0),
+                time_to_restore_incomplete: 0,
+            },
+        ],
+        warnings: vec![
+            "unlinked revert span abcd1234 (no item ref): no revert_of and no resolvable item; \
+             excluded from change-failure-rate aggregation (issue #239)"
+                .into(),
+        ],
+    }
+}
+
+#[test]
+fn the_dora_screen_lists_the_weekly_rows_and_their_warnings() {
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Dora;
+    state.dora = Some(dora_report());
+    let view = sized_harness(state, egui::vec2(1024.0, 2400.0));
+
+    // The heading, distinct from the sidebar's bare "DORA" row.
+    view.get_by_label("DORA metrics");
+    // The first row's four metrics: rate and medians as painted.
+    view.get_by_label("masoudghanbarii/spiral");
+    view.get_by_label("2026-W49");
+    view.get_by_label("2");
+    view.get_by_label("133200.0s");
+    view.get_by_label("50.0%");
+    view.get_by_label("172800.0s");
+    // The second repository's row: the median its population lacks
+    // paints `n/a`, never a silent zero.
+    view.get_by_label("octo/lib");
+    view.get_by_label("n/a");
+    view.get_by_label("3600.0s");
+    // The warning names the excluded revert verbatim.
+    view.get_by_label("Warnings (1)");
+    view.get_by_label_contains("unlinked revert span abcd1234");
+}
+
+#[test]
+fn the_dora_screen_names_an_absent_report() {
+    // No report yet: the screen says the fold is on its way.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Dora;
+    let view = harness(state);
+    view.get_by_label("DORA metrics");
+    view.get_by_label("No DORA report yet — the whole trace store folds on entry.");
+
+    // An empty store folds to no rows: the ingest hint.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Dora;
+    state.dora = Some(DoraReport {
+        rows: Vec::new(),
+        warnings: Vec::new(),
+    });
+    let view = harness(state);
+    view.get_by_label("No deployments or reverts in the traces yet — run `spiral ingest`.");
+}
+
+#[test]
+fn clicking_dora_in_the_sidebar_switches_the_screen() {
+    // The taller canvas keeps the sidebar's newest bottom row clickable.
+    let mut view = sized_harness(state_with(three_items(), None), egui::vec2(1024.0, 1200.0));
+
+    // The sidebar entry switches the central panel to the metrics.
+    view.get_by_label("DORA").click();
+    view.run();
+
+    assert_eq!(view.state().screen, Screen::Dora);
+    view.get_by_label("No DORA report yet — the whole trace store folds on entry.");
+}
+
+#[test]
+fn the_dora_report_folds_in_through_its_message() {
+    let mut state = state_with(three_items(), None);
+    let effects = update(&mut state, Msg::ShowScreen(Screen::Dora));
+
+    // Entering the screen asks the worker for the whole-store fold.
+    assert_eq!(state.screen, Screen::Dora);
+    assert_eq!(effects, vec![Effect::LoadDora]);
+    assert_eq!(state.dora, None);
+
+    // A successful fold lands whole.
+    let report = dora_report();
+    update(&mut state, Msg::DoraLoaded(Ok(report.clone())));
+    assert_eq!(state.dora, Some(report));
+
+    // A failed fold keeps the last good report: a transient store
+    // failure does not blank the screen.
+    update(&mut state, Msg::DoraLoaded(Err("store closed".into())));
+    assert!(state.dora.is_some());
 }

@@ -15,6 +15,10 @@
 //! The look is the design system's ([`theme`], issue #47): the theme is
 //! applied once, at startup, and no screen sets colors by hand.
 
+/// The Dock icon eframe stamps while the app runs (issue #228): the
+/// design-system app icon, so a dev run keeps the logo the bundle ships.
+pub mod app_icon;
+
 /// The design-system component kit (issue #48): every reusable control
 /// over [`theme`], dumb paint code the screens lean on.
 pub mod components;

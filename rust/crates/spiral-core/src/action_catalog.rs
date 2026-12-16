@@ -379,6 +379,12 @@ impl ActionCatalog {
                 payload: "decide::Action::Park",
             },
             ActionEntry {
+                name: "merge_pr",
+                capability: Capability::Verify,
+                class: ActionClass::Mutation,
+                payload: "decide::Action::MergePR",
+            },
+            ActionEntry {
                 name: "publish_release",
                 capability: Capability::Release,
                 class: ActionClass::Merge,
@@ -595,6 +601,7 @@ pub fn dispatch_name(action: &Action) -> &'static str {
         Action::RunVerifier { .. } => "run_verifier",
         Action::PostComment { .. } => "post_comment",
         Action::Park { .. } => "park",
+        Action::MergePR { .. } => "merge_pr",
         Action::PublishRelease { .. } => "publish_release",
         Action::Probe { .. } => "probe",
         Action::Rollback { .. } => "rollback",
@@ -612,6 +619,7 @@ pub fn target_of(action: &Action) -> Option<String> {
         Action::SetStatus { repo, .. }
         | Action::RunVerifier { repo, .. }
         | Action::PostComment { repo, .. }
+        | Action::MergePR { repo, .. }
         | Action::PublishRelease { repo, .. }
         | Action::Probe { repo, .. }
         | Action::Rollback { repo, .. }

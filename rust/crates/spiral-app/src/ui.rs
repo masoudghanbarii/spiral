@@ -18,8 +18,8 @@ use egui::{Align, Area, Button, CentralPanel, Id, OpenUrl, Order, Panel, ScrollA
 use spiral_core::app::{
     block_body_view, block_header, commands, criterion_line, fleet, format_rate, github_url, glyph,
     group_header, omitted_lines_note, palette_matches, relative_time, row_line, run_heading,
-    scorecard_line, verdict_line, visible, AppState, FleetRow, InspectorTab, ItemDetail, Msg,
-    Screen, StateGroup, TriggerDraft,
+    scorecard_line, verdict_line, visible, AppState, FleetRow, InspectorTab, ItemDetail,
+    MergeGateOutcome, MergeGateRuleView, Msg, Screen, StateGroup, TriggerDraft,
 };
 use spiral_core::experiment::ExperimentStatus;
 use spiral_core::run_summary::SnapshotStatus;
@@ -72,6 +72,9 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             Screen::WorkItems => work_items(state, ui),
             Screen::Factory => factory_screen(state, ui),
             Screen::Triggers => triggers_screen(state, ui),
+            Screen::MergeGate => merge_gate_screen(state, ui),
+            Screen::Dora => dora_screen(state, ui),
+            Screen::Integrations => integrations_screen(state, ui),
         });
     });
 
@@ -244,7 +247,7 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     let mut msgs = Vec::new();
 
     ui.heading("Fleet");
-    let rows = fleet(&state.items);
+    let rows = fleet(&state.items, &state.known_repos);
 
     if ui
         .selectable_label(state.filter.repo.is_none(), "All repos")
@@ -282,6 +285,31 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     {
         msgs.push(Msg::ShowScreen(Screen::Triggers));
     }
+    ui.add_space(2.0);
+    if ui
+        .selectable_label(state.screen == Screen::MergeGate, "Merge gate")
+        .clicked()
+    {
+        msgs.push(Msg::ShowScreen(Screen::MergeGate));
+    }
+    // The DORA metrics entry (issue #239): the delivery metrics panel,
+    // beside the merge gate's.
+    ui.add_space(2.0);
+    if ui
+        .selectable_label(state.screen == Screen::Dora, "DORA")
+        .clicked()
+    {
+        msgs.push(Msg::ShowScreen(Screen::Dora));
+    }
+    // The integrations entry (issue #209): the observability catalog
+    // and the fan-out's delivery health.
+    ui.add_space(2.0);
+    if ui
+        .selectable_label(state.screen == Screen::Integrations, "Integrations")
+        .clicked()
+    {
+        msgs.push(Msg::ShowScreen(Screen::Integrations));
+    }
 
     msgs
 }
@@ -290,15 +318,22 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 /// (attention, then running, then waiting, then done), the repo, its
 /// per-group counts and its total.
 fn row_label(row: &FleetRow) -> String {
-    format!(
-        "{} {} · {} running · {} waiting · {} attention · {} total",
-        row.glyph(),
-        row.repo,
-        row.running,
-        row.waiting,
-        row.attention,
-        row.total
-    )
+    // The chosen repo keeps its row through a runner disconnect
+    // (issue #214): the offline shape says so, instead of reading as
+    // a live repo with nothing running.
+    if row.live {
+        format!(
+            "{} {} · {} running · {} waiting · {} attention · {} total",
+            row.glyph(),
+            row.repo,
+            row.running,
+            row.waiting,
+            row.attention,
+            row.total
+        )
+    } else {
+        format!("{} {} · offline", row.glyph(), row.repo)
+    }
 }
 
 /// The right inspector (ADR-0001 A3, issue #28 — and its two tabs from
@@ -1015,6 +1050,313 @@ fn triggers_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
                 .collect::<Vec<_>>()
                 .join(" · "),
         );
+    });
+
+    msgs
+}
+
+/// The merge-gate screen (issue #235): the committed tripwire (its
+/// mode, its rules one row each with their matchers), the glob-gap
+/// warnings, and the gate's recorded outcomes — the holds, the
+/// observations and the evaluated count. Painting only: the view reads
+/// in `Msg::MergeGateLoaded`, the store's read the screen never writes.
+fn merge_gate_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    // The heading names the review, not the sidebar's bare "Merge gate":
+    // the same convention the factory screen follows ("Factory view").
+    ui.heading("Merge gate review");
+    let msgs = Vec::new();
+
+    let Some(view) = &state.merge_gate else {
+        ui.label("No merge-gate view yet — the checkout's factory and the traces read on entry.");
+        return msgs;
+    };
+    if view.mode == "off" && view.rules.is_empty() {
+        ui.label("The checkout's factory defines no [merge_gate] rules — the tripwire is off.");
+        // The recorded outcomes may still exist from another checkout.
+        if view.holds.is_empty() && view.observations.is_empty() && view.evaluations == 0 {
+            return msgs;
+        }
+    }
+
+    ScrollArea::vertical().show(ui, |ui| {
+        // The mode banner: the observe mode names its rehearsal — the
+        // promotion decision is the operator's, made by looking here.
+        ui.add_space(4.0);
+        match view.mode.as_str() {
+            "enforce" => ui.label("Mode: enforce — a fired rule holds the merge."),
+            "observe" => {
+                ui.label("Mode: observe — the gate records what it would catch, and holds nothing.")
+            }
+            _ => ui.label("Mode: off — the gate evaluates only when a caller asks."),
+        };
+
+        // The rules table: one row per committed rule.
+        ui.add_space(8.0);
+        ui.heading(format!("Rules ({})", view.rules.len()));
+        egui::Grid::new("merge_gate_rules")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("id");
+                ui.strong("reason");
+                ui.strong("matches");
+                ui.end_row();
+                for rule in &view.rules {
+                    ui.label(&rule.id);
+                    ui.label(&rule.reason);
+                    ui.label(rule_matcher_text(rule));
+                    ui.end_row();
+                }
+            });
+        if view.rules.is_empty() {
+            ui.label("No rules configured.");
+        }
+
+        // The glob-gap warnings (pitfall 7): what a diff could touch
+        // unchecked.
+        if !view.warnings.is_empty() {
+            ui.add_space(8.0);
+            ui.heading("Coverage gaps");
+            for warning in &view.warnings {
+                ui.label(format!("⚠️ {warning}"));
+            }
+        }
+
+        // The recorded outcomes: the holds first (they are the
+        // enforcement's history), then the observations (the observe
+        // mode's rehearsal log), then the evaluated count.
+        ui.add_space(8.0);
+        ui.heading(format!("Holds ({})", view.holds.len()));
+        outcome_rows("merge_gate_holds", &view.holds, ui);
+        ui.add_space(8.0);
+        ui.heading(format!("Observations ({})", view.observations.len()));
+        outcome_rows("merge_gate_observations", &view.observations, ui);
+        ui.add_space(8.0);
+        ui.label(format!("Evaluations recorded: {}", view.evaluations));
+    });
+
+    msgs
+}
+
+/// One rule's matchers as the row's compact text: the globs and
+/// patterns joined, the sizes spelled `+N/-N`.
+fn rule_matcher_text(rule: &MergeGateRuleView) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !rule.path_globs.is_empty() {
+        parts.push(format!("paths: {}", rule.path_globs.join(", ")));
+    }
+    if !rule.content_patterns.is_empty() {
+        parts.push(format!("patterns: {}", rule.content_patterns.join(", ")));
+    }
+    if let Some(max) = rule.max_added {
+        parts.push(format!("+{max} cap"));
+    }
+    if let Some(max) = rule.max_removed {
+        parts.push(format!("-{max} cap"));
+    }
+    if !rule.exclude_paths.is_empty() {
+        parts.push(format!("excl: {}", rule.exclude_paths.join(", ")));
+    }
+    parts.join(" · ")
+}
+
+/// One outcome table: item, sha, fired rules, run and stamp per row.
+fn outcome_rows(id: &str, outcomes: &[MergeGateOutcome], ui: &mut Ui) {
+    if outcomes.is_empty() {
+        ui.label("None recorded yet.");
+        return;
+    }
+    egui::Grid::new(id).striped(true).show(ui, |ui| {
+        ui.strong("item");
+        ui.strong("sha");
+        ui.strong("rules");
+        ui.strong("run");
+        ui.strong("ts");
+        ui.end_row();
+        for outcome in outcomes {
+            ui.label(outcome.item.clone().unwrap_or_else(|| "(fleet)".into()));
+            ui.label(if outcome.sha.len() > 12 {
+                outcome.sha[..12].to_string()
+            } else {
+                outcome.sha.clone()
+            });
+            ui.label(outcome.rules.join(", "));
+            ui.label(outcome.run.map(|run| run.to_string()).unwrap_or_default());
+            ui.label(&outcome.ts);
+            ui.end_row();
+        }
+    });
+}
+
+/// The DORA metrics screen (issue #239): the four delivery metrics for
+/// every repository-week the store folds — the panels paint what
+/// [`Msg::DoraLoaded`] delivered, nothing here folds.
+fn dora_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    ui.heading("DORA metrics");
+    let msgs = Vec::new();
+
+    let Some(report) = &state.dora else {
+        ui.label("No DORA report yet — the whole trace store folds on entry.");
+        return msgs;
+    };
+    if report.rows.is_empty() {
+        ui.label("No deployments or reverts in the traces yet — run `spiral ingest`.");
+        return msgs;
+    }
+
+    ScrollArea::vertical().show(ui, |ui| {
+        // One row per repository-week, core's sort order (repo, then
+        // ISO year, then week): the four metrics with the counts they
+        // mediate — rate and medians answer `n/a` through [`duration`]
+        // and `format_rate` on their empty populations.
+        ui.add_space(4.0);
+        ui.heading(format!("Weekly rows ({})", report.rows.len()));
+        egui::Grid::new("dora_rows").striped(true).show(ui, |ui| {
+            ui.strong("repo");
+            ui.strong("week");
+            ui.strong("deploys");
+            ui.strong("lead time");
+            ui.strong("failure rate");
+            ui.strong("restore time");
+            ui.strong("incomplete");
+            ui.end_row();
+            for row in &report.rows {
+                ui.label(&row.repo);
+                ui.label(&row.week);
+                ui.label(row.deployment_frequency.to_string());
+                ui.label(duration(row.lead_time_median_s));
+                ui.label(format_rate(row.change_failure_rate));
+                ui.label(duration(row.time_to_restore_median_s));
+                // The incompleteness bucket, one number: lead-time
+                // and restore incompletes plus the unlinked
+                // reverts — the screen links nothing through.
+                ui.label(
+                    (row.lead_time_incomplete
+                        + row.time_to_restore_incomplete
+                        + row.unlinked_reverts)
+                        .to_string(),
+                );
+                ui.end_row();
+            }
+        });
+
+        // The unlinked reverts: the fold's warnings, verbatim — the
+        // excluded-but-counted reverts the operator fixes at the
+        // emitter.
+        if !report.warnings.is_empty() {
+            ui.add_space(8.0);
+            ui.heading(format!("Warnings ({})", report.warnings.len()));
+            for warning in &report.warnings {
+                ui.label(format!("⚠️ {warning}"));
+            }
+        }
+    });
+
+    msgs
+}
+
+/// The integrations console (issue #209): the observability catalog's
+/// destinations (webhooks and metrics adapters) and the fan-out's
+/// per-destination delivery health, plus the transitions-by-state
+/// counters the `/metrics` exposition renders. A screen clone of the
+/// DORA read: one background load per entry, fail-soft everywhere.
+fn integrations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    ui.heading("Integrations");
+    let msgs = Vec::new();
+
+    let Some(view) = &state.integrations else {
+        ui.label("No integrations view yet — the catalog and the delivery health load on entry.");
+        return msgs;
+    };
+
+    ScrollArea::vertical().show(ui, |ui| {
+        // The posture the operator sees first: what is configured, what
+        // is broken, and when the last pass ran.
+        if !view.configured {
+            ui.label("No catalog configured — the fan-out is off.");
+        } else if let Some(error) = &view.error {
+            ui.label(format!(
+                "⚠️ The catalog does not parse — the fan-out stays off: {error}"
+            ));
+        } else {
+            if let Some(generation) = &view.generation {
+                ui.label(format!("Catalog generation {generation}"));
+            }
+            if let Some(updated) = &view.updated_ts {
+                ui.label(format!("Last pass {updated}"));
+            }
+        }
+
+        if view.destinations.is_empty() {
+            ui.add_space(4.0);
+            ui.label("No destinations in the traces' view yet.");
+        } else {
+            ui.add_space(4.0);
+            ui.heading(format!("Destinations ({})", view.destinations.len()));
+            egui::Grid::new("integrations_rows")
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("destination");
+                    ui.strong("kind");
+                    ui.strong("rate");
+                    ui.strong("sent");
+                    ui.strong("failed");
+                    ui.strong("dropped");
+                    ui.strong("rate-limited");
+                    ui.strong("streak");
+                    ui.strong("last success");
+                    ui.strong("last error");
+                    ui.end_row();
+                    for row in &view.destinations {
+                        ui.label(&row.name);
+                        let kind = if row.stale {
+                            format!(
+                                "{} (stale)",
+                                if row.kind.is_empty() {
+                                    "—"
+                                } else {
+                                    &row.kind
+                                }
+                            )
+                        } else if let Some(endpoint) = &row.endpoint {
+                            format!("{} → {endpoint}", row.kind)
+                        } else {
+                            row.kind.clone()
+                        };
+                        ui.label(kind);
+                        ui.label(match row.rate_per_min {
+                            Some(rate) => format!("{rate}/min"),
+                            None => "—".to_string(),
+                        });
+                        ui.label(row.sent.to_string());
+                        ui.label(row.failed.to_string());
+                        ui.label(row.dropped.to_string());
+                        ui.label(row.rate_limited.to_string());
+                        ui.label(row.consecutive_failures.to_string());
+                        ui.label(row.last_success_ts.clone().unwrap_or_else(|| "—".into()));
+                        ui.label(row.last_error.clone().unwrap_or_else(|| "—".into()));
+                        ui.end_row();
+                    }
+                });
+        }
+
+        // The transitions-by-state counters: the same family the
+        // `/metrics` exposition renders on the loopback.
+        if !view.transitions.is_empty() {
+            ui.add_space(8.0);
+            ui.heading(format!("Transition counts ({})", view.transitions.len()));
+            egui::Grid::new("integrations_transitions")
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("transition");
+                    ui.strong("count");
+                    ui.end_row();
+                    for (transition, count) in &view.transitions {
+                        ui.label(transition);
+                        ui.label(count.to_string());
+                        ui.end_row();
+                    }
+                });
+        }
     });
 
     msgs

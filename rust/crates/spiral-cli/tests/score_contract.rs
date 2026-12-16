@@ -173,7 +173,8 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
         cards[2]["finished_ts"],
         serde_json::json!("2026-12-10T13:00:00Z")
     );
-    // The spec order of the fields on the line.
+    // The spec order of the fields on the line (issue #217: the
+    // classification rides right beside the outcome).
     let keys: Vec<String> = cards[2].as_object().unwrap().keys().cloned().collect();
     assert_eq!(
         keys,
@@ -182,17 +183,32 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
             "run",
             "factory",
             "model",
+            "agent",
+            "turn",
             "fallbacks",
             "ci_runs",
             "ci_red",
             "first_pass_ci",
             "verdicts_failed",
+            "action_failures",
+            "action_ambiguous",
             "duration_s",
             "time_to_green_s",
             "outcome",
+            "classification",
             "finished_ts",
             "escaped",
         ]
+    );
+    // The pinned ownership (issue #210) rides in the new columns: the
+    // fixture's runs carry no pin, so both read null — the unpinned
+    // posture's spelling.
+    assert_eq!(cards[2]["agent"], serde_json::json!(null));
+    assert_eq!(cards[2]["turn"], serde_json::json!(null));
+    // The in-flight card's classification is spelled out beside it.
+    assert_eq!(
+        cards[0]["classification"],
+        serde_json::json!({"is_failure": false, "is_terminal": false, "category": "in_progress"})
     );
 
     // The store now holds one `scorecard` span per finished run (runs 2
@@ -295,6 +311,7 @@ fn make_options(home: &str) -> Options {
         daemon_log: String::new(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: home.to_string(),
     }
 }

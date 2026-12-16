@@ -56,6 +56,10 @@ pub const DEFAULT_LABEL: &str = "agent-run";
 /// default (the daemon's empty-chain-entry rendering).
 pub const DEFAULT_MODEL_NAME: &str = "opencode-default";
 
+/// The `model_source` of a run's model snapshot (issue #256): the model
+/// was resolved from the run's factory model chain at start.
+pub const MODEL_SOURCE_FACTORY_CHAIN: &str = "factory_chain";
+
 /// The builder prompt's character budget (`agent_daemon.py`'s
 /// `PROMPT_MAX`). [`render_builder_prompt`] never returns more.
 pub const RUNNER_PROMPT_MAX_CHARS: usize = 60_000;
@@ -96,6 +100,12 @@ pub struct BuilderJob {
     /// The triggering comment as `(login, body)` — `None` when the
     /// event carries no comment block; the render omits it then.
     pub comment: Option<(String, String)>,
+    /// The operator's follow-up steering on a rerun (issue #174):
+    /// `None` on every run whose payload names no `follow_up` — the
+    /// webhook path never carries one. The render gives it its own
+    /// block beside the comment block, and the original issue material
+    /// above is never touched by it.
+    pub follow_up: Option<String>,
 }
 
 impl BuilderJob {
@@ -106,7 +116,9 @@ impl BuilderJob {
     /// payload does not name fall back the way the daemon's did
     /// (`unknown` author, `?` state; the label list falls to the
     /// render's `none`). The title, body and comment keep the daemon's
-    /// clipping: title 200, body and comment 8000.
+    /// clipping: title 200, body and comment 8000. The optional
+    /// `follow_up` (issue #174) clips the same way and never reads a
+    /// non-string or blank value.
     pub fn from_payload(item: &ItemRef, event: &str, payload: &Value) -> BuilderJob {
         let repo = format!("{}/{}", item.owner, item.repo);
         let issue = payload.get("issue");
@@ -168,6 +180,12 @@ impl BuilderJob {
             let body = comment.get("body").and_then(Value::as_str).unwrap_or("");
             (login.to_string(), clip(body, 8000))
         });
+        let follow_up = payload
+            .get("follow_up")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| clip(text, 8000));
         BuilderJob {
             repo,
             number: item.issue,
@@ -181,6 +199,7 @@ impl BuilderJob {
             event: event.to_string(),
             action: action.to_string(),
             comment,
+            follow_up,
         }
     }
 }
@@ -210,6 +229,14 @@ fn clip(text: &str, limit: usize) -> String {
 ///   - `{{comment_block}}` — `--- TRIGGERING COMMENT BY <login> ---`
 ///     with the comment, or nothing at all when the event has no
 ///     comment;
+///   - `{{follow_up_block}}` — `--- FOLLOW-UP STEERING ON THIS RERUN ---`
+///     with the operator's message (issue #174), or nothing at all when
+///     the job carries none — the same block shape the comment block
+///     renders, so the shipped template can hold the two placeholders
+///     adjacent on one line and a run without steering is
+///     byte-for-byte the prompt the factory shipped before; the
+///     steering text sits in its own block beside the original issue
+///     material, never in place of it;
 ///   - `{{reporter_command}}` — `spiral report <number>`, this issue's
 ///     reporter invocation, where the daemon had `agent-report.sh`
 ///     (step 3 names it twice).
@@ -232,6 +259,14 @@ pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize)
         }
         None => String::new(),
     };
+    let follow_up_block = match job.follow_up.as_deref().map(str::trim) {
+        Some(text) if !text.is_empty() => {
+            // The comment block's exact shape: a leading blank line opens
+            // the block, a trailing one closes it.
+            format!("\n--- FOLLOW-UP STEERING ON THIS RERUN ---\n{text}\n")
+        }
+        _ => String::new(),
+    };
     let reporter_command = format!("spiral report {}", job.number);
     let filled = template
         .replace("{{repo}}", &job.repo)
@@ -245,6 +280,7 @@ pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize)
         .replace("{{assignees}}", &list(&job.assignees))
         .replace("{{body}}", &job.body)
         .replace("{{comment_block}}", &comment_block)
+        .replace("{{follow_up_block}}", &follow_up_block)
         .replace("{{reporter_command}}", &reporter_command);
     fit(filled, max_chars)
 }
@@ -445,6 +481,46 @@ pub fn report_comment(phase: Phase, run: u64, model: &str, message: &str, marker
     }
 }
 
+/// The dequeue-time denial (issue #208): a dispatched run was refused
+/// before anything ran — the mid-queue owner re-validation
+/// (`owner_unresolved`: the authority the intake queued under no longer
+/// resolves against the account directory — unknown, inactive, not
+/// human, disconnected, unreadable) and the fleet re-check
+/// (`no_principal`, `not_a_member` — `crate::runner_resolve`'s stable
+/// codes). The run never leased a credential, never labelled anything,
+/// never spoke: the trail carries this one span. Its signature signs on
+/// `reason` alone (the stable code, never the prose), so the same
+/// refusal — and every refusal of the same shape — carries the same
+/// signature every time.
+pub fn run_denied_span(
+    item: &ItemRef,
+    run: u64,
+    ts: &str,
+    factory_version: &str,
+    reason: &str,
+    owner: Option<&str>,
+    detail: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("reason".into(), json!(reason));
+    if let Some(owner) = owner.map(str::trim).filter(|entry| !entry.is_empty()) {
+        attrs.insert("owner".into(), json!(owner));
+    }
+    let detail = detail.trim();
+    if !detail.is_empty() {
+        attrs.insert("detail".into(), json!(detail));
+    }
+    runner_span(
+        format!("run_denied:{}:{run}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "run_denied",
+        attrs,
+        factory_version,
+    )
+}
+
 // ------------------------------------------------------------------ home
 
 /// The runner's configuration out of `$SPIRAL_HOME`/`local.toml`
@@ -466,6 +542,16 @@ pub struct RunnerHome {
     /// `opencode_path`: the builder's binary — a full path or a `PATH`
     /// name; empty is `opencode` on `PATH`.
     pub opencode_path: String,
+    /// `[workspace_runners]` (issue #208): full name `owner/repo` → the
+    /// workspace's own runner — the resolution's step 2, the
+    /// per-workspace override. An entry with an empty value (or an
+    /// empty key) counts as none for that workspace, never as a name.
+    pub workspace_runners: BTreeMap<String, String>,
+    /// `runner_default` (issue #208): the workspace-wide default — the
+    /// resolution's step 2 when the repo names no override. Empty means
+    /// the workspace names none, so the resolution falls through to the
+    /// labeled fallback.
+    pub runner_default: String,
 }
 
 /// The runner configuration out of a `local.toml` text (issue #41).
@@ -475,7 +561,7 @@ pub struct RunnerHome {
 pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
     #[derive(Debug, Default, ::serde::Deserialize)]
     struct Local {
-        /// Only `[repos]` and the four flat keys matter here.
+        /// Only `[repos]` and the flat keys matter here.
         #[serde(default)]
         repos: BTreeMap<String, String>,
         #[serde(default)]
@@ -486,6 +572,12 @@ pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
         marker: String,
         #[serde(default)]
         opencode_path: String,
+        /// The workspace's own runner map (issue #208).
+        #[serde(default)]
+        workspace_runners: BTreeMap<String, String>,
+        /// The workspace's wide default (issue #208).
+        #[serde(default)]
+        runner_default: String,
     }
     let table = ::toml::from_str::<Local>(text).ok()?;
     let trim = |value: String| value.trim().to_string();
@@ -503,6 +595,14 @@ pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
         label: or_default(table.agent_run_label, DEFAULT_LABEL),
         marker: or_default(table.marker, DEFAULT_MARKER),
         opencode_path: trim(table.opencode_path),
+        workspace_runners: table
+            .workspace_runners
+            .into_iter()
+            .filter(|(name, _)| !name.trim().is_empty())
+            .map(|(name, runner)| (name.trim().to_string(), trim(runner)))
+            .filter(|(_, runner)| !runner.is_empty())
+            .collect(),
+        runner_default: trim(table.runner_default),
     })
 }
 
@@ -515,7 +615,7 @@ pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
 /// that became `item`/`run`, because those keys never enter `attrs`
 /// here — the daemon's records carry them in, and
 /// [`crate::ingest_daemon::daemon_line_to_span`] takes them out again.
-fn runner_span(
+pub(crate) fn runner_span(
     key: String,
     ts: &str,
     item: Option<ItemRef>,
@@ -559,6 +659,15 @@ fn item_key(item: &ItemRef) -> String {
 /// placeholder. The run record also declares the scope its usage
 /// costs are accounted at (issue #106): `workspace`, the default — the
 /// runner's figures are the run's, never the items the run touched.
+///
+/// The model snapshot (issue #256): `attrs.model` is the resolved chain
+/// entry the run's first attempt uses (the entry at index 0; `""` when
+/// the chain is empty — the builder's default model), and
+/// `attrs.model_source` names where it came from (`factory_chain`). The
+/// record is immutable: a later change of the workspace default or of
+/// the chain leaves it exactly as it was written, so the run's history
+/// always reads the model this run actually started with — never a
+/// retroactively substituted one.
 #[allow(clippy::too_many_arguments)]
 pub fn run_started_span(
     item: &ItemRef,
@@ -571,12 +680,25 @@ pub fn run_started_span(
     factory_version: &str,
     agent: Option<&str>,
     issue_url: Option<&str>,
+    // The runner fleet (issue #208): the job's own resolution, decided
+    // at enqueue and carried through — the scorecards read it off this
+    // span, so the dispatch's fleet (and any change in the workspace's
+    // defaults) surfaces per run. A blank name never lands.
+    runner: Option<&str>,
     owner: Option<&str>,
+    base_branch: Option<&str>,
 ) -> Span {
     let mut attrs = Map::new();
     attrs.insert("event".into(), json!(event));
     attrs.insert("action".into(), json!(action));
     attrs.insert("models".into(), json!(chain));
+    // The model snapshot (issue #256): the resolved chain entry the
+    // run's first attempt uses, recorded once at start. An empty chain
+    // resolves to `""` — the builder's default model — so the snapshot
+    // is never absent, only possibly the default.
+    let resolved = next_model(chain, 0).unwrap_or("");
+    attrs.insert("model".into(), json!(resolved));
+    attrs.insert("model_source".into(), json!(MODEL_SOURCE_FACTORY_CHAIN));
     attrs.insert("log".into(), json!(log_name));
     // The assignment (issue #107): which rotation member the run was
     // pinned to at dequeue. Absent on an unpinned run — the same schema
@@ -594,6 +716,14 @@ pub fn run_started_span(
             attrs.insert("issue_url".into(), json!(trimmed));
         }
     }
+    // The runner fleet (issue #208): the job's enqueue-time resolution,
+    // the same spelling the queued span carried.
+    if let Some(runner) = runner {
+        let trimmed = runner.trim();
+        if !trimmed.is_empty() {
+            attrs.insert("runner".into(), json!(trimmed));
+        }
+    }
     // The owner identity (issue #126): the resolved email the queued
     // job carried — the same spelling every surface keeps. None (an
     // owner-less target), no attribute; an empty one never lands.
@@ -601,6 +731,16 @@ pub fn run_started_span(
         let trimmed = owner.trim();
         if !trimmed.is_empty() {
             attrs.insert("owner".into(), json!(trimmed));
+        }
+    }
+    // The run's base branch (issue #224): the checkout's current branch
+    // at dispatch — the context the run starts from, and the value the
+    // base-branch change watch compares against. None (the checkout
+    // read not), no attribute; an empty one never lands.
+    if let Some(branch) = base_branch {
+        let trimmed = branch.trim();
+        if !trimmed.is_empty() {
+            attrs.insert("base_branch".into(), json!(trimmed));
         }
     }
     let mut span = runner_span(
@@ -614,6 +754,40 @@ pub fn run_started_span(
     );
     span.cost_scope = Some(crate::cost::COST_SCOPE_WORKSPACE.to_string());
     span
+}
+
+/// `base_branch_changed` (issue #224): the branch of one work item's
+/// run context moved while the daemon stayed up — a live reload of the
+/// checkout the runner works from. `old` is the branch the context
+/// worked from before, `new` the one it works from now, `repo` the
+/// checkout the observation names; the item (and, when a run is in
+/// flight on that checkout, its run id) routes the span to the item's
+/// trail, so the change shows beside the run it will affect.
+pub fn base_branch_changed_span(
+    item: &ItemRef,
+    run: Option<u64>,
+    repo: &str,
+    old: &str,
+    new: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("repo".into(), json!(repo));
+    attrs.insert("old".into(), json!(old));
+    attrs.insert("new".into(), json!(new));
+    runner_span(
+        // The observation's ts in the id: a checkout may change twice in
+        // its daemon's life (A→B→A) and every change is its own span —
+        // the store drops a repeated id (ADR-0001 D12).
+        format!("base_branch_changed:{}:{ts}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        run,
+        "base_branch_changed",
+        attrs,
+        factory_version,
+    )
 }
 
 /// `model_retry` (issue #41): one model exited non-zero (or could not
@@ -651,7 +825,9 @@ pub fn model_retry_span(
 /// and `session` — absent, not `null`, when unknown, as the daemon's
 /// omission. This Rust-runner attempt's applied reasoning-effort
 /// (issue #105) goes into `effort` — absent, not `null`, when none was
-/// applied; `attempt` is the id's discriminator again: two attempts on
+/// applied; so does the step's resolved advisor model (issue #213)
+/// into `advisor`, the same shape. `attempt` is the id's discriminator
+/// again: two attempts on
 /// one item never share an id. Issue #145 adds the signal forensics:
 /// `terminating_signal` (the POSIX signal that ended the attempt) and
 /// `terminator` (`runner` = the timeout kill, `external` = anything the
@@ -665,6 +841,7 @@ pub fn agent_exit_span(
     duration_s: f64,
     session: Option<&str>,
     effort: Option<&str>,
+    advisor: Option<&str>,
     terminating_signal: Option<i32>,
     terminator: Option<&str>,
     ts: &str,
@@ -679,6 +856,9 @@ pub fn agent_exit_span(
     }
     if let Some(effort) = effort {
         attrs.insert("effort".into(), json!(effort));
+    }
+    if let Some(advisor) = advisor {
+        attrs.insert("advisor".into(), json!(advisor));
     }
     if let Some(sig) = terminating_signal {
         attrs.insert("terminating_signal".into(), json!(sig));
@@ -705,7 +885,9 @@ pub fn agent_exit_span(
 /// stays the verifier's). `attrs` keep `status`, `model` (the model
 /// that produced; `null` when none did), `session` and `duration_s`
 /// (queue → finish) — plus `effort` (issue #105), the applied
-/// reasoning-effort of the producing model, absent when none was.
+/// reasoning-effort of the producing model, and `advisor` (issue
+/// #213), the step's resolved advisor model, both absent when none
+/// applied.
 #[allow(clippy::too_many_arguments)]
 pub fn run_finished_span(
     run: u64,
@@ -713,6 +895,7 @@ pub fn run_finished_span(
     model: Option<&str>,
     session: Option<&str>,
     effort: Option<&str>,
+    advisor: Option<&str>,
     duration_s: f64,
     ts: &str,
     factory_version: &str,
@@ -736,6 +919,9 @@ pub fn run_finished_span(
     if let Some(effort) = effort {
         attrs.insert("effort".into(), json!(effort));
     }
+    if let Some(advisor) = advisor {
+        attrs.insert("advisor".into(), json!(advisor));
+    }
     attrs.insert("duration_s".into(), json!(round_tenth(duration_s)));
     runner_span(
         format!("run_finished:{run}"),
@@ -752,15 +938,17 @@ pub fn run_finished_span(
 /// `minutes` whole minutes (the daemon's watchdog kind). Routed:
 /// `run_id` → run, `repo`/`issue` → item. `attrs` keep `minutes`.
 /// `action_failed` (issue #151): one discrete agent action — file edit,
-/// command, tool call — ended in a failed or unclassifiable outcome.
-/// Routed like `run_started`: `repo`/`issue` → the item, `run` → the run
-/// when the failing action carried one. `attrs` keep `action` (the
-/// action family), `target` (what was acted on), `status` (`failed` or
-/// `ambiguous` — present and authoritative always, never inferred from
-/// an exit code) and `reason` (the error detail, absent when none was
-/// reported). The state fold turns the failed status into a `Failed`
-/// item and masks the run's success; the ambiguous status surfaces for
-/// review.
+/// command, tool call — with its explicit outcome. Routed like
+/// `run_started`: `repo`/`issue` → the item, `run` → the run when the
+/// action carried one. `attrs` keep `action` (the action family),
+/// `target` (what was acted on), `status` (`succeeded`, `failed` or
+/// `ambiguous` — the authoritative outcome, present for every discrete
+/// action regardless of whether an exit code exists, never inferred
+/// from one) and `reason` (the error detail, absent when none was
+/// reported). The state fold and the run scorecards turn the failed
+/// status into a `Failed` item and mask the run's success; the
+/// ambiguous status surfaces for review; the succeeded status is the
+/// recorded, absorbed default.
 #[allow(clippy::too_many_arguments)]
 pub fn action_failed_span(
     item: &ItemRef,
@@ -848,6 +1036,26 @@ pub fn empty_run_span(
 /// The reason a failed empty-run run carries (issue #177): the failure
 /// signature the gate, the fold and the analysis engine all spell.
 pub const EMPTY_RUN_REASON: &str = "empty-run";
+
+/// The agent's own stop mark (issue #217): the file the builder prompt
+/// names, `.spiral-status` in the run's worktree checkout root, whose
+/// trimmed content may read `split` (the agent delivered only its
+/// portion of work divided across runs) or `no_change_needed` (the
+/// agent determined the issue required no code change). The runner
+/// reads it only once an attempt exited zero — a killed attempt's
+/// leftover never speaks — and the measured gates outrank it: a diff
+/// the anti-churn or diff-size gates refuse is a failure whatever the
+/// file says, and a `split` mark with no commits is the empty-run
+/// failure (issue #177) as before.
+pub const STATUS_FILE: &str = ".spiral-status";
+
+/// The mark's spellings (issue #217): the only contents of
+/// [`STATUS_FILE`] the runner honors — a `split` (the run delivered
+/// only its portion of work divided across runs) or a
+/// `no_change_needed` (the issue needed no code change). Anything else
+/// in the file reads as no mark at all.
+pub const STATUS_SPLIT: &str = "split";
+pub const STATUS_NO_CHANGE_NEEDED: &str = "no_change_needed";
 
 // -------------------------------------------------- the fleet sandbox
 // ------------------------------------------------------- configuration
@@ -1005,6 +1213,7 @@ mod tests {
             event: "issues".into(),
             action: "opened".into(),
             comment: None,
+            follow_up: None,
         }
     }
 
@@ -1034,6 +1243,91 @@ mod tests {
                 "ship it\n\n--- TRIGGERING COMMENT BY alice ---\nplease do it\n\nYOUR JOB"
             ),
             "{text}"
+        );
+    }
+
+    /// The follow-up's template slot: the factory template places the
+    /// two block placeholders ADJACENT on one line, so a run whose job
+    /// carries no follow-up (and no comment) renders byte-for-byte the
+    /// prompt the pre-#174 template shaped — nothing, not even a blank
+    /// line, left behind.
+    fn steered_template() -> String {
+        TEMPLATE.replace("{{comment_block}}", "{{comment_block}}{{follow_up_block}}")
+    }
+
+    /// The follow-up block (issue #174): the steering renders in its own
+    /// block BESIDE the original issue material — both always present,
+    /// the issue's "augment, never overwrite" pitfall.
+    #[test]
+    fn render_gives_a_follow_up_its_own_block_beside_the_original() {
+        let mut steered = job();
+        steered.follow_up = Some("skip the flaky suite — parser only".into());
+        let text = render_builder_prompt(&steered_template(), &steered, RUNNER_PROMPT_MAX_CHARS);
+        assert!(text.contains("ISSUE #41 \"Rust runner\""), "{text}");
+        assert!(text.contains("ISSUE BODY ---\nship it"), "{text}");
+        assert!(
+            text.contains(
+                "--- FOLLOW-UP STEERING ON THIS RERUN ---\nskip the flaky suite — parser only"
+            ),
+            "{text}"
+        );
+        // One prompt can carry both the comment block and the follow-up.
+        steered.comment = Some(("alice".into(), "context".into()));
+        let both = render_builder_prompt(&steered_template(), &steered, RUNNER_PROMPT_MAX_CHARS);
+        assert!(both.contains("TRIGGERING COMMENT BY alice"));
+        assert!(both.contains("FOLLOW-UP STEERING ON THIS RERUN"));
+    }
+
+    /// A run whose job carries no follow-up — every webhook run — renders
+    /// byte-identical to the shape the factory shipped before the
+    /// placeholder existed: no hole, no stray block, no extra blank line.
+    #[test]
+    fn render_leaves_no_follow_up_hole_when_the_job_carries_none() {
+        let text = render_builder_prompt(&steered_template(), &job(), RUNNER_PROMPT_MAX_CHARS);
+        assert!(!text.contains("{{"), "{text}");
+        assert!(!text.contains("FOLLOW-UP STEERING"), "{text}");
+        assert!(text.contains("ship it\n\nYOUR JOB\n"), "{text}");
+    }
+
+    /// The rerun payload's own material (issue #174): `from_payload`
+    /// reads the `follow_up` key the way it reads the triggering
+    /// comment — clipped, blank and non-string reading as none — and the
+    /// render puts the original body and the steering on the same prompt.
+    #[test]
+    fn payload_names_the_follow_up_the_rerun_prompt_renders() {
+        let item = ItemRef::parse("octo/spiral#7").unwrap();
+        let payload: Value = serde_json::from_str(
+            r#"{
+                "action": "retry",
+                "sender": {"login": "operator"},
+                "issue": {"title": "the title", "state": "open",
+                          "body": "the body",
+                          "html_url": "https://github.com/octo/spiral/issues/7"},
+                "follow_up": "focus the parser"
+            }"#,
+        )
+        .unwrap();
+        let job = BuilderJob::from_payload(&item, "retry", &payload);
+        assert_eq!(job.follow_up.as_deref(), Some("focus the parser"));
+        let text = render_builder_prompt(&steered_template(), &job, RUNNER_PROMPT_MAX_CHARS);
+        assert!(text.contains("the body"), "{text}");
+        assert!(
+            text.contains("FOLLOW-UP STEERING ON THIS RERUN ---\nfocus the parser"),
+            "{text}"
+        );
+        // The lenient shape: blank reads none.
+        let mut blank = payload.clone();
+        blank["follow_up"] = Value::String("   ".into());
+        assert_eq!(
+            BuilderJob::from_payload(&item, "retry", &blank).follow_up,
+            None
+        );
+        // And non-string reads none too.
+        let mut number = payload;
+        number["follow_up"] = Value::Bool(true);
+        assert_eq!(
+            BuilderJob::from_payload(&item, "retry", &number).follow_up,
+            None
         );
     }
 
@@ -1179,6 +1473,8 @@ mod tests {
             None,
             Some("https://github.com/octo/spiral/issues/17"),
             None,
+            None,
+            None,
         );
         let internal = span.attrs.get("log").and_then(Value::as_str).unwrap();
         let external = span.attrs.get("issue_url").and_then(Value::as_str).unwrap();
@@ -1208,6 +1504,8 @@ mod tests {
                 "v0.2.0",
                 None,
                 url,
+                None,
+                None,
                 None,
             );
             assert!(span.attrs.get("issue_url").is_none(), "no attr for {url:?}");
@@ -1365,6 +1663,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
         );
         assert_eq!(span.kind, "run_started");
         assert_eq!(span.stage, Stage::Build);
@@ -1424,6 +1724,7 @@ mod tests {
             12.34,
             Some("ses_abc"),
             Some("medium"),
+            Some("prov/expert"),
             None,
             None,
             "2026-12-10T21:00:00Z",
@@ -1441,6 +1742,11 @@ mod tests {
             "the applied effort rides the usage record (issue #105)"
         );
         assert_eq!(
+            span.attrs.get("advisor").and_then(Value::as_str),
+            Some("prov/expert"),
+            "the step's resolved advisor rides the attempt record (issue #213)"
+        );
+        assert_eq!(
             span.attrs.get("duration_s").and_then(Value::as_f64),
             Some(12.3)
         );
@@ -1454,6 +1760,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             "2026-12-10T21:00:00Z",
             "v0.2.0",
         );
@@ -1461,6 +1768,10 @@ mod tests {
         assert!(
             !silent.attrs.contains_key("effort"),
             "no effort applied — the attr stays absent"
+        );
+        assert!(
+            !silent.attrs.contains_key("advisor"),
+            "no advisor resolved — the attr stays absent (issue #213)"
         );
         span.validate().unwrap();
         silent.validate().unwrap();
@@ -1474,6 +1785,7 @@ mod tests {
             Some("beta"),
             Some("ses_abc"),
             Some("low"),
+            Some("prov/expert"),
             61.5,
             "2026-12-10T22:00:00Z",
             "v0.2.0",
@@ -1496,9 +1808,15 @@ mod tests {
             Some("low"),
             "the producing model's applied effort is the usage record's"
         );
+        assert_eq!(
+            span.attrs.get("advisor").and_then(Value::as_str),
+            Some("prov/expert"),
+            "the producing step's resolved advisor is the usage record's (issue #213)"
+        );
         let failed = run_finished_span(
             12,
             "failed",
+            None,
             None,
             None,
             None,
@@ -1508,7 +1826,10 @@ mod tests {
         );
         assert_eq!(failed.attrs.get("model"), Some(&Value::Null));
         assert_eq!(failed.attrs.get("session"), Some(&Value::Null));
-        assert!(!failed.attrs.contains_key("effort"));
+        assert!(
+            !failed.attrs.contains_key("effort") && !failed.attrs.contains_key("advisor"),
+            "nothing produced — neither tuning rides (issue #213)"
+        );
         span.validate().unwrap();
         failed.validate().unwrap();
     }

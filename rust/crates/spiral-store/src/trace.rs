@@ -17,6 +17,10 @@
 //! per span; a span whose id is already in the target file is not written
 //! again, so ingest is idempotent (ADR-0001 D4). A full scan of a file is
 //! cheap at this volume (ADR-0001 D4), which is what dedup and reads do.
+//! Concurrent appends of one process are serialized by a per-store mutex
+//! (issue #220's log-write race pitfall): the dedup scan and the write
+//! happen under the lock, so two threads never interleave partial lines
+//! and never both miss the same span id.
 
 use spiral_core::span::{parse_line, to_line, ItemRef, Span};
 use std::env;
@@ -24,13 +28,14 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// Directory names under the store home (ADR-0001 D4).
-const TRACES: &str = "traces";
+pub(crate) const TRACES: &str = "traces";
 /// Directory name for per-source ingest positions (ADR-0001 D4).
-const CURSORS: &str = "cursors";
+pub(crate) const CURSORS: &str = "cursors";
 /// The subdirectory of `traces/` holding spans that belong to no work item.
-const FLEET: &str = "_fleet";
+pub(crate) const FLEET: &str = "_fleet";
 
 /// The store's home (ADR-0001 D4, issue #82): `$SPIRAL_HOME` when set
 /// (and non-empty), otherwise the platform's app-support folder — on macOS
@@ -80,6 +85,9 @@ pub struct ItemTrace {
 #[derive(Debug, Clone)]
 pub struct TraceStore {
     home: PathBuf,
+    /// Serializes dedup-scan + append per store instance (issue #220).
+    /// An `Arc` so clones of one store — one home — share the lock.
+    append_lock: Arc<Mutex<()>>,
 }
 
 impl TraceStore {
@@ -101,7 +109,10 @@ impl TraceStore {
             }
             enforce_dir_mode(dir, 0o700)?;
         }
-        Ok(TraceStore { home })
+        Ok(TraceStore {
+            home,
+            append_lock: Arc::new(Mutex::new(())),
+        })
     }
 
     /// The store home, under which `traces/` and `cursors/` live.
@@ -149,6 +160,12 @@ impl TraceStore {
     /// as [`AppendStatus::Duplicate`] and nothing is written. The file is
     /// created with mode `0600` on first append, its directory with
     /// `0700` (ADR-0001 D12).
+    ///
+    /// The per-store append mutex (issue #220) is held for the dedup scan
+    /// and the write — never for validation, path resolution or line
+    /// formatting, which all run before it — so two threads appending the
+    /// same span or racing two `Appended` writes cannot interleave partial
+    /// lines in the JSONL file.
     pub fn append(&self, span: &Span) -> io::Result<AppendStatus> {
         // Nothing malformed may reach a file: a later read would count the
         // line as an error, so reject it here instead.
@@ -166,6 +183,16 @@ impl TraceStore {
             }
             enforce_dir_mode(parent, 0o700)?;
         }
+        // The line is formatted before the lock: serialization covers the
+        // filesystem calls only (issue #220).
+        let mut line = to_line(span);
+        line.push('\n');
+        let bytes = line.into_bytes();
+
+        // One writer at a time per store: the dedup scan and the append
+        // are one step, so a duplicated span is seen (dropped) by exactly
+        // one caller and the file's lines stay whole.
+        let _guard = self.append_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.has_id(&path, &span.id)? {
             return Ok(AppendStatus::Duplicate);
         }
@@ -178,8 +205,7 @@ impl TraceStore {
             .map_err(|e| {
                 io::Error::new(e.kind(), format!("could not open {}: {e}", path.display()))
             })?;
-        file.write_all(to_line(span).as_bytes())?;
-        file.write_all(b"\n")?;
+        file.write_all(&bytes)?;
         Ok(AppendStatus::Appended)
     }
 
@@ -212,6 +238,27 @@ impl TraceStore {
         read_file(&self.item_path(item))
     }
 
+    /// The batch query layer's all-items fetch (issue #179): every work
+    /// item's trace in one bulk pass — one store query replacing the
+    /// `list_items` + per-item `read_item` loop the fleet listings ran,
+    /// results in the reader's canonical order with the same per-file
+    /// read semantics. Directory-listing errors propagate exactly like
+    /// `list_items`' did; file reads stay tolerant (absent and unreadable
+    /// files are empty traces). See [`crate::trace_batch`].
+    pub fn read_all_items(&self) -> io::Result<crate::trace_batch::BatchTraces> {
+        crate::trace_batch::read_all(&self.home)
+    }
+
+    /// The batch query layer's explicit-identifier fetch (issue #179):
+    /// the given items deduplicated (first occurrence wins) and chunked
+    /// at [`crate::trace_batch::DEFAULT_CHUNK`], each chunk one bulk
+    /// fetch merged transparently into one map — absent items reading as
+    /// empty traces exactly like [`Self::read_item`]. An empty identifier
+    /// set issues zero queries. See [`crate::trace_batch`].
+    pub fn read_items(&self, items: &[ItemRef]) -> crate::trace_batch::BatchTraces {
+        crate::trace_batch::read_named(&self.home, items, crate::trace_batch::DEFAULT_CHUNK)
+    }
+
     /// Everything for one fleet day, in `read_item`'s shape. A day never
     /// seen (or a `date` that is not `yyyy-mm-dd`) returns an empty trace.
     pub fn read_fleet(&self, date: &str) -> ItemTrace {
@@ -219,6 +266,28 @@ impl TraceStore {
             Ok(date) => read_file(&self.fleet_path(date)),
             Err(_) => ItemTrace::default(),
         }
+    }
+
+    /// The item's trace, strict (issue #212): an item never written is
+    /// an empty trace (the same `NotFound` tolerance the tolerant
+    /// [`Self::read_item`], whose semantics must not change for the
+    /// fold), but any other read failure — a corrupted permission, a
+    /// vanished directory mid-walk — is propagated, never silently
+    /// folded to an empty item. The CI feedback loop's per-PR reads and
+    /// the CLI's `--check` edge go through this one: a decision that
+    /// requeues fix rounds must not be able to read an empty trace out
+    /// of a failing store and mistake it for "no failure recorded".
+    pub fn read_item_strict(&self, item: &ItemRef) -> io::Result<ItemTrace> {
+        read_file_strict(&self.item_path(item))
+    }
+
+    /// One fleet day, strict (issue #212): a day never read yet is an
+    /// empty trace; any other read failure propagates. Odd `date`
+    /// spellings stay the tolerant reader's empty answer — the caller's
+    /// contract, unchanged.
+    pub fn read_fleet_strict(&self, date: &str) -> io::Result<ItemTrace> {
+        let date = date_of(date)?;
+        read_file_strict(&self.fleet_path(date))
     }
 
     /// Every fleet span the store holds — the item-less spans (issue
@@ -323,8 +392,9 @@ fn date_of(ts: &str) -> Result<&str, io::Error> {
 }
 
 /// Read every line of one trace file into spans, or an empty trace when
-/// the file does not exist.
-fn read_file(path: &Path) -> ItemTrace {
+/// the file does not exist. Shared with the batch query layer (issue
+/// #179), which must keep the exact reader semantics.
+pub(crate) fn read_file(path: &Path) -> ItemTrace {
     let mut trace = ItemTrace::default();
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
@@ -349,6 +419,42 @@ fn read_file(path: &Path) -> ItemTrace {
         .spans
         .sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
     trace
+}
+
+/// The strict reader (issue #212): one trace file into spans, the same
+/// line semantics as [`read_file`] (blank lines skipped, odd lines
+/// counted), the error contract changed where it matters — a missing
+/// file is an empty trace (the never-written item), any other read
+/// failure is propagated to the caller instead of reading as an empty
+/// item. Shared with the tolerant reader's shape so both readers
+/// cannot drift apart.
+pub(crate) fn read_file_strict(path: &Path) -> io::Result<ItemTrace> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        // A never-written file is an empty trace; a real failure (a
+        // permission, a vanished directory mid-walk, an I/O error) is
+        // the caller's to see — the strict decision paths must not be
+        // able to mistake a failing store for an empty one
+        // (ADR-0001 D4's appends-and-listing contract, read side).
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ItemTrace::default()),
+        Err(e) => return Err(e),
+    };
+    let mut trace = ItemTrace::default();
+    for line in content.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        match parse_line(line) {
+            Ok(span) => trace.spans.push(span),
+            Err(_) => trace.parse_errors += 1,
+        }
+    }
+    // By `ts`, then `id` (F2) — the same order the tolerant reader
+    // keeps.
+    trace
+        .spans
+        .sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
+    Ok(trace)
 }
 
 /// Keep a directory owner-only (ADR-0001 D12). Creation already happens

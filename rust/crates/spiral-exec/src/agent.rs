@@ -15,7 +15,11 @@
 
 use crate::github::wait_for;
 use serde_json::Value;
+use spiral_core::governance::DiffSummary;
+use spiral_test_timing::WallClock;
+use std::collections::BTreeMap;
 use std::io::{Read, Seek};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -133,6 +137,20 @@ pub struct BuilderContext {
     pub context_file: Option<String>,
 }
 
+/// The step's resolved tuning (issue #213) one builder invocation
+/// carries as explicit parameters — never env vars and never settings
+/// files in the run's private home: `effort` is the applied
+/// reasoning-effort level's name (the catalog-proven one, `None` when
+/// none applies) and `advisor` the step's resolved advisor-model
+/// identifier. Every harness implementation maps them onto its own
+/// invocation surface; a value the surface cannot carry is the
+/// implementation's honesty to record, never to drop silently.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StepTuning<'a> {
+    pub effort: Option<&'a str>,
+    pub advisor: Option<&'a str>,
+}
+
 /// One agent model behind a trait (issue #29): the prompt in, the
 /// assistant's answer text out. `timeout_s` is the enforced limit; the
 /// runner kills the run when it closes in.
@@ -149,6 +167,10 @@ pub trait AgentRunner {
     /// isolated worktree `worktree`, with the agent's own environment;
     /// the outcome is [`AgentExit`] whatever the code. Only a spawn
     /// failure errs.
+    ///
+    /// The resolved step tuning rides in [`StepTuning`] — one explicit
+    /// parameter per invocation, so a harness switch or a fallback
+    /// chain carries the same pair with it.
     fn run_build(
         &self,
         repo_dir: &std::path::Path,
@@ -156,6 +178,7 @@ pub trait AgentRunner {
         model: &str,
         prompt: &str,
         timeout_s: u64,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError>;
 
     /// The builder run's context — the run's identity and transcript —
@@ -173,6 +196,63 @@ pub trait AgentRunner {
     /// and the gate fails open: a run is never failed for a worktree
     /// its reader could not see. The default: never readable.
     fn worktree_commit_count(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<u64> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The five measures of the run's worktree diff (issue #180): the
+    /// file count, the added/removed lines, the new type declarations
+    /// and the net deleted test assertions — the anti-churn gate's
+    /// `DiffSummary`, read from git (`diff --numstat` for the counts,
+    /// a bounded `-U0` patch scan for the declarations and asserts).
+    /// `None` when the diff cannot be read — no worktree, no branches,
+    /// git missing — and the gate fails open: a run is never failed
+    /// for a worktree its reader could not see. The default: never
+    /// readable.
+    fn worktree_diff_summary(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<DiffSummary> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The per-path measure of the run's worktree diff (issue #243):
+    /// one [`ChangeRow`] per numstat row, added and deleted lines kept
+    /// apart — the diff-size guardrail's input, the paths and the
+    /// counts its count and its top-contributor read both come from.
+    /// `None` when the diff cannot be read — no worktree, no branches,
+    /// git missing — and the gate fails open, the same fail-open every
+    /// gate carries. The default: never readable.
+    fn worktree_numstat(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The run's primary worktree checkout on disk (issue #231): the
+    /// directory `git worktree list` names for the branch
+    /// `opencode/<worktree>` — the delivery playbook's format check
+    /// walks it, untracked files included. `None` when no worktree
+    /// carries the branch (or git could not say) — the step fails
+    /// open, the run is never failed for a checkout its reader could
+    /// not see. The default: never readable.
+    fn worktree_path(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<PathBuf> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The run's worktree branch's head SHA (issue #231): what the
+    /// build's commits sit at, as `rev-parse` names the branch — the
+    /// SHA the recorded step outcomes stamp, so the delivery gate
+    /// scoped to a head SHA reads only this cycle's outcomes. `None`
+    /// when the branch cannot be read — fail open, as the gates do.
+    /// The default: never readable.
+    fn worktree_head_sha(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<String> {
         let _ = (repo_dir, worktree);
         None
     }
@@ -268,6 +348,44 @@ impl OpenCodeRunner {
 }
 
 impl AgentRunner for OpenCodeRunner {
+    /// The run's primary worktree checkout on disk (issue #231): the
+    /// directory `git worktree list` names for the branch
+    /// `opencode/<worktree>` — the delivery playbook's format check
+    /// walks it, untracked files included. The literal branch first;
+    /// a collision variant's checkout answers only when the literal
+    /// one has none. `None` fails the step open.
+    fn worktree_path(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<PathBuf> {
+        for branch in [
+            format!("refs/heads/opencode/{worktree}"),
+            self.worktree_branch(repo_dir, worktree)?,
+        ] {
+            for (path, listed) in Self::git_worktrees(repo_dir) {
+                if listed.as_deref() == Some(branch.as_str()) {
+                    return Some(PathBuf::from(path));
+                }
+            }
+        }
+        None
+    }
+
+    /// The run's worktree branch's head SHA (issue #231): what the
+    /// build's commits sit at, as `rev-parse` names the branch — the
+    /// SHA the recorded step outcomes stamp, so the delivery gate
+    /// scoped to a head SHA reads only this cycle's outcomes. `None`
+    /// when the branch cannot be read; fail open, as the gates do.
+    fn worktree_head_sha(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<String> {
+        let branch = self.worktree_branch(repo_dir, worktree)?;
+        let output = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", &branch])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (sha.len() == 40).then_some(sha)
+    }
+
     fn complete(&self, prompt: &str, model: &str, timeout_s: u64) -> Result<String, AgentError> {
         // A new empty temporary directory: the agent has no repository
         // and nothing to write over (issue #29).
@@ -313,7 +431,9 @@ impl AgentRunner for OpenCodeRunner {
         model: &str,
         prompt: &str,
         timeout_s: u64,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError> {
+        let StepTuning { effort, advisor } = tuning;
         let context = self.builder_context()?;
         // The transcript everything the child says lands in: the run log
         // under `<home>/runs`, the name the loop computed for its spans.
@@ -332,24 +452,63 @@ impl AgentRunner for OpenCodeRunner {
         use std::io::Write;
         writeln!(
             log,
-            "# run {} repo {} issue #{} event {} action {} model {}",
-            context.run, context.repo, context.issue, context.event, context.action, model
+            "# run {} repo {} issue #{} event {} action {} model {} effort {} advisor {}",
+            context.run,
+            context.repo,
+            context.issue,
+            context.event,
+            context.action,
+            model,
+            effort.unwrap_or("default"),
+            advisor.unwrap_or("none")
         )
         .map_err(|e| AgentError::Spawn(e.to_string()))?;
 
         // The daemon's builder command, `--auto` and an isolated
         // worktree; the prompt is the last argument. An empty chain
         // entry runs the builder's default model (no `-m`).
+        //
+        // The effort knob (issue #213): the step's applied level rides
+        // the `-m` argument as the harness's documented variant suffix
+        // (`provider/model#variant`) — an explicit parameter of the
+        // invocation line, not an env variable and never a settings
+        // file in the run's private home. Only a catalog-proven level
+        // arrives here (the runner's enforcement downgrades what the
+        // model cannot prove), and an empty chain entry — the builder's
+        // default model — carries no `-m` at all, so no level can ride
+        // it either. A harness that grew a dedicated effort flag would
+        // swap this spelling in one place.
+        let tuned_model = match effort {
+            Some(level) if !model.is_empty() => format!("{model}#{level}"),
+            _ => model.to_string(),
+        };
+        // The advisor model (issue #213) rides the prompt — the
+        // invocation's last argument — as an explicit directive the
+        // same command line carries: no env var, no settings file in
+        // the run's home, and the value survives a harness switch the
+        // way the effort parameter does, because the runner passes
+        // both on every attempt from the pipeline definition alone.
+        // (opencode carries no dedicated advisor flag today; when one
+        // appears, this spelling swaps for it in one place.)
+        let tuned_prompt = match advisor {
+            Some(id) => format!(
+                "{prompt}\n\nAdvisor model (the pipeline definition \
+                 named it for this step): `{id}`. Where the task calls \
+                 for a second opinion, consult it before committing a \
+                 change of direction."
+            ),
+            None => prompt.to_string(),
+        };
         let mut cmd = Command::new(&self.binary);
         cmd.args(["run", "--auto", "--archived", "--format", "json"])
             .arg("--worktree")
             .arg(worktree)
             .arg("--title")
             .arg(format!("agent {} #{}", context.repo, context.issue));
-        if !model.is_empty() {
-            cmd.arg("-m").arg(model);
+        if !tuned_model.is_empty() {
+            cmd.arg("-m").arg(&tuned_model);
         }
-        cmd.arg(prompt)
+        cmd.arg(tuned_prompt)
             .current_dir(repo_dir)
             .stdin(Stdio::null())
             .stdout(
@@ -383,7 +542,7 @@ impl AgentRunner for OpenCodeRunner {
                 let finished = wait_for(
                     Duration::from_secs(timeout_s),
                     &mut || child.try_wait().map(|status| status.is_some()),
-                    &mut |step| std::thread::sleep(step),
+                    &mut WallClock::new(),
                 )
                 .map_err(|e| AgentError::Spawn(e.to_string()))?;
                 if !finished {
@@ -481,6 +640,219 @@ impl AgentRunner for OpenCodeRunner {
         }
         Some(total)
     }
+
+    /// The run's measured diff (issue #180): per worktree branch — the
+    /// collision variants included, every branch counts its lines —
+    /// the numstat read gives the file and line counts, and a bounded
+    /// `-U0` patch scan the new type declarations and the net deleted
+    /// test assertions. The scan runs only while the summed totals sit
+    /// under the gate's megadiff ceiling: a branch whose totals alone
+    /// already decide `megadiff` never gets its huge patch read. Any
+    /// unreadable piece (no git, no branch, no parse) is `None` — the
+    /// gate fails open.
+    fn worktree_diff_summary(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<DiffSummary> {
+        let base = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
+        let branches = self.worktree_branches(repo_dir, worktree);
+        if branches.is_empty() {
+            // No worktree branch: an empty diff. The empty-run gate
+            // (issue #177) owns this shape; the anti-churn gate never
+            // sees it in a real run.
+            return Some(DiffSummary::default());
+        }
+        let mut summary = DiffSummary::default();
+        let mut added_asserts = 0_u64;
+        for branch in branches {
+            let numstat = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "diff",
+                    "--numstat",
+                    &format!("{base}..{branch}"),
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            for line in String::from_utf8_lossy(&numstat.stdout).lines() {
+                let mut columns = line.splitn(3, '\t');
+                let added = columns.next().unwrap_or("-");
+                let removed = columns.next().unwrap_or("-");
+                // A tab in the path's tail belongs to the name; the
+                // counts are the first two cells. A binary file reads
+                // `-` in both: it counts as a file, never lines.
+                match (added.parse::<u64>(), removed.parse::<u64>()) {
+                    (Ok(added), Ok(removed)) => {
+                        summary.files_changed += 1;
+                        summary.lines_added += added;
+                        summary.lines_removed += removed;
+                    }
+                    _ => summary.files_changed += 1,
+                }
+            }
+            // The patch scan, bounded: a branch whose summed totals
+            // already exceed the megadiff ceiling is decided by its
+            // counts alone — `megadiff` — and its huge patch is never
+            // read.
+            if summary.lines_changed() > spiral_core::governance::MAX_LINES_CHANGED {
+                continue;
+            }
+            let patch = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "diff",
+                    "-U0",
+                    &format!("{base}..{branch}"),
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            for line in String::from_utf8_lossy(&patch.stdout).lines() {
+                // The `-U0` headers (`+++ <path>` / `--- <path>`) are
+                // never content; a source line that begins with three
+                // markers and a space is misread rather than parsed —
+                // the heuristic's documented edge.
+                if line.starts_with("+++ ") || line == "+++" {
+                    continue;
+                }
+                if line.starts_with("--- ") || line == "---" {
+                    continue;
+                }
+                if let Some(rest) = line.strip_prefix('+') {
+                    // An added line: the declaration scan, and the
+                    // assert twin that offsets its own removal — a
+                    // moved test counts in both directions.
+                    if carried_test_assertion(rest) {
+                        added_asserts += 1;
+                    }
+                    let text = rest.trim();
+                    let stripped = text.strip_prefix("pub ").unwrap_or(text);
+                    if starts_type_declaration(stripped) {
+                        summary.new_types += 1;
+                    }
+                } else if let Some(rest) = line.strip_prefix('-') {
+                    // A removed line: the coverage the diff took
+                    // away, counted down again above when the diff
+                    // moved the assert instead of deleting it.
+                    if carried_test_assertion(rest) {
+                        summary.removed_asserts += 1;
+                    }
+                }
+            }
+        }
+        // A moved test's `#[test]` twin offsets its removal — only the
+        // net deletions are the coverage the diff took away.
+        summary.removed_asserts = summary.removed_asserts.saturating_sub(added_asserts);
+        Some(summary)
+    }
+
+    /// The run's per-path diff measure (issue #243): per worktree
+    /// branch — the collision variants included, every branch counts —
+    /// the `git diff --numstat` rows, merged additively per path the
+    /// way the commit count and the anti-churn summary merge. A
+    /// binary row (`-` in both counts) merges too, measuring `0/0` —
+    /// it counts a changed file, never lines. Any unreadable piece
+    /// (no git, no branch list, a failed read) is `None` — the gate
+    /// fails open.
+    fn worktree_numstat(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
+        let base = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
+        let branches = self.worktree_branches(repo_dir, worktree);
+        if branches.is_empty() {
+            // No worktree branch at all: the builder produced nothing —
+            // an empty changeset, no rows.
+            return Some(Vec::new());
+        }
+        let mut rows: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        for branch in branches {
+            let numstat = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "diff",
+                    "--numstat",
+                    &format!("{base}..{branch}"),
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            for line in String::from_utf8_lossy(&numstat.stdout).lines() {
+                // The numstat columns: `added`, `removed`, then the
+                // path (a tab in the path's tail belongs to the name;
+                // the counts are the first two cells). A binary file
+                // reads `-` in both counts: it merges too, measuring
+                // `0/0` — a changed file, never lines.
+                let mut columns = line.splitn(3, '\t');
+                let added = columns.next().unwrap_or("");
+                let removed = columns.next().unwrap_or("");
+                let path = columns.next().unwrap_or("").trim_end_matches('\r');
+                if path.is_empty() {
+                    // A pathless row carries nothing — never read.
+                    continue;
+                }
+                let entry = rows.entry(path.to_string()).or_insert((0, 0));
+                entry.0 += added.parse::<u64>().unwrap_or(0);
+                entry.1 += removed.parse::<u64>().unwrap_or(0);
+            }
+        }
+        Some(
+            rows.into_iter()
+                .map(
+                    |(path, (added, deleted))| spiral_core::diff_guard::ChangeRow {
+                        path,
+                        added,
+                        deleted,
+                    },
+                )
+                .collect(),
+        )
+    }
+}
+
+/// Whether one source line declares a new type (issue #180): the
+/// `struct`/`enum`/`trait`/`type` keywords at line start in
+/// definition position — a leading `pub ` already stripped by the
+/// caller. A line that merely uses a type never declares one; the
+/// heuristic the anti-churn gate's speculative rule reads.
+fn starts_type_declaration(text: &str) -> bool {
+    ["struct ", "enum ", "trait ", "type "]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
+
+/// Whether one source line carries a test assertion or test
+/// scaffolding (issue #180): the assertion macros, the panics and the
+/// `#[test]` attributes — the coverage a run may not take away. The
+/// diff's net over moved-and-deleted lines is what the gate reads.
+fn carried_test_assertion(text: &str) -> bool {
+    [
+        "assert!",
+        "assert_eq!",
+        "assert_ne!",
+        "assert_matches!",
+        "panic!",
+        "#[test]",
+        "#[tokio::test]",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 impl OpenCodeRunner {
@@ -525,6 +897,56 @@ impl OpenCodeRunner {
             .filter(|line| !line.is_empty())
             .map(str::to_string)
             .collect()
+    }
+
+    /// The run's worktree branch, git's full `refs/heads/` form: the
+    /// literal `opencode/<worktree>` when it exists, else the
+    /// lexicographically last collision variant — the run's work is
+    /// whichever branch the attempts left, and a named one beats an
+    /// unnamed doubt.
+    fn worktree_branch(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<String> {
+        let mut branches = self.worktree_branches(repo_dir, worktree);
+        branches.sort();
+        branches.pop()
+    }
+
+    /// `git worktree list --porcelain`'s blocks, one `(path, branch)`
+    /// pair per detached-or-not worktree; an unreadable list is an
+    /// empty one — the reader fails open.
+    fn git_worktrees(repo_dir: &std::path::Path) -> Vec<(String, Option<String>)> {
+        let Ok(output) = Command::new("git")
+            .args([
+                "-C",
+                &repo_dir.to_string_lossy(),
+                "worktree",
+                "list",
+                "--porcelain",
+            ])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        let mut blocks: Vec<(String, Option<String>)> = Vec::new();
+        let mut current: Option<(String, Option<String>)> = None;
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                if let Some(finished) = current.take() {
+                    blocks.push(finished);
+                }
+                current = Some((path.trim().to_string(), None));
+            } else if let Some(branch) = line.strip_prefix("branch ") {
+                if let Some(entry) = current.as_mut() {
+                    entry.1 = Some(branch.trim().to_string());
+                }
+            }
+        }
+        if let Some(finished) = current.take() {
+            blocks.push(finished);
+        }
+        blocks
     }
 }
 
@@ -638,30 +1060,60 @@ fn session_from_log(log_path: &std::path::Path) -> Option<String> {
     None
 }
 
+/// The most one child pipe contributes to the capture (issue #255's
+/// run-infra hardening): the reader keeps this many *trailing* bytes —
+/// the answer and the error tail live at the end of a stream, the same
+/// tail-read shape as the serve log tails — instead of reading to the
+/// end unbounded. A transcript longer than this was already not a
+/// usable answer; the cap only stops it from costing memory too.
+const CHILD_OUTPUT_CAP: usize = 1024 * 1024;
+
+/// Read `pipe` to the end, keeping at most `cap` trailing bytes. The
+/// window slides half a cap at a time once the buffer is full, so the
+/// copying stays amortised-O(1) per byte even for a child writing
+/// gigabytes — no quadratic drain per chunk.
+fn read_capped<R: std::io::Read>(mut pipe: R, cap: usize) -> Vec<u8> {
+    let mut tail: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                tail.extend_from_slice(&chunk[..n]);
+                if tail.len() >= cap + cap / 2 {
+                    let keep_from = tail.len() - cap;
+                    tail.drain(..keep_from);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if tail.len() > cap {
+        let keep_from = tail.len() - cap;
+        tail.drain(..keep_from);
+    }
+    tail
+}
+
 /// Wait for the child, kill it at `timeout_s`, and read the answer.
 fn run_child(mut child: std::process::Child, timeout_s: u64) -> Result<String, AgentError> {
-    let mut stdout_pipe = child.stdout.take().expect("stdout is piped");
+    let stdout_pipe = child.stdout.take().expect("stdout is piped");
     let stderr_pipe = child.stderr.take().expect("stderr is piped");
-    // The stream is read to the end from its own thread: an answer longer
-    // than the pipe would otherwise block the wait loop.
-    let stdout_reader = std::thread::spawn(move || {
-        let mut buffer = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buffer);
-        buffer
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut pipe = stderr_pipe;
-        let mut buffer = Vec::new();
-        let _ = pipe.read_to_end(&mut buffer);
-        buffer
-    });
+    // The stream is drained from its own thread — an answer longer than
+    // the pipe would otherwise block the wait loop — but the capture
+    // itself is bounded (issue #255's run-infra hardening): the reader
+    // keeps at most [`CHILD_OUTPUT_CAP`] trailing bytes per pipe instead
+    // of the previous read-to-end, so a runaway child writing gigabytes
+    // cannot balloon the memory while the wait loop runs.
+    let stdout_reader = std::thread::spawn(move || read_capped(stdout_pipe, CHILD_OUTPUT_CAP));
+    let stderr_reader = std::thread::spawn(move || read_capped(stderr_pipe, CHILD_OUTPUT_CAP));
     let timeout = Duration::from_secs(timeout_s);
     let finished = wait_for(
         timeout,
         &mut || child.try_wait().map(|status| status.is_some()),
-        // The shipped path sleeps for real; the fake never gets here in
-        // tests (no test spawns a process).
-        &mut |step| std::thread::sleep(step),
+        // The shipped path drives the wall clock; the fake never gets
+        // here in tests (no test spawns a process).
+        &mut WallClock::new(),
     )
     .map_err(|e| AgentError::Spawn(e.to_string()))?;
     if !finished {
@@ -728,6 +1180,13 @@ pub struct BuilderCall {
     pub worktree: String,
     /// The enforced limit, in seconds.
     pub timeout_s: u64,
+    /// The resolved reasoning effort the step ran at (issue #213),
+    /// `None` when none was — the record of what the harness would
+    /// have been sent.
+    pub effort: Option<String>,
+    /// The resolved advisor model the step named (issue #213), `None`
+    /// when none was.
+    pub advisor: Option<String>,
 }
 
 /// The in-memory [`AgentRunner`] (ADR-0001 D2): the tests' fake. Answers
@@ -755,6 +1214,21 @@ pub struct FakeAgentRunner {
     /// The count `worktree_commit_count` answers with (issue #177);
     /// `None` is the unreadable worktree the gate fails open on.
     worktree_commits: Option<u64>,
+    /// The summary `worktree_diff_summary` answers with (issue #180);
+    /// `None` is the unreadable diff the gate fails open on.
+    diff_summary: Option<DiffSummary>,
+    /// The rows `worktree_numstat` answers with (issue #243); `None`
+    /// is the unreadable diff the gate fails open on.
+    numstat: Option<Vec<spiral_core::diff_guard::ChangeRow>>,
+    /// The per-model kill evidence (`terminating_signal`, `terminator`)
+    /// the exit record carries (issue #217): the signal-death shape —
+    /// code `-1`, a signal, a terminator — a limit kill's `124`
+    /// sibling. Unconfigured models carry none.
+    build_kills: std::collections::BTreeMap<String, (Option<i32>, Option<String>)>,
+    /// The directory `worktree_path` answers with (issue #217): the
+    /// worktree checkout the status-file read lands in; `None` is the
+    /// unreadable worktree the read fails open on.
+    worktree_dir: Option<std::path::PathBuf>,
 }
 
 impl FakeAgentRunner {
@@ -816,6 +1290,42 @@ impl FakeAgentRunner {
         self.worktree_commits = Some(count);
         self
     }
+
+    /// Configure the kill evidence of one model (issue #217): the
+    /// signal-death shape of an attempt's end — a code `-1`, the
+    /// terminating signal and the terminator (`"runner"` or
+    /// `"external"`). `124` via [`Self::with_build_exit`] simulates
+    /// the limit kill.
+    pub fn with_build_kill(mut self, model: &str, signal: i32, terminator: &str) -> Self {
+        self.build_kills
+            .insert(model.into(), (Some(signal), Some(terminator.into())));
+        self
+    }
+
+    /// Configure the directory `worktree_path` answers (issue #217):
+    /// the worktree checkout the status-file read reads.
+    pub fn with_worktree_path(mut self, path: &std::path::Path) -> Self {
+        self.worktree_dir = Some(path.to_path_buf());
+        self
+    }
+
+    /// Configure what `worktree_diff_summary` answers (issue #180):
+    /// the measured five-count `DiffSummary` the anti-churn gate's
+    /// `classify` reads. The default (unset) is `None` — the
+    /// unreadable diff the gate fails open on.
+    pub fn with_diff_summary(mut self, summary: DiffSummary) -> Self {
+        self.diff_summary = Some(summary);
+        self
+    }
+
+    /// Configure what `worktree_numstat` answers (issue #243): the
+    /// measured per-path rows the diff-size guardrail's `assess`
+    /// reads. The default (unset) is `None` — the unreadable diff the
+    /// gate fails open on.
+    pub fn with_numstat(mut self, rows: Vec<spiral_core::diff_guard::ChangeRow>) -> Self {
+        self.numstat = Some(rows);
+        self
+    }
 }
 
 impl AgentRunner for FakeAgentRunner {
@@ -844,7 +1354,9 @@ impl AgentRunner for FakeAgentRunner {
         model: &str,
         prompt: &str,
         timeout_s: u64,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError> {
+        let StepTuning { effort, advisor } = tuning;
         self.build_calls.set(self.build_calls.get() + 1);
         let context = self.pending_context.borrow_mut().take().unwrap_or_default();
         self.builder_calls.borrow_mut().push(BuilderCall {
@@ -854,22 +1366,53 @@ impl AgentRunner for FakeAgentRunner {
             repo_dir: repo_dir.to_string_lossy().into_owned(),
             worktree: worktree.into(),
             timeout_s,
+            // The resolved step tuning (issue #213), recorded verbatim —
+            // the evidence of what the harness would have been sent.
+            effort: effort.map(str::to_string),
+            advisor: advisor.map(str::to_string),
         });
         if let Some(error) = self.build_errors.get(model) {
             return Err(error.clone());
         }
         let code = self.build_exits.get(model).copied().unwrap_or(0);
+        let (terminating_signal, terminator) =
+            self.build_kills.get(model).cloned().unwrap_or((None, None));
         Ok(AgentExit {
             code,
             session: (code == 0).then(|| format!("ses_fake-{model}")),
             log: "fake-run.log".into(),
             duration_s: 0.0,
-            ..Default::default()
+            terminating_signal,
+            terminator,
         })
     }
 
     fn worktree_commit_count(&self, _repo_dir: &std::path::Path, _worktree: &str) -> Option<u64> {
         self.worktree_commits
+    }
+
+    fn worktree_path(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+    ) -> Option<std::path::PathBuf> {
+        self.worktree_dir.clone()
+    }
+
+    fn worktree_diff_summary(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+    ) -> Option<DiffSummary> {
+        self.diff_summary
+    }
+
+    fn worktree_numstat(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+    ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
+        self.numstat.clone()
     }
 }
 
@@ -1093,5 +1636,237 @@ mod tests {
         let count = OpenCodeRunner::with_binary("opencode")
             .worktree_commit_count(&repo, "issue-41-251213120003");
         assert_eq!(count, Some(0));
+    }
+
+    // ------------------------------------------------ the anti-churn
+    // -------------------------------------------- gate's git read (#180)
+
+    /// Overwrite one file in the worktree checkout and commit it — the
+    /// content is the change under test (issue #180). The fixture's
+    /// worktrees are created `--no-checkout` (the commit-count tests
+    /// read branches, not trees), so the index is seeded from HEAD
+    /// first: the commit keeps the branch's existing files — only the
+    /// written file is the change.
+    fn commit_content(repo: &std::path::Path, name: &str, rel: &str, content: &str) {
+        let dir = repo.join("wt").join(name);
+        commit_in(dir, rel, content);
+    }
+
+    /// Commit one file on `master` before the worktree branches — the
+    /// base content a worktree change modifies or deletes (issue #180).
+    /// The worktree diff reads `master..branch`, so a deleted line has
+    /// to sit in the base tree to be a deletion.
+    fn commit_on_master(repo: &std::path::Path, rel: &str, content: &str) {
+        let dir = repo.to_path_buf();
+        commit_in(dir, rel, content);
+    }
+
+    /// The commit worker behind the two fixtures: a `.git`-clean
+    /// staging of one file's content in one checkout, committed as
+    /// "the change".
+    fn commit_in(dir: std::path::PathBuf, rel: &str, content: &str) {
+        let file = dir.join(rel);
+        std::fs::create_dir_all(
+            file.parent()
+                .expect("the file's parent inside the checkout"),
+        )
+        .expect("the file's directory");
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        if dir.join(".git").is_dir() || dir.join(".git").is_file() {
+            run(&["reset", "--hard", "HEAD"]);
+        }
+        std::fs::write(&file, content).expect("the file's content");
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "the change"]);
+    }
+
+    /// A feature's diff measures its counts and its declarations: one
+    /// file, the added lines, two new types, no assertions touched
+    /// (issue #180).
+    #[test]
+    fn worktree_diff_summary_reads_the_numstat_and_the_declarations() {
+        const FEATURE: &str = "pub struct Ship;\npub enum Kind {\n    Alpha,\n}\nfn main() {}\n";
+        let repo = git_repo("diff-feature");
+        add_worktree(&repo, "issue-180-251214090000");
+        commit_content(&repo, "issue-180-251214090000", "src/ship.rs", FEATURE);
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090000");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 5,
+                lines_removed: 0,
+                new_types: 2,
+                removed_asserts: 0,
+            })
+        );
+    }
+
+    /// A diff that deletes a test's assertion lines carries them in
+    /// `removed_asserts` — the coverage the gate holds the line on
+    /// (issue #180). The test file sits in the base tree; the worktree
+    /// commit deletes the test block.
+    #[test]
+    fn worktree_diff_summary_counts_deleted_assertions() {
+        const WITH_TESTS: &str =
+            "pub struct Ship;\nfn main() {}\n#[test]\nfn t() {\n    assert_eq!(1 + 1, 2);\n}\n";
+        const WITHOUT_TESTS: &str = "pub struct Ship;\nfn main() {}\nfn helper() {}\n";
+        let repo = git_repo("diff-asserts");
+        commit_on_master(&repo, "src/t.rs", WITH_TESTS);
+        add_worktree(&repo, "issue-180-251214090001");
+        commit_content(&repo, "issue-180-251214090001", "src/t.rs", WITHOUT_TESTS);
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090001");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 1,
+                lines_removed: 4,
+                new_types: 0,
+                removed_asserts: 2,
+            })
+        );
+    }
+
+    /// A test the diff moved — the same assertion deleted here, added
+    /// there — nets zero: only real deletions are the coverage the
+    /// gate holds the line on (issue #180). The assertion sits in the
+    /// base tree; the worktree commit moves it to the bottom.
+    #[test]
+    fn worktree_diff_summary_nets_a_moved_assertion_to_zero() {
+        const BEFORE: &str = "pub struct Ship;\nassert_eq!(1 + 1, 2);\nfn main() {}\n";
+        const AFTER: &str = "pub struct Ship;\nfn main() {}\nassert_eq!(1 + 1, 2);\n";
+        let repo = git_repo("diff-moved");
+        commit_on_master(&repo, "src/t.rs", BEFORE);
+        add_worktree(&repo, "issue-180-251214090002");
+        commit_content(&repo, "issue-180-251214090002", "src/t.rs", AFTER);
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090002");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 1,
+                lines_removed: 1,
+                new_types: 0,
+                removed_asserts: 0,
+            })
+        );
+    }
+
+    /// A branch whose summed totals already stand above the megadiff
+    /// ceiling is decided by its counts alone — the huge patch is never
+    /// read, so its declarations stay zero (issue #180).
+    #[test]
+    fn worktree_diff_summary_skips_the_patch_scan_above_the_ceiling() {
+        let mut big = String::new();
+        for line in 0..1_600 {
+            big.push_str(&format!("pub const L{line}: usize = {line};\n"));
+        }
+        let repo = git_repo("diff-mega");
+        add_worktree(&repo, "issue-180-251214090003");
+        commit_content(&repo, "issue-180-251214090003", "src/big.rs", &big);
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090003");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 1_600,
+                lines_removed: 0,
+                new_types: 0,
+                removed_asserts: 0,
+            }),
+            "1 600 declarations in, but the patch scan never ran"
+        );
+    }
+
+    /// No worktree branch is a measured empty diff; an unreadable
+    /// repository (no git) is `None` — the gate fails open (issue
+    /// #180).
+    #[test]
+    fn worktree_diff_summary_fails_open_without_a_repo() {
+        let repo = git_repo("diff-empty");
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090004");
+        assert_eq!(summary, Some(DiffSummary::default()));
+
+        let nowhere =
+            std::env::temp_dir().join(format!("spiral-agent-nowhere-{}", std::process::id()));
+        std::fs::create_dir_all(&nowhere).expect("the empty directory");
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&nowhere, "issue-180-251214090005");
+        assert_eq!(summary, None);
+    }
+
+    // ------------------------------------------------- the capped capture
+
+    /// Under the cap the capture is the stream, byte for byte (#255).
+    #[test]
+    fn read_capped_passes_a_small_stream_through() {
+        let out = read_capped(std::io::Cursor::new(b"hello world".to_vec()), 32);
+        assert_eq!(out, b"hello world");
+    }
+
+    /// Over the cap the capture keeps the trailing bytes — the answer
+    /// and the error tail live at the end — and never more than `cap`
+    /// (#255).
+    #[test]
+    fn read_capped_keeps_the_tail_and_stays_bounded() {
+        // A full period-256 ramp: the tail's last byte is 255.
+        let mut source = Vec::new();
+        for i in 0..(64 * 1024) {
+            source.push((i % 256) as u8);
+        }
+        let cap = 4096;
+        let out = read_capped(std::io::Cursor::new(source.clone()), cap);
+        assert_eq!(out.len(), cap, "exactly the cap survives");
+        assert_eq!(&out[..], &source[source.len() - cap..], "the tail matches");
+    }
+
+    /// A runaway child writing many caps' worth: the capture stays
+    /// bounded and still answers the *current* tail — the slide must
+    /// keep up with the stream, not freeze at one window (#255).
+    #[test]
+    fn read_capped_survives_a_runaway_stream() {
+        // 48 MiB of one repeating byte through the 1 MiB cap: bounded
+        // memory, amortised cost, the last bytes present.
+        struct Deluge;
+        impl std::io::Read for Deluge {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                buf.fill(7);
+                Ok(buf.len())
+            }
+        }
+        let out = read_capped(Deluge.take(48 * 1024 * 1024), CHILD_OUTPUT_CAP);
+        assert_eq!(out.len(), CHILD_OUTPUT_CAP);
+        assert!(out.iter().all(|byte| *byte == 7));
+    }
+
+    /// A mid-stream error ends the capture with what arrived — the
+    /// reader never spins (the old `read_to_end` had the same shape).
+    #[test]
+    fn read_capped_stops_on_the_stream_error() {
+        struct Broken;
+        impl std::io::Read for Broken {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("pipe gone"))
+            }
+        }
+        let out = read_capped(Broken, 128);
+        assert!(out.is_empty());
     }
 }
