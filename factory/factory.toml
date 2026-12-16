@@ -486,23 +486,33 @@ reviewers = []
 # spans); the production paths stay fail-soft (the park records and
 # requeues, never a panic). Every other limit is untouched.
 
+# issue #209: the ratchet moves for the observability fan-out — the
+# engine adds 34 (10 in src/: the sampler thread's lock and spawn
+# invariants and the bounded-queue valve's loud failure words, plus 24
+# unit-test verdicts), the pure catalog/event data adds 5 and the
+# catalog/health store 2, both src/ invariants alongside their test
+# verdicts, and the acceptance suites (store 48, serve contract 28,
+# state fold 2) add 78 test verdicts; the send route stays fail-soft
+# (a bounded attempt records and counts, never a panic past the
+# transport). Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 41
-since = "2026-12-15T23:03:15Z"
+since = "2026-12-16T00:34:22Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3636
-since = "2026-12-15T23:03:15Z"
+limit = 3755
+since = "2026-12-16T00:34:22Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-15T23:03:15Z"
+since = "2026-12-16T00:34:22Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-15T23:03:15Z"
+since = "2026-12-16T00:34:22Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

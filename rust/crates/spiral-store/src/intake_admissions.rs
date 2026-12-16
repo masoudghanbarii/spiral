@@ -268,8 +268,14 @@ impl IntakeAdmissionStore {
                     format!("could not open {}: {e}", self.path().display()),
                 )
             })?;
-        file.write_all(line.as_bytes())?;
-        file.write_all(b"\n")?;
+        // The record is one write: line and newline together. Two
+        // separate writes let a racing appender's position land between
+        // them — the interleaved halves merge into one unparseable
+        // line, both records vanish from the re-read and the ledger
+        // answers two `Won`s for one key.
+        let mut bytes = line.into_bytes();
+        bytes.push(b'\n');
+        file.write_all(&bytes)?;
         Ok(())
     }
 }

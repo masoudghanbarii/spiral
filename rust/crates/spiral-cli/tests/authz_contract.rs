@@ -93,6 +93,7 @@ fn serve_options(home: &str) -> Options {
         daemon_log: String::new(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: home.to_string(),
     }
 }
@@ -473,7 +474,7 @@ fn test_websocket_one_item_subscription_outside_the_key_scope_rejected() {
 // ------------------------------------------------- the route matrix test
 
 /// Every board-wide JSON route: name, path, the scope that governs it.
-const ROUTES: [(&str, &str, &str); 9] = [
+const ROUTES: [(&str, &str, &str); 10] = [
     ("lifecycle", "/api/lifecycle", "read:lifecycle"),
     ("workitems", "/api/workitems", "read:workitems"),
     ("scorecards", "/api/scorecards", "read:scorecards"),
@@ -487,6 +488,11 @@ const ROUTES: [(&str, &str, &str); 9] = [
     ("hooks", "/api/hooks", "read:hooks"),
     ("triggers", "/api/triggers", "read:triggers"), // issue #131
     ("dora", "/api/dora", "read:dora"),             // issue #239
+    (
+        "integrations",
+        "/api/integrations",
+        "read:integrations", // issue #209
+    ),
 ];
 
 #[test]

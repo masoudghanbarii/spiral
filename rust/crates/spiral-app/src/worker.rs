@@ -78,6 +78,11 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             Effect::LoadDora => {
                 let _ = out.send(Msg::DoraLoaded(read_dora(&home)));
             }
+            // The integrations view (issue #209): the resolved catalog
+            // plus the persisted delivery health — reads only.
+            Effect::LoadIntegrations => {
+                let _ = out.send(Msg::IntegrationsLoaded(read_integrations(&home)));
+            }
             Effect::CreateTrigger(rule) => {
                 let _ = out.send(Msg::TriggersWritten(create_trigger(&home, &rule)));
             }
@@ -391,6 +396,20 @@ pub fn read_dora(home: &Path) -> Result<spiral_core::dora::DoraReport, String> {
     let mut spans = spans_by_item.into_values().flatten().collect::<Vec<_>>();
     spans.extend(store.fleet_spans());
     Ok(spiral_core::dora::dora_report(&spans))
+}
+
+/// `Effect::LoadIntegrations` (issue #209): the resolved catalog plus
+/// the persisted delivery health, merged per destination by the
+/// store's one assembly ([`ObservabilityStore::integrations_view`]).
+/// Fail-soft per the app's contract (ADR-0001 D15): a store that does
+/// not open is the error string the screen shows, never a panic.
+pub fn read_integrations(
+    home: &Path,
+) -> Result<spiral_core::observability::IntegrationsView, String> {
+    let store = spiral_store::observability_store::ObservabilityStore::open(home)
+        .map_err(|e| e.to_string())?;
+    let resolved = spiral_store::observability_store::resolve_catalog(None);
+    Ok(store.integrations_view(&resolved))
 }
 
 /// One recorded outcome: the span's item text (when it carried one),

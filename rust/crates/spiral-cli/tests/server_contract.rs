@@ -43,6 +43,7 @@ fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
         daemon_log: daemon_log.unwrap_or("").to_string(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: String::new(),
     }
 }

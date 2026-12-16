@@ -35,6 +35,7 @@ use spiral_cli::intake;
 use spiral_cli::metrics;
 use spiral_cli::migrate;
 use spiral_cli::models;
+use spiral_cli::observe;
 use spiral_cli::owner;
 use spiral_cli::release_check;
 use spiral_cli::report;
@@ -130,6 +131,8 @@ fn serve_cmd(flags: &[String]) {
     // mutates its own copy too)
     let bind = options.bind.clone();
     let port = options.port;
+    let observability = options.observability.clone();
+    let home = serve::resolve_home(&options).to_path_buf();
     let httpd = match serve::AgentDashboard::new(&bind, port, options) {
         Ok(h) => h,
         Err(StartError::ForeignBind(host)) => {
@@ -144,6 +147,16 @@ fn serve_cmd(flags: &[String]) {
 
     let port = httpd.local_port();
     println!("spiral serve: http://127.0.0.1:{}/  (loopback only)", port);
+    // The observability fan-out (issue #209): off without a catalog,
+    // loud about a broken one, the sampler detached behind the
+    // serve_forever loop below.
+    println!(
+        "spiral serve: {}",
+        observe::boot_observability(
+            &home,
+            (!observability.is_empty()).then_some(observability.as_str())
+        )
+    );
     // SIGINT terminates the process (Python caught KeyboardInterrupt to close
     // the socket politely); the ephemeral listener needs no cleanup here.
     httpd.serve_forever();

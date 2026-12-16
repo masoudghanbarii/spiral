@@ -74,6 +74,7 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             Screen::Triggers => triggers_screen(state, ui),
             Screen::MergeGate => merge_gate_screen(state, ui),
             Screen::Dora => dora_screen(state, ui),
+            Screen::Integrations => integrations_screen(state, ui),
         });
     });
 
@@ -299,6 +300,15 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         .clicked()
     {
         msgs.push(Msg::ShowScreen(Screen::Dora));
+    }
+    // The integrations entry (issue #209): the observability catalog
+    // and the fan-out's delivery health.
+    ui.add_space(2.0);
+    if ui
+        .selectable_label(state.screen == Screen::Integrations, "Integrations")
+        .clicked()
+    {
+        msgs.push(Msg::ShowScreen(Screen::Integrations));
     }
 
     msgs
@@ -1238,6 +1248,114 @@ fn dora_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             for warning in &report.warnings {
                 ui.label(format!("⚠️ {warning}"));
             }
+        }
+    });
+
+    msgs
+}
+
+/// The integrations console (issue #209): the observability catalog's
+/// destinations (webhooks and metrics adapters) and the fan-out's
+/// per-destination delivery health, plus the transitions-by-state
+/// counters the `/metrics` exposition renders. A screen clone of the
+/// DORA read: one background load per entry, fail-soft everywhere.
+fn integrations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    ui.heading("Integrations");
+    let msgs = Vec::new();
+
+    let Some(view) = &state.integrations else {
+        ui.label("No integrations view yet — the catalog and the delivery health load on entry.");
+        return msgs;
+    };
+
+    ScrollArea::vertical().show(ui, |ui| {
+        // The posture the operator sees first: what is configured, what
+        // is broken, and when the last pass ran.
+        if !view.configured {
+            ui.label("No catalog configured — the fan-out is off.");
+        } else if let Some(error) = &view.error {
+            ui.label(format!(
+                "⚠️ The catalog does not parse — the fan-out stays off: {error}"
+            ));
+        } else {
+            if let Some(generation) = &view.generation {
+                ui.label(format!("Catalog generation {generation}"));
+            }
+            if let Some(updated) = &view.updated_ts {
+                ui.label(format!("Last pass {updated}"));
+            }
+        }
+
+        if view.destinations.is_empty() {
+            ui.add_space(4.0);
+            ui.label("No destinations in the traces' view yet.");
+        } else {
+            ui.add_space(4.0);
+            ui.heading(format!("Destinations ({})", view.destinations.len()));
+            egui::Grid::new("integrations_rows")
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("destination");
+                    ui.strong("kind");
+                    ui.strong("rate");
+                    ui.strong("sent");
+                    ui.strong("failed");
+                    ui.strong("dropped");
+                    ui.strong("rate-limited");
+                    ui.strong("streak");
+                    ui.strong("last success");
+                    ui.strong("last error");
+                    ui.end_row();
+                    for row in &view.destinations {
+                        ui.label(&row.name);
+                        let kind = if row.stale {
+                            format!(
+                                "{} (stale)",
+                                if row.kind.is_empty() {
+                                    "—"
+                                } else {
+                                    &row.kind
+                                }
+                            )
+                        } else if let Some(endpoint) = &row.endpoint {
+                            format!("{} → {endpoint}", row.kind)
+                        } else {
+                            row.kind.clone()
+                        };
+                        ui.label(kind);
+                        ui.label(match row.rate_per_min {
+                            Some(rate) => format!("{rate}/min"),
+                            None => "—".to_string(),
+                        });
+                        ui.label(row.sent.to_string());
+                        ui.label(row.failed.to_string());
+                        ui.label(row.dropped.to_string());
+                        ui.label(row.rate_limited.to_string());
+                        ui.label(row.consecutive_failures.to_string());
+                        ui.label(row.last_success_ts.clone().unwrap_or_else(|| "—".into()));
+                        ui.label(row.last_error.clone().unwrap_or_else(|| "—".into()));
+                        ui.end_row();
+                    }
+                });
+        }
+
+        // The transitions-by-state counters: the same family the
+        // `/metrics` exposition renders on the loopback.
+        if !view.transitions.is_empty() {
+            ui.add_space(8.0);
+            ui.heading(format!("Transition counts ({})", view.transitions.len()));
+            egui::Grid::new("integrations_transitions")
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("transition");
+                    ui.strong("count");
+                    ui.end_row();
+                    for (transition, count) in &view.transitions {
+                        ui.label(transition);
+                        ui.label(count.to_string());
+                        ui.end_row();
+                    }
+                });
         }
     });
 

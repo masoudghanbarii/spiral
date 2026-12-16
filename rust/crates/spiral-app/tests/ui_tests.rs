@@ -139,6 +139,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         triggers: None,
         merge_gate: None,
         dora: None,
+        integrations: None,
         trigger_draft: TriggerDraft::default(),
         toast: None,
         force_start_sent: None,

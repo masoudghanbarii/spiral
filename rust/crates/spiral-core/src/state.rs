@@ -61,6 +61,55 @@ pub enum ItemState {
     Partial,
 }
 
+impl ItemState {
+    /// The snake_case event word (issue #209) — the name the outbound
+    /// observability events, the destination filters and the filter
+    /// parsing all speak. Identical to the serde serialisation (`rename
+    /// = "snake_case"`).
+    pub fn event_name(&self) -> &'static str {
+        match self {
+            ItemState::Seen => "seen",
+            ItemState::Queued => "queued",
+            ItemState::Building => "building",
+            ItemState::Verifying => "verifying",
+            ItemState::ReviewPending => "review_pending",
+            ItemState::Merged => "merged",
+            ItemState::Released => "released",
+            ItemState::Live => "live",
+            ItemState::Closed => "closed",
+            ItemState::Answered => "answered",
+            ItemState::Failed => "failed",
+            ItemState::Parked => "parked",
+            ItemState::RolledBack => "rolled_back",
+            ItemState::Interrupted => "interrupted",
+            ItemState::Partial => "partial",
+        }
+    }
+
+    /// The event word's state, or `None` for anything unshipped — the
+    /// filter parser.
+    pub fn parse_event(word: &str) -> Option<ItemState> {
+        match word {
+            "seen" => Some(ItemState::Seen),
+            "queued" => Some(ItemState::Queued),
+            "building" => Some(ItemState::Building),
+            "verifying" => Some(ItemState::Verifying),
+            "review_pending" => Some(ItemState::ReviewPending),
+            "merged" => Some(ItemState::Merged),
+            "released" => Some(ItemState::Released),
+            "live" => Some(ItemState::Live),
+            "closed" => Some(ItemState::Closed),
+            "answered" => Some(ItemState::Answered),
+            "failed" => Some(ItemState::Failed),
+            "parked" => Some(ItemState::Parked),
+            "rolled_back" => Some(ItemState::RolledBack),
+            "interrupted" => Some(ItemState::Interrupted),
+            "partial" => Some(ItemState::Partial),
+            _ => None,
+        }
+    }
+}
+
 /// The computed view of one work item (ADR-0001 D5): everything a decision
 /// (`decide`) later reads, and nothing of it is stored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -275,11 +324,40 @@ fn labels_of(span: &crate::span::Span) -> Option<Vec<String>> {
     }
 }
 
+/// One state move the fold made (issue #209): the record that caused it,
+/// the two states, and the item. The observability fan-out turns these
+/// into outbound events keyed on the record's identity plus the catalog
+/// generation, so a re-ingested (retried) record can never double-emit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transition {
+    /// The causing span's identity (`span.id`, FNV-1a of the source
+    /// record) — the dedup key's record half.
+    pub span_id: String,
+    /// The work item the transition belongs to (`None` on a fleet-level
+    /// span that moved something it cannot name).
+    pub item: Option<ItemRef>,
+    /// The state before the move (`None` when the item had no state yet).
+    pub from: Option<ItemState>,
+    /// The state after the move.
+    pub to: Option<ItemState>,
+    /// The timestamp of the causing span (the event's `ts`).
+    pub ts: String,
+}
+
 /// Fold one item's spans (in `ts` order) into its [`ItemView`]. Spans are
 /// applied in order: each kind sets the state per the ADR-0001 F4 table,
 /// kinds not listed leave it unchanged. An empty slice folds to the
 /// default view (`state: None`, nothing seen).
 pub fn fold(spans: &[Span]) -> ItemView {
+    fold_traced(spans, None)
+}
+
+/// The same fold with an optional transition trace (issue #209): when
+/// `trace` is `Some`, every state move records one [`Transition`] — the
+/// exact per-span attribution of the fold's state work, nothing more.
+/// The fold's every other behaviour (`view`, its serialisation, its
+/// guards) is byte-identical to [`fold`]; parity is pinned by test.
+pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> ItemView {
     let mut view = ItemView::default();
     let mut state: Option<ItemState> = None;
 
@@ -335,6 +413,11 @@ pub fn fold(spans: &[Span]) -> ItemView {
         if crate::chat::is_chat_span(span) {
             continue;
         }
+
+        // The transition trace (issue #209): the state before this
+        // span's match arm ran — the move the arm makes (if any) is
+        // attributed to exactly this span after the match.
+        let before = state;
 
         let overall_fail = span.attrs.get("overall").and_then(Value::as_str) == Some("fail");
         let status_success = span.attrs.get("status").and_then(Value::as_str) == Some("success");
@@ -705,6 +788,22 @@ pub fn fold(spans: &[Span]) -> ItemView {
             // Kinds not listed (the GitHub-derived kinds arrive with F6,
             // and any future dialect) leave the state unchanged.
             _ => {}
+        }
+
+        // The transition trace (issue #209): a state move gets one
+        // record here — the exact span that caused it, before and
+        // after. The trace is pure bookkeeping: with no sink the fold
+        // is byte-identical to `fold`.
+        if state != before {
+            if let Some(trace) = trace.as_deref_mut() {
+                trace.push(Transition {
+                    span_id: span.id.clone(),
+                    item: span.item.clone(),
+                    from: before,
+                    to: state,
+                    ts: span.ts.clone(),
+                });
+            }
         }
     }
 

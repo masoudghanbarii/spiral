@@ -284,6 +284,7 @@ fn api_options(home: &Path) -> Options {
         daemon_log: String::new(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: home.to_string_lossy().to_string(),
     }
 }

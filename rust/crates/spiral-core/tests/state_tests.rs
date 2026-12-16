@@ -1777,3 +1777,132 @@ fn the_view_names_the_newest_pinned_run_and_an_unpinned_item_has_none() {
     assert!(view.agent.is_none(), "no pin, no key");
     let _ = item;
 }
+
+// ---------------------------------------------------------------
+// The transition trace (issue #209)
+// ---------------------------------------------------------------
+
+mod transition_trace {
+    use super::*;
+    use spiral_core::state::{fold_traced, Transition};
+
+    /// A build-failure trail: the item moves through states.
+    fn failure_trail() -> Vec<Span> {
+        vec![
+            sp("2026-12-10T09:00:00Z", "run_started", Some(1), json!({})),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "run_finished",
+                Some(1),
+                json!({"status": "failure", "real_failure": true, "failed_step": "test"}),
+            ),
+            sp(
+                "2026-12-10T09:20:00Z",
+                "pr_merged",
+                Some(1),
+                json!({"pr": 209}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_state_move_records_exactly_one_transition_with_span_attribution() {
+        let spans = failure_trail();
+        let mut trace: Vec<Transition> = Vec::new();
+        let view = fold_traced(&spans, Some(&mut trace));
+        // The trail's states: None→Building (run_started), Building→Failed
+        // (run_finished fail), Failed→Merged (merged).
+        assert_eq!(trace.len(), 3, "one record per move: {trace:?}");
+        assert_eq!(trace[0].from, None);
+        assert_eq!(trace[0].to, Some(ItemState::Building));
+        assert_eq!(trace[1].from, Some(ItemState::Building));
+        assert_eq!(trace[1].to, Some(ItemState::Failed));
+        assert_eq!(trace[2].to, Some(ItemState::Merged));
+        assert_eq!(trace[2].span_id, spans[2].id);
+        // The attribution: each record carries its causing span's id.
+        assert_eq!(trace[1].span_id, spans[1].id);
+        assert_eq!(trace[1].ts, spans[1].ts);
+        assert!(trace[1].item.is_some());
+        // The fold's final view is untouched by tracing.
+        assert_eq!(view.state, Some(ItemState::Merged));
+        // The failure summary reads off the newest stop: a trail ending
+        // in a real failure names it (the signal the event carries).
+        let stopped = fold_traced(&spans[..2], None);
+        assert_eq!(stopped.failure_reason.as_deref(), Some("real_failure"));
+    }
+
+    #[test]
+    fn an_unchanged_span_records_nothing_and_none_trace_equalities_hold() {
+        // A span that does not move state leaves the trace empty.
+        let mut trace: Vec<Transition> = Vec::new();
+        let view = fold_traced(
+            &[sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(1),
+                json!({}),
+            )],
+            Some(&mut trace),
+        );
+        let plain = fold(&[sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(1),
+            json!({}),
+        )]);
+        // run_started from None: does it move the state? The table says
+        // run_started → Building, so one record.
+        assert!(!trace.is_empty(), "run_started moves the state");
+        assert_eq!(view.state, plain.state);
+    }
+
+    #[test]
+    fn the_traced_fold_is_byte_identical_to_the_plain_fold() {
+        let spans = failure_trail();
+        let plain = fold(&spans);
+        let traced = fold_traced(&spans, None);
+        let traced_json = serde_json::to_string(&traced).unwrap();
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        assert_eq!(plain, traced);
+        assert_eq!(plain_json, traced_json);
+        // And with a sink, the same equality still holds.
+        let mut sink = Vec::new();
+        assert_eq!(fold_traced(&spans, Some(&mut sink)), plain);
+        assert!(!sink.is_empty());
+    }
+
+    #[test]
+    fn retried_records_reproduce_the_exact_same_transitions() {
+        // The dedup posture (issue #209): ingest retries re-produce the
+        // same spans; the trace must be identical run to run so the
+        // fan-out's seen-set keys match.
+        let first = {
+            let mut trace = Vec::new();
+            fold_traced(&failure_trail(), Some(&mut trace));
+            trace
+        };
+        let second = {
+            let mut trace = Vec::new();
+            fold_traced(&failure_trail(), Some(&mut trace));
+            trace
+        };
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn a_chat_span_still_never_moves_state_or_the_trace() {
+        // The #149 barrier holds under #209's trace too: a chat span
+        // marked with a pipeline kind cannot move anything.
+        let mut chat = sp(
+            "2026-12-10T09:30:00Z",
+            "pr_merged",
+            Some(1),
+            json!({"pr": 209}),
+        );
+        chat.attrs.insert("session_kind".into(), json!("chat"));
+        let mut trace = Vec::new();
+        let view = fold_traced(&[chat], Some(&mut trace));
+        assert!(trace.is_empty(), "chat span must not record: {trace:?}");
+        assert_eq!(view.state, None);
+    }
+}

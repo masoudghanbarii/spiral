@@ -14,6 +14,7 @@ pub mod ingest;
 pub mod intake_admissions;
 pub mod intake_claims;
 pub mod migrate;
+pub mod observability_store;
 pub mod owner_directory;
 pub mod provenance;
 pub mod regressions;

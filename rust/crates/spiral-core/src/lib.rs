@@ -47,6 +47,7 @@ pub mod merge_permissions;
 pub mod metrics;
 pub mod migrate;
 pub mod model_fallback;
+pub mod observability;
 pub mod owners;
 pub mod permissions;
 pub mod provenance;

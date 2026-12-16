@@ -49,6 +49,7 @@ use crate::dora::DoraReport;
 use crate::experiment::{experiments_from_spans, Experiment};
 use crate::factory::{Budgets, Factory, Mode};
 use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
+use crate::observability::IntegrationsView;
 use crate::run_summary::{self, SnapshotStatus};
 use crate::scorecard::{attr_arr, attr_str, scorecards, Outcome, Scorecard};
 use crate::signatures::{top_signatures, SignatureCount};
@@ -1405,6 +1406,10 @@ pub enum Screen {
     /// restore — folded per repository per ISO week, with the
     /// incompleteness and unlinked-revert buckets beside them.
     Dora,
+    /// The integrations console (issue #209): the observability
+    /// catalog's destinations and the fan-out's per-destination
+    /// delivery health, with the transitions-by-state counters.
+    Integrations,
 }
 
 /// The merge-gate screen's rule row (issue #235): core's copy of the
@@ -1585,6 +1590,9 @@ pub struct AppState {
     /// The DORA metrics report (issue #239), once `Msg::DoraLoaded`
     /// delivered it; `None` until the first load — the screen says so.
     pub dora: Option<DoraReport>,
+    /// The integrations view (issue #209), once `Msg::IntegrationsLoaded`
+    /// delivered it; `None` until the first load — the screen says so.
+    pub integrations: Option<IntegrationsView>,
     /// The selected item's manual-run press (issue #141), still in its
     /// brief confirmation window: the item pressed and the tick it was
     /// pressed at. The button pulses for [`FORCE_START_ACK_SECONDS`]
@@ -1702,6 +1710,10 @@ pub enum Msg {
     /// `Effect::LoadDora` finished (issue #239): the per-repository
     /// weekly DORA report, or the read error the screen shows.
     DoraLoaded(Result<DoraReport, String>),
+    /// `Effect::LoadIntegrations` finished (issue #209): the
+    /// integrations view — the resolved catalog and the fan-out's
+    /// delivery health — or the read error the screen shows.
+    IntegrationsLoaded(Result<IntegrationsView, String>),
     /// The operator typed into the triggers screen's create form: the
     /// whole draft, replaced.
     SetTriggerDraft(TriggerDraft),
@@ -1809,6 +1821,10 @@ pub enum Effect {
     /// store folded into per-repository ISO-week rows, answered with
     /// `Msg::DoraLoaded`.
     LoadDora,
+    /// Read the integrations view (issue #209): the resolved catalog
+    /// plus the persisted delivery health, answered with
+    /// `Msg::IntegrationsLoaded`.
+    LoadIntegrations,
     /// Create one trigger rule through the worker (issue #131): the
     /// rules are configuration, not spans — the app's read-only
     /// contract on the trace store (ADR-0001 D15) constrains the spans
@@ -2494,6 +2510,17 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // failure does not blank the screen.
             Vec::new()
         }
+        Msg::IntegrationsLoaded(Ok(view)) => {
+            // A fresh view replaces everything the screen holds.
+            state.integrations = Some(view);
+            Vec::new()
+        }
+        Msg::IntegrationsLoaded(Err(_)) => {
+            // The view does not read: the screen shows the hint
+            // instead — keep the last good view so a transient read
+            // failure does not blank the screen.
+            Vec::new()
+        }
         Msg::SetTriggerDraft(draft) => {
             state.trigger_draft = draft;
             Vec::new()
@@ -2911,6 +2938,7 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
             "show_factory" => show_screen(state, Screen::Factory),
             "show_triggers" => show_screen(state, Screen::Triggers),
             "show_work_items" => show_screen(state, Screen::WorkItems),
+            "show_integrations" => show_screen(state, Screen::Integrations),
             _ => Vec::new(),
         }
     }
@@ -2940,6 +2968,8 @@ fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
         vec![Effect::LoadMergeGate]
     } else if screen == Screen::Dora {
         vec![Effect::LoadDora]
+    } else if screen == Screen::Integrations {
+        vec![Effect::LoadIntegrations]
     } else {
         Vec::new()
     }
