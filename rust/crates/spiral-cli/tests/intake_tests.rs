@@ -1569,6 +1569,8 @@ fn the_branch_watch_anchors_a_waiting_run_too() {
         owner: None,
         runner: None,
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
     });
     let mut known = std::collections::HashMap::new();
 

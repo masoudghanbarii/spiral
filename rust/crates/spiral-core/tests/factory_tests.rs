@@ -1272,3 +1272,100 @@ fn the_resolved_ladder_wins_the_step_fills_the_default_steps_none() {
     assert_eq!(bare.resolved_effort("a/one"), None);
     assert_eq!(bare.resolved_advisor("a/one"), None);
 }
+
+// The `[pipeline]` stages (issue #200): the factories stage section,
+// its hard rules at the TOML surface, and validate()'s enforcement.
+
+/// A valid factory body (the shared `factory_text` helper) plus a
+/// `[pipeline]` section appended.
+fn pipeline_factory(pipeline: &str) -> String {
+    factory_text("[\"masoudghanbarii\"]", GOOD_BUDGETS, ONE_TARGET) + "\n" + pipeline
+}
+
+#[test]
+fn the_pipeline_section_parses_strictly() {
+    // A declared pipeline parses: the stages in file order, the
+    // declared capacity and the auto-advance flag; an absent flag is
+    // false; the editing flag defaults off.
+    let factory = Factory::parse(&pipeline_factory(
+        "[pipeline]\n\
+         stage_editing = true\n\
+         [[pipeline.stages]]\n\
+         key = \"review\"\n\
+         steps = [\"triage\", \"gate\"]\n\
+         capacity = 4\n\
+         auto_advance = true\n\
+         [[pipeline.stages]]\n\
+         key = \"soak\"\n",
+    ))
+    .expect("the pipeline factory parses");
+    assert_eq!(factory.pipeline.stages.len(), 2);
+    assert_eq!(factory.pipeline.stages[0].key, "review");
+    assert_eq!(factory.pipeline.stages[0].steps, vec!["triage", "gate"]);
+    assert_eq!(factory.pipeline.stages[0].capacity, Some(4));
+    assert!(factory.pipeline.stages[0].auto_advance);
+    assert_eq!(factory.pipeline.stages[1].capacity, None);
+    assert!(!factory.pipeline.stages[1].auto_advance);
+    assert!(factory.pipeline.stage_editing);
+
+    // A non-boolean auto-advance is a parse error at the TOML surface,
+    // never an implicit true.
+    let error = Factory::parse(&pipeline_factory(
+        "[[pipeline.stages]]\nkey = \"review\"\nauto_advance = \"yes\"\n",
+    ))
+    .expect_err("a string auto_advance is an error");
+    assert!(
+        error.to_string().contains("auto_advance"),
+        "the error names the field: {error}"
+    );
+
+    // An unknown field on a stage (an operator's typo) is an error.
+    let error = Factory::parse(&pipeline_factory(
+        "[[pipeline.stages]]\nkey = \"review\"\ncapacity = 4\ntypo = true\n",
+    ))
+    .expect_err("an unknown stage field is an error");
+    assert!(error.to_string().contains("typo"), "{error}");
+
+    // A flat factory (the helper's own text, no [pipeline] section)
+    // reads exactly as before: no stages, editing off.
+    let flat = Factory::parse(&factory_text(
+        "[\"masoudghanbarii\"]",
+        GOOD_BUDGETS,
+        ONE_TARGET,
+    ))
+    .expect("the flat factory parses");
+    assert!(flat.pipeline.stages.is_empty());
+    assert!(!flat.pipeline.stage_editing);
+}
+
+#[test]
+fn validate_refuses_a_pipeline_over_the_hard_maximum() {
+    let max_stages = spiral_core::stage_pipeline::MAX_STAGES;
+    let mut pipeline = String::from("[[pipeline.stages]]\nkey = \"s0\"\n");
+    for i in 0..max_stages {
+        pipeline.push_str(&format!("[[pipeline.stages]]\nkey = \"stage{i}\"\n"));
+    }
+    let factory = Factory::parse(&pipeline_factory(&pipeline))
+        .expect("the over-the-maximum factory parses (validate is the gate)");
+    let invariants = Invariants::parse(INVARIANTS_OK).expect("parses");
+    let errors = validate(&factory, &invariants)
+        .expect_err("stages over the maximum are refused by the factory check");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("pipeline.stages") && e.contains(&format!("{max_stages}"))),
+        "the errors name the stage maximum: {errors:?}"
+    );
+
+    // Exactly the maximum is legal.
+    let mut exactly = String::new();
+    for i in 0..max_stages {
+        exactly.push_str(&format!("[[pipeline.stages]]\nkey = \"stage{i}\"\n"));
+    }
+    let factory = Factory::parse(&pipeline_factory(&exactly)).expect("the maximum factory parses");
+    let errors = validate(&factory, &invariants).err().unwrap_or_default();
+    assert!(
+        !errors.iter().any(|e| e.contains("pipeline.stages")),
+        "a maximum-sized pipeline is not a stage error: {errors:?}"
+    );
+}

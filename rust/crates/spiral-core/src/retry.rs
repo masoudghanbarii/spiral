@@ -347,6 +347,11 @@ pub fn job(item: &ItemRef, retry_span: &Span, payload: Option<Value>, epoch: f64
         owner: None,
         runner: None,
         force_start: false,
+        // A retry re-enters the queue stage-less: the pipeline retry
+        // ([`crate::stage_pipeline::retry_step`]) re-opens the failed
+        // step's row in place; the queue-level retry is the flat path.
+        stage: String::new(),
+        step: String::new(),
     }
 }
 

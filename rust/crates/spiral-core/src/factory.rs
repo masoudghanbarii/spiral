@@ -1003,6 +1003,16 @@ pub struct Factory {
     /// run behaves exactly as before a policy existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_attribution: Option<crate::commit_attribution::Policy>,
+    /// The `[pipeline]` table (issue #200): the line's user-defined
+    /// stage pipeline — the ordered `[[pipeline.stages]]` stages and
+    /// the `stage_editing` feature flag. Absent is the flat queue with
+    /// editing off: every existing factory keeps exactly the
+    /// pre-#200 queue.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::stage_pipeline::PipelineConfig::is_default"
+    )]
+    pub pipeline: crate::stage_pipeline::PipelineConfig,
 }
 
 impl Factory {
@@ -1157,6 +1167,14 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         if expression.is_empty() {
             errors.push("factory.toml: builder.context_expression is empty".into());
         }
+    }
+
+    // The `[pipeline]` stages (issue #200): the hard stage maximum,
+    // key/step slugs, duplicates and capacities are the file's rules —
+    // validated here, so the factory check refuses a definition the
+    // queue would otherwise have to trust at admission time.
+    for error in crate::stage_pipeline::validate_stage_defs(&factory.pipeline.stages) {
+        errors.push(format!("factory.toml: {error}"));
     }
 
     let budgets = [

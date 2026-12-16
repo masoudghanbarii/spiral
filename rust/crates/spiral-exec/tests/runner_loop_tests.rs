@@ -63,6 +63,8 @@ fn job_for(number: u64, queued_epoch: f64) -> IntakeJob {
         payload: None,
         owner: None,
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
         runner: None,
     }
 }
@@ -91,6 +93,8 @@ fn job(queued_epoch: f64) -> IntakeJob {
         payload: None,
         owner: None,
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
         runner: Option::None,
     }
 }

@@ -26,6 +26,7 @@ const SECRET: &str = "hook-secret";
 fn test_factory() -> Factory {
     Factory {
         merge_policy: Default::default(),
+        pipeline: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         contention: spiral_core::factory::ContentionConfig::default(),
@@ -467,6 +468,8 @@ fn admit_skips_duplicate_delivery() {
             payload: event.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
             runner: Option::None,
         })
     );
@@ -480,6 +483,8 @@ fn admit_skips_duplicate_delivery() {
             payload: event.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
             runner: Option::None,
         },
         0.0,
@@ -544,6 +549,8 @@ fn admit_skips_the_daemon_marker_comment() {
             payload: human.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
             runner: Option::None,
         })
     );
@@ -616,6 +623,8 @@ fn admit_skips_cooldown() {
             payload: other.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
             runner: Option::None,
         })
     );
@@ -633,6 +642,8 @@ fn admit_skips_cooldown() {
             payload: later.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
             runner: Option::None,
         })
     );
@@ -668,6 +679,8 @@ fn admit_skips_hourly_cap() {
             payload: event.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
             runner: Option::None,
         })
     );
@@ -748,6 +761,8 @@ fn admit_queues_when_every_gate_passes() {
             payload: event.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
             runner: Option::None,
         })
     );
@@ -894,6 +909,8 @@ fn the_event_level_spans_carry_their_facts() {
             payload: None,
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
             runner: Option::None,
         },
         TS,
@@ -1096,6 +1113,8 @@ fn the_queued_span_carries_the_owner_when_the_job_has_one() {
         payload: None,
         owner: owner.map(str::to_string),
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
         runner: Option::None,
     };
     let with = queued_span(&job(Some("who@example.com")), TS, FACTORY_VERSION);
@@ -1286,6 +1305,8 @@ fn the_count_ledger_is_windowed_and_pruned() {
         payload: None,
         owner: None,
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
         runner: Option::None,
     };
     state.record_queued(job("del-w1", 100.0), 100.0);
@@ -1355,4 +1376,81 @@ fn the_unmatched_webhook_span_names_the_provided_sha() {
         Some(&serde_json::json!("f00d0000"))
     );
     assert_eq!(span.attrs.get("event"), Some(&serde_json::json!("status")));
+}
+
+// ----------------------------------------------- the stage pipeline (issue #200)
+
+/// The entry stage's admission limit (issue #200): a line that declares
+/// stages admits against stage 0's live capacity — a full entry stage
+/// skips with the same QueueFull spelling — and the job the gate queues
+/// carries the entry stage stamp, the `stage`/`step` queue metadata.
+#[test]
+fn a_staged_line_admits_against_the_entry_stage_capacity() {
+    let mut factory = test_factory();
+    factory.pipeline.stage_editing = false;
+    factory.pipeline.stages = vec![
+        spiral_core::stage_pipeline::StageDef {
+            key: "review".into(),
+            steps: vec!["triage".into()],
+            capacity: Some(1),
+            auto_advance: false,
+        },
+        spiral_core::stage_pipeline::StageDef {
+            key: "soak".into(),
+            steps: Vec::new(),
+            capacity: None,
+            auto_advance: false,
+        },
+    ];
+    let mut state = IntakeState::default();
+
+    // The first job queues, stamped with the entry stage.
+    match admit(&issues_opened(), &state, &factory, 0.0) {
+        Admit::Queue(job) => {
+            assert_eq!(job.stage, "review", "the entry stage stamps the job");
+            assert_eq!(job.step, "", "intake queues the dispatch, not a step");
+            state.record_queued(job, 0.0);
+        }
+        other => panic!("the first staged job queues, got {other:?}"),
+    }
+
+    // The entry stage is full (limit 1): the next event skips, even
+    // though the GLOBAL queue ceiling (max_pending 2) would still take it.
+    let mut second = issues_opened();
+    second.delivery = "del-43".into();
+    second.body = Some(serde_json::json!({
+        "action": "opened",
+        "sender": {"login": "masoudghanbarii"},
+        "repository": {"full_name": "masoudghanbarii/spiral"},
+        "issue": {"number": 43},
+    }));
+    assert_eq!(
+        admit(&second, &state, &factory, 0.0),
+        Admit::Skip(SkipReason::QueueFull),
+        "the entry stage's own limit decides before the global one"
+    );
+
+    // The queued span stamps `attrs.stage` when the job carries one.
+    let job = state.queue[0].clone();
+    let span = queued_span(&job, TS, FACTORY_VERSION);
+    assert_eq!(span.attrs.get("stage"), Some(&serde_json::json!("review")));
+    assert!(span.attrs.get("step").is_none(), "never an empty step");
+    assert!(span.validate().is_ok());
+}
+
+/// The flat queue (no stages) admits exactly as before and the queued
+/// span carries NO stage attribute at all — the pre-#200 spelling.
+#[test]
+fn the_flat_queue_stamps_no_stage_metadata() {
+    let state = IntakeState::default();
+    let factory = test_factory();
+    let job = match admit(&issues_opened(), &state, &factory, 0.0) {
+        Admit::Queue(job) => job,
+        other => panic!("the flat queue admits, got {other:?}"),
+    };
+    assert_eq!(job.stage, "");
+    let span = queued_span(&job, TS, FACTORY_VERSION);
+    assert!(span.attrs.get("stage").is_none());
+    assert!(span.attrs.get("step").is_none());
+    assert!(span.validate().is_ok());
 }

@@ -72,6 +72,7 @@ pub mod signatures;
 pub mod skills;
 pub mod span;
 pub mod stage_history;
+pub mod stage_pipeline;
 pub mod state;
 pub mod stdout_sanitizer;
 pub mod stuck;

@@ -411,6 +411,10 @@ pub fn job(item: &ItemRef, force_span_id: &str, epoch: f64) -> IntakeJob {
         owner: None,
         force_start: true,
         runner: Option::None,
+        // A force-start run skips the queue and its stages: it
+        // dispatches like the operator asked, not through stage 0.
+        stage: String::new(),
+        step: String::new(),
     }
 }
 

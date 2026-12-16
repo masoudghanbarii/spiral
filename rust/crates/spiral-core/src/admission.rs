@@ -300,6 +300,8 @@ mod tests {
             owner: None,
             runner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
         };
         assert_eq!(admission_key_from_job(&job).as_deref(), Some(key.as_str()));
     }
@@ -316,6 +318,8 @@ mod tests {
             owner: None,
             runner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
         };
         assert_eq!(admission_key_from_job(&job), None);
     }

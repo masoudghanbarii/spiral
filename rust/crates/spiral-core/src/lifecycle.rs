@@ -1466,6 +1466,13 @@ pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<
             // neither (the pre-#208 logs serialise exactly as before).
             "owner": e.get("owner").cloned().unwrap_or(Value::Null),
             "runner": e.get("runner").cloned().unwrap_or(Value::Null),
+            // The stage metadata (issue #200): the stage the dispatch
+            // enters and, when the record set it, the step its row
+            // is — the snapshot of a multi-stage line reports where
+            // in the pipeline each entry waits. Absent keys stay
+            // null: the pre-#200 logs serialise exactly as before.
+            "stage": e.get("stage").cloned().unwrap_or(Value::Null),
+            "step": e.get("step").cloned().unwrap_or(Value::Null),
             "position": e.get("queue_size").cloned().unwrap_or(Value::Null),
             "elapsed_s": match (ts, Some(now)) {
                 (Some(t), Some(n)) => serde_json::json!(round1((n - t).max(0.0))),

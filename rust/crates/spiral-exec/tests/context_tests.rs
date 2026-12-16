@@ -65,6 +65,8 @@ fn job_with_payload(queued_epoch: f64) -> IntakeJob {
         })),
         owner: None,
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
         runner: Option::None,
     }
 }

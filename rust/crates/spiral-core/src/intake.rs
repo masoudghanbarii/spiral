@@ -595,6 +595,17 @@ pub struct IntakeJob {
     /// automatic path never sets it: every `IntakeJob` the gate
     /// pipeline queues carries `false`.
     pub force_start: bool,
+    /// The stage the dispatch enters (issue #200): the entry stage's
+    /// key when the line declares stages, empty on the flat queue —
+    /// the pre-#200 spelling. The queued span stamps it as
+    /// `attrs.stage`; the dispatch resolves the row's capacity
+    /// against the live definition, falling back to the snapshot.
+    pub stage: String,
+    /// The step the job's row is (issue #200): empty at intake — the
+    /// dispatch names the step(s) when it fans out — and stamped on
+    /// the queued span as `attrs.step` only when set, never an empty
+    /// string.
+    pub step: String,
 }
 
 /// Why a gate skipped the event. Variants in gate order; `as_str` gives
@@ -1152,6 +1163,34 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         return Admit::Skip(SkipReason::QueueFull);
     }
 
+    // The entry stage's key (issue #200): the stage every dispatch of
+    // a pipeline line enters, empty on the flat queue.
+    let entry_stage = factory
+        .pipeline
+        .stages
+        .first()
+        .map(|stage| stage.key.clone())
+        .unwrap_or_default();
+
+    // 11b. The entry stage's admission limit (issue #200): a line that
+    // declares stages admits against stage 0's live capacity — the
+    // stage a dispatch enters — while the global ceiling above still
+    // applies. Occupancy is the open jobs already queued for the
+    // entry stage: the flat queue's own jobs (their stage empty) count
+    // there too, because the dispatch re-keys them INTO the entry
+    // stage ([`crate::stage_pipeline::PipelineRows::rekey`]).
+    if !entry_stage.is_empty() {
+        let open = state
+            .queue
+            .iter()
+            .filter(|job| job.stage.is_empty() || job.stage == entry_stage)
+            .count() as u64;
+        let limit = factory.pipeline.stages[0].limit();
+        if open >= limit {
+            return Admit::Skip(SkipReason::QueueFull);
+        }
+    }
+
     Admit::Queue(IntakeJob {
         item,
         event: event.event.clone(),
@@ -1173,6 +1212,13 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         // The gate pipeline's queue is the automatic path: no manual
         // force-start flag on any job it queues.
         force_start: false,
+        // The stage the dispatch enters (issue #200): the entry
+        // stage's key when the line declares stages; a flat queue
+        // queues the stage-less (empty) spelling, as before.
+        stage: entry_stage,
+        // The step is the dispatch's to name: intake queues the
+        // dispatch itself, not its per-step rows.
+        step: String::new(),
     })
 }
 
@@ -1287,6 +1333,17 @@ pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
         if !runner.is_empty() {
             attrs.insert("runner".into(), json!(runner));
         }
+    }
+    // The stage the dispatch enters (issue #200): the entry stage's
+    // key, the board column the queued item waits behind. Absent on
+    // the flat queue — the pre-#200 logs serialise exactly as
+    // before. The step rides only when set (the dispatch's to
+    // name), never an empty string.
+    if !job.stage.is_empty() {
+        attrs.insert("stage".into(), json!(job.stage));
+    }
+    if !job.step.is_empty() {
+        attrs.insert("step".into(), json!(job.step));
     }
     let mut span = intake_span(
         format!("queued|{}", job.delivery),
