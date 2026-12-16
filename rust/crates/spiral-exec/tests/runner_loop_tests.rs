@@ -65,6 +65,7 @@ fn job_for(number: u64, queued_epoch: f64) -> IntakeJob {
         force_start: false,
         stage: String::new(),
         step: String::new(),
+        model: None,
         runner: None,
     }
 }
@@ -95,6 +96,7 @@ fn job(queued_epoch: f64) -> IntakeJob {
         force_start: false,
         stage: String::new(),
         step: String::new(),
+        model: None,
         runner: Option::None,
     }
 }

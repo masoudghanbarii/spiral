@@ -1370,6 +1370,9 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         owner: None,
         attribution: None,
         validation_fallback: None,
+        model_requested: None,
+        model_executed: None,
+        reached_sdk: false,
     }
 }
 

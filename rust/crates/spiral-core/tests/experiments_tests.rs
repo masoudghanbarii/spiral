@@ -70,6 +70,9 @@ fn card(
         owner: None,
         attribution: None,
         validation_fallback: None,
+        model_requested: None,
+        model_executed: None,
+        reached_sdk: false,
     }
 }
 

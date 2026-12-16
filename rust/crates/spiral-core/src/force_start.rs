@@ -409,6 +409,10 @@ pub fn job(item: &ItemRef, force_span_id: &str, epoch: f64) -> IntakeJob {
         queued_epoch: epoch,
         payload: None,
         owner: None,
+        // The requested model (issue #190): the force-start path has no
+        // factory context here — the exec edge stamps the dispatch
+        // chain's first entry on the queued span.
+        model: None,
         force_start: true,
         runner: Option::None,
         // A force-start run skips the queue and its stages: it

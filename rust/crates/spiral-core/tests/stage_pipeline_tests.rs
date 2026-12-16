@@ -868,6 +868,35 @@ fn the_queue_snapshot_reports_stage_metadata() {
     assert_eq!(snapshot[1]["position"], serde_json::json!(1));
 }
 
+/// The queue snapshot carries the requested model (issue #190): the
+/// queued span's own attr — read off the record, never recomputed
+/// from live config on the fold. Null when the queue carried none
+/// (the pre-#190 logs serialise exactly as before).
+#[test]
+fn the_queue_snapshot_reports_the_requested_model() {
+    let with = serde_json::json!({
+        "kind": "queued", "ts": "2026-01-01T00:00:00Z",
+        "event": "issues", "repo": "o/r", "issue": 7,
+        "action": "opened", "delivery": "d1",
+        "model": "ollama-cloud/m",
+        "queue_size": 0,
+    });
+    let without = serde_json::json!({
+        "kind": "queued", "ts": "2026-01-01T00:00:01Z",
+        "event": "issues", "repo": "o/r", "issue": 8,
+        "action": "opened", "delivery": "d2",
+        "queue_size": 1,
+    });
+    let snapshot = spiral_core::lifecycle::queue_snapshot(&[with, without], 0, None);
+    assert_eq!(snapshot.len(), 2);
+    assert_eq!(
+        snapshot[0]["model"],
+        serde_json::json!("ollama-cloud/m"),
+        "the enqueue-time spelling, verbatim"
+    );
+    assert_eq!(snapshot[1]["model"], serde_json::Value::Null);
+}
+
 // ------------------------------------------------------------------------
 // Issue #196, pitfall 3: the stage rename migrates the in-flight rows.
 // ------------------------------------------------------------------------

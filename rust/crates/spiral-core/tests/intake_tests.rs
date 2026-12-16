@@ -474,6 +474,7 @@ fn admit_skips_duplicate_delivery() {
             force_start: false,
             stage: String::new(),
             step: String::new(),
+            model: Some("ollama-cloud/glm-5.3-flash:cloud".into()),
             runner: Option::None,
         })
     );
@@ -489,6 +490,7 @@ fn admit_skips_duplicate_delivery() {
             force_start: false,
             stage: String::new(),
             step: String::new(),
+            model: None,
             runner: Option::None,
         },
         0.0,
@@ -555,6 +557,7 @@ fn admit_skips_the_daemon_marker_comment() {
             force_start: false,
             stage: String::new(),
             step: String::new(),
+            model: Some("ollama-cloud/glm-5.3-flash:cloud".into()),
             runner: Option::None,
         })
     );
@@ -629,6 +632,7 @@ fn admit_skips_cooldown() {
             force_start: false,
             stage: String::new(),
             step: String::new(),
+            model: Some("ollama-cloud/glm-5.3-flash:cloud".into()),
             runner: Option::None,
         })
     );
@@ -648,6 +652,7 @@ fn admit_skips_cooldown() {
             force_start: false,
             stage: String::new(),
             step: String::new(),
+            model: Some("ollama-cloud/glm-5.3-flash:cloud".into()),
             runner: Option::None,
         })
     );
@@ -685,6 +690,7 @@ fn admit_skips_hourly_cap() {
             force_start: false,
             stage: String::new(),
             step: String::new(),
+            model: Some("ollama-cloud/glm-5.3-flash:cloud".into()),
             runner: Option::None,
         })
     );
@@ -767,6 +773,7 @@ fn admit_queues_when_every_gate_passes() {
             force_start: false,
             stage: String::new(),
             step: String::new(),
+            model: Some("ollama-cloud/glm-5.3-flash:cloud".into()),
             runner: Option::None,
         })
     );
@@ -915,6 +922,7 @@ fn the_event_level_spans_carry_their_facts() {
             force_start: false,
             stage: String::new(),
             step: String::new(),
+            model: None,
             runner: Option::None,
         },
         TS,
@@ -1119,6 +1127,7 @@ fn the_queued_span_carries_the_owner_when_the_job_has_one() {
         force_start: false,
         stage: String::new(),
         step: String::new(),
+        model: None,
         runner: Option::None,
     };
     let with = queued_span(&job(Some("who@example.com")), TS, FACTORY_VERSION);
@@ -1130,6 +1139,57 @@ fn the_queued_span_carries_the_owner_when_the_job_has_one() {
     let without = queued_span(&job(None), TS, FACTORY_VERSION);
     assert!(without.attrs.get("owner").is_none(), "absent, never empty");
     assert!(with.validate().is_ok() && without.validate().is_ok());
+}
+
+/// The queued span carries the requested model as `attrs.model` (issue
+/// #190): the chain entry the job's planning resolved at enqueue — and
+/// a model-less job carries no attribute, never an empty string.
+#[test]
+fn the_queued_span_carries_the_requested_model_when_the_job_has_one() {
+    let item = issues_opened().item().expect("the event names an item");
+    let job = |model: Option<&str>| IntakeJob {
+        item: item.clone(),
+        event: "issues".into(),
+        action: "opened".into(),
+        delivery: "del-42".into(),
+        queued_epoch: 12.0,
+        payload: None,
+        owner: None,
+        force_start: false,
+        stage: String::new(),
+        step: String::new(),
+        model: model.map(str::to_string),
+        runner: Option::None,
+    };
+    let with = queued_span(&job(Some("ollama-cloud/m")), TS, FACTORY_VERSION);
+    assert_eq!(
+        with.attrs.get("model"),
+        Some(&serde_json::json!("ollama-cloud/m")),
+        "the requested model rides the queued span"
+    );
+    let without = queued_span(&job(None), TS, FACTORY_VERSION);
+    assert!(without.attrs.get("model").is_none(), "absent, never empty");
+    assert!(with.validate().is_ok() && without.validate().is_ok());
+}
+
+/// The admitted job snapshots the resolved model at queue time (issue
+/// #190): `admit` reads the factory's models once, at planning — a
+/// mid-flight change of the workspace default rewrites nothing, the
+/// job (and the queued span beneath it) keeps the enqueue-time
+/// spelling for every later surface to read.
+#[test]
+fn the_admitted_job_snapshots_the_resolved_model_at_queue_time() {
+    let factory = test_factory();
+    let state = IntakeState::default();
+    let event = issues_opened();
+    let Admit::Queue(job) = admit(&event, &state, &factory, 0.0) else {
+        panic!("the gates pass; the job queues");
+    };
+    assert_eq!(
+        job.model.as_deref(),
+        Some("ollama-cloud/glm-5.3-flash:cloud"),
+        "the first chain entry, resolved once at planning"
+    );
 }
 
 // ------------------------------------------------- the loop guard (issue #139)
@@ -1311,6 +1371,7 @@ fn the_count_ledger_is_windowed_and_pruned() {
         force_start: false,
         stage: String::new(),
         step: String::new(),
+        model: None,
         runner: Option::None,
     };
     state.record_queued(job("del-w1", 100.0), 100.0);

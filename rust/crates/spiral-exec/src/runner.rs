@@ -3056,6 +3056,18 @@ pub fn reconcile_manual_runs(
             now,
             &config.factory_version,
         );
+        // The requested model (issue #190): the chain entry this queue
+        // will dispatch onto — the same resolution `run_started` stamps
+        // (`next_model`), written at enqueue like the fleet resolution
+        // rides. An empty chain stamps nothing: the span carries no
+        // `model`, never an empty string.
+        if let Some(model) = next_model(&config.chain, 0) {
+            if !model.is_empty() {
+                queued
+                    .attrs
+                    .insert("model".into(), serde_json::json!(model));
+            }
+        }
         // The runner resolution (issue #208): the fleet and the
         // resolution's step ride the record — `runner` always (the job
         // carries), `runner_via` when the selection resolved it (an
@@ -3186,10 +3198,21 @@ pub fn reconcile_retries(
         let payload = retry_payload(&fetched, &repo_full, follow_up.as_deref());
         let job = spiral_core::retry::job(&item, retry_span, Some(payload), now);
         let (run, position) = queue.push(job.clone());
-        append(
-            store,
-            &spiral_core::retry::queued_span(&item, run, retry_span, now, &config.factory_version),
-        );
+        let mut queued =
+            spiral_core::retry::queued_span(&item, run, retry_span, now, &config.factory_version);
+        // The requested model (issue #190): the chain entry this queue
+        // will dispatch onto — the same resolution `run_started` stamps
+        // (`next_model`), written at enqueue like the fleet resolution
+        // rides. An empty chain stamps nothing: the span carries no
+        // `model`, never an empty string.
+        if let Some(model) = next_model(&config.chain, 0) {
+            if !model.is_empty() {
+                queued
+                    .attrs
+                    .insert("model".into(), serde_json::json!(model));
+            }
+        }
+        append(store, &queued);
         // The ack comment (issue #41's shape), warn-only: the operator
         // sees the rerun's position and the current run, the run takes
         // the queue's turn when the current one exits.

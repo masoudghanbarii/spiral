@@ -346,6 +346,10 @@ pub fn job(item: &ItemRef, retry_span: &Span, payload: Option<Value>, epoch: f64
         payload,
         owner: None,
         runner: None,
+        // The requested model (issue #190): the retry path has no
+        // factory context here — the exec edge stamps the dispatch
+        // chain's first entry on the queued span.
+        model: None,
         force_start: false,
         // A retry re-enters the queue stage-less: the pipeline retry
         // ([`crate::stage_pipeline::retry_step`]) re-opens the failed

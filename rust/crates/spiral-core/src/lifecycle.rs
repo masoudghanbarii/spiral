@@ -1466,6 +1466,12 @@ pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<
             // neither (the pre-#208 logs serialise exactly as before).
             "owner": e.get("owner").cloned().unwrap_or(Value::Null),
             "runner": e.get("runner").cloned().unwrap_or(Value::Null),
+            // The requested model (issue #190): the chain entry the
+            // planning edge resolved at enqueue — the run's own record
+            // of what was queued for it, decided then, never recomputed
+            // from live config on the fold. Null when the queue carried
+            // none (the pre-#190 logs serialise exactly as before).
+            "model": e.get("model").cloned().unwrap_or(Value::Null),
             // The stage metadata (issue #200): the stage the dispatch
             // enters and, when the record set it, the step its row
             // is — the snapshot of a multi-stage line reports where
@@ -1711,6 +1717,25 @@ pub fn daemon_info(entries: &[Value], now: Option<f64>) -> Option<Value> {
     }))
 }
 
+/// The executed model of one run row (issue #190): the latest attempt's
+/// producing model the row's own `exits` carry — what executed, never
+/// what was requested (the run row spells the requested chain in its
+/// `models`). The newest exit wins; a run whose exits recorded no model
+/// (nothing produced yet, or ever) carries null.
+fn executed_model_of_run(run: &Value) -> Value {
+    run.get("exits")
+        .and_then(Value::as_array)
+        .and_then(|exits| {
+            exits.iter().rev().find_map(|exit| {
+                match exit.get("model").cloned().unwrap_or(Value::Null) {
+                    model if truthy(&model) => Some(model),
+                    _ => None,
+                }
+            })
+        })
+        .unwrap_or(Value::Null)
+}
+
 /// `repo#issue` -> in-flight run (pure run-state derivation).
 pub fn assignment_map(runs: &[Value], _now: Option<f64>) -> Value {
     let mut out = Map::new();
@@ -1738,6 +1763,12 @@ pub fn assignment_map(runs: &[Value], _now: Option<f64>) -> Value {
                     // next", never a guess off the queue's order.
                     "agent": run.get("agent").cloned().unwrap_or(Value::Null),
                     "turn": run.get("turn").cloned().unwrap_or(Value::Null),
+                    // The executed model (issue #190): the latest
+                    // attempt's producing model the run's own trace
+                    // carries (its exits) — the model attribution rides
+                    // the map, never a guess off the requested chain.
+                    // Null while no exit has recorded one.
+                    "model": executed_model_of_run(run),
                 }),
             );
         }

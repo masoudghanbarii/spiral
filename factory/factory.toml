@@ -607,6 +607,16 @@ reviewers = []
 # missing logs and unwritable homes as Results and findings — never a
 # panic). Every other limit is untouched.
 
+# issue #190: the ratchet moves for the per-run model snapshot — the
+# intake queue-time regressions (the admitted-job resolution and the
+# queued span's model stamp), the scorecard's requested/executed/
+# reached-SDK suite (the promotion split, the pinned start, the
+# pre-SDK halt, the old-shape deserialisation and the re-fold
+# stability), the queue-snapshot and assignment-map fold regressions
+# add 7 panicking calls, all test verdicts; the production paths stay
+# fail-soft (the stamping skips, the folds read Options and Null —
+# never a panic). Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -614,8 +624,8 @@ limit = 49
 since = "2026-12-16T08:29:01Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4243
-since = "2026-12-16T13:15:00Z"
+limit = 4250
+since = "2026-12-16T13:53:59Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

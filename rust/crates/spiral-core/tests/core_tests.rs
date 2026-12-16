@@ -182,7 +182,10 @@ fn test_pair_in_flight() {
         "run_id": 7, "issue": 30, "repo": "masoudghanbarii/R",
         "event": "issues", "action": "opened",
         "started_iso": ts(t_started), "elapsed_s": 30.0,
-        "agent": serde_json::Value::Null, "turn": serde_json::Value::Null}});
+        "agent": serde_json::Value::Null, "turn": serde_json::Value::Null,
+        // The executed model (issue #190): null here — the fixture's
+        // in-flight run has no exit line recording a producing model.
+        "model": serde_json::Value::Null}});
     assert!(
         py_eq(&p["assignments"], &expected),
         "assignments mismatch: {} vs {expected}",
@@ -722,6 +725,63 @@ fn test_assignment_map_only_in_flight() {
     assert_eq!(
         p["assignments"]["masoudghanbarii/R#11"]["run_id"],
         serde_json::json!(2)
+    );
+}
+
+/// The assignment map carries the executed model (issue #190): the
+/// latest attempt's producing model the run's own exits record — the
+/// newest exit wins, and a run whose exits recorded none carries null
+/// (never a guess off the requested chain). Not-in-flight runs map
+/// nowhere, whatever their exits recorded.
+#[test]
+fn test_assignment_map_reports_the_executed_model() {
+    let rows = vec![
+        serde_json::json!({
+            "run_id": 3, "repo": "masoudghanbarii/R", "issue": 12,
+            "event": "issues", "action": "opened",
+            "in_flight": true,
+            "exits": [
+                {"model": "ollama-cloud/first"},
+                {"model": "ollama-cloud/second"},
+            ],
+        }),
+        serde_json::json!({
+            "run_id": 4, "repo": "masoudghanbarii/R", "issue": 13,
+            "event": "issues", "action": "opened",
+            "in_flight": true,
+            "exits": [{"model": null}],
+        }),
+        serde_json::json!({
+            "run_id": 5, "repo": "masoudghanbarii/R", "issue": 14,
+            "event": "issues", "action": "opened",
+            "in_flight": true,
+        }),
+        serde_json::json!({
+            "run_id": 6, "repo": "masoudghanbarii/R", "issue": 15,
+            "event": "issues", "action": "opened",
+            "in_flight": false,
+            "exits": [{"model": "ollama-cloud/first"}],
+        }),
+    ];
+    let m = core::assignment_map(&rows, None);
+    assert_eq!(
+        m["masoudghanbarii/R#12"]["model"],
+        serde_json::json!("ollama-cloud/second"),
+        "the newest exit's producing model"
+    );
+    assert_eq!(
+        m["masoudghanbarii/R#13"]["model"],
+        serde_json::Value::Null,
+        "a null-model exit records nothing"
+    );
+    assert_eq!(
+        m["masoudghanbarii/R#14"]["model"],
+        serde_json::Value::Null,
+        "no exits recorded yet"
+    );
+    assert!(
+        m.get("masoudghanbarii/R#15").is_none(),
+        "the finished run maps nowhere"
     );
 }
 

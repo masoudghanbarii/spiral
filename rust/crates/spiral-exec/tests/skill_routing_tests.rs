@@ -66,6 +66,7 @@ fn job_with_payload(queued_epoch: f64, body: &str) -> IntakeJob {
         force_start: false,
         stage: String::new(),
         step: String::new(),
+        model: None,
         runner: None,
     }
 }

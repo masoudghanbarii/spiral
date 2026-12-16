@@ -124,6 +124,7 @@ fn job(queued_epoch: f64) -> IntakeJob {
         force_start: false,
         stage: String::new(),
         step: String::new(),
+        model: None,
         runner: None,
     }
 }

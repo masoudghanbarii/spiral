@@ -409,6 +409,9 @@ fn answered(run: u64) -> Scorecard {
         owner: None,
         attribution: None,
         validation_fallback: None,
+        model_requested: None,
+        model_executed: None,
+        reached_sdk: false,
     }
 }
 

@@ -589,6 +589,18 @@ pub struct IntakeJob {
     /// destination mid queue. `None` only on jobs built before the
     /// resolution wired.
     pub runner: Option<String>,
+    /// The requested model (issue #190): the chain entry the job's own
+    /// planning resolved at enqueue — the dispatch plan's first entry
+    /// (`crate::model_fallback::dispatch` over the factory's models),
+    /// canonical: aliases routed off. Decided once, stamped on the
+    /// queued span as `attrs.model`, and never re-resolved at the
+    /// dispatch (the fleet resolution's #208 shape): a later change of
+    /// the workspace default or of the chain rewrites nothing — the
+    /// record snapshots what was planned, the folds read the trace,
+    /// never live config. `None` when the factory names no resolvable
+    /// chain — the queued span carries no `model` at all (the pre-#190
+    /// serialisation), never an empty string.
+    pub model: Option<String>,
     /// The manual force-start flag (issue #141): the run was invoked by
     /// an operator, not by a gate — the pre-analysis checks never ran
     /// for it, and the enqueue went out with elevated priority. The
@@ -1209,6 +1221,19 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         // before the job enters the queue — never re-resolved silently
         // at the dispatch.
         runner: None,
+        // The requested model (issue #190): the dispatch plan's first
+        // entry over the factory's models — canonical, aliases routed
+        // off — resolved here, at planning, and carried on the job so
+        // the queued span snapshots it. A chain the plan refuses (an
+        // empty one) leaves it `None`: the span carries no `model`,
+        // never a placeholder.
+        model: crate::model_fallback::dispatch(&factory.models)
+            .ok()
+            .and_then(|plan| {
+                crate::model_fallback::models_of_plan(&plan)
+                    .into_iter()
+                    .next()
+            }),
         // The gate pipeline's queue is the automatic path: no manual
         // force-start flag on any job it queues.
         force_start: false,
@@ -1332,6 +1357,16 @@ pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
     if let Some(runner) = job.runner.as_deref().map(str::trim) {
         if !runner.is_empty() {
             attrs.insert("runner".into(), json!(runner));
+        }
+    }
+    // The requested model (issue #190): the chain entry the job's
+    // planning resolved at enqueue, decided once and stamped for every
+    // later surface (the queue rows, the queue snapshot). A model-less
+    // job (no resolvable chain — and every pre-#190 producer) carries
+    // no `model` at all: absent, never an empty string.
+    if let Some(model) = job.model.as_deref().map(str::trim) {
+        if !model.is_empty() {
+            attrs.insert("model".into(), json!(model));
         }
     }
     // The stage the dispatch enters (issue #200): the entry stage's

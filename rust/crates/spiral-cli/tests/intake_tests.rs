@@ -1568,6 +1568,7 @@ fn the_branch_watch_anchors_a_waiting_run_too() {
         payload: None,
         owner: None,
         runner: None,
+        model: None,
         force_start: false,
         stage: String::new(),
         step: String::new(),

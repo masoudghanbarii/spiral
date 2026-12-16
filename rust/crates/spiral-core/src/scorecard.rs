@@ -289,6 +289,33 @@ pub struct Scorecard {
     /// configured nothing for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attribution: Option<crate::commit_attribution::Facts>,
+    /// The requested model (issue #190): `attrs.model` of the run's
+    /// first `run_started` span — the chain entry the run's dispatch
+    /// resolved, declared once and never recomputed (a later change of
+    /// the workspace default or of the chain rewrites nothing). The
+    /// queue-time resolution rides the queued span one boundary
+    /// earlier (the queue snapshot's `model`); this is the dispatch
+    /// boundary the scorecard folds. `None` on a run whose start
+    /// span carried no model at all (the pre-#256 streams).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_requested: Option<String>,
+    /// The executed model (issue #190): `attrs.model` of the run's
+    /// last `run_finished` span — the model that actually produced the
+    /// work, kept apart from [`Scorecard::model_requested`] so a
+    /// fallback promotion (executed differing from requested) is
+    /// visible, never silently read as either. `None` when no finish
+    /// recorded a producing model (never reached, nothing produced).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_executed: Option<String>,
+    /// Whether the run's own trace proves the SDK was reached (issue
+    /// #190): an `agent_exit` span (the builder ran and left) or a
+    /// `run_finished` recording a producing model are the evidence —
+    /// the explicit absence marker the executed field needs, so a run
+    /// halted before SDK execution (`false`, no executed model) is
+    /// filterable from a completed run without conflating the two.
+    /// Older cards deserialize exactly as before.
+    #[serde(default)]
+    pub reached_sdk: bool,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -427,6 +454,9 @@ fn score_run(
         runner: None,
         owner: None,
         attribution: None,
+        model_requested: None,
+        model_executed: None,
+        reached_sdk: false,
         validation_fallback: None,
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
@@ -471,6 +501,13 @@ fn score_run(
                     card.factory = span.factory.clone();
                 }
                 card.model = attr_str(&span.attrs, "model");
+                // The requested model (issue #190): the dispatch-time
+                // resolution, pinned at the run's first `run_started`
+                // — declared once, never recomputed by a later span or
+                // a config change.
+                if card.model_requested.is_none() {
+                    card.model_requested = attr_str(&span.attrs, "model");
+                }
                 // The pinned rotation member and its turn (issue #210):
                 // read straight off the run's own `run_started` span —
                 // `None` on an unpinned run, both fields independently.
@@ -555,7 +592,13 @@ fn score_run(
             // measured empty worktree. Neither carries a verdict of its
             // own — the outcome chain reads them together with the
             // finish.
-            "agent_exit" => agent_exit_seen = true,
+            "agent_exit" => {
+                agent_exit_seen = true;
+                // The SDK-reached evidence (issue #190): the builder ran
+                // and left — the run executed under the SDK, whatever
+                // its finish (or its absence) said after.
+                card.reached_sdk = true;
+            }
             "empty_run" => empty_run_seen = true,
             "run_finished" => {
                 let status_success = attr_str(&span.attrs, "status").as_deref() == Some("success");
@@ -567,6 +610,17 @@ fn score_run(
                     finished = Some((span.ts.clone(), f64::NAN, status_success));
                 }
                 finished_status = attr_str(&span.attrs, "status");
+                // The executed model (issue #190): the finish's own
+                // producing model — a recorded model overwrites (the
+                // latest producer wins, exactly like the status), a
+                // null one never erases an earlier recording (a
+                // non-producing finish is not evidence nothing
+                // produced — `reached_sdk` carries that verdict). A
+                // recorded model is also the SDK-reached evidence.
+                if let Some(executed) = attr_str(&span.attrs, "model") {
+                    card.model_executed = Some(executed);
+                    card.reached_sdk = true;
+                }
             }
             // Kinds not listed (any future dialect) touch no field.
             _ => {}

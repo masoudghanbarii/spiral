@@ -1357,3 +1357,222 @@ fn the_scorecard_names_the_pinned_member_and_turn() {
     assert!(cards[0].agent.is_none());
     assert!(cards[0].turn.is_none());
 }
+
+// ------------------------------------------------- the model snapshot (issue #190)
+
+/// The requested and executed models stay apart (issue #190): the
+/// first `run_started`'s `attrs.model` is the requested chain entry
+/// and the last `run_finished`'s `attrs.model` is the model that
+/// actually produced — so a fallback promotion (executed differing
+/// from requested) reads as exactly that, never silently conflated.
+#[test]
+fn the_scorecard_keeps_the_requested_and_executed_models_apart() {
+    let promoted = vec![
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(21),
+            json!({"model": "ollama-cloud/first", "models": ["ollama-cloud/first"]}),
+        ),
+        sp(
+            "2026-12-10T09:30:00Z",
+            "model_retry",
+            Some(21),
+            json!({"model": "ollama-cloud/first", "attempt": 0}),
+        ),
+        sp(
+            "2026-12-10T09:45:00Z",
+            "agent_exit",
+            Some(21),
+            json!({"exit_code": 0, "duration_s": 2700.0}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(21),
+            json!({"status": "success", "model": "ollama-cloud/second"}),
+        ),
+    ];
+    let cards = scorecards(&promoted);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        cards[0].model_requested.as_deref(),
+        Some("ollama-cloud/first"),
+        "what the dispatch resolved"
+    );
+    assert_eq!(
+        cards[0].model_executed.as_deref(),
+        Some("ollama-cloud/second"),
+        "what actually produced"
+    );
+    assert!(
+        cards[0].reached_sdk,
+        "the finish recorded a producing model"
+    );
+}
+
+/// The requested model is pinned at the run's first `run_started`
+/// (issue #190): a later start of the same run never rewrites the
+/// snapshot — the trace's first spelling wins, so a mid-flight
+/// config change rewrites nothing the fold reads.
+#[test]
+fn the_requested_model_is_pinned_at_the_first_start() {
+    let restarted = vec![
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(22),
+            json!({"model": "ollama-cloud/first"}),
+        ),
+        sp(
+            "2026-12-10T09:10:00Z",
+            "run_started",
+            Some(22),
+            json!({"model": "ollama-cloud/changed-mid-flight"}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(22),
+            json!({"status": "success"}),
+        ),
+    ];
+    let cards = scorecards(&restarted);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        cards[0].model_requested.as_deref(),
+        Some("ollama-cloud/first"),
+        "the dispatch-time resolution, pinned once"
+    );
+}
+
+/// A run halted before the SDK produced is filterable (issue #190):
+/// the executed model stays absent and `reached_sdk` reads `false` —
+/// the explicit absence marker separating a pre-SDK halt from a
+/// completed run. The agent's own exit is the positive evidence of
+/// SDK execution even when the finish recorded no producing model.
+#[test]
+fn a_run_halted_before_the_sdk_reads_reached_sdk_false() {
+    // A start and a failed finish, no agent exit and no producing
+    // model: the halt happened before the SDK ran.
+    let halted = vec![
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(23),
+            json!({"model": "ollama-cloud/first"}),
+        ),
+        sp(
+            "2026-12-10T09:05:00Z",
+            "run_finished",
+            Some(23),
+            json!({"status": "failed", "model": null}),
+        ),
+    ];
+    let card = &scorecards(&halted)[0];
+    assert_eq!(
+        card.model_requested.as_deref(),
+        Some("ollama-cloud/first"),
+        "the run did resolve a model to request"
+    );
+    assert!(
+        card.model_executed.is_none(),
+        "nothing produced, the marker reads"
+    );
+    assert!(!card.reached_sdk);
+
+    // The agent ran and left — the SDK was reached, whatever the
+    // finish's null model said after.
+    let exited = vec![
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(24),
+            json!({"model": "ollama-cloud/first"}),
+        ),
+        sp(
+            "2026-12-10T09:45:00Z",
+            "agent_exit",
+            Some(24),
+            json!({"exit_code": 0, "duration_s": 2700.0}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(24),
+            json!({"status": "failed", "model": null}),
+        ),
+    ];
+    let card = &scorecards(&exited)[0];
+    assert!(card.model_executed.is_none());
+    assert!(card.reached_sdk, "the agent's own exit is the evidence");
+}
+
+/// The schema evolution is additive (issue #190): a card line the
+/// pre-#190 binary wrote — no model fields at all — deserializes with
+/// the fields defaulted (absent Options, `reached_sdk` false), and
+/// the absent Options skip serialization (the old readers see the
+/// same keys it always wrote, changed by nothing).
+#[test]
+fn older_cards_deserialize_with_the_model_fields_defaulted() {
+    let folded = &scorecards(&answered_run(25))[0];
+    let line = serde_json::to_value(folded).unwrap();
+    assert!(
+        line.get("model_requested").is_none(),
+        "absent models skip, never serialize null"
+    );
+    assert!(line.get("model_executed").is_none());
+    assert_eq!(line["reached_sdk"], serde_json::json!(false));
+
+    // The pre-#190 line: the same JSON with `reached_sdk` deleted —
+    // the old binary never wrote it — parses to the defaulted card
+    // (from a line of bytes, as the reader sees it).
+    let legacy = line
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(k, _)| k.as_str() != "reached_sdk")
+        .map(|(k, v)| format!("{}:{}", serde_json::to_string(k).unwrap(), v))
+        .collect::<Vec<_>>()
+        .join(",");
+    let recovered: spiral_core::scorecard::Scorecard =
+        serde_json::from_str(&format!("{{{legacy}}}")).expect("the old line parses");
+    assert_eq!(recovered.model_requested, None);
+    assert_eq!(recovered.model_executed, None);
+    assert!(!recovered.reached_sdk);
+}
+
+/// Re-folding a trace is byte-for-byte stable (issue #190): the folds
+/// read the spans' recorded attrs, never live config — so recomputing
+/// the records after any change of the workspace default, the chain
+/// or the model catalog produces the same bytes. (The fold is pure
+/// over its input; the spelling of a card is a function of the trace
+/// alone.)
+#[test]
+fn re_folding_a_trace_is_byte_for_byte_stable() {
+    let trace = vec![
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(26),
+            json!({"model": "ollama-cloud/first", "models": ["ollama-cloud/first"]}),
+        ),
+        sp(
+            "2026-12-10T09:45:00Z",
+            "agent_exit",
+            Some(26),
+            json!({"exit_code": 0, "duration_s": 2700.0}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(26),
+            json!({"status": "success", "model": "ollama-cloud/second"}),
+        ),
+    ];
+    let first = serde_json::to_string(&scorecards(&trace)[0]).unwrap();
+    // The "config changed" pass: the identical trace folded again —
+    // with no config input at all, nothing recomputes.
+    let second = serde_json::to_string(&scorecards(&trace)[0]).unwrap();
+    assert_eq!(first, second, "byte-for-byte identical");
+}

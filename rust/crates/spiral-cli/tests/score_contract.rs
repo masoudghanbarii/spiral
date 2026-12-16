@@ -198,6 +198,11 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
             "classification",
             "finished_ts",
             "escaped",
+            // The SDK-reached marker (issue #190): the bool always
+            // serializes (plain serde default); the two model Options
+            // are skipped when absent, so the marker is the only new
+            // key this fixture's model-less runs grow.
+            "reached_sdk",
         ]
     );
     // The pinned ownership (issue #210) rides in the new columns: the
@@ -205,6 +210,7 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
     // posture's spelling.
     assert_eq!(cards[2]["agent"], serde_json::json!(null));
     assert_eq!(cards[2]["turn"], serde_json::json!(null));
+    assert_eq!(cards[2]["reached_sdk"], serde_json::json!(false));
     // The in-flight card's classification is spelled out beside it.
     assert_eq!(
         cards[0]["classification"],
