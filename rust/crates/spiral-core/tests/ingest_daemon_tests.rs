@@ -548,3 +548,194 @@ fn redacted_keys_never_reach_the_ledger_attrs() {
         Some("/Users/hmac/repositories/issue-agent/logs/r.log")
     );
 }
+
+// ---------------------------------------------------------------------------
+// safe time parsing: malformed timestamps never panic (issue #176)
+//
+// The daemon's clock handling is hand-rolled (no chrono, ADR-0001 D13), so
+// these regression tests pin the parse paths' safety contract in place:
+// every malformed, hostile or multibyte timestamp shape arrives through the
+// ingest edges as a typed error / `None` — a row that drops and a line
+// counted and carried on — and never as a panic, an unwrap, a raw byte
+// slice that would truncate a code point, or year arithmetic that
+// overflows.
+// ---------------------------------------------------------------------------
+
+/// Raw `ts` field values a broken or hostile producer may emit for a
+/// record. Every one is rejected by the normalisation layer (a typed
+/// `BadTs` / a dropped row) and by the pure parser (`to_epoch` → `None`).
+fn hostile_ts_values() -> Vec<Value> {
+    vec![
+        Value::Null,
+        Value::Bool(true),
+        json!({}),
+        json!({"nested": "object"}),
+        json!(["array"]),
+        // Multibyte payloads: a byte-slice parser (as this ISO parser is)
+        // would truncate mid-code-point or index past a char boundary here.
+        json!("🕒📅⏰"),
+        json!("2026-12-08T22:10:01 UTC 🕒"),
+        json!("日本暦2026年"),
+        // Stringly shapes that pass neither validate_ts nor epoch conversion.
+        json!(""),
+        json!("   "),
+        json!("22:10:01"),
+        json!("T22:10:01Z"),
+        json!("2026-12-08T22:10:01 UTC"),
+        // Non-finite numbers, spelled the way their producers spell them.
+        json!("NaN"),
+        json!("Infinity"),
+        json!("-Infinity"),
+    ]
+}
+
+/// Finite epochs of absurd magnitude: the pure parser answers `Some`
+/// (finite is its only numeric contract), and the normalisation layer —
+/// the one that must name a timestamp — refuses the out-of-range year with
+/// a typed error. The layered contract, both halves asserted.
+const ABSURD_EPOCHS: &[f64] = &[1e300, -1e300];
+
+#[test]
+fn every_hostile_ts_shape_is_a_typed_error_never_a_panic() {
+    for shape in &hostile_ts_values() {
+        let line = line(json!({ "ts": shape, "kind": "queued" }));
+        let shape = shape.clone();
+        let err = std::panic::catch_unwind(move || daemon_line_to_span(&line, FACTORY))
+            .expect("a malformed ts must never panic the ingest thread")
+            .expect_err("a malformed ts is a typed error");
+        match err {
+            SpanError::BadTs { text, reason } => {
+                assert!(!reason.is_empty(), "typed reason present");
+                if shape.is_string() {
+                    assert_eq!(text, shape.to_string(), "text names the raw value");
+                }
+            }
+            other => panic!("expected BadTs for {shape}, got {other:?}"),
+        }
+    }
+}
+
+/// The ledger-row edge answers the same shapes with `None` — a row whose
+/// clock is unusable is dropped, never a panic and never a fabricated span.
+#[test]
+fn the_ledger_edge_drops_malformed_ts_rows_without_panicking() {
+    for shape in &hostile_ts_values() {
+        for key in ["ts_epoch", "ts"] {
+            let mut row = serde_json::Map::new();
+            row.insert(key.to_string(), shape.clone());
+            row.insert("run_id".to_string(), json!(3));
+            row.insert("repo".to_string(), json!("o/r"));
+            row.insert("issue".to_string(), json!(1));
+            let row = Value::Object(row);
+            let span = std::panic::catch_unwind(move || ledger_run_to_span(&row, FACTORY))
+                .expect("a malformed ts must never panic the ledger edge");
+            assert!(
+                span.is_none(),
+                "row with {key}={shape} is dropped, not fabricated"
+            );
+        }
+    }
+}
+
+/// The pure parser answers `None` on every hostile shape — its `Option`
+/// surface is what keeps the callers free of panics.
+#[test]
+fn to_epoch_answers_none_on_every_hostile_shape() {
+    for shape in &hostile_ts_values() {
+        let owned = shape.clone();
+        let outcome = std::panic::catch_unwind(move || spiral_core::lifecycle::to_epoch(&owned));
+        let epoch = outcome.expect("to_epoch must never panic");
+        assert!(epoch.is_none(), "hostile shape {shape} parses to nothing");
+    }
+    // And the scalar (missing-field) variant too.
+    assert_eq!(spiral_core::lifecycle::to_epoch_scalar(None), None);
+}
+
+/// Finite epochs of absurd magnitude: the pure parser answers `Some`
+/// (finite is its only numeric contract — it has no calendar), and the
+/// normalisation layer — the one that must name a timestamp — refuses the
+/// out-of-range year with a typed `BadTs`. Both halves of the layered
+/// contract asserted, neither panicking.
+#[test]
+fn absurd_epochs_parse_to_some_pure_and_normalise_to_a_typed_error() {
+    for epoch in ABSURD_EPOCHS {
+        let shape = json!(epoch);
+        let outcome = std::panic::catch_unwind(move || {
+            (
+                spiral_core::lifecycle::to_epoch(&shape),
+                daemon_line_to_span(&line(json!({"ts": shape, "kind": "queued"})), FACTORY),
+            )
+        });
+        let (parsed, converted) = outcome.expect("neither layer may panic");
+        assert_eq!(parsed, Some(*epoch), "finite epoch parses to itself");
+        let err = converted.expect_err("absurd epoch is a typed error at the edge");
+        assert!(matches!(err, SpanError::BadTs { .. }), "got {err:?}");
+    }
+}
+
+/// Clock shapes the strict span schema refuses but the parser's looser
+/// contract still keeps usable: a date-only stamp parses as midnight and
+/// an extreme-offset stamp shifts into range — both normalise to a real
+/// instant on the edge instead of erroring or panicking.
+#[test]
+fn date_only_and_extreme_offset_stamps_normalise_instead_of_erroring() {
+    let span = convert(json!({"ts": "2026-12-08", "kind": "queued"}))
+        .expect("converts")
+        .expect("not blank");
+    assert_eq!(span.ts, "2026-12-08T00:00:00Z");
+    let span = convert(json!({"ts": "2026-12-08T22:10:01+99:00", "kind": "queued"}))
+        .expect("converts")
+        .expect("not blank");
+    assert_eq!(span.ts, "2026-12-04T19:10:01Z");
+}
+
+/// `validate_ts` and `ts_key` — the span's own clock checks — answer typed
+/// errors and `None` on every hostile string: no panic, no indexing past a
+/// code-point boundary, no year arithmetic that overflows.
+#[test]
+fn the_span_clock_checks_answer_typed_results_on_hostile_shapes() {
+    for shape in &hostile_ts_values() {
+        let Some(text) = shape.as_str() else { continue };
+        let text = text.to_string();
+        let for_assert = text.clone();
+        let outcome = std::panic::catch_unwind(move || {
+            (
+                spiral_core::span::validate_ts(&text).is_err(),
+                spiral_core::span::ts_key(&text).is_none(),
+            )
+        });
+        let (rejected, unsortable) = outcome.expect("neither clock check may panic");
+        assert!(
+            rejected,
+            "hostile string {for_assert:?} is a validation error"
+        );
+        assert!(unsortable, "hostile string {for_assert:?} has no sort key");
+    }
+
+    // The valid clock still works beside the hostile one: a real UTC
+    // instant keeps validating and keeps sorting.
+    spiral_core::span::validate_ts("2026-12-08T22:10:01Z").expect("the real clock validates");
+    assert!(spiral_core::span::ts_key("2026-12-08T22:10:01Z").is_some());
+}
+
+/// Extreme but well-formed fractional seconds round-trip: the ISO parser
+/// accepts any fraction length (the Python port's parity contract) and the
+/// epoch conversion stays exact — no float drift, no panic.
+#[test]
+fn any_fraction_length_parses_exactly_across_utc_shifts() {
+    let span = convert(json!({
+        "ts": "2026-12-31T23:59:59.123456789123Z",
+        "kind": "queued",
+    }))
+    .expect("converts")
+    .expect("not blank");
+    assert_eq!(span.ts, "2026-12-31T23:59:59.123456789123Z");
+    // The negative side of the epoch (pre-1970) parses too.
+    let span = convert(json!({
+        "ts": "1969-12-31T23:59:59Z",
+        "kind": "queued",
+    }))
+    .expect("converts")
+    .expect("not blank");
+    assert_eq!(span.ts, "1969-12-31T23:59:59Z");
+}

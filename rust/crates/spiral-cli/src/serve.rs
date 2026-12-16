@@ -59,6 +59,7 @@ use spiral_store::trigger_state;
 
 use crate::batch;
 use crate::pr;
+use spiral_core::run_lifecycle::{self, Slot};
 use spiral_exec::github::GhCli;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, Write};
@@ -91,6 +92,11 @@ pub const RETRY_GUARD_WINDOW_S: f64 = 300.0;
 /// The POST-body cap of the retry endpoint (a note, at most — anything
 /// larger is refused without reading it).
 pub const RETRY_BODY_CAP: usize = 64 * 1024;
+
+/// The janitor tick (issue #176): how often the server's in-memory
+/// run-slot retention fires. The interval is unconditional — it exists
+/// precisely so pruning never depends on a count or a single signal.
+pub const SLOT_PRUNE_INTERVAL_S: std::time::Duration = std::time::Duration::from_secs(60);
 
 // -------------------------------------------------------- force-start (#141)
 
@@ -866,8 +872,21 @@ pub enum StartError {
 /// stuck disabled state). The guard is server-process memory — a restart
 /// forgets it, which is safe: the slots exist to slow the same process's
 /// double submits, not to gate the store.
+///
+/// The slots are also the server's longest-lived in-memory run entries
+/// (issue #176): every accepted retry, force-start, archive and restore
+/// writes one, and — without a retention pass — every one of them would
+/// outlive its window forever, the map growing by every served work
+/// item for the process's whole life. The entries now carry their last
+/// update ([`Slot::updated_s`]) and the pure policy
+/// ([`spiral_core::run_lifecycle::prune`]) decides the eviction; the
+/// janitor thread in [`AgentDashboard::serve_forever`] drives it on the
+/// fixed [`SLOT_PRUNE_INTERVAL_S`] schedule, so an abandoned slot — the
+/// accepted retry no third POST ever revisits, the completion no
+/// release observed — leaves on the next tick by the time fallback
+/// alone.
 pub struct RetryGuard {
-    slots: Mutex<HashMap<String, f64>>,
+    slots: Mutex<HashMap<String, Slot>>,
 }
 
 impl RetryGuard {
@@ -879,15 +898,18 @@ impl RetryGuard {
 
     /// Check-and-reserve in one step (the race-free pair): `Some`
     /// rejects — a slot is pending and frees in that many seconds; `None`
-    /// admits — the slot is recorded (or refreshed) under `now`.
+    /// admits — the slot is recorded (or refreshed) under `now`. (The
+    /// guard never marks its slots terminal — a release removes its
+    /// slot at once (issue #115) — so the pending check reads only the
+    /// stamp, and the janitor's prune rides [`Slot::updated_s`].)
     pub fn admit(&self, item: &str, now: f64, window_s: f64) -> Option<f64> {
         let mut slots = self.slots.lock().unwrap();
-        if let Some(accepted) = slots.get(item) {
-            if now - accepted < window_s {
-                return Some((window_s - (now - accepted)).max(1.0));
+        if let Some(slot) = slots.get(item) {
+            if now - slot.updated_s < window_s {
+                return Some((window_s - (now - slot.updated_s)).max(1.0));
             }
         }
-        slots.insert(item.to_string(), now);
+        slots.insert(item.to_string(), Slot::fresh(now));
         None
     }
 
@@ -895,6 +917,17 @@ impl RetryGuard {
     /// available again immediately (issue #115).
     pub fn release(&self, item: &str) {
         self.slots.lock().unwrap().remove(item);
+    }
+
+    /// The lifecycle prune (issue #176): drop every slot whose window
+    /// has elapsed — the retention policy the janitor drives, and the
+    /// only eviction an abandoned slot (a run completed externally, no
+    /// release of its own) ever gets. Returns the count removed. The
+    /// per-entry predicates are the pure policy's; nothing here gates
+    /// on a count, a lease read or any other single condition.
+    pub fn prune(&self, now: f64, window_s: f64) -> usize {
+        let mut slots = self.slots.lock().unwrap();
+        run_lifecycle::prune(&mut slots, now, window_s)
     }
 }
 
@@ -945,8 +978,25 @@ impl AgentDashboard {
             .unwrap_or_else(|_| "127.0.0.1".to_string())
     }
 
-    /// serve_forever: one detached thread per connection (daemon_threads).
+    /// serve_forever: one detached thread per connection (daemon_threads),
+    /// plus the run-slot janitor (issue #176): a thread on the fixed
+    /// [`SLOT_PRUNE_INTERVAL_S`] schedule whose tick prunes the guard's
+    /// in-memory run slots unconditionally — never gated on an
+    /// expired-lease count or any other single metric — so entries
+    /// their run completed externally (no release ever arrived) leave
+    /// by the time fallback and the process's memory tracks the work it
+    /// is serving, not every entry it has ever served.
     pub fn serve_forever(&self) {
+        let guard = Arc::clone(&self.retry_guard);
+        let _ = std::thread::Builder::new()
+            .name("serve/janitor".to_string())
+            .spawn(move || loop {
+                std::thread::sleep(SLOT_PRUNE_INTERVAL_S);
+                let pruned = guard.prune(system_now_f64(), RETRY_GUARD_WINDOW_S);
+                if pruned > 0 {
+                    eprintln!("spiral serve: the janitor pruned {pruned} expired run slot(s)");
+                }
+            });
         for stream in self.listener.incoming() {
             match stream {
                 Ok(s) => {
@@ -4599,6 +4649,81 @@ fn session_body(request: &Request, cap: &str) -> Result<serde_json::Map<String, 
     }
 }
 
+// --------------------------------------------------------------
+// The conversation edges' shared plumbing (issue #176).
+//
+// Every /api/sessions write route — open (the run's conversation
+// starts), turn (progress), close (the conversation completes) and the
+// tool-class gate pair, confirm (the gate's placement) and action (the
+// gate's consumption) — answers through exactly these five steps: one
+// JSON sender, one (code, error, message) shaper, one `session_id`
+// field read, one locate-or-404, one append. A fix in one of these
+// reaches every edge at once; each route keeps only the fields its
+// body uniquely carries and the shape its own span answers with. The
+// codes and error names are contract (the dashboard and the contract
+// tests read them), so the shared implementations reproduce the
+// handlers' answers byte for byte.
+// --------------------------------------------------------------
+
+/// One JSON answer of a conversation edge.
+fn session_json(code: u16, value: Value) -> Vec<u8> {
+    send(
+        code,
+        value.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// One `(error, message)` shaped answer of a conversation edge.
+fn session_refused(code: u16, error: &str, message: String) -> Vec<u8> {
+    session_json(
+        code,
+        serde_json::json!({"error": error, "message": message}),
+    )
+}
+
+/// The route's `session_id` field read: trimmed, non-empty; the
+/// route's `bad_session` refusal otherwise, shaped like every edge's
+/// (`the {cap} body must name a session id`).
+fn session_id_field(body: &serde_json::Map<String, Value>, cap: &str) -> Result<String, Vec<u8>> {
+    let session_id = body
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|id| !id.is_empty());
+    match session_id {
+        Some(id) => Ok(id),
+        None => Err(session_refused(
+            400,
+            "bad_session",
+            format!("the {cap} body must name a session id"),
+        )),
+    }
+}
+
+/// The located session's (store, item, spans) triple — the shared
+/// locate-or-404 step: whatever edge names an unknown session answers
+/// the same shape with the same locate wording.
+fn session_located(
+    options: &Options,
+    session_id: &str,
+) -> Result<(TraceStore, ItemRef, Vec<Span>), Vec<u8>> {
+    locate_session(options, session_id).ok_or_else(|| {
+        session_refused(
+            404,
+            "not_found",
+            format!("no chat session {session_id} on any item's trace"),
+        )
+    })
+}
+
+/// The shared append step: one span into the located item's trace;
+/// `false` on the store's span-id duplicate — the 409 each edge maps
+/// with its own wording and error name.
+fn session_append(store: &TraceStore, span: &Span) -> bool {
+    store.append(span).is_ok()
+}
+
 /// The `X-Spiral-*`-free conversation edges' clock: now, as the span ts.
 /// The nonce is a per-edge counter — distinct session ids for opens that
 /// land inside the same clock tick (the store's dedupe and the pure
@@ -4621,13 +4746,6 @@ fn session_clock() -> (String, String) {
 /// a success appends exactly the opening span (whose id *is* the
 /// session id, so a replayed open lands on the store's dedupe).
 fn api_session_open(options: &Options, request: &Request) -> Vec<u8> {
-    let json = |code: u16, value: Value| {
-        send(
-            code,
-            value.to_string().as_bytes(),
-            "application/json; charset=utf-8",
-        )
-    };
     let body = match session_body(request, "session open") {
         Ok(body) => body,
         Err(resp) => return resp,
@@ -4638,28 +4756,23 @@ fn api_session_open(options: &Options, request: &Request) -> Vec<u8> {
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty());
     let Some(item_text) = item_text else {
-        return json(
+        return session_refused(
             400,
-            serde_json::json!({"error": "bad_item",
-                "message": "the open body must name an item (owner/repo#issue)"}),
+            "bad_item",
+            "the open body must name an item (owner/repo#issue)".to_string(),
         );
     };
     let item = match ItemRef::parse(&item_text) {
         Ok(item) => item,
-        Err(e) => {
-            return json(
-                400,
-                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
-            )
-        }
+        Err(e) => return session_refused(400, "bad_item", format!("{item_text}: {e}")),
     };
     let parent_run = match body.get("parent_run").and_then(Value::as_u64) {
         Some(run) => run,
         None => {
-            return json(
+            return session_refused(
                 400,
-                serde_json::json!({"error": "bad_run",
-                    "message": "the open body must name the parent run the session talks about"}),
+                "bad_run",
+                "the open body must name the parent run the session talks about".to_string(),
             )
         }
     };
@@ -4667,36 +4780,33 @@ fn api_session_open(options: &Options, request: &Request) -> Vec<u8> {
     let store = match TraceStore::open(&home) {
         Ok(store) => store,
         Err(e) => {
-            return json(
-                500,
-                serde_json::json!({"error": "trace_store", "message": format!("trace store: {e}")}),
-            )
+            return session_refused(500, "trace_store", format!("trace store: {e}"));
         }
     };
     let trace = store.read_item(&item);
     let (ts, nonce) = session_clock();
     match spiral_core::chat::open_session(&trace.spans, &item, parent_run, &ts, &nonce, "spiral") {
-        Ok(opened) => match store.append(&opened.span) {
-            Ok(_) => json(
-                200,
-                serde_json::json!({"ok": true, "session": session_json_value(&opened.session)}),
-            ),
-            Err(_) => json(
-                409,
-                serde_json::json!({"error": "duplicate_session",
-                    "message": "the opening span was already recorded"}),
-            ),
-        },
+        Ok(opened) => {
+            if session_append(&store, &opened.span) {
+                session_json(
+                    200,
+                    serde_json::json!({"ok": true, "session": session_json_value(&opened.session)}),
+                )
+            } else {
+                session_refused(
+                    409,
+                    "duplicate_session",
+                    "the opening span was already recorded".to_string(),
+                )
+            }
+        }
         Err(e) => {
             let (code, error) = match &e {
                 spiral_core::chat::OpenError::ParentRunUnknown { .. } => (404, "unknown_run"),
                 spiral_core::chat::OpenError::RunInFlight { .. } => (409, "run_in_flight"),
                 spiral_core::chat::OpenError::Duplicate { .. } => (409, "duplicate_session"),
             };
-            json(
-                code,
-                serde_json::json!({"error": error, "message": e.to_string()}),
-            )
+            session_refused(code, error, e.to_string())
         }
     }
 }
@@ -4704,28 +4814,13 @@ fn api_session_open(options: &Options, request: &Request) -> Vec<u8> {
 /// `POST /api/sessions/turn` (issue #149): append one conversational
 /// exchange to an open session. Body: `{"session_id", "role", "text"}`.
 fn api_session_turn(options: &Options, request: &Request) -> Vec<u8> {
-    let json = |code: u16, value: Value| {
-        send(
-            code,
-            value.to_string().as_bytes(),
-            "application/json; charset=utf-8",
-        )
-    };
     let body = match session_body(request, "session turn") {
         Ok(body) => body,
         Err(resp) => return resp,
     };
-    let Some(session_id) = body
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(|text| text.trim().to_string())
-        .filter(|id| !id.is_empty())
-    else {
-        return json(
-            400,
-            serde_json::json!({"error": "bad_session",
-                "message": "the turn body must name a session id"}),
-        );
+    let session_id = match session_id_field(&body, "turn") {
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     let role = match body
         .get("role")
@@ -4734,10 +4829,10 @@ fn api_session_turn(options: &Options, request: &Request) -> Vec<u8> {
     {
         Some(role) => role,
         None => {
-            return json(
+            return session_refused(
                 400,
-                serde_json::json!({"error": "bad_role",
-                    "message": "the turn role must be one of user | agent"}),
+                "bad_role",
+                "the turn role must be one of user | agent".to_string(),
             )
         }
     };
@@ -4747,49 +4842,42 @@ fn api_session_turn(options: &Options, request: &Request) -> Vec<u8> {
         .unwrap_or_default()
         .to_string();
     if text.trim().is_empty() {
-        return json(
+        return session_refused(
             400,
-            serde_json::json!({"error": "bad_text", "message": "the turn text must not be empty"}),
+            "bad_text",
+            "the turn text must not be empty".to_string(),
         );
     }
-    let json_code = |code: u16, error: &str, message: String| {
-        json(
-            code,
-            serde_json::json!({"error": error, "message": message}),
-        )
-    };
-    let Some((store, item, spans)) = locate_session(options, &session_id) else {
-        return json_code(
-            404,
-            "not_found",
-            format!("no chat session {session_id} on any item's trace"),
-        );
+    let (store, item, spans) = match session_located(options, &session_id) {
+        Ok(triple) => triple,
+        Err(resp) => return resp,
     };
     let (ts, _) = session_clock();
     let span = match spiral_core::chat::append_turn(&spans, &session_id, role, &text, &ts, "spiral")
     {
         Ok(span) => span,
         Err(spiral_core::chat::SessionError::UnknownSession(_)) => {
-            return json_code(404, "not_found", format!("no chat session {session_id}"))
+            return session_refused(404, "not_found", format!("no chat session {session_id}"))
         }
         Err(spiral_core::chat::SessionError::Closed(_)) => {
-            return json_code(
+            return session_refused(
                 409,
                 "session_closed",
                 format!("session {session_id} is closed — no turn reaches a closed session"),
             )
         }
     };
-    match store.append(&span) {
-        Ok(_) => json(
+    if session_append(&store, &span) {
+        session_json(
             200,
             serde_json::json!({"ok": true, "item": item.to_string(), "span": span.id}),
-        ),
-        Err(_) => json_code(
+        )
+    } else {
+        session_refused(
             409,
             "duplicate_turn",
             "the turn was already recorded — the store's span-id dedupe holds".to_string(),
-        ),
+        )
     }
 }
 
@@ -4797,71 +4885,48 @@ fn api_session_turn(options: &Options, request: &Request) -> Vec<u8> {
 /// tombstone span. Body: `{"session_id", "reason"}` (an empty reason is
 /// allowed; the gate refuses unknown and already-closed sessions).
 fn api_session_close(options: &Options, request: &Request) -> Vec<u8> {
-    let json = |code: u16, value: Value| {
-        send(
-            code,
-            value.to_string().as_bytes(),
-            "application/json; charset=utf-8",
-        )
-    };
     let body = match session_body(request, "session close") {
         Ok(body) => body,
         Err(resp) => return resp,
     };
-    let Some(session_id) = body
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(|text| text.trim().to_string())
-        .filter(|id| !id.is_empty())
-    else {
-        return json(
-            400,
-            serde_json::json!({"error": "bad_session",
-                "message": "the close body must name a session id"}),
-        );
+    let session_id = match session_id_field(&body, "close") {
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     let reason = body
         .get("reason")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let json_code = |code: u16, error: &str, message: String| {
-        json(
-            code,
-            serde_json::json!({"error": error, "message": message}),
-        )
-    };
-    let Some((store, item, spans)) = locate_session(options, &session_id) else {
-        return json_code(
-            404,
-            "not_found",
-            format!("no chat session {session_id} on any item's trace"),
-        );
+    let (store, item, spans) = match session_located(options, &session_id) {
+        Ok(triple) => triple,
+        Err(resp) => return resp,
     };
     let (ts, _) = session_clock();
     let span = match spiral_core::chat::close_session(&spans, &session_id, &reason, &ts, "spiral") {
         Ok(span) => span,
         Err(spiral_core::chat::SessionError::UnknownSession(_)) => {
-            return json_code(404, "not_found", format!("no chat session {session_id}"))
+            return session_refused(404, "not_found", format!("no chat session {session_id}"))
         }
         Err(spiral_core::chat::SessionError::Closed(_)) => {
-            return json_code(
+            return session_refused(
                 409,
                 "session_closed",
                 format!("session {session_id} is closed — the first close stands"),
             )
         }
     };
-    match store.append(&span) {
-        Ok(_) => json(
+    if session_append(&store, &span) {
+        session_json(
             200,
             serde_json::json!({"ok": true, "item": item.to_string(), "span": span.id}),
-        ),
-        Err(_) => json_code(
+        )
+    } else {
+        session_refused(
             409,
             "duplicate_close",
             "the close was already recorded — the first close stands".to_string(),
-        ),
+        )
     }
 }
 
@@ -4890,28 +4955,13 @@ fn action_error_parts(e: &spiral_core::action_class::ActionError) -> (u16, &'sta
 /// it consumed) and it expires (a held answer releases, never
 /// deadlocks the session against its class).
 fn api_session_confirm(options: &Options, request: &Request) -> Vec<u8> {
-    let json = |code: u16, value: Value| {
-        send(
-            code,
-            value.to_string().as_bytes(),
-            "application/json; charset=utf-8",
-        )
-    };
     let body = match session_body(request, "session confirm") {
         Ok(body) => body,
         Err(resp) => return resp,
     };
-    let Some(session_id) = body
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(|text| text.trim().to_string())
-        .filter(|id| !id.is_empty())
-    else {
-        return json(
-            400,
-            serde_json::json!({"error": "bad_session",
-                "message": "the confirm body must name a session id"}),
-        );
+    let session_id = match session_id_field(&body, "confirm") {
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     let Some(tool) = body
         .get("tool")
@@ -4919,10 +4969,10 @@ fn api_session_confirm(options: &Options, request: &Request) -> Vec<u8> {
         .map(|text| text.trim().to_string())
         .filter(|tool| !tool.is_empty())
     else {
-        return json(
+        return session_refused(
             400,
-            serde_json::json!({"error": "bad_tool",
-                "message": "the confirm body must name a tool"}),
+            "bad_tool",
+            "the confirm body must name a tool".to_string(),
         );
     };
     let ttl = body
@@ -4930,18 +4980,9 @@ fn api_session_confirm(options: &Options, request: &Request) -> Vec<u8> {
         .and_then(Value::as_i64)
         .unwrap_or(spiral_core::action_class::GATE_TTL_SECONDS)
         .clamp(1, 86_400);
-    let json_code = |code: u16, error: &str, message: String| {
-        json(
-            code,
-            serde_json::json!({"error": error, "message": message}),
-        )
-    };
-    let Some((store, item, spans)) = locate_session(options, &session_id) else {
-        return json_code(
-            404,
-            "not_found",
-            format!("no chat session {session_id} on any item's trace"),
-        );
+    let (store, item, spans) = match session_located(options, &session_id) {
+        Ok(triple) => triple,
+        Err(resp) => return resp,
     };
     // Now and now + ttl from one instant, and the per-edge nonce (the
     // open edge's convention): distinct ids for confirmations that
@@ -4965,13 +5006,13 @@ fn api_session_confirm(options: &Options, request: &Request) -> Vec<u8> {
         Ok(span) => span,
         Err(e) => {
             let (code, error, message) = action_error_parts(&e);
-            return json_code(code, error, message);
+            return session_refused(code, error, message);
         }
     };
     let class = span.attrs.get("class").cloned();
     let token = span.attrs.get("token").cloned();
-    match store.append(&span) {
-        Ok(_) => json(
+    if session_append(&store, &span) {
+        session_json(
             200,
             serde_json::json!({
                 "ok": true,
@@ -4984,12 +5025,13 @@ fn api_session_confirm(options: &Options, request: &Request) -> Vec<u8> {
                     "expires_at": expires,
                 },
             }),
-        ),
-        Err(_) => json_code(
+        )
+    } else {
+        session_refused(
             409,
             "duplicate_confirmation",
             "the confirmation was already recorded — the first gate stands".to_string(),
-        ),
+        )
     }
 }
 
@@ -5002,28 +5044,13 @@ fn api_session_confirm(options: &Options, request: &Request) -> Vec<u8> {
 /// replays the original receipt, with a different hash it is a
 /// conflicting reuse, refused.
 fn api_session_action(options: &Options, request: &Request) -> Vec<u8> {
-    let json = |code: u16, value: Value| {
-        send(
-            code,
-            value.to_string().as_bytes(),
-            "application/json; charset=utf-8",
-        )
-    };
     let body = match session_body(request, "session action") {
         Ok(body) => body,
         Err(resp) => return resp,
     };
-    let Some(session_id) = body
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(|text| text.trim().to_string())
-        .filter(|id| !id.is_empty())
-    else {
-        return json(
-            400,
-            serde_json::json!({"error": "bad_session",
-                "message": "the action body must name a session id"}),
-        );
+    let session_id = match session_id_field(&body, "action") {
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     let Some(tool) = body
         .get("tool")
@@ -5031,10 +5058,10 @@ fn api_session_action(options: &Options, request: &Request) -> Vec<u8> {
         .map(|text| text.trim().to_string())
         .filter(|tool| !tool.is_empty())
     else {
-        return json(
+        return session_refused(
             400,
-            serde_json::json!({"error": "bad_tool",
-                "message": "the action body must name a tool"}),
+            "bad_tool",
+            "the action body must name a tool".to_string(),
         );
     };
     let Some(request_id) = body
@@ -5043,10 +5070,10 @@ fn api_session_action(options: &Options, request: &Request) -> Vec<u8> {
         .map(|text| text.trim().to_string())
         .filter(|id| !id.is_empty())
     else {
-        return json(
+        return session_refused(
             400,
-            serde_json::json!({"error": "bad_request_id",
-                "message": "the action body must carry the request's idempotency id"}),
+            "bad_request_id",
+            "the action body must carry the request's idempotency id".to_string(),
         );
     };
     // A spelled claimed class must parse: a typo'd class is a bad
@@ -5054,25 +5081,16 @@ fn api_session_action(options: &Options, request: &Request) -> Vec<u8> {
     let claimed_text = body.get("claimed").and_then(Value::as_str);
     let claimed = claimed_text.and_then(spiral_core::action_class::ActionClass::parse);
     if claimed_text.is_some() && claimed.is_none() {
-        return json(
+        return session_refused(
             400,
-            serde_json::json!({"error": "bad_class",
-                "message": "the claimed class must be one of read_only | propose | execute"}),
+            "bad_class",
+            "the claimed class must be one of read_only | propose | execute".to_string(),
         );
     }
     let payload = body.get("payload").cloned();
-    let json_code = |code: u16, error: &str, message: String| {
-        json(
-            code,
-            serde_json::json!({"error": error, "message": message}),
-        )
-    };
-    let Some((store, item, spans)) = locate_session(options, &session_id) else {
-        return json_code(
-            404,
-            "not_found",
-            format!("no chat session {session_id} on any item's trace"),
-        );
+    let (store, item, spans) = match session_located(options, &session_id) {
+        Ok(triple) => triple,
+        Err(resp) => return resp,
     };
     let (ts, _) = session_clock();
     let action = spiral_core::action_class::ActionRequest {
@@ -5085,8 +5103,8 @@ fn api_session_action(options: &Options, request: &Request) -> Vec<u8> {
     match spiral_core::action_class::dispatch_action(&spans, &action, &ts, "spiral") {
         Ok(spiral_core::action_class::Dispatched::Span(span)) => {
             let class = span.attrs.get("class").cloned();
-            match store.append(&span) {
-                Ok(_) => json(
+            if session_append(&store, &span) {
+                session_json(
                     200,
                     serde_json::json!({
                         "ok": true,
@@ -5096,18 +5114,19 @@ fn api_session_action(options: &Options, request: &Request) -> Vec<u8> {
                         "class": class,
                         "request_id": request_id,
                     }),
-                ),
-                Err(_) => json_code(
+                )
+            } else {
+                session_refused(
                     409,
                     "duplicate_receipt",
                     "the receipt was already recorded — the first dispatch stands".to_string(),
-                ),
+                )
             }
         }
         Ok(spiral_core::action_class::Dispatched::Replayed { span }) => {
             let id = span.id.clone();
             let class = span.attrs.get("class").cloned();
-            json(
+            session_json(
                 200,
                 serde_json::json!({
                     "ok": true,
@@ -5121,7 +5140,7 @@ fn api_session_action(options: &Options, request: &Request) -> Vec<u8> {
         }
         Err(e) => {
             let (code, error, message) = action_error_parts(&e);
-            json_code(code, error, message)
+            session_refused(code, error, message)
         }
     }
 }

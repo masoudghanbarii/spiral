@@ -2005,6 +2005,55 @@ fn test_retry_refuses_double_submit_inside_the_window() {
         .is_none());
 }
 
+/// The guard's in-memory run slots are retained, not immortal (issue #176):
+/// a slot nobody revisits — the accepted retry whose work completed
+/// elsewhere, no release ever arriving — leaves on the next prune pass by
+/// the time fallback alone. The prune is unconditional: a full pass with
+/// nothing to remove answers zero and keeps every live slot, and the count
+/// it returns is exactly the removals.
+#[test]
+fn test_retry_guard_prunes_expired_slots_unconditionally() {
+    let guard = server::RetryGuard::new();
+    guard.admit("masoudghanbarii/spiral#115", 1000.0, 300.0); // retry
+    guard.admit("force_start:masoudghanbarii/spiral#115", 1100.0, 300.0);
+    guard.admit("archive:masoudghanbarii/spiral#115", 1200.0, 300.0);
+
+    // A tick inside every window: nothing is prunable, nothing is removed,
+    // and the prune is not gated on any count or signal.
+    assert_eq!(guard.prune(1250.0, 300.0), 0);
+    // Successive passes keep draining the abandoned slots on schedule —
+    // exactly the window edge the double-submit TTL answers.
+    assert_eq!(guard.prune(1301.0, 300.0), 1); // the 1000.0 retry slot
+    assert_eq!(guard.prune(1401.0, 300.0), 1); // the 1100.0 force-start slot
+    assert_eq!(guard.prune(1501.0, 300.0), 1); // the 1200.0 archive slot
+                                               // An empty-slot map prunes zero in place, so the janitor's schedule can
+                                               // call forever.
+    assert_eq!(guard.prune(9999.0, 300.0), 0);
+
+    // A slot admitted after the drains is live: it survives the next pass
+    // and still answers its window.
+    assert!(guard
+        .admit("masoudghanbarii/spiral#115", 1701.0, 300.0)
+        .is_none());
+    assert_eq!(
+        guard.prune(1750.0, 300.0),
+        0,
+        "the freshly admitted slot holds"
+    );
+    assert_eq!(
+        guard.admit("masoudghanbarii/spiral#115", 1751.0, 300.0),
+        Some(250.0),
+        "the admitted slot still refuses inside its window"
+    );
+    // And the refreshed slot leaves on its own schedule, not forever.
+    assert_eq!(guard.prune(2101.0, 300.0), 1);
+    // The map emptied for good: a fresh admit after the full drain is
+    // accepted, the retention left nothing behind.
+    assert!(guard
+        .admit("masoudghanbarii/spiral#115", 2102.0, 300.0)
+        .is_none());
+}
+
 /// A refusal releases the button immediately: a not-failed item answers
 /// 409 `not_failed` as often as it is asked, never a stale `pending`.
 #[test]

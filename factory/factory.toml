@@ -647,6 +647,14 @@ reviewers = []
 # and control-path regressions' assertions); the production paths add
 # none — a failed dial, route or validation is a recorded result,
 # never a panic. Every other limit is untouched.
+
+# issue #176: the ratchet moves for the run lifecycle memory management —
+# the guard's prune (the janitor's in-memory slot retention, whose read
+# unlocks the slots mutex) and the safe-time regression suite (the
+# hostile-clock panic guards, the layered absurd-epoch verdicts and the
+# guard's prune-drain contract) add 15 panicking calls, fourteen of them
+# test verdicts; the retention answers counts, never a panic. Every
+# other limit is untouched.
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -654,7 +662,7 @@ limit = 51
 since = "2026-12-16T19:31:38Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4486
+limit = 4501
 since = "2026-12-16T21:45:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
