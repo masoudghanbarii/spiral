@@ -236,6 +236,19 @@ pub fn sync_flow(
             }
         }
         ProvisionPlan::Create { .. } => {
+            // The failure face of the create path (issue #202): the
+            // failed attempt lands in the ledger by its class name
+            // only — the claim is still ours at every failure point
+            // here, and it releases with the record, so the next sync
+            // retries without a staleness wait.
+            let record_failure = |store: &HookStore, kind: &'static str| {
+                store
+                    .with_ledger(|ledger| {
+                        spiral_core::hooks::apply_hook_failed(ledger, repo, holder, kind, now)
+                    })
+                    .ok();
+                Outcome::Failed { kind }
+            };
             // Reconcile with the repository first (the manual sync side's
             // second duty): a hook at this url that already exists there
             // is adopted — its id kept, its secret updated to a fresh
@@ -247,11 +260,7 @@ pub fn sync_flow(
                     .find(|hook| hook.active && hook.url == config.webhook_url)
                     .cloned(),
                 // The list's kind only — gh's stderr never surfaces.
-                Err(_) => {
-                    return Outcome::Failed {
-                        kind: "list_failed",
-                    }
-                }
+                Err(_) => return record_failure(store, "list_failed"),
             };
             // The plaintext signing secret for a fresh configure exists
             // only inside the create-or-update call; the at-rest cipher
@@ -263,9 +272,7 @@ pub fn sync_flow(
                         .update_repo_hook_secret(repo, adopted.id, &plaintext)
                         .is_err()
                     {
-                        return Outcome::Failed {
-                            kind: "update_failed",
-                        };
+                        return record_failure(store, "update_failed");
                     }
                     (
                         spiral_exec::github::RepoHook {
@@ -280,11 +287,7 @@ pub fn sync_flow(
                     let hook = match gh.create_repo_hook(repo, &config.webhook_url, &plaintext) {
                         Ok(hook) => hook,
                         // The create's kind only.
-                        Err(_) => {
-                            return Outcome::Failed {
-                                kind: "create_failed",
-                            }
-                        }
+                        Err(_) => return record_failure(store, "create_failed"),
                     };
                     (hook, "created")
                 }
@@ -293,11 +296,7 @@ pub fn sync_flow(
             let cipher =
                 match spiral_core::hooks::encrypt_secret(&config.secret_key, &plaintext, nonce) {
                     Ok(cipher) => cipher,
-                    Err(_) => {
-                        return Outcome::Failed {
-                            kind: "secret_failed",
-                        }
-                    }
+                    Err(_) => return record_failure(store, "secret_failed"),
                 };
             // The apply, back under a short transaction: the claim must
             // still be ours (a takeover in between aborts — the sync's

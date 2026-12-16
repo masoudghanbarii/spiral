@@ -188,6 +188,70 @@ fn a_cancelled_run_is_refused_before_any_effect() {
 }
 
 #[test]
+fn a_cancelling_or_finished_run_moves_nothing() {
+    let catalog = ActionCatalog::new();
+    // The closing gate (issue #202): a cancelling or finished run
+    // performs no further mutations — a late-arriving item move (the
+    // set_status here) and the merge-class actions refuse, before any
+    // effect, in every mode.
+    for mode in [Mode::Off, Mode::Shadow, Mode::On] {
+        let run = RunContext::new(mode).closing();
+        assert_eq!(
+            catalog.authorize(&set_status(REPO), &run, InvocationPath::GuardedMerge),
+            Err(Denial::RunClosing {
+                action: "set_status".to_string(),
+            }),
+            "none of the modes moves anything after the run closed"
+        );
+        assert_eq!(
+            Denial::RunClosing { action: "x".into() }.reason(),
+            "run_closing",
+            "the stable reason name the denial spans carry"
+        );
+    }
+    // A merge-class action from a closed run seals the same way — the
+    // closing gate sits before the mode match, so the ordinary-path
+    // seal never has to fire.
+    let run = RunContext::new(Mode::On).closing();
+    assert!(catalog
+        .authorize(&publish_release(REPO), &run, InvocationPath::GuardedMerge)
+        .is_err());
+
+    // Read-only keeps observing (the budget's semantics): a finished
+    // run's observation still records — nothing moves, the evidence
+    // stays readable.
+    let verifier = Action::RunVerifier {
+        item: item(),
+        repo: REPO.into(),
+        pr: 5,
+        sha: "abc".into(),
+    };
+    let shadow = catalog
+        .authorize(
+            &verifier,
+            &RunContext::new(Mode::Shadow).closing(),
+            InvocationPath::GuardedMerge,
+        )
+        .expect("shadow records the closing run's observation");
+    assert!(!shadow.perform && shadow.record);
+    let granted = catalog
+        .authorize(&verifier, &run, InvocationPath::GuardedMerge)
+        .expect("read-only observes a finished run");
+    assert!(granted.perform && granted.record);
+}
+
+#[test]
+fn the_cancelled_check_takes_the_run_out_before_the_closing_gate() {
+    let catalog = ActionCatalog::new();
+    let run = RunContext::new(Mode::On).cancelled().closing();
+    assert_eq!(
+        catalog.authorize(&set_status(REPO), &run, InvocationPath::GuardedMerge),
+        Err(Denial::Cancelled),
+        "the run never got past cancelled — that reason names it"
+    );
+}
+
+#[test]
 fn an_out_of_scope_target_is_refused_before_any_effect() {
     let catalog = ActionCatalog::new();
     let run = RunContext::guarded(Mode::On, [REPO.to_string()]);

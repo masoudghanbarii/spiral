@@ -532,23 +532,33 @@ reviewers = []
 # fails a run, a fallback never fails it either). Every other limit is
 # untouched.
 
+# issue #202: the ratchet moves for the webhook-triggered stage
+# automations — the repair-intake module (the pure decision, the two
+# span builders) and the hooks' provisioning-failure surfacing (the
+# Failed state, the failure record and its tests), plus the
+# action_catalog's run-closing gate and the CLI's repair wiring, add 18
+# panicking calls, all test verdicts and fixtures (the production paths
+# stay fail-soft: a refused apply answers StaleCleanup, an unreadable
+# log reads as no detail, an unparseable stamp rides as
+# never-ages-out). Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 48
-since = "2026-12-16T06:18:31Z"
+since = "2026-12-16T06:50:40Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3903
-since = "2026-12-16T06:18:31Z"
+limit = 3921
+since = "2026-12-16T06:50:40Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-16T06:18:31Z"
+since = "2026-12-16T06:50:40Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-16T06:18:31Z"
+since = "2026-12-16T06:50:40Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

@@ -133,6 +133,10 @@ pub struct RunContext {
     /// The run's cancellation state: a cancelled run issues no further
     /// mutations — the dispatch denies everything after it.
     pub cancelled: bool,
+    /// The run's closing state (issue #202): cancelling (the cancel was
+    /// requested, the run is in teardown) or finished — mutations deny
+    /// from there on, read-only keeps observing.
+    pub closing: bool,
     /// The run's budget state: an exhausted budget denies mutations,
     /// read-only actions keep working.
     pub budget_exhausted: bool,
@@ -157,6 +161,7 @@ impl RunContext {
         RunContext {
             mode,
             cancelled: false,
+            closing: false,
             budget_exhausted: false,
             in_scope: None,
             gate_open: false,
@@ -178,6 +183,15 @@ impl RunContext {
     /// dispatches.
     pub fn cancelled(mut self) -> RunContext {
         self.cancelled = true;
+        self
+    }
+
+    /// A closing context (issue #202's move-tool gate): the same run,
+    /// cancelling (requested, mid-teardown) or finished. Mutations
+    /// deny — the item moves and every other effect stop — while
+    /// read-only keeps observing.
+    pub fn closing(mut self) -> RunContext {
+        self.closing = true;
         self
     }
 
@@ -246,6 +260,14 @@ pub enum Denial {
         /// The invocation path that was refused.
         path: InvocationPath,
     },
+    /// The run is cancelling or finished: mutations (including
+    /// merge-class) deny until the dispatch, read-only keeps
+    /// observing (issue #202's move-tool gate — a finished or
+    /// cancelling run moves nothing).
+    RunClosing {
+        /// The refused action's catalog name.
+        action: String,
+    },
 }
 
 impl Denial {
@@ -257,6 +279,7 @@ impl Denial {
             Denial::BudgetExhausted { .. } => "budget_exhausted",
             Denial::OutOfScope { .. } => "out_of_scope",
             Denial::GateSealed { .. } => "gate_sealed",
+            Denial::RunClosing { .. } => "run_closing",
         }
     }
 }
@@ -277,6 +300,9 @@ impl std::fmt::Display for Denial {
                     InvocationPath::Ordinary => "an ordinary path",
                 };
                 write!(f, "the merge gate seals {action:?} from {path}")
+            }
+            Denial::RunClosing { action } => {
+                write!(f, "the run is cancelling or finished: {action} was refused")
             }
         }
     }
@@ -500,6 +526,15 @@ impl ActionCatalog {
         // run issues nothing further — no effect, no record.
         if run.cancelled {
             return Err(Denial::Cancelled);
+        }
+        // The closing gate next (issue #202): a cancelling or finished
+        // run performs no further mutations — the item moves and every
+        // other effect stop; read-only keeps observing, like the
+        // budget's semantics.
+        if run.closing && entry.class != ActionClass::ReadOnly {
+            return Err(Denial::RunClosing {
+                action: entry.name.to_string(),
+            });
         }
         match run.mode {
             // Off acts on nothing at all (ADR-0001 D10) and records

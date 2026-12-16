@@ -57,6 +57,7 @@ pub mod provenance;
 pub mod quality;
 pub mod reconcile;
 pub mod release;
+pub mod repair_intake;
 pub mod repo_slug;
 pub mod retry;
 pub mod review;
