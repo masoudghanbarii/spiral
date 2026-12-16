@@ -667,6 +667,17 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Failed);
                 }
             }
+            // The commit-attribution policy's reject (issue #203): a
+            // run whose worktree commits carry an author the factory's
+            // policy did not approve fails — the gates' precedent,
+            // reject never strip. Only a `Building` item flips, for the
+            // same reason every gate only flips one: an item already
+            // verifying carries an earlier round's real work.
+            "commit_attribution_violation" => {
+                if state == Some(ItemState::Building) {
+                    state = Some(ItemState::Failed);
+                }
+            }
             // The permission gate (issue #157): a run the operator
             // manifest stopped before anything ran. The counter is the
             // distinct class the API and dashboard read; the flip is

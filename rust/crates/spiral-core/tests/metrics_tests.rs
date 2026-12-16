@@ -54,6 +54,7 @@ fn card(
         failed_step: None,
         runner: None,
         owner: None,
+        attribution: None,
     }
 }
 

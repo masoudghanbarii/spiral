@@ -135,6 +135,15 @@ pub struct BuilderContext {
     /// keeps the env var unset — an envelope that could not be written
     /// is never a placeholder path.
     pub context_file: Option<String>,
+    /// The run's commit attribution env (issue #203): the author the
+    /// `[commit_attribution]` policy resolved the owner to, the
+    /// optional committer pair and the optional co-authored-by
+    /// trailer — `builder_env` maps them onto
+    /// `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL`,
+    /// `GIT_COMMITTER_NAME`/`GIT_COMMITTER_EMAIL` and
+    /// `SPIRAL_ATTRIBUTION_TRAILER`. `None` is the pre-#203 shape: no
+    /// identity env at all, the machine's git config as before.
+    pub attribution: Option<spiral_core::commit_attribution::CommitEnv>,
 }
 
 /// The step's resolved tuning (issue #213) one builder invocation
@@ -196,6 +205,24 @@ pub trait AgentRunner {
     /// and the gate fails open: a run is never failed for a worktree
     /// its reader could not see. The default: never readable.
     fn worktree_commit_count(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<u64> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The commit-attribution step's read (issue #203): every commit
+    /// the run's worktree branches hold beyond the checkout's base,
+    /// each as the raw git metadata spells it — author name, author
+    /// email, committer email. The same branch walk
+    /// [`AgentRunner::worktree_commit_count`] makes; `None` when the
+    /// read fails (no worktree, no git) and the step fails open — a
+    /// run is never failed for commits its reader could not see, the
+    /// record rides the observed span instead. The default: never
+    /// readable.
+    fn worktree_commit_authors(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<Vec<spiral_core::commit_attribution::CommitAuthor>> {
         let _ = (repo_dir, worktree);
         None
     }
@@ -641,6 +668,68 @@ impl AgentRunner for OpenCodeRunner {
         Some(total)
     }
 
+    /// The run's observed commit identities (issue #203): per worktree
+    /// branch — the collision variants included — the commits beyond
+    /// the checkout's base with their raw git metadata (`git log`
+    /// `%an%x09%ae%x09%cn%x09%ce`), oldest first, the branch walk the
+    /// commit count makes. `None` on an unreadable piece: the
+    /// attribution step fails open, the same shape every gate's
+    /// unmeasured worktree takes.
+    fn worktree_commit_authors(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<Vec<spiral_core::commit_attribution::CommitAuthor>> {
+        let base = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
+        let branches = self.worktree_branches(repo_dir, worktree);
+        if branches.is_empty() {
+            // No worktree branch at all: the builder produced nothing.
+            return Some(Vec::new());
+        }
+        let mut authors = Vec::new();
+        for branch in branches {
+            let output = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "log",
+                    "--format=%an%x09%ae%x09%cn%x09%ce",
+                    &format!("{base}..{branch}"),
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let mut cells = line.splitn(4, '\t');
+                let author_name = cells.next()?;
+                let author_email = cells.next()?;
+                // The committer's name rides column three; the
+                // identity the record and the allowed set speak is
+                // only its email (column four). All four cells are
+                // consumed, so a row missing any is the malformed
+                // read the comment below admits.
+                let _committer_name = cells.next()?;
+                let committer_email = cells.next()?;
+                if author_name.trim().is_empty() || author_email.trim().is_empty() {
+                    // A malformed row is never a parse: the read is
+                    // honest about not reading.
+                    return None;
+                }
+                authors.push(spiral_core::commit_attribution::CommitAuthor::new(
+                    author_name,
+                    author_email,
+                    committer_email,
+                ));
+            }
+        }
+        Some(authors)
+    }
+
     /// The run's measured diff (issue #180): per worktree branch — the
     /// collision variants included, every branch counts its lines —
     /// the numstat read gives the file and line counts, and a bounded
@@ -990,6 +1079,23 @@ fn builder_env(
     {
         cmd.env("SPIRAL_AGENT_CONTEXT_FILE", path);
     }
+    // The commit attribution (issue #203): the identity env one
+    // `git commit` in the worktree reads — the author the policy
+    // resolved, the optional committer pair (unset keeps the
+    // machine's own git config as the committer) and the optional
+    // co-authored-by trailer the builder appends to its messages.
+    // None rides nothing: the pre-#203 shape, exactly.
+    if let Some(env) = &context.attribution {
+        cmd.env("GIT_AUTHOR_NAME", &env.author_name)
+            .env("GIT_AUTHOR_EMAIL", &env.author_email);
+        if let (Some(name), Some(email)) = (&env.committer_name, &env.committer_email) {
+            cmd.env("GIT_COMMITTER_NAME", name)
+                .env("GIT_COMMITTER_EMAIL", email);
+        }
+        if let Some(trailer) = &env.trailer {
+            cmd.env("SPIRAL_ATTRIBUTION_TRAILER", trailer);
+        }
+    }
     if let Some(dir) = std::path::Path::new(binary).parent() {
         if !dir.as_os_str().is_empty() && binary.contains(std::path::MAIN_SEPARATOR) {
             if let Some(path) = std::env::var_os("PATH") {
@@ -1220,6 +1326,9 @@ pub struct FakeAgentRunner {
     /// The rows `worktree_numstat` answers with (issue #243); `None`
     /// is the unreadable diff the gate fails open on.
     numstat: Option<Vec<spiral_core::diff_guard::ChangeRow>>,
+    /// The commits `worktree_commit_authors` answers with (issue #203);
+    /// `None` is the unreadable worktree the step fails open on.
+    worktree_authors: Option<Vec<spiral_core::commit_attribution::CommitAuthor>>,
     /// The per-model kill evidence (`terminating_signal`, `terminator`)
     /// the exit record carries (issue #217): the signal-death shape —
     /// code `-1`, a signal, a terminator — a limit kill's `124`
@@ -1326,6 +1435,18 @@ impl FakeAgentRunner {
         self.numstat = Some(rows);
         self
     }
+
+    /// Configure what `worktree_commit_authors` answers (issue #203):
+    /// the observed commit identities the attribution's `verify` reads.
+    /// The default (unset) is `None` — the unreadable worktree the
+    /// step fails open on. An empty vec is the no-commits worktree.
+    pub fn with_commit_authors(
+        mut self,
+        authors: Vec<spiral_core::commit_attribution::CommitAuthor>,
+    ) -> Self {
+        self.worktree_authors = Some(authors);
+        self
+    }
 }
 
 impl AgentRunner for FakeAgentRunner {
@@ -1391,6 +1512,14 @@ impl AgentRunner for FakeAgentRunner {
         self.worktree_commits
     }
 
+    fn worktree_commit_authors(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+    ) -> Option<Vec<spiral_core::commit_attribution::CommitAuthor>> {
+        self.worktree_authors.clone()
+    }
+
     fn worktree_path(
         &self,
         _repo_dir: &std::path::Path,
@@ -1436,6 +1565,7 @@ mod tests {
             issue_url: url,
             labels: labels.iter().map(|l| (*l).to_string()).collect(),
             context_file: None,
+            attribution: None,
         }
     }
 
@@ -1513,6 +1643,124 @@ mod tests {
         assert!(cmd
             .get_envs()
             .all(|(key, _)| key.to_string_lossy() != "SPIRAL_ISSUE_URL"));
+    }
+
+    /// The attribution env (issue #203): the context's resolved
+    /// `CommitEnv` rides as `GIT_AUTHOR_*`, the committer pair only
+    /// when the policy named one, the trailer only in trailer mode.
+    /// `None` rides nothing — the pre-#203 child env, exactly.
+    #[test]
+    fn env_carries_the_attribution_identity_when_resolved() {
+        let mut context = context(None, &[]);
+        context.attribution = Some(spiral_core::commit_attribution::CommitEnv {
+            author_name: "Ada Lovelace".into(),
+            author_email: "ada@example.com".into(),
+            committer_name: Some("OpenCode Builder".into()),
+            committer_email: Some("builder@spiral.local".into()),
+            trailer: None,
+        });
+        let mut cmd = Command::new("opencode");
+        builder_env(
+            &mut cmd,
+            "m",
+            "opencode",
+            &context,
+            std::path::Path::new("/home"),
+        );
+        let envs: std::collections::BTreeMap<String, String> = cmd
+            .get_envs()
+            .filter_map(|(key, value)| {
+                value.map(|v| {
+                    (
+                        key.to_string_lossy().into_owned(),
+                        v.to_string_lossy().into_owned(),
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(
+            envs.get("GIT_AUTHOR_NAME").map(String::as_str),
+            Some("Ada Lovelace")
+        );
+        assert_eq!(
+            envs.get("GIT_AUTHOR_EMAIL").map(String::as_str),
+            Some("ada@example.com")
+        );
+        assert_eq!(
+            envs.get("GIT_COMMITTER_NAME").map(String::as_str),
+            Some("OpenCode Builder")
+        );
+        assert_eq!(
+            envs.get("GIT_COMMITTER_EMAIL").map(String::as_str),
+            Some("builder@spiral.local")
+        );
+        assert_eq!(envs.get("SPIRAL_ATTRIBUTION_TRAILER"), None);
+    }
+
+    /// No attribution resolved: no git identity env at all (issue
+    /// #203) — the unset vars are the machine-config fallback, and the
+    /// trailer var is never a placeholder.
+    #[test]
+    fn env_leaves_the_identity_unset_without_a_resolution() {
+        {
+            let no_attribution = context(None, &[]);
+            let mut cmd = Command::new("opencode");
+            builder_env(
+                &mut cmd,
+                "m",
+                "opencode",
+                &no_attribution,
+                std::path::Path::new("/home"),
+            );
+            for key in [
+                "GIT_AUTHOR_NAME",
+                "GIT_AUTHOR_EMAIL",
+                "GIT_COMMITTER_NAME",
+                "GIT_COMMITTER_EMAIL",
+                "SPIRAL_ATTRIBUTION_TRAILER",
+            ] {
+                assert!(
+                    !cmd.get_envs()
+                        .any(|(name, _)| name.to_string_lossy() == key),
+                    "{key} was set"
+                );
+            }
+        }
+        // The trailer alone, no committer pair: still carried.
+        {
+            let mut trailer_only = context(None, &[]);
+            trailer_only.attribution = Some(spiral_core::commit_attribution::CommitEnv {
+                author_name: "Ada Lovelace".into(),
+                author_email: "ada@example.com".into(),
+                committer_name: None,
+                committer_email: None,
+                trailer: Some("Co-authored-by: Ada Lovelace <ada@example.com>".into()),
+            });
+            let mut cmd = Command::new("opencode");
+            builder_env(
+                &mut cmd,
+                "m",
+                "opencode",
+                &trailer_only,
+                std::path::Path::new("/home"),
+            );
+            let envs: std::collections::BTreeMap<String, String> = cmd
+                .get_envs()
+                .filter_map(|(key, value)| {
+                    value.map(|v| {
+                        (
+                            key.to_string_lossy().into_owned(),
+                            v.to_string_lossy().into_owned(),
+                        )
+                    })
+                })
+                .collect();
+            assert_eq!(envs.get("GIT_COMMITTER_NAME"), None);
+            assert_eq!(
+                envs.get("SPIRAL_ATTRIBUTION_TRAILER").map(String::as_str),
+                Some("Co-authored-by: Ada Lovelace <ada@example.com>")
+            );
+        }
     }
 
     // ------------------------------------------------ the empty-run
@@ -1636,6 +1884,152 @@ mod tests {
         let count = OpenCodeRunner::with_binary("opencode")
             .worktree_commit_count(&repo, "issue-41-251213120003");
         assert_eq!(count, Some(0));
+    }
+
+    // --------------------------------------------------- attribution
+    // ----------------------------------------- the git read (#203)
+
+    /// One commit on the worktree branch, with git identity env vars —
+    /// the env the attribution step applies (issue #203). The env vars
+    /// override the repo's configured identity: the author reads the
+    /// env, the committer falls back to the configured `user.*` when
+    /// only the author pair is set.
+    fn commit_in_worktree_with_env(repo: &std::path::Path, name: &str, envs: &[(&str, &str)]) {
+        let dir = repo.join("wt").join(name);
+        std::fs::create_dir_all(&dir).expect("the worktree checkout");
+        std::fs::write(dir.join("ship.txt"), format!("attributed {name}")).expect("the file");
+        let mut cmd = Command::new("git");
+        cmd.args(["add", "."]).current_dir(&dir);
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        let output = cmd.output().expect("git add runs");
+        assert!(
+            output.status.success(),
+            "git add: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut cmd = Command::new("git");
+        cmd.args(["commit", "-q", "-m", "the attributed work"])
+            .current_dir(&dir);
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        let output = cmd.output().expect("git commit runs");
+        assert!(
+            output.status.success(),
+            "git commit: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// The raw git metadata reads exactly what the env applied (issue
+    /// #203): the author pair set to the owner — the author rides the
+    /// env, the committer stays the machine's own git config. The
+    /// mechanic the owner-author mode rests on, proven against real
+    /// git.
+    #[test]
+    fn worktree_commit_authors_read_the_env_applied_metadata() {
+        let repo = git_repo("attribution-env");
+        add_worktree(&repo, "issue-203-251216000000");
+        commit_in_worktree_with_env(
+            &repo,
+            "issue-203-251216000000",
+            &[
+                ("GIT_AUTHOR_NAME", "Ada Lovelace"),
+                ("GIT_AUTHOR_EMAIL", "ada@example.com"),
+            ],
+        );
+        let authors = OpenCodeRunner::with_binary("opencode")
+            .worktree_commit_authors(&repo, "issue-203-251216000000")
+            .expect("the read");
+        assert_eq!(authors.len(), 1);
+        assert_eq!(authors[0].author_name, "Ada Lovelace");
+        assert_eq!(authors[0].author_email, "ada@example.com");
+        // The committer: no committer env set, the machine's own.
+        assert_eq!(authors[0].committer_email, "test@spiral.local");
+    }
+
+    /// A full identity pair (the policy's agent as committer) reads
+    /// through the same raw metadata (issue #203), and the branch walk
+    /// reads no worktree as the empty list — the shape verify's
+    /// trivial pass takes.
+    #[test]
+    fn worktree_commit_authors_read_both_identities_and_the_empty_worktree() {
+        let repo = git_repo("attribution-both");
+        add_worktree(&repo, "issue-203-251216000001");
+        commit_in_worktree_with_env(
+            &repo,
+            "issue-203-251216000001",
+            &[
+                ("GIT_AUTHOR_NAME", "Ada Lovelace"),
+                ("GIT_AUTHOR_EMAIL", "ada@example.com"),
+                ("GIT_COMMITTER_NAME", "OpenCode Builder"),
+                ("GIT_COMMITTER_EMAIL", "builder@spiral.local"),
+            ],
+        );
+        let authors = OpenCodeRunner::with_binary("opencode")
+            .worktree_commit_authors(&repo, "issue-203-251216000001")
+            .expect("the read");
+        assert_eq!(authors.len(), 1);
+        assert_eq!(authors[0].author_email, "ada@example.com");
+        assert_eq!(authors[0].committer_email, "builder@spiral.local");
+
+        // The untouched worktree: no commits, an empty read.
+        add_worktree(&repo, "issue-203-251216000002");
+        let none = OpenCodeRunner::with_binary("opencode")
+            .worktree_commit_authors(&repo, "issue-203-251216000002")
+            .expect("the read");
+        assert!(none.is_empty());
+    }
+
+    /// The committed trailer (issue #203): a commit whose message
+    /// carries the policy's `Co-authored-by:` line is the trailer
+    /// mode's record — the read proves the line lands in the raw
+    /// metadata beside the author.
+    #[test]
+    fn worktree_commit_authors_see_the_trailer_in_the_message() {
+        let repo = git_repo("attribution-trailer");
+        add_worktree(&repo, "issue-203-251216000003");
+        let dir = repo.join("wt").join("issue-203-251216000003");
+        std::fs::create_dir_all(&dir).expect("the worktree checkout");
+        std::fs::write(dir.join("ship.txt"), "trailer").expect("the file");
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(&["add", "."]);
+        run(&[
+            "commit",
+            "-q",
+            "-m",
+            "the work\n\nCo-authored-by: Ada Lovelace <ada@example.com>",
+        ]);
+        let message = {
+            let output = Command::new("git")
+                .args([
+                    "-C",
+                    &repo
+                        .join("wt")
+                        .join("issue-203-251216000003")
+                        .to_string_lossy(),
+                    "log",
+                    "-1",
+                    "--format=%B",
+                ])
+                .output()
+                .expect("git log runs");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        assert!(message.contains("Co-authored-by: Ada Lovelace <ada@example.com>"));
     }
 
     // ------------------------------------------------ the anti-churn

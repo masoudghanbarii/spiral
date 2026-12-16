@@ -96,6 +96,7 @@ fn call_tuned(
         issue_url: Some("https://github.com/masoudghanbarii/spiral/issues/145".into()),
         labels: vec![],
         context_file: Some(String::new()),
+        attribution: None,
     });
     runner
         .run_build(

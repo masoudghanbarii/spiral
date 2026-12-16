@@ -645,7 +645,7 @@ pub(crate) fn runner_span(
 }
 
 /// The `owner/repo#issue` an item displays as — the span-id key form.
-fn item_key(item: &ItemRef) -> String {
+pub(crate) fn item_key(item: &ItemRef) -> String {
     format!("{item}")
 }
 

@@ -246,6 +246,7 @@ fn factory() -> Factory {
             paths: vec!["scripts/ci.sh".into()],
         },
         runner_fleets: Vec::new(),
+        commit_attribution: None,
         target: Vec::new(),
         quality_budget: None,
         permissions: spiral_core::permissions::Permissions::default(),

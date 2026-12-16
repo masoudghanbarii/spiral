@@ -215,6 +215,7 @@ fn test_factory() -> Factory {
         },
         frozen: Frozen { paths: vec![] },
         runner_fleets: Vec::new(),
+        commit_attribution: None,
         target: vec![Target {
             repo: "masoudghanbarii/spiral".into(),
             default_branch: "master".into(),

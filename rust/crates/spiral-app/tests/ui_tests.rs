@@ -1368,6 +1368,7 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         failed_step: None,
         runner: None,
         owner: None,
+        attribution: None,
     }
 }
 

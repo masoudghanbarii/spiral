@@ -407,6 +407,7 @@ fn answered(run: u64) -> Scorecard {
         failed_step: None,
         runner: None,
         owner: None,
+        attribution: None,
     }
 }
 

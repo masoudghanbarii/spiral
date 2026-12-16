@@ -513,26 +513,42 @@ reviewers = []
 # verdicts over the scripted providers, plus one clippy
 # too-many-arguments suppression on the park helper, matching the
 # file's four existing ones); the throttle path stays fail-soft (the
+# issue #205: the ratchet moves for the resilient container-image pull
+# — the pull coordinator's gate/budget/window suite and the runner's
+# park-and-resume wiring add 7 panicking calls (unit and end-to-end
+# verdicts over the scripted providers, plus one clippy
+# too-many-arguments suppression on the park helper, matching the
+# file's four existing ones); the throttle path stays fail-soft (the
 # 429 parks and requeues, the loop records and resumes, never a panic
 # past the gate). Every other limit is untouched.
+
+# issue #203: the ratchet moves for commit attribution — the pure
+# policy/verification module (the three modes, the owner resolution's
+# fallback reasons, the mode-scoped allowed set and the span builders)
+# and the daemon's wiring (the builder-env identity injection, the
+# post-gate read and verify, the reject arm and the regression
+# harness) total 26 panicking calls, nearly all test verdicts; the run
+# path stays fail-open and fail-soft (an unreadable worktree never
+# fails a run, a fallback never fails it either). Every other limit is
+# untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 48
-since = "2026-12-16T04:56:35Z"
+since = "2026-12-16T06:18:31Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 3877
-since = "2026-12-16T04:56:35Z"
+limit = 3903
+since = "2026-12-16T06:18:31Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-16T04:56:35Z"
+since = "2026-12-16T06:18:31Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-16T04:56:35Z"
+since = "2026-12-16T06:18:31Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

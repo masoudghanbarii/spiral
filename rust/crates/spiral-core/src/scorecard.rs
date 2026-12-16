@@ -270,6 +270,13 @@ pub struct Scorecard {
     /// (issue #208). `None` for an owner-less target's runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The run's commit authorship (issue #203): the policy mode, the
+    /// author and committer the run actually carried and the fallback's
+    /// reason, read off the run's `commit_attribution` span. `None` for
+    /// every run before the policy wired and every run the factory
+    /// configured nothing for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<crate::commit_attribution::Facts>,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -407,6 +414,7 @@ fn score_run(
         failed_step: None,
         runner: None,
         owner: None,
+        attribution: None,
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
@@ -470,6 +478,12 @@ fn score_run(
             "model_retry" => {
                 card.fallbacks += 1;
                 card.model = attr_str(&span.attrs, "model");
+            }
+            // The run's commit authorship (issue #203): the attribution
+            // record's facts, newest wins — a retried run's later
+            // record outranks its earliest.
+            "commit_attribution" => {
+                card.attribution = crate::commit_attribution::Facts::of_span(&span.attrs);
             }
             "ci_completed" => {
                 card.ci_runs += 1;

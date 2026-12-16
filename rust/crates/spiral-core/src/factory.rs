@@ -970,6 +970,14 @@ pub struct Factory {
     /// as before, so an existing factory needs no edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence_gate: Option<crate::confidence_gate::ConfidenceGatePolicy>,
+    /// The `[commit_attribution]` table (issue #203): the commit
+    /// authorship policy — who the worktree's commits carry as author
+    /// (`agent_identity` / `owner_author` / `owner_author_with_trailer`)
+    /// and the approved authors it verifies after the run. Absent is the
+    /// feature off: no identity env, no verification, no spans, every
+    /// run behaves exactly as before a policy existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_attribution: Option<crate::commit_attribution::Policy>,
 }
 
 impl Factory {
@@ -1690,6 +1698,21 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         );
     }
 
+    // The [commit_attribution] table (issue #203): the policy's
+    // allowlist entries are author identities the factory spells the
+    // one way every surface does — email addresses. A non-email entry
+    // is a config error, not a runtime surprise.
+    if let Some(policy) = &factory.commit_attribution {
+        for author in &policy.allowlist {
+            if !crate::owners::is_email(author.trim()) {
+                errors.push(format!(
+                    "factory.toml: commit_attribution.allowlist entry {author:?} is not an \
+                     email address (form person@example.com)"
+                ));
+            }
+        }
+    }
+
     if errors.is_empty() {
         Ok(())
     } else {
@@ -1734,6 +1757,18 @@ pub fn warnings(factory: &Factory) -> Vec<String> {
              scheduler is never consulted (e.g. set modes.intake = \"on\", or drop the table)",
             factory.modes.intake
         ));
+    }
+    if let Some(policy) = &factory.commit_attribution {
+        if policy.mode == crate::commit_attribution::Mode::AgentIdentity
+            && policy.allowlist.is_empty()
+        {
+            warnings.push(
+                "factory.toml: the [commit_attribution] table is set with mode \
+                 agent_identity and an empty allowlist — the policy is inert (e.g. set \
+                 mode = \"owner_author\", or name the agents whose commits it approves)"
+                    .into(),
+            );
+        }
     }
     warnings
 }

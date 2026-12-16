@@ -520,6 +520,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         merge: None,
         diff_guard: Default::default(),
         scheduling: Default::default(),
+        commit_attribution: None,
         runner_fleets: Vec::new(),
     }
 }

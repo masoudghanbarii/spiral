@@ -755,6 +755,7 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
         diff_guard: Default::default(),
         owner_directory: None,
         runner_selection: None,
+        commit_attribution: None,
     }
 }
 
@@ -782,6 +783,7 @@ fn no_proxy_config() -> RunnerConfig {
         diff_guard: Default::default(),
         owner_directory: None,
         runner_selection: None,
+        commit_attribution: None,
     }
 }
 

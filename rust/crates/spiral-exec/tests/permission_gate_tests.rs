@@ -96,6 +96,7 @@ fn config_with_manifest(manifest_toml: &str) -> RunnerConfig {
         diff_guard: Default::default(),
         owner_directory: None,
         runner_selection: None,
+        commit_attribution: None,
     }
 }
 

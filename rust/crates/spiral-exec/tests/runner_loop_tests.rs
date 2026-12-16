@@ -147,6 +147,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         diff_guard: Default::default(),
         owner_directory: None,
         runner_selection: None,
+        commit_attribution: None,
     }
 }
 
@@ -4225,4 +4226,521 @@ fn an_authorized_manual_run_queues_under_its_fleet() {
         queued.attrs.get("runner_via").and_then(|v| v.as_str()),
         Some("workspace")
     );
+}
+
+// --------------------------------------------- commit attribution (#203)
+
+/// Who authored `item`'s run: the tests spell identities as
+/// `CommitAuthor`s once, the fakes hand the runner.
+fn authored(
+    name: &str,
+    email: &str,
+    committer: &str,
+) -> spiral_core::commit_attribution::CommitAuthor {
+    spiral_core::commit_attribution::CommitAuthor::new(name, email, committer)
+}
+
+/// The `[commit_attribution]` table spelling the tests read.
+fn attribution_policy(
+    mode: spiral_core::commit_attribution::Mode,
+    allowlist: &[&str],
+) -> spiral_core::commit_attribution::Policy {
+    spiral_core::commit_attribution::Policy {
+        mode,
+        allowlist: allowlist.iter().map(|email| (*email).to_string()).collect(),
+        agent_name: None,
+        agent_email: None,
+    }
+}
+
+/// A factory without the table: the run is the pre-#203 shape, exactly —
+/// success, the standard four spans, no attribution read and no
+/// attribution span (the step never runs).
+#[test]
+fn a_factory_without_the_policy_runs_the_pre_203_shape() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_commit_authors(vec![authored(
+            "Builder",
+            "builder@spiral.local",
+            "builder@spiral.local",
+        )]);
+    let store = store("attribution-off");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert_eq!(
+        item_kinds(&store),
+        [
+            "run_started",
+            "context_assembled",
+            "skill_decision",
+            "agent_exit"
+        ],
+        "no attribution span behind a policy-less factory"
+    );
+}
+
+/// `agent_identity` with a named allowlist enforces: a committed author
+/// nobody approved fails the run the gates fail theirs — the rejection
+/// comment, the violation span (its stable reason and the violator) and
+/// the fold's Failed flip. Reject, never strip: the work stays on the
+/// ref, and the record span beside the violation names what the run
+/// actually rode.
+#[test]
+fn an_unapproved_author_fails_the_run_and_folds_the_item() {
+    use spiral_core::state::{fold, ItemState};
+
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_commit_authors(vec![authored(
+            "Builder",
+            "builder@spiral.local",
+            "builder@spiral.local",
+        )]);
+    let store = store("attribution-violation");
+    let mut cfg = config(&["alpha"]);
+    cfg.commit_attribution = Some(attribution_policy(
+        spiral_core::commit_attribution::Mode::AgentIdentity,
+        &["owner@example.com"],
+    ));
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "failed".into()
+        }
+    );
+    let spans = store.read_item(&item()).spans;
+    let kinds: Vec<_> = spans.iter().map(|s| s.kind.as_str()).collect();
+    assert!(
+        kinds.contains(&"commit_attribution"),
+        "the record rides: {kinds:?}"
+    );
+    assert!(kinds.contains(&"commit_attribution_violation"), "{kinds:?}");
+    let k = kinds
+        .iter()
+        .position(|k| *k == "commit_attribution_violation")
+        .unwrap();
+    assert_eq!(
+        attr(&spans[k], "reason"),
+        &serde_json::json!("author_not_allowed")
+    );
+    assert_eq!(
+        attr(&spans[k], "violators"),
+        &serde_json::json!(["builder@spiral.local"])
+    );
+    assert_eq!(spans[k].run, Some(7));
+    // The fold turns the item Failed, like every gate.
+    assert_eq!(fold(&spans).state, Some(ItemState::Failed));
+    // The comments: start, then the policy's reject — no done note.
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 2);
+    assert!(comments[1]
+        .body
+        .contains("The commit-attribution policy refused the run's commits"));
+    assert!(comments[1].body.contains("builder@spiral.local"));
+    assert!(comments[1].body.contains("issue #203"));
+}
+
+/// An allowlisted author passes in the agent-identity mode: success and
+/// exactly the pre-#203 spans (plus the mode's record span).
+#[test]
+fn an_allowlisted_author_passes() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_commit_authors(vec![authored(
+            "Bot",
+            "service@spiral.local",
+            "service@spiral.local",
+        )]);
+    let store = store("attribution-allowlisted");
+    let mut cfg = config(&["alpha"]);
+    cfg.commit_attribution = Some(attribution_policy(
+        spiral_core::commit_attribution::Mode::AgentIdentity,
+        &["service@spiral.local"],
+    ));
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert!(!item_kinds(&store).contains(&"commit_attribution_violation".to_string()));
+    // The record: the mode, no fallback, no owner.
+    let record = store
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "commit_attribution")
+        .expect("the record span");
+    assert_eq!(attr(&record, "mode"), &serde_json::json!("agent_identity"));
+    assert!(record.attrs.get("fallback").is_none());
+    assert!(record.attrs.get("owner").is_none());
+    // The committer the run carried, read off the observed commit.
+    assert_eq!(
+        attr(&record, "committer"),
+        &serde_json::json!("service@spiral.local")
+    );
+}
+
+/// `owner_author` with an owner the directory resolves: the builder's
+/// context rides the resolved identity env (the author is the owner, in
+/// the raw git metadata the env applies) and the run verifies — the
+/// observed owner author is inside the mode's allowed set.
+#[test]
+fn owner_author_applies_the_resolved_owner_as_the_builder_identity() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_commit_authors(vec![authored(
+            "Masoud Ghanbari",
+            "owner@example.com",
+            "builder@spiral.local",
+        )]);
+    let store = store("attribution-owner-author");
+    let dir = owner_dir("attribution-owner-author");
+    let mut cfg = config(&["alpha"]);
+    cfg.owner_directory = Some(dir);
+    cfg.commit_attribution = Some(attribution_policy(
+        spiral_core::commit_attribution::Mode::OwnerAuthor,
+        &[],
+    ));
+    let mut env_job = job(998.0);
+    env_job.owner = Some("owner@example.com".to_string());
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &env_job, 7, None, &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    // The builder's context carried the resolved identity env: author
+    // is the owner, no committer pair (the machine's git config stays).
+    let call = &agent.builder_calls()[0];
+    let env = call
+        .context
+        .attribution
+        .as_ref()
+        .expect("the attribution env rides the builder");
+    assert_eq!(env.author_name, "Masoud Ghanbari");
+    assert_eq!(env.author_email, "owner@example.com");
+    assert_eq!(env.committer_name, None);
+    assert_eq!(env.committer_email, None);
+    assert_eq!(env.trailer, None);
+    // The record span names the facts.
+    let record = store
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "commit_attribution")
+        .expect("the record span");
+    assert_eq!(attr(&record, "mode"), &serde_json::json!("owner_author"));
+    assert_eq!(
+        attr(&record, "owner"),
+        &serde_json::json!("owner@example.com")
+    );
+    assert_eq!(
+        attr(&record, "author"),
+        &serde_json::json!("owner@example.com")
+    );
+    assert!(record.attrs.get("fallback").is_none());
+}
+
+/// The owner the policy cannot resolve is the recorded fallback: the
+/// run completes on the agent identity (the fallback is not a failure),
+/// and the record span carries the reason. An owner-less job on an
+/// owner-mode policy is the `no_owner` spelling.
+#[test]
+fn an_ownerless_job_records_the_fallback_and_completes() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_commit_authors(vec![authored(
+            "Builder",
+            "builder@spiral.local",
+            "builder@spiral.local",
+        )]);
+    let store = store("attribution-no-owner");
+    let mut cfg = config(&["alpha"]);
+    cfg.commit_attribution = Some(attribution_policy(
+        spiral_core::commit_attribution::Mode::OwnerAuthor,
+        &[],
+    ));
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    // The builder rode no identity env at all — the pre-#203 child env,
+    // exactly.
+    assert!(agent.builder_calls()[0].context.attribution.is_none());
+    let record = store
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "commit_attribution")
+        .expect("the record span");
+    assert_eq!(attr(&record, "mode"), &serde_json::json!("owner_author"));
+    assert_eq!(attr(&record, "fallback"), &serde_json::json!("no_owner"));
+    // No owner, no author attr: nothing the policy resolved.
+    assert!(record.attrs.get("owner").is_none());
+    assert!(record.attrs.get("author").is_none());
+    // And no violation span: the recorded fallback completes the run,
+    // its agent-authored commits approved.
+    assert!(!item_kinds(&store).contains(&"commit_attribution_violation".to_string()));
+}
+
+/// An owner on a policy, but no account directory wired: the
+/// `directory_unwired` fallback, same completion.
+#[test]
+fn an_unwired_directory_records_the_fallback_and_completes() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_commit_authors(vec![authored(
+            "Builder",
+            "builder@spiral.local",
+            "builder@spiral.local",
+        )]);
+    let store = store("attribution-unwired");
+    let mut cfg = config(&["alpha"]);
+    cfg.commit_attribution = Some(attribution_policy(
+        spiral_core::commit_attribution::Mode::OwnerAuthor,
+        &[],
+    ));
+    let mut env_job = job(998.0);
+    env_job.owner = Some("owner@example.com".to_string());
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &env_job, 7, None, &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    let record = store
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "commit_attribution")
+        .expect("the record span");
+    assert_eq!(
+        attr(&record, "fallback"),
+        &serde_json::json!("directory_unwired")
+    );
+}
+
+/// The trailer mode hands the builder the `Co-authored-by:` line beside
+/// the identity env, and the record spells `trailer`.
+#[test]
+fn the_trailer_mode_hands_the_coauthored_line_to_the_builder() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_commit_authors(vec![authored(
+            "Masoud Ghanbari",
+            "owner@example.com",
+            "builder@spiral.local",
+        )]);
+    let store = store("attribution-trailer-mode");
+    let dir = owner_dir("attribution-trailer-mode");
+    let mut cfg = config(&["alpha"]);
+    cfg.owner_directory = Some(dir);
+    cfg.commit_attribution = Some(attribution_policy(
+        spiral_core::commit_attribution::Mode::OwnerAuthorWithTrailer,
+        &[],
+    ));
+    let mut env_job = job(998.0);
+    env_job.owner = Some("owner@example.com".to_string());
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &env_job, 7, None, &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    let calls = agent.builder_calls();
+    let env = calls[0]
+        .context
+        .attribution
+        .as_ref()
+        .expect("the attribution env rides the builder");
+    assert_eq!(
+        env.trailer.as_deref(),
+        Some("Co-authored-by: Masoud Ghanbari <owner@example.com>")
+    );
+    let record = store
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "commit_attribution")
+        .expect("the record span");
+    assert_eq!(
+        attr(&record, "mode"),
+        &serde_json::json!("owner_author_with_trailer")
+    );
+    assert_eq!(attr(&record, "trailer"), &serde_json::json!(true));
+}
+
+/// A policy in the agent-identity mode with an empty allowlist is
+/// inert: any observed author passes (the validate warning's table is
+/// exactly this shape at the factory).
+#[test]
+fn an_agent_identity_policy_with_an_empty_allowlist_passes_any_author() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_commit_authors(vec![authored(
+            "Mallory",
+            "mallory@example.net",
+            "mallory@example.net",
+        )]);
+    let store = store("attribution-inert");
+    let mut cfg = config(&["alpha"]);
+    cfg.commit_attribution = Some(attribution_policy(
+        spiral_core::commit_attribution::Mode::AgentIdentity,
+        &[],
+    ));
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert!(!item_kinds(&store).contains(&"commit_attribution_violation".to_string()));
+}
+
+/// An unreadable worktree (the fail-open) never fails the run: no
+/// reads, no verification, the run is judged like a pre-#203 run.
+#[test]
+fn an_unreadable_worktree_fails_the_attribution_step_open() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("attribution-fail-open");
+    let mut cfg = config(&["alpha"]);
+    cfg.commit_attribution = Some(attribution_policy(
+        spiral_core::commit_attribution::Mode::OwnerAuthor,
+        &[],
+    ));
+    let mut env_job = job(998.0);
+    env_job.owner = Some("owner@example.com".to_string());
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &env_job, 7, None, &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert!(!item_kinds(&store).contains(&"commit_attribution_violation".to_string()));
 }

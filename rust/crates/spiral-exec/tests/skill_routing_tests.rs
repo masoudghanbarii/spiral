@@ -123,6 +123,7 @@ fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerCon
         diff_guard: Default::default(),
         owner_directory: None,
         runner_selection: None,
+        commit_attribution: None,
     }
 }
 

@@ -624,6 +624,11 @@ fn build_runner_wiring<'a>(
         // fleets — the manual-run reconcile resolves through it, with
         // the workspace half on `self.home`.
         runner_selection: Some(selection.clone()),
+        // The commit authorship policy (issue #203): the factory's
+        // `[commit_attribution]` table as the operator wrote it —
+        // absent is the feature off, the runs authored exactly as
+        // before (the machine git config, no verification).
+        commit_attribution: factory.commit_attribution.clone(),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

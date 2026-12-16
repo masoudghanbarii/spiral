@@ -193,6 +193,14 @@ pub struct RunnerConfig {
     /// manual runs without a runner label — the dispatch-side denial
     /// then checks only the owner's authority.
     pub runner_selection: Option<RunnerSelection>,
+    /// The commit authorship policy (issue #203): the factory's
+    /// `[commit_attribution]` table, resolved per run against the
+    /// account directory — the builder's identity env and the post-run
+    /// verification of the worktree commits' authors. `None` (the
+    /// table absent, and every run before the feature) is the feature
+    /// off: no identity env, no verification, no spans, exactly the
+    /// pre-#203 behavior.
+    pub commit_attribution: Option<spiral_core::commit_attribution::Policy>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -994,6 +1002,14 @@ pub fn run_one(
     // span's attr is simply absent), never blocked.
     let base_branch = checkout_base_branch(repo_dir);
 
+    // The commit attribution (issue #203): the [commit_attribution]
+    // policy resolved once per run, against the account directory the
+    // owner re-validation reads. The resolved env rides every builder
+    // attempt below; the post-run step verifies what the commits
+    // actually carried. A policy-less factory resolves inert — the
+    // pre-#203 run, exactly.
+    let attribution = resolve_attribution(config, job);
+
     // The mid-queue owner re-validation (issue #208): the owner the
     // job queued under must still carry its authority when the run is
     // dequeued, re-read from the account directory at the dispatch
@@ -1759,6 +1775,11 @@ pub fn run_one(
             // payload path when the JSON wrote, unset when it did not
             // — never a placeholder.
             context_file: context_file.clone(),
+            // The resolved identity env (issue #203): the policy's
+            // applied author/committer/trailer when the owner
+            // resolved, none otherwise — the child's `git commit`s
+            // read it as they run.
+            attribution: attribution.env.clone(),
         });
         // The sandbox heartbeat (issue #122): between the attempts the
         // lease is re-checked — a sandbox running out of life mid-run
@@ -1994,18 +2015,51 @@ pub fn run_one(
     let size_reject = size
         .as_ref()
         .and_then(|assessment| (!assessment.accepted).then_some(assessment));
-    // The run's rejection, if any: the churn gate's (issue #180) and
-    // the diff-size guard's (issue #243), mutually exclusive by
-    // construction — the size question is asked only of a diff the
-    // churn gate accepted, so one rejection decides the run.
+    // The commit-attribution step (issue #203): measurement + enforcement,
+    // never history rewriting — the worktree commits' raw author
+    // metadata read after the agent has exited (the same branch walk
+    // the gates' reads make), and the observed authors verified
+    // against the policy's allowed set. The step runs only behind the
+    // other gates (a diff the churn or size gate already refused is
+    // failed by its own record) and on a started run with commits —
+    // an empty worktree is the empty-run gate's verdict. The step
+    // fails open: commits its reader could not see never fail a run;
+    // the policy's record span below still lands.
+    let attribution_read = if started.is_some()
+        && !empty_run
+        && gate_reject.is_none()
+        && size_reject.is_none()
+        && attribution.active()
+    {
+        agent
+            .worktree_commit_authors(std::path::Path::new(repo_dir), &wt)
+            .map(|authors| {
+                let verdict = spiral_core::commit_attribution::verify(&attribution, &authors);
+                (authors, verdict)
+            })
+    } else {
+        None
+    };
+    // The run's rejection, if any: the churn gate's (issue #180), the
+    // diff-size guard's (issue #243) and the attribution policy's
+    // (issue #203), mutually exclusive by construction — the size and
+    // authorship questions are asked only of work the earlier gates
+    // accepted, so one rejection decides the run.
     enum Reject<'a> {
         Churn(ChurnClass, &'a str),
         Size(&'a Assessment),
+        Attribution(spiral_core::commit_attribution::Verification),
     }
     let rejection = if let Some((class, reason)) = gate_reject {
         Some(Reject::Churn(class, reason))
+    } else if let Some(assessment) = size_reject {
+        Some(Reject::Size(assessment))
     } else {
-        size_reject.map(Reject::Size)
+        attribution_read
+            .as_ref()
+            .map(|(_, verdict)| verdict.clone())
+            .filter(|verdict| verdict.violation().is_some())
+            .map(Reject::Attribution)
     };
     // The agent's own stop mark (issue #217): the `.spiral-status`
     // file the builder prompt names, read off the worktree checkout —
@@ -2226,6 +2280,50 @@ pub fn run_one(
                 ),
             );
         }
+        (Some((model, session)), false, Some(Reject::Attribution(verification))) => {
+            // The attribution policy's reject (issue #203): the done
+            // note and the issue close never fire — commits authored
+            // by an identity the policy does not approve are nothing
+            // to publish and never merge (the empty-run and anti-churn
+            // precedent). The wording names the mode, the stable
+            // reason and every unapproved author, so an operator reads
+            // why without digging through logs. Reject, never strip:
+            // the work stays on its ref, unmerged.
+            let display = display_model(model);
+            let session_text = session.as_deref().unwrap_or("unknown");
+            let violation = verification
+                .violation()
+                .expect("the attribution arm is a violation");
+            let authors_text = violation
+                .violators
+                .iter()
+                .map(|email| format!("`{email}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    display,
+                    &format!(
+                        "The commit-attribution policy refused the run's commits — \
+                         a worktree author the `{}` policy does not approve (issue #203). \
+                         Unapproved authors: {}. The work stays on its branch, \
+                         unmerged. Session `{session_text}`, transcript `{transcript}` \
+                         (local).",
+                        violation.mode,
+                        if authors_text.is_empty() {
+                            String::from("none named")
+                        } else {
+                            authors_text
+                        },
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
         (None, _, _) => {
             let attempts_text = tried
                 .iter()
@@ -2340,6 +2438,49 @@ pub fn run_one(
             store,
             &diff_size_exceeded_span(item, run, &wt, assessment, &ts, version),
         );
+    }
+    // The attribution record span (issue #203): the run's fact — the
+    // policy mode, the author and committer the run carried and, on
+    // the resolved fallback, the reason — recorded for every started
+    // run a configured policy governs, rejected or not (the record is
+    // what actually rode the commits, the violation is only one
+    // verdict on it). A policy-less factory records nothing. The
+    // observed authors ride beside when the read measured any; an
+    // unreadable worktree (the fail-open) records the resolution
+    // without them.
+    if started.is_some() && attribution.active() {
+        let observed = attribution_read
+            .as_ref()
+            .map(|(authors, _)| authors.clone())
+            .unwrap_or_default();
+        append(
+            store,
+            &spiral_core::commit_attribution::attribution_span(
+                &attribution,
+                &observed,
+                &wt,
+                item,
+                run,
+                &ts,
+                version,
+            ),
+        );
+    }
+    // The attribution policy's violation span (issue #203): an
+    // item-side fact — the fold reads it and flips the item `Failed`
+    // (the gates' precedent), so the ingest pass never opens, verifies
+    // or merges on a branch an unapproved identity authored. The
+    // span carries the stable reason, the mode and every unapproved
+    // author, sorted.
+    if let Some(Reject::Attribution(verification)) = rejection.as_ref() {
+        if let Some(violation) = verification.violation() {
+            append(
+                store,
+                &spiral_core::commit_attribution::violation_span(
+                    violation, &wt, item, run, &ts, version,
+                ),
+            );
+        }
     }
     // The delivery playbook's build-time steps (issue #231): a
     // successful build — commits on the branch, nothing the gates
@@ -2578,6 +2719,83 @@ fn owner_authority(config: &RunnerConfig, job: &IntakeJob) -> Result<(), String>
         Ok(_) => Ok(()),
         Err(error) => Err(error.to_string()),
     }
+}
+
+// ------------------------------------------------- commit attribution (#203)
+
+/// The run's attribution resolution (issue #203): the policy as the
+/// factory wrote it plus the owner the account directory resolves —
+/// the same directory read [`owner_authority`] makes, but a reading
+/// that never denies: a defect, an unresolvable owner, an unwired
+/// directory or a job with no owner all become the recorded fallback
+/// the run completes under (the builder rides no identity env, the
+/// agent identity authors, the reason rides the span). The resolution
+/// happens once per run, before the builder attempts, so every
+/// attempt's child env carries the same identity block the run's
+/// record span names.
+fn resolve_attribution(
+    config: &RunnerConfig,
+    job: &IntakeJob,
+) -> spiral_core::commit_attribution::Attribution {
+    let Some(policy) = &config.commit_attribution else {
+        // The feature off: inert, no reads, no spans, exactly the
+        // pre-#203 run.
+        return spiral_core::commit_attribution::Attribution::default();
+    };
+    let owner = job
+        .owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|owner| !owner.is_empty());
+    let resolution = match (owner, &config.owner_directory) {
+        (None, _) => spiral_core::commit_attribution::OwnerResolution::NoOwner,
+        (Some(_), None) => spiral_core::commit_attribution::OwnerResolution::Unwired,
+        (Some(owner), Some(directory_path)) => {
+            let read = spiral_store::owner_directory::OwnerDirectory::open_dir(directory_path)
+                .map_err(|e| format!("the account directory reads not: {e}"))
+                .and_then(|store| {
+                    store
+                        .accounts()
+                        .map_err(|e| format!("the account directory reads not: {e}"))
+                });
+            match read {
+                Err(problem) => spiral_core::commit_attribution::OwnerResolution::Failed {
+                    reason: spiral_core::commit_attribution::FALLBACK_DIRECTORY_UNREADABLE,
+                    problem,
+                },
+                Ok(accounts) => {
+                    match spiral_core::owners::AccountDirectory::build(accounts.clone())
+                        .map_err(|e| format!("the account directory is defective: {e}"))
+                    {
+                        Err(problem) => spiral_core::commit_attribution::OwnerResolution::Failed {
+                            reason: spiral_core::commit_attribution::FALLBACK_DIRECTORY_DEFECTIVE,
+                            problem,
+                        },
+                        Ok(directory) => match directory.resolve(owner) {
+                            Ok(identity) => {
+                                // The account's display name is
+                                // the author name git carries; the
+                                // email is the author identity.
+                                let display_name = accounts
+                                    .iter()
+                                    .find(|a| a.email == identity.email)
+                                    .map(|a| a.display_name.clone())
+                                    .filter(|name| !name.trim().is_empty());
+                                spiral_core::commit_attribution::OwnerResolution::Resolved {
+                                    email: identity.email,
+                                    display_name,
+                                }
+                            }
+                            Err(error) => {
+                                spiral_core::commit_attribution::OwnerResolution::Unresolved(error)
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    };
+    spiral_core::commit_attribution::Attribution::resolve(Some(policy), owner, resolution)
 }
 
 // ------------------------------------------------------ the drive loop

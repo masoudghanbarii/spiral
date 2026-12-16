@@ -127,6 +127,7 @@ fn empty_factory() -> Factory {
             paths: vec!["scripts/ci.sh".into()],
         },
         runner_fleets: Vec::new(),
+        commit_attribution: None,
         target: Vec::new(),
         quality_budget: None,
         // Issue #157: no manifest in the fixture — the permission
