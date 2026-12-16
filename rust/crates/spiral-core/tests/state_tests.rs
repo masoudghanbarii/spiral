@@ -2031,3 +2031,252 @@ fn script_spans_fold_inert() {
         );
     }
 }
+
+// ---------------------------------------------------------------
+// The failure log's canonical name (issue #193)
+// ---------------------------------------------------------------
+
+mod failure_log_field {
+    use super::*;
+
+    const LOG_A: &str = "20261210T093000Z-run11-spiral-i14.log";
+    const LOG_B: &str = "20261210T110000Z-run12-spiral-i14.log";
+
+    /// A failed round (issue #193): the fold names the stop run's own
+    /// log — the run the `action_failed` moved the item with, read from
+    /// that run's `run_started` `attrs.log`.
+    #[test]
+    fn a_failed_item_names_the_stop_runs_log() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "action_failed",
+                Some(11),
+                json!({"status": "failed"}),
+            ),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Failed));
+        assert_eq!(view.failure_log.as_deref(), Some(LOG_A));
+    }
+
+    /// The stop run is the newest stop, not the newest run: a later
+    /// round's unmasked success finish (the fold's `Answered`) owns
+    /// the name then — the attention state moves on and the name goes
+    /// with it.
+    #[test]
+    fn the_newest_stop_owns_the_name_and_a_moving_state_names_none() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "action_failed",
+                Some(11),
+                json!({"status": "failed"}),
+            ),
+            // The retry round: it starts (Building — no link now) and
+            // its finish is an unmasked success (Answered — still no
+            // link).
+            sp(
+                "2026-12-10T11:00:00Z",
+                "run_started",
+                Some(12),
+                json!({"log": LOG_B}),
+            ),
+            sp(
+                "2026-12-10T11:30:00Z",
+                "run_finished",
+                Some(12),
+                json!({"status": "success"}),
+            ),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Answered));
+        assert!(
+            view.failure_log.is_none(),
+            "an answered item names no failure log: {view:?}"
+        );
+    }
+
+    /// A build that stops again names the newest stop's log: the
+    /// second run's `run_finished` failure (the newer stop) beats the
+    /// first run's action failure.
+    #[test]
+    fn a_newer_stop_replaces_the_older_stop_run() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "action_failed",
+                Some(11),
+                json!({"status": "failed"}),
+            ),
+            sp(
+                "2026-12-10T11:00:00Z",
+                "run_started",
+                Some(12),
+                json!({"log": LOG_B}),
+            ),
+            sp(
+                "2026-12-10T11:30:00Z",
+                "run_finished",
+                Some(12),
+                json!({"status": "failure", "real_failure": true}),
+            ),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Failed));
+        assert_eq!(view.failure_log.as_deref(), Some(LOG_B));
+    }
+
+    /// Interrupted (issue #217, #193): a non-failure wait state still
+    /// owes the operator the diagnostic — the stop run's log name.
+    #[test]
+    fn an_interrupted_item_names_the_stop_runs_log() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "run_finished",
+                Some(11),
+                json!({"status": "interrupted"}),
+            ),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Interrupted));
+        assert_eq!(view.failure_log.as_deref(), Some(LOG_A));
+    }
+
+    /// Parked (issue #193): no stop run sits behind a park — the name
+    /// anchors on the newest run's log (the work the park froze).
+    #[test]
+    fn a_parked_item_names_the_newest_runs_log() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp("2026-12-10T09:40:00Z", "parked", None, json!({})),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Parked));
+        assert_eq!(view.failure_log.as_deref(), Some(LOG_A));
+    }
+
+    /// Rolled back (issue #193): the undrawn deploy's undo names the
+    /// newest run's log — the run whose work rolled back.
+    #[test]
+    fn a_rolled_back_item_names_the_newest_runs_log() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "run_finished",
+                Some(11),
+                json!({"status": "success"}),
+            ),
+            sp(
+                "2026-12-10T12:00:00Z",
+                "deploy_healthy",
+                Some(11),
+                json!({}),
+            ),
+            sp("2026-12-10T12:20:00Z", "rolled_back", None, json!({})),
+        ]);
+        assert_eq!(view.state, Some(ItemState::RolledBack));
+        assert_eq!(view.failure_log.as_deref(), Some(LOG_A));
+    }
+
+    /// Pre-#124 traces (issues #124, #193): a run that recorded no log
+    /// name names none — the view never serialises a guess, and the
+    /// surfaces show a failed card without a diagnostic link.
+    #[test]
+    fn a_failed_item_without_a_recorded_log_name_names_none() {
+        let view = fold(&[
+            sp("2026-12-10T09:00:00Z", "run_started", Some(11), json!({})),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "action_failed",
+                Some(11),
+                json!({"status": "failed"}),
+            ),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Failed));
+        assert!(view.failure_log.is_none());
+    }
+
+    /// The one honest zero (issue #193): a delivered item names no
+    /// log, whatever older rounds failed.
+    #[test]
+    fn a_delivered_item_names_no_log() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "action_failed",
+                Some(11),
+                json!({"status": "failed"}),
+            ),
+            sp(
+                "2026-12-10T10:00:00Z",
+                "run_started",
+                Some(12),
+                json!({"log": LOG_B}),
+            ),
+            sp(
+                "2026-12-10T10:30:00Z",
+                "run_finished",
+                Some(12),
+                json!({"status": "success"}),
+            ),
+            sp(
+                "2026-12-10T11:00:00Z",
+                "pr_merged",
+                Some(12),
+                json!({"pr": 193}),
+            ),
+            sp(
+                "2026-12-10T11:30:00Z",
+                "release_published",
+                Some(12),
+                json!({}),
+            ),
+            sp(
+                "2026-12-10T12:00:00Z",
+                "deploy_healthy",
+                Some(12),
+                json!({}),
+            ),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Live));
+        assert!(view.failure_log.is_none());
+    }
+}

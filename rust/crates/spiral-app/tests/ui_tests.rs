@@ -2359,3 +2359,122 @@ fn an_invalid_document_stays_on_the_form_with_the_folds_words() {
         "the invalid document stayed on the form"
     );
 }
+
+// ---------------------------------------------------------------------
+// The failure panel (issue #193): the Run tab's diagnostic above the
+// transcript — one click, auto-opened for a failed item, the position
+// and the page-back visible in the tree, and the missing-log finding
+// announced instead of an empty panel.
+
+/// The failed item's Run tab with its answered failure slice installed
+/// — the shape after the worker read the folded `failure_log` name.
+fn state_with_failure(found: bool, folded: bool) -> AppState {
+    let mut state = state_with_detail(&[
+        sp(
+            "2026-12-01T09:00:00Z",
+            "run_started",
+            Some(11),
+            json!({ "log": "20261201T093000Z-run11-spiral-i24.log" }),
+        ),
+        sp(
+            "2026-12-01T09:10:00Z",
+            "action_failed",
+            Some(11),
+            json!({ "status": "failed" }),
+        ),
+    ]);
+    state.tab = InspectorTab::Run;
+    state.run = RunView {
+        run: Some(11),
+        failure: Some(spiral_core::app::FailureSlice {
+            item: item(REF),
+            name: "20261201T093000Z-run11-spiral-i24.log".to_string(),
+            found,
+            lines: vec![
+                "FATAL: the verify step failed (exit 101)".to_string(),
+                "FINISHED: status=failed".to_string(),
+            ],
+            start: 120_000,
+            end: 120_480,
+            size: 921_600,
+            before: true,
+        }),
+        failure_open: !folded,
+        ..RunView::default()
+    };
+    state
+}
+
+#[test]
+fn an_open_failure_panel_paints_the_reason_and_its_page_back() {
+    let harness = harness(state_with_failure(true, false));
+
+    // The header names the window's log …
+    harness.get_by_label_contains("failure log · 20261201T093000Z-run11-spiral-i24.log");
+    // … the body carries the failure reason the fold distilled …
+    harness.get_by_label_contains("FATAL: the verify step failed (exit 101)");
+    // … the position is honest (this window is one page of many) …
+    harness.get_by_label_contains("showing bytes 120000–120480 of 921600");
+    // … and the page-back is the one click to the older lines.
+    harness.get_by_label_contains("older lines…");
+}
+
+#[test]
+fn a_folded_failure_panel_hides_its_body_until_the_header_click() {
+    // A parked item's panel: one click, folded until the operator asks.
+    let mut harness = harness(state_with_failure(true, true));
+    harness.get_by_label_contains("failure log · 20261201T093000Z-run11-spiral-i24.log");
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("FINISHED: status=failed"))
+            .count(),
+        0,
+        "a folded panel paints no body"
+    );
+
+    // The header's click forwards the toggle: the panel unfolds.
+    harness.get_by_label_contains("failure log ·").click();
+    harness.run();
+    assert!(
+        harness.state().run.failure_open,
+        "the click unfolded the panel"
+    );
+}
+
+#[test]
+fn a_missing_failure_log_says_the_log_is_gone() {
+    // The worker couldn't resolve the folded name (rotated or deleted):
+    // the finding, not silence — and the gone message names the log.
+    let harness = harness(state_with_failure(false, false));
+    harness.get_by_label_contains(
+        "is gone from the store (rotated or deleted): 20261201T093000Z-run11-spiral-i24.log",
+    );
+}
+
+#[test]
+fn a_named_log_whose_read_is_out_says_reading() {
+    // The detail just named the log; no slice answered yet: the honest
+    // in-between, not an invisible panel.
+    let mut state = state_with_detail(&[
+        sp(
+            "2026-12-01T09:00:00Z",
+            "run_started",
+            Some(11),
+            json!({ "log": "20261201T093000Z-run11-spiral-i24.log" }),
+        ),
+        sp(
+            "2026-12-01T09:10:00Z",
+            "action_failed",
+            Some(11),
+            json!({ "status": "failed" }),
+        ),
+    ]);
+    state.tab = InspectorTab::Run;
+    state.run = RunView {
+        run: Some(11),
+        ..RunView::default()
+    };
+    let harness = harness(state);
+    harness
+        .get_by_label_contains("Reading the failure log (20261201T093000Z-run11-spiral-i24.log)");
+}

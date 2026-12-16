@@ -482,6 +482,326 @@ fn test_workitems_serves_the_provenance_fields() {
     assert!(plain.get("created_by_automation").is_none());
 }
 
+// ------------------------------------------------- failure-log API (#193)
+
+/// The failed-item fixture (issue #193): one failed round whose
+/// `run_started` recorded its run-log name, and that log file written
+/// under the store's `logs/runs/` — ~90 KiB, its failure marker near
+/// the end, a head-only marker at the very top, nothing else.
+fn seed_failed_item(home: &str, issue: u64, log_name: &str) {
+    let store = TraceStore::open(home).unwrap();
+    let item = format!("masoudghanbarii/spiral#{issue}");
+    store
+        .append(&work_span(
+            &item,
+            Some(11),
+            "2026-12-16T09:00:00Z",
+            "run_started",
+            serde_json::json!({"log": log_name}),
+        ))
+        .unwrap();
+    store
+        .append(&work_span(
+            &item,
+            Some(11),
+            "2026-12-16T09:10:00Z",
+            "action_failed",
+            serde_json::json!({"status": "failed", "step": "verify"}),
+        ))
+        .unwrap();
+    // The log is grown past the 512 KiB cap: the failure marker
+    // only ever sits in the anchored tail, never in a prefix read, and
+    // the head-only marker only ever sits outside it.
+    let mut body = String::new();
+    body.push_str("HEAD-MARKER build starting\n");
+    for n in 0..13_000usize {
+        body.push_str(&format!("numbered filler line {n} of the large run log\n"));
+    }
+    body.push_str("FATAL: the verify step failed (exit 101)\n");
+    body.push_str("FINISHED: status=failed\n");
+    let path = std::path::PathBuf::from(home)
+        .join("logs")
+        .join("runs")
+        .join(log_name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, body).unwrap();
+}
+
+/// The endpoint answers a failed item with the canonical log name, the
+/// failure reason, both slices, and the anchored tail showing the
+/// failure region ~90% into a large log — not a prefix read (a prefix
+/// would serve only the filler and the head marker). The body never
+/// carries a filesystem path: the store home and its directories stay
+/// off the wire (the caller cannot reconstruct them from the response).
+#[test]
+fn test_failure_log_serves_the_anchored_slices_of_a_failed_item() {
+    let home = tmp_path("failure-log");
+    let log_name = "20261216T093000Z-run11-spiral-i193.log";
+    seed_failed_item(&home, 193, log_name);
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let path = "/api/items/masoudghanbarii%2Fspiral%23193/failure-log";
+    let (status, body, headers) = get(port, path);
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        payload["item"],
+        serde_json::json!("masoudghanbarii/spiral#193")
+    );
+    assert_eq!(payload["state"], serde_json::json!("failed"));
+    assert_eq!(payload["failure_reason"], serde_json::json!("real_failure"));
+    // The name — the same field the work-items payload carries, and a
+    // bare name: no separator, no path, no home on the wire.
+    assert_eq!(payload["failure_log"], serde_json::json!(log_name));
+    let text = String::from_utf8_lossy(&body);
+    assert!(!text.contains(&home), "no filesystem path in the response");
+    assert!(!text.contains("logs/runs/"), "no path prefix on the wire");
+    // Both slices: the terminal evidence and the anchored window.
+    let slices = payload["log_slices"].as_array().unwrap();
+    assert_eq!(slices.len(), 2);
+    assert_eq!(slices[0]["source"], serde_json::json!("trace_spans"));
+    assert_eq!(
+        slices[0]["next_offset"],
+        serde_json::json!(payload["log_slices"][0]["next_offset"])
+    );
+    let terminal = slices[0]["lines"].as_array().unwrap();
+    // The terminal spans name the log too — the field the fold read.
+    assert!(
+        terminal.iter().any(|line| line
+            .as_str()
+            .is_some_and(|line| line.contains(&format!("\"log\":\"{log_name}\"")))),
+        "the terminal-evidence slice carries the run_started span: {terminal:?}"
+    );
+    let window = &slices[1];
+    assert_eq!(window["source"], serde_json::json!("run_log"));
+    assert_eq!(window["name"], serde_json::json!(log_name));
+    let lines = window["lines"].as_array().unwrap();
+    let joined: Vec<&str> = lines.iter().map(|l| l.as_str().unwrap_or("")).collect();
+    let joined = joined.join("\n");
+    assert!(
+        joined.contains("FATAL: the verify step failed"),
+        "the anchored tail reaches the failure marker"
+    );
+    assert!(
+        joined.contains("FINISHED: status=failed"),
+        "the window reaches the file's end"
+    );
+    assert!(
+        !joined.contains("HEAD-MARKER"),
+        "the tail never re-serves the file's head"
+    );
+    // The truncation pair: older lines exist, the item never saw a
+    // whole-file dump.
+    assert_eq!(window["before"], serde_json::json!(true));
+    assert!(payload["truncated"].as_bool().unwrap_or(false));
+    assert!(
+        payload["missing"].as_array().unwrap().is_empty(),
+        "nothing is missing"
+    );
+    // The item's own payload (field (d)): the same `failure_log` value
+    // the route resolved, riding `/api/workitems` for the dashboard's
+    // card link.
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let cards: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let card = cards["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#193"))
+        .unwrap();
+    assert_eq!(card["failure_log"], serde_json::json!(log_name));
+    assert_eq!(card["state"], serde_json::json!("failed"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A healthy item answers 404 with the no-failure error (the dashboard
+/// link only renders when the fold names a log — this is the direct
+/// fetch's honest answer); a failed item whose log was rotated away
+/// answers 200 with the file named in `missing`, the failure reason
+/// still included (issue #193).
+#[test]
+fn test_failure_log_404s_a_healthy_item_and_reports_a_rotated_log() {
+    let home = tmp_path("failure-log-missing");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#194",
+                Some(11),
+                "2026-12-16T09:00:00Z",
+                "run_started",
+                serde_json::json!({"log": "20261216T093000Z-run11-spiral-i194.log"}),
+            ))
+            .unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#194",
+                Some(11),
+                "2026-12-16T09:10:00Z",
+                "action_failed",
+                serde_json::json!({"status": "failed"}),
+            ))
+            .unwrap();
+        // A sibling item that never failed: no run of its own at all.
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#195",
+                Some(11),
+                "2026-12-16T09:00:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#195",
+                Some(11),
+                "2026-12-16T09:10:00Z",
+                "run_finished",
+                serde_json::json!({"status": "success"}),
+            ))
+            .unwrap();
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The healthy item: an explicit refusal, not an empty 200.
+    let (status, body, _) = get(
+        port,
+        "/api/items/masoudghanbarii%2Fspiral%23195/failure-log",
+    );
+    assert_eq!(status, 404);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("no_failure_log"));
+
+    // The failed item whose log never landed (rotated or deleted): the
+    // answer names it missing, keeps the reason, serves the terminal
+    // spans as the evidence.
+    let (status, body, _) = get(
+        port,
+        "/api/items/masoudghanbarii%2Fspiral%23194/failure-log",
+    );
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["failure_reason"], serde_json::json!("real_failure"));
+    assert_eq!(payload["log_slices"].as_array().unwrap().len(), 1);
+    let missing = payload["missing"].as_array().unwrap();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(
+        missing[0]["name"],
+        serde_json::json!("20261216T093000Z-run11-spiral-i194.log")
+    );
+    assert!(
+        missing[0]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("rotated"),
+        "the missing entry explains: {missing:?}"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The page-back (issue #193: the full-log fallback): `?offset=` on the
+/// same route answers the window ending there — older content, one
+/// 512 KiB window at a time, and the response's `before` reports when
+/// still older lines remain. The log here is grown past two windows'
+/// worth so the queried window cannot reach the file's head in one
+/// read.
+#[test]
+fn test_failure_log_page_back_serves_the_window_before() {
+    let home = tmp_path("failure-log-pageback");
+    let log_name = "20261216T093000Z-run11-spiral-i193.log";
+    seed_failed_item(&home, 193, log_name);
+    // Overwrite with a log well past two 512 KiB windows (~1.2 MiB):
+    // the queried anchor (900_000) sits inside the file, so the window
+    // it names has real older content, and the failure marker stays
+    // near the end — past every window this test reads.
+    let log_path = std::path::PathBuf::from(&home)
+        .join("logs")
+        .join("runs")
+        .join(log_name);
+    let mut body = String::new();
+    for n in 0..26_000usize {
+        body.push_str(&format!("numbered filler line {n} of the large run log\n"));
+    }
+    body.push_str("FATAL: the verify step failed (exit 101)\n");
+    std::fs::write(&log_path, body).unwrap();
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // A window ending well before the file's end.
+    let anchor = 900_000u64;
+    let url = format!("/api/items/masoudghanbarii%2Fspiral%23193/failure-log?offset={anchor}");
+    let (status, resp, _) = get(port, &url);
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&resp).unwrap();
+    let window = payload["log_slices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["source"] == serde_json::json!("run_log"))
+        .unwrap();
+    let end = window["next_offset"].as_u64().unwrap();
+    assert!(
+        end <= anchor && anchor - end < 200,
+        "the queried offset is trimmed to the last complete line at or before it: {window:?}"
+    );
+    // The window's other end carries the page-back pointer: the offset
+    // the next window must end at.
+    let older_start = window["offset"].as_u64().unwrap();
+    assert!(
+        older_start > 0 && older_start < end,
+        "older lines exist: {window:?}"
+    );
+    assert_eq!(
+        window["before"],
+        serde_json::json!(true),
+        "the response offers the page-back"
+    );
+    // The page-back: the window before it, complete lines, no overlap,
+    // no failure marker in it (the marker sits near the file's end).
+    let url = format!("/api/items/masoudghanbarii%2Fspiral%23193/failure-log?offset={older_start}");
+    let (status, resp, _) = get(port, &url);
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&resp).unwrap();
+    let window = payload["log_slices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["source"] == serde_json::json!("run_log"))
+        .unwrap();
+    assert_eq!(
+        window["next_offset"],
+        serde_json::json!(older_start),
+        "the page-back ends where the previous window began"
+    );
+    let joined: Vec<&str> = window["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap_or(""))
+        .collect();
+    let joined = joined.join("\n");
+    assert!(
+        !joined.contains("FATAL:"),
+        "the page-back window holds earlier content, not the tail again: {}",
+        &joined[..joined.len().min(400)]
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// An empty store answers `{"items": [], "parse_errors": 0}` with 200.
 #[test]
 fn test_workitems_empty_store_is_empty_list_with_200() {

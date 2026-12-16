@@ -526,6 +526,10 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
             msgs.push(Msg::ToggleFollow);
         }
     });
+    // The failure panel (issue #193) paints before the transcript and
+    // independent of its snapshot gate: the run's diagnostic is not
+    // behind a withholding.
+    failure_panel(state, ui, msgs);
 
     // The finished-run snapshot gate (issue #117): none of a pending
     // (or missing) snapshot's partial replay ever paints. The pending
@@ -573,6 +577,85 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
             }
         }
     });
+}
+
+/// The failure panel (issue #193): the Run tab's collapsible diagnostic
+/// above the transcript — the anchored window of the failed run's log
+/// the item's fold `failure_log` named, read by the worker and
+/// auto-opened on the first slice of a failed item; the other attention
+/// states (parked, rolled back, interrupted, partial) get the panel one
+/// click, and the operator's collapse stays collapsed. The page-back
+/// ("older lines") re-asks the effect ending at the shown window's
+/// start — the full log one window at a time, never the whole file
+/// inline. A not-found answer says the log is gone instead of showing
+/// the nothing a silent panel would.
+fn failure_panel(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
+    let Some(slice) = state.run.failure.as_ref() else {
+        // The name is known but the read is still out: say so instead
+        // of a panel the operator cannot tell from an absent one.
+        if let Some(name) = state
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.view.failure_log.as_deref())
+        {
+            ui.label(format!("Reading the failure log ({name})…"));
+        }
+        return;
+    };
+    ui.add_space(4.0);
+    // The header is the panel's one click: the label carries the
+    // finding (the log name, and which state named it).
+    let open = state.run.failure_open;
+    let header_word = if open { "▼" } else { "▶" };
+    let mut click_open = open;
+    ui.horizontal(|ui| {
+        if ui
+            .add(Button::new(format!(
+                "{header_word} failure log · {}",
+                slice.name
+            )))
+            .clicked()
+        {
+            click_open = !click_open;
+        }
+    });
+    if click_open != open {
+        msgs.push(Msg::FailureLogToggle);
+    }
+    if !open || !slice.found {
+        if !slice.found {
+            ui.label(format!(
+                "The failure log is gone from the store (rotated or deleted): {}",
+                slice.name
+            ));
+        }
+        return;
+    }
+    let shown = if slice.before {
+        format!(
+            "showing bytes {}–{} of {} (older lines before this window)",
+            slice.start, slice.end, slice.size
+        )
+    } else if slice.size > slice.end {
+        format!(
+            "showing bytes {}–{} of {} (newer lines after this window)",
+            slice.start, slice.end, slice.size
+        )
+    } else {
+        format!("showing all {} bytes", slice.size)
+    };
+    ui.label(shown);
+    if slice.lines.is_empty() {
+        ui.label("(no complete lines in this window)");
+    } else {
+        let body = slice.lines.join("\n");
+        ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            ui.monospace(&body);
+        });
+    }
+    if slice.before && ui.button("older lines…").clicked() {
+        msgs.push(Msg::FailureLogBack);
+    }
 }
 
 /// One transcript block (ADR-0001 A4): the header `block_header` chose

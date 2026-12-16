@@ -26,9 +26,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 use spiral_core::app::{
-    detail, factory_view, Effect, ItemDetail, MergeGateOutcome, MergeGateRuleView, MergeGateView,
-    Msg, PipelinesView, ReactorHealth, RunTail, StreamHealth, TriggersCounts, TriggersView,
-    TAIL_MAX_BYTES,
+    detail, factory_view, Effect, FailureSlice, ItemDetail, MergeGateOutcome, MergeGateRuleView,
+    MergeGateView, Msg, PipelinesView, ReactorHealth, RunTail, StreamHealth, TriggersCounts,
+    TriggersView, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
 };
 use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::scorecard::{scorecards, Scorecard};
@@ -37,7 +37,9 @@ use spiral_core::state::fold;
 use spiral_core::trigger_engine::TriggerRule;
 use spiral_exec::github::{GhCli, GhError, GitHub};
 use spiral_store::factory_files::load_factory;
-use spiral_store::run_logs::{find_run_log, snapshot_for_run, tail_lines};
+use spiral_store::run_logs::{
+    anchored_tail, find_log_by_name, find_run_log, snapshot_for_run, tail_lines,
+};
 use spiral_store::trace::TraceStore;
 
 /// The reader thread's whole life: one effect per message, one answer per
@@ -106,6 +108,15 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             }
             Effect::TailRunLog { item, run, offset } => {
                 let _ = out.send(Msg::RunTailLoaded(tail_run_log(&home, &item, run, offset)));
+            }
+            // The failure panel's anchored window (issue #193): resolve
+            // the bare name the fold recorded through `find_log_by_name`
+            // and read one bounded window — the file's end (or a
+            // page-back's `end`), never a filesystem path on either side.
+            Effect::FailureLog { item, name, end } => {
+                let _ = out.send(Msg::FailureLogLoaded(Box::new(read_failure_slice(
+                    &home, &item, &name, end,
+                ))));
             }
             // The human actions ([A5], issue #31): one gh call, one
             // ActionFinished answer — the toast's words both ways.
@@ -650,6 +661,46 @@ fn tail_run_log(home: &Path, item: &ItemRef, run: u64, offset: u64) -> RunTail {
         answer.offset = skip_oversized_line(&log, offset, TAIL_MAX_BYTES);
     }
     answer
+}
+
+/// One anchored window of a failed run's log (issue #193): the bare log
+/// name the item's fold `failure_log` recorded, resolved through
+/// `find_log_by_name` under the store's `logs/runs/` area and read with
+/// `anchored_tail` — the last [`FAILURE_SLICE_BYTES`] of complete lines
+/// ending at the file's end, or, with an `end` offset, ending there
+/// (the "older lines" page-back). A name is never a path and no caller
+/// path is reconstructed; an unresolvable name (rotated, deleted, or
+/// the item's trace carries none) answers `found: false` and the panel
+/// says the log is gone.
+fn read_failure_slice(home: &Path, item: &ItemRef, name: &str, end: Option<u64>) -> FailureSlice {
+    let mut slice = FailureSlice {
+        item: item.clone(),
+        name: name.to_string(),
+        found: false,
+        lines: Vec::new(),
+        start: 0,
+        end: 0,
+        size: 0,
+        before: false,
+    };
+    let Some(log) = find_log_by_name(home, name) else {
+        return slice;
+    };
+    slice.found = true;
+    match anchored_tail(&log, end, FAILURE_SLICE_BYTES) {
+        Ok(window) => {
+            slice.lines = window.lines;
+            slice.start = window.start;
+            slice.end = window.end;
+            slice.size = window.size;
+            slice.before = window.before;
+        }
+        Err(_) => {
+            slice.found = false;
+            slice.lines = Vec::new();
+        }
+    }
+    slice
 }
 
 /// The offset of the first line break past `offset + max_bytes`

@@ -59,6 +59,13 @@ aria-labelledby="stageTitle" aria-describedby="stageMeta" tabindex="-1">
 <button id="stageClose" type="button" class="lens">✕ close</button></div>
 <div id="stageRows" style="margin-top:4px"></div>
 <button id="stageMore" type="button" class="lens" style="display:none;margin-top:4px">load more…</button></div>
+<div id="failLogBox" class="panel" style="display:none;margin-top:6px" role="dialog" aria-modal="true"
+aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
+<div><b id="failLogTitle"></b> <span class="dim" id="failLogMeta"></span>
+<button id="failLogClose" type="button" class="lens">✕ close</button></div>
+<div id="failLogWarn" role="alert" style="margin-top:4px"></div>
+<div id="failLogBody" style="margin-top:4px"></div>
+<button id="failLogOlder" type="button" class="lens" style="display:none;margin-top:4px">older lines…</button></div>
 <h2>Run scorecards</h2><div class="panel" id="scorecards"></div>
 <h2>Factory metrics</h2><div class="panel" id="metrics"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
@@ -239,11 +246,13 @@ async function retryItem(item){if(retryBusy)return;
  finally{retryBusy=null;pollItems();}}
 function initRetryEvents(){const el=document.getElementById('workitems');
  el.addEventListener('click',function(e){const t=e.target;const btn=t&&t.closest?t.closest('button.rbtn'):null;
+ if(btn&&btn.hasAttribute('data-faillog'))return; // the failure-log viewer's own button (issue #193)
  if(btn)retryItem(btn.getAttribute('data-item'));});}
 function renderItems(d){const el=document.getElementById('workitems');
 const items=d.items||[];
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
-rows='';items.forEach(it=>{rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+
+rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" class="rbtn" data-faillog="'+esc(it.item)+'" title="diagnose in page: the run log '+esc(it.failure_log)+'">failure log</button>':'';
+rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(diag?' '+diag:'')+
 '</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'—')+'</td><td class="dim">'+esc(it.agent||'—')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';
@@ -315,6 +324,82 @@ function stageTrap(ev){const box=document.getElementById('stageBox');
  if(ev.shiftKey&&document.activeElement===first){ev.preventDefault();last.focus();}
  else if(!ev.shiftKey&&document.activeElement===last){ev.preventDefault();first.focus();}
  else if(!box.contains(document.activeElement)){ev.preventDefault();first.focus();}}
+// The in-page failure-log viewer (issue #193): an attention-state
+// card's diagnostic, fetched from the same route the JSON API serves
+// (`/api/items/{item}/failure-log`) and rendered here — the route's
+// terminal-spans slice and the anchored run-log window, names only:
+// the page never sees a filesystem path. "older lines…" pages back
+// one window through the same route (`?offset=`); a rotated or
+// deleted log is announced in the alert region, never silently empty.
+let failLogState={item:null,end:null};
+let failLogLastWindow=null;
+let failLogLastFocus=null;
+function failLogSliceRow(sl){const lines=(sl.lines||[]).join('\n');
+const title=sl.source==='trace_spans'?'terminal spans (the evidence the fold read)':'run log · '+esc(sl.name||'')
++(sl.size!=null?' <span class="dim">· showing bytes '+esc(sl.offset)+'–'+esc(sl.next_offset)+' of '+esc(sl.size)+'</span>':'');
+return '<div class="dim" style="margin-top:6px">'+title+'</div>'+
+'<pre style="font-size:11px;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-word">'+esc(lines)+'</pre>';}
+function renderFailLog(item,d){
+ if(item!==failLogState.item)return; // a stale answer for another subject
+ document.getElementById('failLogMeta').textContent='state '+(d.state||'—')
+  +(d.failure_reason?' · reason '+String(d.failure_reason).replace(/_/g,' '):'')
+  +(d.failed_step?' · step '+String(d.failed_step).replace(/_/g,' '):'')
+  +(d.truncated?' · older content exists, page back for it':'');
+ const warn=document.getElementById('failLogWarn');
+ warn.innerHTML=(d.missing||[]).map(m=>'<div class="warnbar" role="alert">⚠ '
+  +esc(m.name||'the run log')+' is missing: '+esc(m.reason||'not on the store')+'</div>').join('');
+ const slices=(d.log_slices||[]);
+ document.getElementById('failLogBody').innerHTML=
+  slices.length?slices.map(failLogSliceRow).join(''):'<span class="dim">no slices served — see the alert above</span>';
+ failLogLastWindow=slices.find(s => s.source==='run_log')||null;
+ document.getElementById('failLogOlder').style.display=(failLogLastWindow&&failLogLastWindow.before)?'':'none';}
+async function loadFailLog(){const item=failLogState.item;if(!item)return;
+ document.getElementById('failLogBody').innerHTML='<span class="dim">loading…</span>';
+ try{const endQ=failLogState.end!=null?'?offset='+failLogState.end:'';
+  const res=await fetch('/api/items/'+encodeURIComponent(item)+'/failure-log'+endQ,{cache:'no-store'});
+  if(!res.ok)throw new Error('HTTP '+res.status);
+  const d=await res.json();renderFailLog(item,d);}
+ catch(e){document.getElementById('failLogWarn').innerHTML=
+  '<div class="warnbar" role="alert">failure-log fetch failed: '+esc(String(e))+'</div>';
+  document.getElementById('failLogBody').textContent='';}}
+function openFailLogDrawer(item){
+ stopStage(); // one drawer at a time — the stage drawer's trap and this one cannot fight (issue #236 pattern)
+ failLogState={item,end:null};failLogLastWindow=null;
+ document.getElementById('failLogTitle').textContent='failure log · '+item;
+ document.getElementById('failLogMeta').textContent='';
+ document.getElementById('failLogWarn').innerHTML='';
+ document.getElementById('failLogBody').innerHTML='<span class="dim">loading…</span>';
+ document.getElementById('failLogOlder').style.display='none';
+ failLogLastFocus=document.activeElement;
+ const box=document.getElementById('failLogBox');
+ box.style.display='';issueFocus(box);loadFailLog();}
+function stopFailLog(){
+ document.getElementById('failLogBox').style.display='none';failLogState={item:null,end:null};failLogLastWindow=null;
+ if(failLogLastFocus){failLogLastFocus.focus();failLogLastFocus=null;}}
+function failLogTrap(ev){const box=document.getElementById('failLogBox');
+ if(box.style.display==='none')return;
+ if(ev.key==='Escape'){stopFailLog();return;}
+ if(ev.key!=='Tab')return;
+ const els=focusablesIn(box);if(!els.length)return;
+ const first=els[0],last=els[els.length-1];
+ if(ev.shiftKey&&document.activeElement===first){ev.preventDefault();last.focus();}
+ else if(!ev.shiftKey&&document.activeElement===last){ev.preventDefault();first.focus();}
+ else if(!box.contains(document.activeElement)){ev.preventDefault();first.focus();}}
+function initFailLogEvents(){
+ document.getElementById('failLogClose').addEventListener('click',stopFailLog);
+ document.getElementById('failLogOlder').addEventListener('click',function(){
+  // The page-back re-asks the same route ending at the shown
+  // window's start offset; the route answers the window before it —
+  // the full log one window at a time (issue #193).
+  const start=failLogLastWindow?failLogLastWindow.offset:null;
+  if(start==null)return;
+  failLogState={item:failLogState.item,end:start};
+  loadFailLog();});
+ const box=document.getElementById('failLogBox');
+ box.addEventListener('keydown',failLogTrap);
+ const el=document.getElementById('workitems');
+ el.addEventListener('click',function(e){const t=e.target;const btn=t&&t.closest?t.closest('button[data-faillog]'):null;
+  if(btn)openFailLogDrawer(btn.getAttribute('data-faillog'));});}
 let stageLastFocus=null;
 const stageFilterChanged=debounce(function(){stageState.cursor=null;stageState.items=[];loadStage(true);},STAGE_DEBOUNCE_MS);
 // The list keyboard navigation (issue #236): ArrowUp/ArrowDown walk a
@@ -443,6 +528,7 @@ renderPipelines(list,loopGroups);}catch(e){document.getElementById('pipelines').
 poll();
 pollItems();setInterval(pollItems,5000);
 initStageEvents();
+initFailLogEvents();
 initRetryEvents();
 pollScorecards();setInterval(pollScorecards,5000);
 pollMetrics();setInterval(pollMetrics,5000);

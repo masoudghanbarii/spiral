@@ -598,6 +598,15 @@ reviewers = []
 # off state, a logging-setup failure is recorded and survived). Every
 # other limit is untouched.
 
+# issue #193: the ratchet moves for the failure-log surfaces — the four
+# test suites (the anchored-window and name-resolution contract in
+# spiral-store, the fold's failure_log field, the app-mode fold, the
+# server's endpoint trio, the egui panel and the dashboard's page
+# contract) add 50 panicking calls, all test verdicts; the production
+# paths stay fail-soft (the reader, the fold and the route answer
+# missing logs and unwritable homes as Results and findings — never a
+# panic). Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -605,8 +614,8 @@ limit = 49
 since = "2026-12-16T08:29:01Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4184
-since = "2026-12-16T12:10:00Z"
+limit = 4234
+since = "2026-12-16T12:44:38Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

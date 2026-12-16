@@ -777,6 +777,16 @@ fn test_route_permission_table_covers_every_route_class() {
         (p.action, p.resource, p.item.as_deref()),
         ("read", "runs", Some("o/r#1"))
     );
+    // The failure-log route (issue #193): the failed run's diagnostic
+    // log, read-scoped under `runs` — the same bytes the log
+    // retrieval route guards, named by the item's terminal spans.
+    let p = check("GET", "/api/items/o%2Fr%23193/failure-log", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "runs", Some("o/r#193"))
+    );
+    // And only reads: the POST on the same path is not in the table.
+    assert!(server::route_permission("POST", "/api/items/o%2Fr%23193/failure-log", "").is_none());
     // The trigger rules' CRUD (issue #131): reads are `read:triggers`,
     // every write route is `write:triggers`, item-less (the body names
     // the rule id).

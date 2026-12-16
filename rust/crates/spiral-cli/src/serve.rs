@@ -2417,6 +2417,146 @@ fn api_item_trace(options: &Options, item_text: &str) -> Vec<u8> {
     )
 }
 
+/// The failure-log route's own read cap (issue #193): one anchored
+/// window of the failed run's log is at most 512 KiB of complete lines
+/// ending at the file's end — the outcome region, never the whole log
+/// inline. Older lines page back one window at a time (`?offset=`),
+/// the full-log fallback.
+const FAILURE_LOG_CAP_BYTES: u64 = 512 * 1024;
+
+/// The terminal-evidence slice's span budget (issue #193): the item's
+/// last spans served as the trace-lines slice — the span count is
+/// bounded, not the bytes, so a large `attrs` payload cannot bloat the
+/// answer; the viewer renders what a scorecard row shows anyway.
+const FAILURE_TERMINAL_SPANS: usize = 40;
+
+/// GET /api/items/{item}/failure-log (issue #193) — one work item's
+/// failure diagnostic, the dashboard's in-page viewer data: the
+/// canonical run-log name the item's terminal spans record
+/// (`view.failure_log`), the item's failure reason, and the log
+/// slices that name resolves to —
+///
+/// * `trace_spans`: the item's last [`FAILURE_TERMINAL_SPANS`] spans,
+///   one rendered JSON object per line — the terminal evidence the
+///   failure reason and the log name come from; anchored to the
+///   item's terminal spans, not to any byte prefix.
+/// * `run_log`: one anchored window of the run's log file
+///   (`spiral_store::run_logs::anchored_tail`) — the last
+///   [`FAILURE_LOG_CAP_BYTES`] of complete lines at the file's end,
+///   or, with a `?offset=` query (the page-back), ending there.
+///
+/// A log name that resolves to no file on the store (rotated or
+/// deleted) is named in `missing` instead of being served — the
+/// "clear error" the route owes. The response never carries a
+/// filesystem path: names only, resolved server-side. The same
+/// `failure_log` view field drives this endpoint, the dashboard and
+/// the desktop's panel.
+fn api_item_failure_log(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let trace = store.read_item(&item);
+    let view = spiral_core::state::fold(&trace.spans);
+    let state = serde_json::to_value(view.state).unwrap_or(Value::Null);
+    let Some(name) = view.failure_log.clone() else {
+        return json(
+            404,
+            serde_json::json!({"error": "no_failure_log",
+                "message": format!("{item_text}: no failure log was recorded for this item's state")}),
+        );
+    };
+    // The page-back anchor (`?offset=`): the window's end offset the
+    // panel asked for; garbage sits ignored and the answer anchors at
+    // the file's end.
+    let end = parse_query(query)
+        .iter()
+        .find(|(key, _)| key == "offset")
+        .and_then(|(_, value)| value.parse::<u64>().ok());
+    let mut slices = Vec::new();
+    // The terminal evidence (issue #193): the item's last spans, one
+    // rendered object per line — where the failure reason and the log
+    // name were read from.
+    let total = trace.spans.len();
+    let from = total.saturating_sub(FAILURE_TERMINAL_SPANS);
+    let trace_lines: Vec<String> = trace.spans[from..]
+        .iter()
+        .map(|span| serde_json::to_string(span).unwrap_or_default())
+        .collect();
+    let trace_truncated = from > 0;
+    slices.push(serde_json::json!({
+        "source": "trace_spans",
+        "offset": from,
+        "next_offset": total,
+        "truncated": trace_truncated,
+        "lines": trace_lines,
+    }));
+    // The run-log window: the file the terminal spans' `attrs.log`
+    // named, resolved through the store's `logs/runs/` area only.
+    let mut truncated = trace_truncated;
+    let mut missing = Vec::new();
+    match run_logs::find_log_by_name(store.home(), &name) {
+        Some(log) => match run_logs::anchored_tail(&log, end, FAILURE_LOG_CAP_BYTES) {
+            Ok(window) => {
+                let window_truncated = window.before || window.end < window.size;
+                slices.push(serde_json::json!({
+                    "source": "run_log",
+                    "name": window.name,
+                    "offset": window.start,
+                    "next_offset": window.end,
+                    "size": window.size,
+                    "before": window.before,
+                    "truncated": window_truncated,
+                    "lines": window.lines,
+                }));
+                truncated = trace_truncated || window_truncated;
+            }
+            Err(e) => missing.push(serde_json::json!({
+                "name": name, "reason": format!("log read: {e}")
+            })),
+        },
+        None => missing.push(serde_json::json!({
+            "name": name,
+            "reason": "no file on the store's logs/runs area (rotated or deleted)",
+        })),
+    }
+    json(
+        200,
+        serde_json::json!({
+            "item": item.to_string(),
+            "state": state,
+            "failure_reason": view.failure_reason,
+            "failed_step": view.failed_step,
+            "failure_log": name,
+            "log_slices": slices,
+            "truncated": truncated,
+            "missing": missing,
+        }),
+    )
+}
+
 /// The trace-store home of an [`Options`] (the routes' shared
 /// resolution: an explicit home wins, else the SPIRAL_HOME default);
 /// `pub` because the serve boot's observability half shares it.
@@ -4932,6 +5072,19 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     field_scope: true,
                 });
             }
+            // The failure-log route (issue #193): one work item's
+            // failed/parked/rolled-back run's diagnostic log. The bytes
+            // are the same run-log bytes the `runs` scope guards, resolved
+            // by the log name the item's terminal spans record.
+            if let Some(item) = item_segment(path, "/api/items/", "/failure-log") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "runs",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
             None
         }
     }
@@ -5865,6 +6018,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_run_logs(options, &item, &query) // issue #124
     } else if let Some(item) = item_segment(&path, "/api/items/", "/trace") {
         api_item_trace(options, &item) // issue #124
+    } else if let Some(item) = item_segment(&path, "/api/items/", "/failure-log") {
+        api_item_failure_log(options, &item, &query) // issue #193
     } else if path == "/api/triggers" {
         api_triggers(options) // issue #131
     } else if path == "/api/batch" {

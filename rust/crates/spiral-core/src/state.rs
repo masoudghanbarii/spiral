@@ -284,6 +284,21 @@ pub struct ItemView {
     /// real failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_step: Option<String>,
+    /// The canonical run-log name the item's newest stop is diagnosed
+    /// in (issue #193): `attrs.log` of the `run_started` span that
+    /// recorded the stop's run — the name the failure-log route and
+    /// the app's failure panel resolve under the store's `logs/runs/`
+    /// area, so no surface ever reconstructs a path. For `Failed`,
+    /// `Interrupted` and `Partial` it is the run the newest stop
+    /// belongs to; for `Parked` and `RolledBack` — the attention
+    /// states without a stop-run behind them — the newest run's log
+    /// (the run whose work the rollback undrew, or whose stop parked
+    /// the item). `None` for every other state, when no run carried a
+    /// log name (a `pre-#124` trace, backfill out of scope), or when
+    /// the item is mid-build after a failed round. Empty means no
+    /// field; the JSON never serialises a guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_log: Option<String>,
     /// Count of `ci_feedback_retried` spans (issue #212): the CI
     /// failure feedback loop's revise rounds this item's PRs have
     /// spent. The per-PR round limit counts per SHA in
@@ -382,6 +397,12 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // surfaced for review, never silently a success.
     let mut in_run_action_failed = false;
     let mut in_run_action_ambiguous = false;
+    // The failure-log bookkeeping (issue #193): `attrs.log` of every
+    // `run_started`, by run — the fold's only source for where a run's
+    // diagnostic log lives — and the run the newest stop-setting span
+    // names (the spans that move the state to a stop state).
+    let mut run_log_names: BTreeMap<u64, String> = BTreeMap::new();
+    let mut stop_run: Option<u64> = None;
     let mut last_ts_key: Option<TsKey> = None;
 
     for span in spans {
@@ -402,6 +423,15 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         if let Some(run) = span.run {
             if !view.runs.contains(&run) {
                 view.runs.push(run);
+            }
+            // The run's own record of its diagnostic log (issue #193):
+            // `attrs.log` of the `run_started` that opened the run —
+            // a later record for the same run number replaces the
+            // earlier one (the newest start wins the name).
+            if span.kind == "run_started" {
+                if let Some(name) = attr_str(&span.attrs, "log") {
+                    run_log_names.insert(run, name);
+                }
             }
         }
         // The item reference of the folds' spans.
@@ -476,6 +506,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 Some("failed") => {
                     view.action_failures += 1;
                     in_run_action_failed = true;
+                    stop_run = span.run;
                     if state == Some(ItemState::Building) {
                         state = Some(ItemState::Failed);
                     }
@@ -604,6 +635,10 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 // `Building`, the unmasked success-with-PR case) leaves
                 // the state unchanged.
                 let status = span.attrs.get("status").and_then(Value::as_str);
+                // Every finish is potentially the newest stop's
+                // evidence (issue #193): the failure log anchors on the
+                // run the finish names, whatever the status folds to.
+                stop_run = span.run;
                 if status_success && !pr_seen && !in_run_action_failed && !in_run_action_ambiguous {
                     state = Some(ItemState::Answered);
                 } else if status == Some("split")
@@ -642,6 +677,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // commits from an earlier round, and that work is not
             // empty.
             "empty_run" => {
+                stop_run = span.run;
                 if state == Some(ItemState::Building) {
                     state = Some(ItemState::Failed);
                 }
@@ -652,6 +688,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // precedent. Only a `Building` item flips, for the same
             // reason the empty-run gate only flips one.
             "anti_churn" => {
+                stop_run = span.run;
                 if state == Some(ItemState::Building) {
                     state = Some(ItemState::Failed);
                 }
@@ -663,6 +700,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // one: an item already verifying carries an earlier
             // round's real work.
             "diff_size_exceeded" => {
+                stop_run = span.run;
                 if state == Some(ItemState::Building) {
                     state = Some(ItemState::Failed);
                 }
@@ -674,6 +712,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // same reason every gate only flips one: an item already
             // verifying carries an earlier round's real work.
             "commit_attribution_violation" => {
+                stop_run = span.run;
                 if state == Some(ItemState::Building) {
                     state = Some(ItemState::Failed);
                 }
@@ -686,6 +725,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // item anyway, and the span names why.
             "permission_denied" => {
                 view.permission_denials += 1;
+                stop_run = span.run;
                 if state == Some(ItemState::Building) {
                     state = Some(ItemState::Failed);
                 }
@@ -897,6 +937,30 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         Some(ItemState::Interrupted) => view.failure_reason = Some("interrupted".into()),
         Some(ItemState::Partial) => view.failure_reason = Some("split".into()),
         _ => {}
+    }
+    // The failure log's name (issue #193), read after the span loop in
+    // the same one place: the attention states carry the canonical log
+    // name their surfaces resolve, everything else — a mid-build item
+    // after a failed round, a delivered or answered one — names none.
+    if matches!(
+        state,
+        Some(ItemState::Failed)
+            | Some(ItemState::Interrupted)
+            | Some(ItemState::Partial)
+            | Some(ItemState::Parked)
+            | Some(ItemState::RolledBack)
+    ) {
+        // The stop's own run anchors the stops with a run behind them;
+        // `Parked` and `RolledBack` have no stop-run to name (a denial
+        // ran nothing, a rollback is the deploy's undo) and anchor on
+        // the newest run — the run whose work rolled back or whose
+        // stop parked the item.
+        let run = match state {
+            Some(ItemState::Parked) | Some(ItemState::RolledBack) => None,
+            _ => stop_run,
+        }
+        .or_else(|| view.runs.last().copied());
+        view.failure_log = run.and_then(|run| run_log_names.get(&run).cloned());
     }
     view.state = state;
     view

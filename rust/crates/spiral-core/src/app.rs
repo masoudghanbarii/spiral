@@ -963,6 +963,13 @@ pub const TAIL_INTERVAL_SECONDS: u64 = 1;
 /// catches up over later reads.
 pub const TAIL_MAX_BYTES: u64 = 65_536;
 
+/// The failure panel's read cap (issue #193): one anchored window of
+/// the failed run's log is at most 512 KiB of complete lines ending at
+/// the file's end — the run's own outcome region, never the file's
+/// whole content inline. Older lines page back one window at a time
+/// (`Msg::FailureLogBack`), the full-log fallback.
+pub const FAILURE_SLICE_BYTES: u64 = 512 * 1024;
+
 /// How many transcript blocks the app keeps in memory (ADR-0001 A4):
 /// at most the *last* 2000, so following an unbounded log bounds also
 /// the viewer.
@@ -1031,6 +1038,15 @@ pub struct RunView {
     /// The blocks folded open past [`PREVIEW_LINES`], by
     /// [`run_block_id`] (ADR-0001 A4's "Show more").
     pub expanded: std::collections::HashSet<u64>,
+    /// The failure-log window (issue #193): the anchored read of the
+    /// run log the item's fold `failure_log` names — `None` until the
+    /// worker answers, then the panel paints from it (auto-opened when
+    /// the run failed, per [`RunView::failure_open`]).
+    pub failure: Option<FailureSlice>,
+    /// Whether the failure panel shows its lines (issue #193): the
+    /// first slice of a failed run opens it (`FailureSlice`'s auto-open
+    /// rule in the fold); a collapse is the operator's explicit fold.
+    pub failure_open: bool,
 }
 
 impl Default for RunView {
@@ -1047,6 +1063,8 @@ impl Default for RunView {
             snapshot: None,
             dropped: 0,
             expanded: Default::default(),
+            failure: None,
+            failure_open: false,
         }
     }
 }
@@ -1094,6 +1112,41 @@ pub fn run_heading(run: Option<u64>) -> String {
         Some(run) => format!("Run {run} transcript"),
         None => "Transcript".to_string(),
     }
+}
+
+/// One answer from the worker to a failure-log effect (issue #193):
+/// an anchored window of the failed run's log, read with
+/// `spiral-store`'s `anchored_tail` — the complete lines of the last
+/// [`FAILURE_SLICE_BYTES`] of the file (the outcome region, never the
+/// whole log inline), or, after a page-back, the window ending at a
+/// requested offset. The worker only resolves bytes; the fold decides
+/// what shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailureSlice {
+    /// The item the read was for — the fold drops answers of any
+    /// other subject.
+    pub item: ItemRef,
+    /// The log's bare file name — the name the terminal spans record,
+    /// never a path.
+    pub name: String,
+    /// Whether the log file exists. `false` means the name could not
+    /// be resolved to a file under the store (rotated, deleted, or the
+    /// item's trace predates the field) and the panel says so.
+    pub found: bool,
+    /// The window's complete lines, oldest first.
+    pub lines: Vec<String>,
+    /// The byte offset of the window's first complete line; `0` when
+    /// the window starts at the file's start.
+    pub start: u64,
+    /// The byte offset past the window's last complete line.
+    pub end: u64,
+    /// The whole file's byte size, so the panel can say where the
+    /// shown window sits.
+    pub size: u64,
+    /// Complete lines exist before this window — the "older lines"
+    /// page-back is available. This is the full-log fallback: one
+    /// window at a time, never the whole file at once.
+    pub before: bool,
 }
 
 /// How one block's body paints under its header (ADR-0001 A4,
@@ -1148,6 +1201,36 @@ fn run_effect(state: &AppState) -> Vec<Effect> {
         }],
         _ => Vec::new(),
     }
+}
+
+/// The failure panel's one read (issue #193): the detail's
+/// `failure_log` name, read once the run view has not shown it yet.
+/// A same-name slice already shown (a page-back's window) survives a
+/// detail refresh — re-reading would jump the panel back to the tail.
+fn failure_effect(state: &AppState) -> Vec<Effect> {
+    let Some(item) = state.selected.clone() else {
+        return Vec::new();
+    };
+    let Some(name) = state
+        .detail
+        .as_ref()
+        .and_then(|detail| detail.view.failure_log.clone())
+    else {
+        return Vec::new();
+    };
+    let shown = state
+        .run
+        .failure
+        .as_ref()
+        .is_some_and(|slice| slice.name == name);
+    if shown {
+        return Vec::new();
+    }
+    vec![Effect::FailureLog {
+        item,
+        name,
+        end: None,
+    }]
 }
 
 /// Is the selected item live (ADR-0001 A4: it builds or verifies)? The
@@ -1706,6 +1789,21 @@ pub enum Msg {
     /// new lines for the run it was asked for. The fold parses the
     /// lines, appends the blocks and records the new offset.
     RunTailLoaded(RunTail),
+    /// `Effect::FailureLog` finished (issue #193): the anchored window
+    /// of the failed run's log. The fold installs it into the run view
+    /// and auto-opens the panel on the first slice of a failed run;
+    /// a missing log answers `found: false` and the panel says so.
+    FailureLogLoaded(Box<FailureSlice>),
+    /// The operator clicked the failure panel's header (issue #193):
+    /// fold or unfold the shown window. The panel auto-opens on the
+    /// first slice of a failed run ([`Msg::FailureLogLoaded`]); this
+    /// is the one-click open of the other attention states, and the
+    /// collapse.
+    FailureLogToggle,
+    /// The operator clicked the failure panel's "older lines" toggle
+    /// (issue #193): page back one window from the slice's `start` —
+    /// the full-log fallback, one window at a time.
+    FailureLogBack,
     /// The operator opened the command palette ([A5], issue #31): a
     /// fresh palette over whatever was there.
     OpenPalette,
@@ -1923,6 +2021,23 @@ pub enum Effect {
         run: u64,
         /// The byte offset to resume from.
         offset: u64,
+    },
+    /// Read one anchored window of a failed run's log (issue #193):
+    /// the bare name the item's fold `failure_log` recorded, resolved
+    /// with `find_log_by_name` and read with `anchored_tail` — the
+    /// last [`FAILURE_SLICE_BYTES`] of the file ending at the file's
+    /// end, or, with an `end` offset, ending there (the "older lines"
+    /// page-back, the full-log fallback one window at a time).
+    /// Answered with `Msg::FailureLogLoaded`.
+    FailureLog {
+        /// The item the panel shows.
+        item: ItemRef,
+        /// The log's bare name — the fold's `failure_log` field, never
+        /// a path (the worker refuses to walk one).
+        name: String,
+        /// The window's end offset, when paging back; `None` anchors
+        /// at the file's end.
+        end: Option<u64>,
     },
     // -- Human actions (ADR-0001 A5, issue #31). Every action lands on
     // -- GitHub and comes back through the normal event stream (D3); the
@@ -2415,11 +2530,17 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.expanded.clear();
             // An open Run tab catches up right away: the detail's first
             // answer after selecting (or a run that just changed).
-            if state.tab == InspectorTab::Run {
+            let mut effects = if state.tab == InspectorTab::Run {
                 run_effect(state)
             } else {
                 Vec::new()
-            }
+            };
+            // The failure panel (issue #193): the detail's attention
+            // state carries the canonical log name; the first detail
+            // that names a log the run view has not shown yet asks for
+            // its anchored slice.
+            effects.extend(failure_effect(state));
+            effects
         }
         Msg::ToggleRowExpanded(id) => {
             if !state.expanded.remove(&id) {
@@ -2444,6 +2565,31 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::RunTailLoaded(tail) => fold_run_tail(state, tail),
+        Msg::FailureLogLoaded(slice) => fold_failure_log(state, *slice),
+        Msg::FailureLogToggle => {
+            state.run.failure_open = !state.run.failure_open;
+            Vec::new()
+        }
+        Msg::FailureLogBack => {
+            let Some(slice) = state.run.failure.as_ref() else {
+                return Vec::new();
+            };
+            // Page back one window from the shown slice's start; an
+            // anchor with nothing before it returns itself (the panel
+            // hides the toggle then).
+            if !slice.before {
+                return Vec::new();
+            }
+            let Some(item) = state.selected.clone() else {
+                return Vec::new();
+            };
+            let effect = Effect::FailureLog {
+                item,
+                name: slice.name.clone(),
+                end: Some(slice.start),
+            };
+            vec![effect]
+        }
         Msg::OpenPalette => {
             // A fresh palette: whatever was typed or staged before does
             // not survive the reopen.
@@ -3177,6 +3323,29 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
         state.run.dropped += drop as u64;
     }
     state.run.tail_offset = tail.offset;
+    Vec::new()
+}
+
+/// The failure panel's fold (issue #193): install the answered window
+/// behind the selected item, dropping any other subject's answer, and
+/// auto-open it the first time the panel of a failed item gets its
+/// slice — the panel is one-click for the other attention states. A
+/// `found: false` answer (rotated, deleted, or the name unresolved)
+/// installs as the shown slice too: the panel says the log is gone
+/// instead of re-reading it forever.
+fn fold_failure_log(state: &mut AppState, slice: FailureSlice) -> Vec<Effect> {
+    if state.selected.as_ref() != Some(&slice.item) {
+        return Vec::new();
+    }
+    let failed = state
+        .detail
+        .as_ref()
+        .is_some_and(|detail| detail.view.state == Some(ItemState::Failed));
+    let first = state.run.failure.is_none();
+    if first && failed {
+        state.run.failure_open = true;
+    }
+    state.run.failure = Some(slice);
     Vec::new()
 }
 

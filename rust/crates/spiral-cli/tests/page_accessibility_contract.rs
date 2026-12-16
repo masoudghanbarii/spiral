@@ -151,3 +151,55 @@ fn the_pipelines_section_reads_the_control_plane() {
         assert!(text.contains(needle), "the page misses {needle}");
     }
 }
+
+/// The in-page failure-log viewer (issue #193): a failed (or parked,
+/// rolled back, interrupted, partial) card's `failure log` button opens
+/// a focus-trapped dialog whose content is fetched through the item's
+/// JSON route — never a filesystem path — with a page-back that
+/// re-queries the same route at the shown window's start offset and an
+/// alert line when the store no longer holds the log.
+#[test]
+fn the_failure_log_viewer_opens_as_a_trapped_dialog_on_the_route() {
+    let text = page();
+    // The card-level entry: a real, non-submit button carrying the
+    // item key; the delegated click resolves it (no inline handler).
+    for needle in [
+        "data-faillog=",
+        "closest('button[data-faillog]')",
+        "openFailLogDrawer(btn.getAttribute('data-faillog'))",
+    ] {
+        assert!(text.contains(needle), "the page misses {needle}");
+    }
+    // The dialog semantics: labelled, modal, focus-restoring.
+    for needle in [
+        "id=\"failLogBox\"",
+        "role=\"dialog\" aria-modal=\"true\"",
+        "aria-labelledby=\"failLogTitle\"",
+        "aria-describedby=\"failLogMeta\"",
+        "function stopFailLog(",
+        "failLogLastFocus.focus()",
+    ] {
+        assert!(text.contains(needle), "the page misses {needle}");
+    }
+    // The content comes from the route (the item key is encoded), and
+    // the page-back re-asks it with the shown window's start offset:
+    // the full log arrives one window at a time, never a file path.
+    for needle in [
+        "fetch('/api/items/'+encodeURIComponent(item)+'/failure-log'+endQ",
+        "'?offset='+failLogState.end",
+        "failLogLastWindow.offset",
+        "loadFailLog()",
+    ] {
+        assert!(text.contains(needle), "the page misses {needle}");
+    }
+    // The keyboard contract mirrors the stage drawer: the trap on the
+    // dialog, Escape to close, and the close button is a real button.
+    for needle in ["function failLogTrap(", "'Escape'", "id=\"failLogClose\""] {
+        assert!(text.contains(needle), "the page misses {needle}");
+    }
+    // A log the store has rotated away is announced, not swallowed:
+    // the missing entry renders into the alert region.
+    for needle in ["d.missing||[]", "is missing: ", "role=\"alert\""] {
+        assert!(text.contains(needle), "the page misses {needle}");
+    }
+}
