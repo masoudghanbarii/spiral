@@ -340,6 +340,12 @@ pub struct SchedItem {
     /// scheduler never overrides an explicit order.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force: bool,
+    /// The runner fleet the item's work resolves onto (issue #184), the
+    /// fold's own record (`attrs.runner` of the queued or start span).
+    /// `None` when nothing named one: a fleet-less job is capped under
+    /// no declared fleet — exactly its pre-#184 posture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
 }
 
 impl SchedItem {
@@ -353,6 +359,7 @@ impl SchedItem {
             last_activity: view.last_ts.clone(),
             state: view.state,
             force: view.force_started,
+            runner: view.runner.clone(),
         }
     }
 }
@@ -408,6 +415,14 @@ pub struct Plan {
     /// configured group, `0` included — the snapshot reads it plain).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub group_usage: BTreeMap<String, usize>,
+    /// The per-fleet usage after this pass's dispatches (issue #184):
+    /// one entry per declared capped fleet — `0` included, the same
+    /// plain read the groups' snapshot carries — the in-flight count
+    /// the pass started with plus the jobs it scheduled onto the fleet.
+    /// Empty when no fleet cap is configured at all, so a cap-less
+    /// deployment's plans serialise byte-identically.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fleet_usage: BTreeMap<String, usize>,
 }
 
 impl Plan {
@@ -452,7 +467,8 @@ fn item_resolved(blocker: Option<&SchedItem>, config: &SchedulingConfig) -> bool
 }
 
 /// One plan pass (issue #242): rank the waiting line, defer the
-/// dependency-blocked, cap the groups, park the retry-spent.
+/// dependency-blocked, cap the groups and the fleets, park the
+/// retry-spent.
 ///
 /// `waiting` is the line the scheduler plans (the runner pass reads the
 /// waiting jobs' items from the fold); `fleet` is the folded state of
@@ -461,12 +477,18 @@ fn item_resolved(blocker: Option<&SchedItem>, config: &SchedulingConfig) -> bool
 /// that are in flight right now (the caller's queue's current run; the
 /// folded `Building`/`Verifying`/`ReviewPending` items outside the
 /// waiting line join the count, the fold being where a parallel
-/// executor's flight shows).
+/// executor's flight shows). `config` is the scheduler's own table,
+/// and `fleet_caps` the declared fleets' concurrent-run ceilings
+/// (issue #184, the `[[runner_fleets]].max_concurrent` reads): a
+/// waiting job whose resolved fleet is at its ceiling is deferred, not
+/// emitted — in-flight counts before the pass, the pass's own
+/// dispatches after it.
 pub fn plan(
     waiting: &[SchedItem],
     fleet: &BTreeMap<String, SchedItem>,
     running: &[String],
     config: &SchedulingConfig,
+    fleet_caps: &BTreeMap<String, usize>,
 ) -> Plan {
     let mut plan = Plan {
         considered: waiting.len(),
@@ -475,6 +497,7 @@ pub fn plan(
         defer: Vec::new(),
         park: Vec::new(),
         group_usage: config.groups.keys().map(|name| (name.clone(), 0)).collect(),
+        fleet_usage: fleet_caps.keys().map(|name| (name.clone(), 0)).collect(),
     };
 
     // The waiting items, deduplicated by reference (one item may wait
@@ -508,15 +531,27 @@ pub fn plan(
 
     // The groups' starting usage: what is in flight counts against the
     // cap before this pass dispatches anything. A running item whose
-    // labels read no group (a label-less run) caps nothing.
+    // labels read no group (a label-less run) caps nothing. The fleets'
+    // starting usage (issue #184) reads the same way, but only the
+    // *capped* fleets get entries — an uncapped fleet caps nothing and
+    // naming it would change the pre-#184 plan's serialisation for no
+    // cap's sake.
     for reference in &in_flight {
         let Some(item) = fleet.get(reference) else {
             continue;
         };
-        let Some((name, _)) = config.group_of(&item.labels) else {
-            continue;
-        };
-        *plan.group_usage.entry(name.to_string()).or_insert(0) += 1;
+        if let Some((name, _)) = config.group_of(&item.labels) {
+            *plan.group_usage.entry(name.to_string()).or_insert(0) += 1;
+        }
+        if let Some(runner) = item
+            .runner
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .filter(|name| fleet_caps.contains_key(*name))
+        {
+            *plan.fleet_usage.entry(runner.to_string()).or_insert(0) += 1;
+        }
     }
 
     // Pass one: park the retry-spent, defer the dependency-blocked.
@@ -586,6 +621,15 @@ pub fn plan(
         let group = config
             .group_of(&item.labels)
             .map(|(name, _)| name.to_string());
+        // The job's own fleet stamp (issue #184): the declared fleet the
+        // pass may emit it to — a name no declaration caps is fleet-free.
+        let fleet_name = item
+            .runner
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .filter(|name| fleet_caps.contains_key(*name))
+            .map(String::from);
         // A forced item also passes the cap — the operator's order is
         // not a group's line.
         if let Some(group) = group.as_ref().filter(|_| !item.force) {
@@ -602,6 +646,24 @@ pub fn plan(
                 continue;
             }
             *plan.group_usage.entry(group.clone()).or_insert(0) += 1;
+        }
+        // The fleet's ceiling (issue #184): a declared `max_concurrent`
+        // consulted exactly as the groups are — in-flight counts before
+        // the pass, this pass's dispatches after it, and a force-started
+        // job passes as always. The verdict names the fleet, so the
+        // decision record (and the human reading it) sees the runner
+        // pool that held the job back.
+        if let Some(runner) = fleet_name.as_ref().filter(|_| !item.force) {
+            let cap = fleet_caps.get(runner).copied().unwrap_or(0);
+            let used = plan.fleet_usage.get(runner).copied().unwrap_or(0);
+            if used >= cap {
+                plan.defer.push(SchedVerdict {
+                    item: item.item.clone(),
+                    reason: format!("fleet '{runner}' at cap ({used}/{cap})"),
+                });
+                continue;
+            }
+            *plan.fleet_usage.entry(runner.clone()).or_insert(0) += 1;
         }
         plan.dispatch.push(SchedDispatch {
             item: item.item.clone(),
@@ -656,6 +718,12 @@ pub fn decided_span(plan: &Plan, ts: &str, factory: &str) -> Span {
             .collect::<Vec<_>>()),
     );
     attrs.insert("group_usage".into(), json!(plan.group_usage));
+    // The per-fleet usage (issue #184): consulted only where caps are
+    // declared — an empty map serialises nowhere, so a cap-less
+    // deployment's decision span is byte-identical to the pre-#184 one.
+    if !plan.fleet_usage.is_empty() {
+        attrs.insert("fleet_usage".into(), json!(plan.fleet_usage));
+    }
     Span::new(
         span_id("spiral", &format!("scheduling_decided|{signature}")),
         ts.to_string(),
@@ -701,9 +769,20 @@ pub fn parked_span(item: &ItemRef, retries: usize, limit: u32, ts: &str, factory
 
 #[cfg(test)]
 mod tests {
-    use super::plan as schedule;
     use super::*;
     use crate::span::ItemRef;
+
+    /// The tests' schedule read (the call sites predate the fleet caps):
+    /// the uncapped plan — no declared ceiling consults, exactly the
+    /// pre-#184 posture the non-cap tests pin.
+    fn schedule(
+        waiting: &[SchedItem],
+        fleet: &BTreeMap<String, SchedItem>,
+        running: &[String],
+        config: &SchedulingConfig,
+    ) -> Plan {
+        super::plan(waiting, fleet, running, config, &BTreeMap::new())
+    }
 
     /// The factory-side read of a test item ref.
     fn ref_of(text: &str) -> String {
@@ -1109,6 +1188,210 @@ mod tests {
         );
         assert_eq!(park.kind, "parked");
         assert_eq!(park.attrs["retries"], json!(2));
+    }
+
+    // ------------------------------------------------- the fleet caps (#184)
+
+    /// A runner fleet at its ceiling defers the next job (issue #184's
+    /// criterion): the fleet's cap is consulted exactly as the groups'
+    /// are — the in-flight membership counts first, one job dispatches,
+    /// its fleet-mate defers with the fleet named, and the usage reads
+    /// the same arithmetic the groups' does.
+    #[test]
+    fn the_fleet_cap_refuses_the_next_dispatch() {
+        let config = SchedulingConfig::default();
+        let caps = BTreeMap::from([("fleet-a".to_string(), 1usize)]);
+        let first = SchedItem {
+            runner: Some("fleet-a".to_string()),
+            ..item("a/b#40")
+        };
+        let second = SchedItem {
+            runner: Some("fleet-a".to_string()),
+            ..item("a/b#41")
+        };
+        let plan = super::plan(
+            &[first.clone(), second.clone()],
+            &fleet(&[]),
+            &[],
+            &config,
+            &caps,
+        );
+        assert_eq!(
+            plan.dispatch
+                .iter()
+                .map(|d| d.item.as_str())
+                .collect::<Vec<_>>(),
+            vec![first.item.as_str()],
+            "the first job emits"
+        );
+        let Some(defer) = plan.defer.iter().find(|v| v.item == second.item) else {
+            panic!("the fleet-mate defers");
+        };
+        assert_eq!(
+            defer.reason, "fleet 'fleet-a' at cap (1/1)",
+            "the cap names the fleet and the arithmetic: {}",
+            defer.reason
+        );
+        assert_eq!(plan.fleet_usage.get("fleet-a"), Some(&1));
+
+        // A raised cap takes both; the usage reads the pass's work.
+        let caps = BTreeMap::from([("fleet-a".to_string(), 2usize)]);
+        let plan = super::plan(
+            &[first.clone(), second.clone()],
+            &fleet(&[]),
+            &[],
+            &config,
+            &caps,
+        );
+        assert_eq!(plan.dispatch.len(), 2, "both jobs emit at cap 2");
+        assert_eq!(plan.fleet_usage.get("fleet-a"), Some(&2));
+        assert!(plan.defer.is_empty());
+    }
+
+    /// The in-flight run counts against its fleet's cap before the pass
+    /// dispatches anything (issue #184): the folded in-flight member's
+    /// own runner stamp seeds the usage, so the fleet-mate behind it
+    /// defers without the pass emitting anything.
+    #[test]
+    fn the_in_flight_run_counts_against_its_fleet_cap() {
+        let config = SchedulingConfig::default();
+        let caps = BTreeMap::from([("fleet-a".to_string(), 1usize)]);
+        let running = SchedItem {
+            runner: Some("fleet-a".to_string()),
+            state: Some(ItemState::Building),
+            ..item("a/b#42")
+        };
+        let waiting = SchedItem {
+            runner: Some("fleet-a".to_string()),
+            ..item("a/b#43")
+        };
+        let plan = super::plan(
+            std::slice::from_ref(&waiting),
+            &fleet(std::slice::from_ref(&running)),
+            std::slice::from_ref(&running.item),
+            &config,
+            &caps,
+        );
+        assert!(plan.dispatch.is_empty(), "at the cap nothing emits");
+        let Some(defer) = plan.defer.first() else {
+            panic!("the fleet-mate defers");
+        };
+        assert!(defer.reason.contains("fleet 'fleet-a'"), "{}", defer.reason);
+        assert_eq!(plan.fleet_usage.get("fleet-a"), Some(&1));
+    }
+
+    /// A force-started item passes the fleet cap too (issue #184): the
+    /// operator's order is not a fleet's line, exactly as it is not a
+    /// group's — the consult is skipped whole (gate and consumption
+    /// alike), so the forced job emits beside its fleet-mate while an
+    /// unforced pair at the same cap holds one back (the first test).
+    #[test]
+    fn a_forced_item_passes_the_fleet_cap() {
+        let config = SchedulingConfig::default();
+        let caps = BTreeMap::from([("fleet-a".to_string(), 1usize)]);
+        let forced = SchedItem {
+            runner: Some("fleet-a".to_string()),
+            force: true,
+            ..item("a/b#44")
+        };
+        let peer = SchedItem {
+            runner: Some("fleet-a".to_string()),
+            ..item("a/b#45")
+        };
+        let plan = super::plan(
+            &[forced.clone(), peer.clone()],
+            &fleet(&[]),
+            &[],
+            &config,
+            &caps,
+        );
+        assert_eq!(
+            plan.dispatch
+                .iter()
+                .map(|d| d.item.as_str())
+                .collect::<Vec<_>>(),
+            vec![forced.item.as_str(), peer.item.as_str()],
+            "the forced emit passes, and the group gate's shape keeps the \
+             peer free (nothing consumed)"
+        );
+        assert!(plan.defer.is_empty());
+    }
+
+    /// An uncapped (or fleet-less) job plans the pre-#184 line (issue
+    /// #184's additive rule): no cap consults, the usage map stays
+    /// empty, and the decided span carries no fleet key at all — a
+    /// cap-less deployment's decisions serialise byte-identically.
+    #[test]
+    fn an_uncapped_fleet_caps_nothing_and_serialises_not_at_all() {
+        let config = SchedulingConfig::default();
+        let stamped = SchedItem {
+            runner: Some("uncapped".to_string()),
+            ..item("a/b#46")
+        };
+        let fleetless = item("a/b#47");
+        let plan = super::plan(
+            &[stamped.clone(), fleetless.clone()],
+            &fleet(&[]),
+            &[],
+            &config,
+            &BTreeMap::new(),
+        );
+        assert_eq!(plan.dispatch.len(), 2, "both jobs emit");
+        assert!(plan.fleet_usage.is_empty(), "no cap, no usage named");
+
+        // A cap declared on another fleet only: the uncapped fleet's
+        // in-flight run stays out of the usage map — but the declared
+        // fleet itself reads plain (the groups' snapshot shape, 0
+        // included).
+        let caps = BTreeMap::from([("fleet-a".to_string(), 1usize)]);
+        let running = SchedItem {
+            runner: Some("uncapped".to_string()),
+            state: Some(ItemState::Building),
+            ..item("a/b#48")
+        };
+        let plan = super::plan(
+            std::slice::from_ref(&stamped),
+            &fleet(std::slice::from_ref(&running)),
+            std::slice::from_ref(&running.item),
+            &config,
+            &caps,
+        );
+        assert_eq!(plan.dispatch.len(), 1, "the uncapped fleet binds not");
+        assert_eq!(
+            plan.fleet_usage.get("fleet-a"),
+            Some(&0),
+            "the declared-but-unconsulted fleet reads plain"
+        );
+        assert!(!plan.fleet_usage.contains_key("uncapped"));
+
+        // The decided span names the usage only where caps are declared
+        // — an empty map serialises nowhere.
+        let quiet = decided_span(&plan, "2026-12-15T00:00:00Z", "test");
+        assert_eq!(quiet.attrs["fleet_usage"], json!({"fleet-a": 0}));
+        let caps_less = super::plan(
+            std::slice::from_ref(&stamped),
+            &fleet(&[]),
+            &[],
+            &config,
+            &BTreeMap::new(),
+        );
+        let quiet = decided_span(&caps_less, "2026-12-15T00:00:00Z", "test");
+        assert!(
+            !quiet.attrs.contains_key("fleet_usage"),
+            "a cap-less plan's span carries no fleet key"
+        );
+        let capped_plan = super::plan(
+            &[SchedItem {
+                runner: Some("fleet-a".to_string()),
+                ..item("a/b#49")
+            }],
+            &fleet(&[]),
+            &[],
+            &config,
+            &caps,
+        );
+        let loud = decided_span(&capped_plan, "2026-12-15T00:00:00Z", "test");
+        assert_eq!(loud.attrs["fleet_usage"], json!({"fleet-a": 1}));
     }
 
     /// The section's rule (issue #242's criterion): an invalid

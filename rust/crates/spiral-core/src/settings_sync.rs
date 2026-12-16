@@ -363,10 +363,12 @@ mod tests {
         .expect("the concurrency-only test factory parses");
         factory.runner_fleets = vec![
             RunnerFleet {
+                max_concurrent: None,
                 name: "core".into(),
                 members: vec!["a@spiral.dev".into()],
             },
             RunnerFleet {
+                max_concurrent: None,
                 name: "open".into(),
                 members: Vec::new(),
             },
@@ -506,6 +508,7 @@ mod tests {
         let mut definition = concurrency_only_definition();
         definition.max_simultaneous_runs = Some(2);
         definition.runner_fleets = vec![RunnerFleet {
+            max_concurrent: None,
             name: "core".into(),
             members: vec!["a@spiral.dev".into()],
         }];

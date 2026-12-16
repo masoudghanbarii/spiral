@@ -362,6 +362,16 @@ pub struct ItemView {
     /// swallowing or misapplying it. Zero never serialises.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub run_context_misplaced: usize,
+    /// The runner fleet (issue #184): the newest `queued` or
+    /// `run_started`-carried fleet the item's work resolved onto
+    /// (`attrs.runner`, the same spelling the spans carry) — the fold's
+    /// own record of the runner-pool identity, so the fleet the runs
+    /// belong to reads straight off the view. The newest carries
+    /// (`run_started` replaces the queued stamp, a later run replaces
+    /// the earlier one); `None` while no span named one — a pre-#208
+    /// item serialises exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
 }
 
 /// `skip_serializing_if` for the archive flag (issue #189): a false never
@@ -522,6 +532,21 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 view.run_context = Some(context);
             } else {
                 view.run_context_misplaced += 1;
+            }
+        }
+
+        // The runner fleet (issue #184): a queued or run-family record
+        // carries the fleet the item's work resolves onto (`attrs.runner`,
+        // the same spelling the spans carry) — the newest carries, a
+        // later run replacing the earlier one, so the view always names
+        // the fleet the item's most recent work belongs to. A fleet stamp
+        // on any other kind is never read: the state table stays honest
+        // and the pre-#208 items carry no runner at all.
+        if span.kind == "queued" || span.kind == "run_started" {
+            if let Some(runner) = span.attrs.get("runner").and_then(|v| v.as_str()) {
+                if !runner.is_empty() {
+                    view.runner = Some(runner.to_string());
+                }
             }
         }
 

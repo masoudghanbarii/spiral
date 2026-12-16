@@ -3943,7 +3943,7 @@ fn scheduling_payload(home: &PathBuf) -> Value {
     // `load_errors` (the same collect `factory check` reports) — the
     // configuration reads honestly absent, the preview plans with the
     // inert default, never a guess.
-    let (config, validation, load_errors) =
+    let (config, validation, load_errors, fleet_caps_option) =
         match spiral_store::factory_files::load_factory(std::path::Path::new(".")) {
             Ok((factory, invariants, _version)) => {
                 let config = factory.scheduling;
@@ -3952,9 +3952,21 @@ fn scheduling_payload(home: &PathBuf) -> Value {
                 } else {
                     config.validation_errors(invariants.ceilings.retries_per_item)
                 };
-                (Some(config), validation, Vec::new())
+                // The declared fleets' concurrent-run ceilings (issue
+                // #184): the preview consults the same declarations the
+                // runner's pass does.
+                let caps: BTreeMap<String, usize> = factory
+                    .runner_fleets
+                    .iter()
+                    .filter_map(|fleet| {
+                        fleet
+                            .max_concurrent
+                            .map(|cap| (fleet.name.clone(), cap as usize))
+                    })
+                    .collect();
+                (Some(config), validation, Vec::new(), Some(caps))
             }
-            Err(load) => (None, Vec::new(), load.errors),
+            Err(load) => (None, Vec::new(), load.errors, None),
         };
     let effective = config.clone().unwrap_or_else(SchedulingConfig::default);
     // The fleet read: the same batch fetch + fold the runner's pass
@@ -3985,7 +3997,13 @@ fn scheduling_payload(home: &PathBuf) -> Value {
         .filter(|(_, view)| waiting_state(view))
         .map(|(item, view)| SchedItem::of_view(item, view))
         .collect();
-    let plan = scheduler::plan(&waiting, &fleet, &[], &effective);
+    let plan = scheduler::plan(
+        &waiting,
+        &fleet,
+        &[],
+        &effective,
+        &fleet_caps_option.clone().unwrap_or_default(),
+    );
     let fleet_rows: Vec<Value> = views
         .iter()
         .map(|(item, view)| {

@@ -35,6 +35,7 @@ fn fleet(name: &str, members: &[&str]) -> std::collections::BTreeMap<String, Run
     map.insert(
         name.to_string(),
         RunnerFleet {
+            max_concurrent: None,
             name: name.to_string(),
             members: members.iter().map(|m| m.to_string()).collect(),
         },
@@ -342,5 +343,40 @@ fn fleet_declarations_hygiene() {
             |error| error.contains("not-an-email") && error.contains("is not an email address")
         ),
         "the opaque member id is named: {errors:?}"
+    );
+}
+
+// The fleet's concurrent-run ceiling (issue #184): the declaration
+// parses, the clean cap validates through, and a zero cap is refused
+// — an honest configuration error, never a silent dead fleet.
+#[test]
+fn the_fleet_declaration_reads_its_cap_and_validates() {
+    let parsed = factory(
+        "[[runner_fleets]]\nname = \"capped\"\nmax_concurrent = 2\n[[target]]\nrepo = \"acme/widgets\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n",
+    );
+    assert_eq!(parsed.runner_fleets[0].max_concurrent, Some(2));
+    assert!(validate(
+        "[[runner_fleets]]\nname = \"capped\"\nmax_concurrent = 2\n[[target]]\nrepo = \"acme/widgets\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n"
+    )
+    .is_ok());
+
+    // The field is additive: a declaration without it reads None and
+    // validates exactly as before.
+    let plain = factory(
+        "[[runner_fleets]]\nname = \"plain\"\n[[target]]\nrepo = \"acme/widgets\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n",
+    );
+    assert_eq!(plain.runner_fleets[0].max_concurrent, None);
+    assert!(validate("[[runner_fleets]]\nname = \"plain\"\n[[target]]\nrepo = \"acme/widgets\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n").is_ok());
+
+    // Zero can never run: named, not swallowed.
+    let refused = validate(
+        "[[runner_fleets]]\nname = \"zero\"\nmax_concurrent = 0\n[[target]]\nrepo = \"acme/widgets\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n",
+    )
+    .expect_err("a zero cap refuses");
+    assert!(
+        refused
+            .iter()
+            .any(|e| e.contains("max_concurrent") && e.contains("can never run")),
+        "the zero cap is named: {refused:?}"
     );
 }

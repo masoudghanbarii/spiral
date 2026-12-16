@@ -2496,3 +2496,86 @@ fn a_run_context_on_a_non_run_record_is_surfaced_not_applied() {
     assert_eq!(view.run_context, Some(RunContext::Isolated));
     assert_eq!(view.run_context_misplaced, 1);
 }
+
+/// The runner fleet rides the fold (issue #184): a queued or
+/// run-family record's `attrs.runner` names the view's fleet — the
+/// newest carries (a start replaces the queue's stamp, a later run
+/// replaces the earlier one) — and a stamp on any other kind, a blank
+/// name, or no stamp at all reads never-carried.
+#[test]
+fn the_runner_fleet_folds_off_the_newest_run_record() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "queued",
+            None,
+            json!({ "runner": "fleet-a" }),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_started",
+            Some(11),
+            json!({ "runner": "fleet-b" }),
+        ),
+    ]);
+    assert_eq!(
+        view.runner.as_deref(),
+        Some("fleet-b"),
+        "the newest run's stamp carries"
+    );
+    // The queue's stamp alone (no start yet) reads fine.
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "queued",
+        None,
+        json!({ "runner": "fleet-a" }),
+    )]);
+    assert_eq!(view.runner.as_deref(), Some("fleet-a"));
+    // A stamp on some other kind never lands.
+    let view = fold(&[sp(
+        "2026-12-10T21:02:00Z",
+        "verdict",
+        Some(11),
+        json!({ "runner": "fleet-c" }),
+    )]);
+    assert_eq!(view.runner, None, "a non-run record's stamp is not read");
+    // A blank stamp (or no stamp) reads as never-carried.
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "queued",
+        None,
+        json!({ "runner": "" }),
+    )]);
+    assert_eq!(view.runner, None);
+    assert_eq!(
+        state_of(&fold(&[sp(
+            "2026-12-10T21:00:00Z",
+            "run_started",
+            Some(11),
+            json!({})
+        )])),
+        Some(ItemState::Building)
+    );
+    // Serialisation stays additive: a fleet-less view names no runner
+    // key at all.
+    let plain = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "run_started",
+        Some(11),
+        json!({}),
+    )]);
+    let Ok(line) = serde_json::to_string(&plain) else {
+        panic!("the view does not serialise");
+    };
+    assert!(!line.contains("\"runner\""), "{line}");
+    let stamped = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "queued",
+        None,
+        json!({ "runner": "fleet-a" }),
+    )]);
+    let Ok(line) = serde_json::to_string(&stamped) else {
+        panic!("the view does not serialise");
+    };
+    assert!(line.contains("\"runner\":\"fleet-a\""), "{line}");
+}

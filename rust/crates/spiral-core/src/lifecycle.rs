@@ -593,6 +593,12 @@ fn new_run(entry: &Value) -> Value {
         "turn".into(),
         entry.get("turn").cloned().unwrap_or(nul.clone()),
     );
+    // The runner fleet (issue #184): the run's own dispatch-side
+    // record of the fleet it resolved onto — the start record's
+    // top-level `runner`, else `attrs.runner` (the trace span's routed
+    // spelling). Null when the record named neither: the pre-#208
+    // logs serialise exactly as before.
+    r.insert("runner".into(), entry_runner(entry));
     r.insert("queued_ts".into(), nul.clone());
     r.insert("queued_iso".into(), nul.clone());
     r.insert("queue_position".into(), nul.clone());
@@ -620,6 +626,20 @@ fn new_run(entry: &Value) -> Value {
     r.insert("flagged".into(), nul.clone());
     r.insert("elapsed_s".into(), nul);
     Value::Object(r)
+}
+
+/// The record's runner-fleet stamp (issue #184): the fleet name as the
+/// start record carries it — a top-level `runner` (the daemon line's
+/// spelling) first, else `attrs.runner` (the trace span's routed
+/// spelling). A falsy top-level stamp falls through to the routed one,
+/// so a blank name is no fleet and the pre-#208 record is exactly null.
+fn entry_runner(entry: &Value) -> Value {
+    let routed = entry
+        .get("attrs")
+        .and_then(|attrs| attrs.get("runner"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    or_falsy(entry.get("runner"), routed)
 }
 
 fn run_sort_ts(run: &Value) -> f64 {
@@ -1763,6 +1783,12 @@ pub fn assignment_map(runs: &[Value], _now: Option<f64>) -> Value {
                     // next", never a guess off the queue's order.
                     "agent": run.get("agent").cloned().unwrap_or(Value::Null),
                     "turn": run.get("turn").cloned().unwrap_or(Value::Null),
+                    // The runner fleet (issue #184): the fleet the
+                    // in-flight run resolved onto, the run row's own
+                    // stamp — the map's answer to "which runner pool is
+                    // this run holding". Null on a fleet-less run (the
+                    // pre-#208 logs), so every existing row is additive.
+                    "runner": run.get("runner").cloned().unwrap_or(Value::Null),
                     // The executed model (issue #190): the latest
                     // attempt's producing model the run's own trace
                     // carries (its exits) — the model attribution rides

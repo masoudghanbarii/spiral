@@ -4068,6 +4068,7 @@ fn wired_selection(
         spiral_core::factory::RunnerFleet {
             name: fleet.to_string(),
             members: members.iter().map(|m| m.to_string()).collect(),
+            max_concurrent: None,
         },
     );
     selection

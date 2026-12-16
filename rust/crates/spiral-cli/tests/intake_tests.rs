@@ -2576,6 +2576,7 @@ fn fleet_wiring<'a>(
         spiral_core::factory::RunnerFleet {
             name: "sec".to_string(),
             members: members.iter().map(|m| m.to_string()).collect(),
+            max_concurrent: None,
         },
     );
     let fleets = selection.fleets.clone();

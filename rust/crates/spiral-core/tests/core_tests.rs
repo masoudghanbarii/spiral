@@ -185,7 +185,10 @@ fn test_pair_in_flight() {
         "agent": serde_json::Value::Null, "turn": serde_json::Value::Null,
         // The executed model (issue #190): null here — the fixture's
         // in-flight run has no exit line recording a producing model.
-        "model": serde_json::Value::Null}});
+        "model": serde_json::Value::Null,
+        // The runner fleet (issue #184): null here — the fixture's
+        // line stamps no runner, the pre-#208 log's shape.
+        "runner": serde_json::Value::Null}});
     assert!(
         py_eq(&p["assignments"], &expected),
         "assignments mismatch: {} vs {expected}",
@@ -783,6 +786,95 @@ fn test_assignment_map_reports_the_executed_model() {
         m.get("masoudghanbarii/R#15").is_none(),
         "the finished run maps nowhere"
     );
+}
+
+/// The assignment map carries the runner fleet (issue #184): the
+/// in-flight run's own stamp names the fleet it resolved onto — the
+/// map's answer to "which runner pool is this run holding" — and a
+/// fleet-less run (the pre-#208 logs) carries null.
+#[test]
+fn test_assignment_map_carries_the_runner() {
+    let rows = vec![
+        serde_json::json!({
+            "run_id": 7, "repo": "masoudghanbarii/R", "issue": 20,
+            "event": "issues", "action": "opened",
+            "in_flight": true,
+            "runner": "fleet-a",
+        }),
+        serde_json::json!({
+            "run_id": 8, "repo": "masoudghanbarii/R", "issue": 21,
+            "event": "issues", "action": "opened",
+            "in_flight": true,
+        }),
+    ];
+    let m = core::assignment_map(&rows, None);
+    assert_eq!(
+        m["masoudghanbarii/R#20"]["runner"],
+        serde_json::json!("fleet-a"),
+        "the fleet the in-flight run resolved onto"
+    );
+    assert_eq!(
+        m["masoudghanbarii/R#21"]["runner"],
+        serde_json::Value::Null,
+        "a fleet-less run carries null"
+    );
+}
+
+/// The run row carries the runner fleet (issue #184): the start
+/// record's own stamp — the top-level `runner` spelling (the daemon
+/// line) or the routed one (`attrs.runner`) — names the row's fleet,
+/// and a stamp-less line (the pre-#208 logs) serialises exactly null.
+#[test]
+fn test_run_rows_carry_the_runner() {
+    // The top-level spelling.
+    let lines = vec![
+        run_line_kw(
+            100.0,
+            1,
+            "masoudghanbarii/R",
+            10,
+            &[("runner", serde_json::json!("fleet-a"))],
+        ),
+        exit_line_kw(
+            120.0,
+            "masoudghanbarii/R",
+            10,
+            0,
+            "ollama-cloud/m",
+            10.0,
+            &[("runner", serde_json::json!("fleet-a"))],
+        ),
+    ];
+    let p = build(vec![one_text(lines)], None, Some(130.0));
+    let Some(rows) = p["recent_runs"].as_array() else {
+        panic!("recent_runs is a list");
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["runner"], serde_json::json!("fleet-a"));
+    // The exit's stop keeps its spell; the fleet stays on the row.
+    assert_eq!(rows[0]["flagged"], serde_json::json!("exited_not_recorded"));
+
+    // The routed spelling (a trace span's line).
+    let lines = vec![serde_json::json!({
+        "ts": ts(100.0), "kind": "run_started", "run_id": 2,
+        "repo": "masoudghanbarii/R", "issue": 11,
+        "event": "issues", "action": "opened",
+        "attrs": {"runner": "fleet-b"},
+    })
+    .to_string()];
+    let p = build(vec![one_text(lines)], None, Some(110.0));
+    let Some(rows) = p["recent_runs"].as_array() else {
+        panic!("recent_runs is a list");
+    };
+    assert_eq!(rows[0]["runner"], serde_json::json!("fleet-b"));
+
+    // No stamp at all: exactly null, the pre-#208 logs' shape.
+    let lines = vec![run_line_kw(100.0, 3, "masoudghanbarii/R", 12, &[])];
+    let p = build(vec![one_text(lines)], None, Some(110.0));
+    let Some(rows) = p["recent_runs"].as_array() else {
+        panic!("recent_runs is a list");
+    };
+    assert_eq!(rows[0]["runner"], serde_json::Value::Null);
 }
 
 // ------------------------------------------------------------ stream health

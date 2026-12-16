@@ -2892,7 +2892,24 @@ fn scheduling_pass(
         // The `Current.repo` is the owner/name the run started with.
         running.push(format!("{}#{}", current.repo, current.issue));
     }
-    let plan = scheduler::plan(&waiting, &fleet, &running, &config.scheduling);
+    // The declared fleets' concurrent-run ceilings (issue #184): the
+    // runner config's own selection carries the declarations, so the
+    // plan consults them without any other read. Unwired (the
+    // pre-#208 shape) plans with no caps — exactly the old behavior.
+    let fleet_caps: BTreeMap<String, usize> = config
+        .runner_selection
+        .as_ref()
+        .map(|selection| {
+            selection
+                .fleets
+                .iter()
+                .filter_map(|(name, fleet)| {
+                    fleet.max_concurrent.map(|cap| (name.clone(), cap as usize))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let plan = scheduler::plan(&waiting, &fleet, &running, &config.scheduling, &fleet_caps);
 
     // The parks leave the line, each recording its park span (issue
     // #242) — the fold's `parked` kind, so the item's state table

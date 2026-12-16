@@ -1603,7 +1603,10 @@ impl Invariants {
 /// the members it gives access to. The `name` is the same string
 /// `[[target]].runner` (target selection) and `local.toml`
 /// (`runner_default`, `[workspace_runners]`) spell; `members` is the
-/// access check's scope.
+/// access check's scope. The field set is additive (issue #184): a
+/// declaration written before a field shipped loads unchanged, and a
+/// field the definition leaves unset keeps exactly the pre-#184
+/// behavior.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerFleet {
@@ -1616,6 +1619,13 @@ pub struct RunnerFleet {
     /// members are harmless (the check is a contains).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<String>,
+    /// The fleet's concurrent-run ceiling (issue #184): the scheduler
+    /// defers the jobs whose resolved fleet is at its in-flight count
+    /// instead of emitting them. Absent means no fleet cap — the
+    /// pre-#184 posture, the declared groups and the workspace ceiling
+    /// stay the fleet's only limits. Zero is refused by [`validate`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent: Option<u64>,
 }
 
 /// Every problem between the two files, collected (ADR-0001 D9/D11):
@@ -2074,6 +2084,17 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             if let Some(problem) = crate::owners::owner_problem(member) {
                 errors.push(format!(
                     "factory.toml: runner_fleets[{i}].members[{j}] {member:?} {problem}"
+                ));
+            }
+        }
+        // The fleet's concurrent-run ceiling (issue #184): a cap of zero
+        // can never run — an honest configuration error, not a silent
+        // dead fleet.
+        if let Some(cap) = fleet.max_concurrent {
+            if cap < 1 {
+                errors.push(format!(
+                    "factory.toml: runner_fleets[{i}].max_concurrent is {cap} — a \
+                     fleet that can never run caps nothing, use 1 or more"
                 ));
             }
         }
