@@ -67,12 +67,25 @@ impl fmt::Display for GhError {
                 write!(f, "gh call killed after the {seconds}s limit")
             }
             GhError::Failed { stderr } => {
-                let detail = if stderr.is_empty() {
-                    "(no stderr)"
+                // The condensed report (issue #192): a stderr that
+                // carries a gateway's or firewall's HTML page reports
+                // one structured, capped line — the status gh named and
+                // the page's plain-text excerpt — and raw markup never
+                // leaves this edge. Plain prose keeps its own words.
+                if let Some(line) =
+                    spiral_core::refresh::normalize_error_text(stderr, "github api (gh)")
+                {
+                    // The structured line is the whole report: status,
+                    // endpoint and the page's plain-text title only.
+                    write!(f, "gh exited non-zero: {line}")
                 } else {
-                    stderr
-                };
-                write!(f, "gh exited non-zero: {detail}")
+                    let detail = if stderr.is_empty() {
+                        "(no stderr)"
+                    } else {
+                        stderr
+                    };
+                    write!(f, "gh exited non-zero: {detail}")
+                }
             }
             GhError::Json(detail) => write!(f, "gh JSON is not the expected shape: {detail}"),
         }
@@ -89,10 +102,21 @@ impl GhError {
     /// accessible", "forbidden") when the status line is cut. A
     /// refused status write is *the* permissions failure a fork's or
     /// app-runner's token hits; the executor parks the item on it
-    /// instead of retrying a write that will never succeed.
+    /// instead of retrying a write that will never succeed. An stderr
+    /// carrying an HTML error page is the edge's failure (issue #192),
+    /// never this refusal: it retries.
     pub fn is_permissions_error(&self) -> bool {
         match self {
-            GhError::Failed { stderr } => {
+            // The HTML deny page (issue #192): a 403 whose body rides
+            // an HTML page is the edge's refusal — its own
+            // `spiral_core::refresh::RefreshErrorKind::PermissionDeniedHtml`
+            // class, never the API's permissions error, so the
+            // park-vs-retry decision differs: the page retries, the
+            // refusal parks.
+            GhError::Failed { stderr }
+                if spiral_core::refresh::normalize_error_text(stderr, "github api (gh)")
+                    .is_none() =>
+            {
                 let lower = stderr.to_lowercase();
                 lower.contains("http 403")
                     || lower.contains("http 404")
@@ -3936,6 +3960,34 @@ mod tests {
             !GhError::TimedOut { seconds: 30 }.is_permissions_error(),
             "a timeout is a retry, never a refusal"
         );
+    }
+
+    // Issue #192: the gh edge's HTML-page failures condense to one
+    // structured line and never read as the API's permissions refusal.
+    #[test]
+    fn an_html_page_on_the_gh_edge_condenses_and_never_parks() {
+        let gateway = GhError::Failed {
+            stderr: "gh: * request failed: HTTP 502: <html><head><title>Bad Gateway</title>\
+                     </head><body>the page nginx wrote</body></html>"
+                .into(),
+        };
+        let deny = GhError::Failed {
+            stderr: "gh: * request failed: HTTP 403: <html><head><title>Access Denied</title>\
+                     </head><body>firewall block</body></html>"
+                .into(),
+        };
+        // The words: one line, the status, no markup.
+        assert!(gateway.to_string().contains("Bad Gateway"), "{}", gateway);
+        assert!(!gateway.to_string().contains('<'), "{}", gateway);
+        assert!(!deny.to_string().contains("firewall block"), "{}", deny);
+        // The class: the edge's page is not the API's refusal.
+        assert!(!gateway.is_permissions_error(), "{}", gateway);
+        assert!(!deny.is_permissions_error(), "{}", deny);
+        // The API's own refusal keeps its class.
+        assert!(GhError::Failed {
+            stderr: "gh: HTTP 403: Resource not accessible".into()
+        }
+        .is_permissions_error());
     }
 
     /// The fake's queued `set_status` failures (issue #237): every call

@@ -50,12 +50,29 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
     let gh = GhCli::default();
     while let Ok(effect) = effects.recv() {
         match effect {
-            Effect::LoadItems => {
-                let _ = out.send(Msg::ItemsLoaded(load_items(&home)));
-            }
-            Effect::LoadHealth => {
-                let _ = out.send(Msg::HealthLoaded(load_health(&home)));
-            }
+            Effect::LoadItems => match load_items(&home) {
+                // A read that answers (an empty fleet included)
+                // refreshes the fold; a failed read keeps the cached
+                // list and warns (issue #192).
+                Some(items) => {
+                    let _ = out.send(Msg::ItemsLoaded(items));
+                }
+                None => {
+                    let _ = out.send(Msg::RefreshFailed(
+                        "the trace store could not be read".into(),
+                    ));
+                }
+            },
+            Effect::LoadHealth => match load_health(&home) {
+                Some(health) => {
+                    let _ = out.send(Msg::HealthLoaded(health));
+                }
+                None => {
+                    let _ = out.send(Msg::RefreshFailed(
+                        "the trace store health could not be read".into(),
+                    ));
+                }
+            },
             Effect::LoadDetail(item) => {
                 let _ = out.send(Msg::DetailLoaded(Box::new(load_detail(&home, &item))));
             }
@@ -221,7 +238,8 @@ fn serve_base() -> String {
 /// API's own message, an unreachable serve (no `spiral serve` running,
 /// no `curl` on PATH) says so in plain text.
 fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
-    let url = format!("{}/api/runs/{item}/force-start", base.trim_end_matches('/'));
+    let path = format!("/api/runs/{item}/force-start");
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
     let output = match std::process::Command::new("curl")
         .args([
             "-sS",
@@ -251,7 +269,7 @@ fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
         None => ("", None),
     };
     match code {
-        Some(status) => force_start_answer(status, body),
+        Some(status) => force_start_answer(status, body, &path),
         None => Err(format!(
             "spiral serve on {base} did not answer: {}",
             String::from_utf8_lossy(&output.stderr).trim()
@@ -260,51 +278,49 @@ fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
 }
 
 /// The POST's (status, body) pair as the toast's answer (issue #141):
-/// 200 names the item the manual run queued; every other status carries
-/// the endpoint's own `message` — the gate refusals' words among them —
-/// and a body without one falls back to the bare HTTP status. Pure, so
-/// the tests can cover the words without a server.
-fn force_start_answer(status: u16, body: &str) -> Result<String, String> {
-    let value: spiral_core::serde_json::Value =
-        spiral_core::serde_json::from_str(body).unwrap_or_default();
-    match status {
-        200 => {
-            let item = value
-                .get("item")
-                .and_then(|item| item.as_str())
-                .unwrap_or("");
-            Ok(format!("Force-started {item} — the manual run is queued."))
-        }
-        _ => {
-            let message = value
-                .get("message")
-                .and_then(|message| message.as_str())
-                .unwrap_or("")
-                .to_string();
-            if message.is_empty() {
-                Err(format!("the force-start request failed (HTTP {status})"))
-            } else {
-                Err(message)
-            }
-        }
+/// 200 names the item the manual run queued; every other status is one
+/// structured, capped line from the refresh normalizer (issue #192) —
+/// the API's own `message` for a JSON refusal, the gateway page's
+/// plain-text title and the HTTP status for an HTML interstitial — and
+/// markup never reaches the toast. Pure, so the tests can cover the
+/// words without a server.
+fn force_start_answer(status: u16, body: &str, endpoint: &str) -> Result<String, String> {
+    if status == 200 {
+        let value: spiral_core::serde_json::Value =
+            spiral_core::serde_json::from_str(body).unwrap_or_default();
+        let item = value
+            .get("item")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        Ok(format!("Force-started {item} — the manual run is queued."))
+    } else {
+        Err(
+            spiral_core::refresh::normalize_response(status, None, body.as_bytes(), endpoint)
+                .description,
+        )
     }
 }
 
 /// Fold every item the store holds, in the store's order (owner, repo,
 /// issue). Items whose fold lost their identity (an empty or vanished
-/// file) are dropped: the list only shows items it can name.
-fn load_items(home: &Path) -> Vec<spiral_core::state::ItemView> {
-    let Some(store) = open_if_present(home) else {
-        return Vec::new();
-    };
-    let Ok(items) = store.list_items() else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .map(|item| fold(&store.read_item(item).spans))
-        .filter(|view| view.item.is_some())
-        .collect()
+/// file) are dropped: the list only shows items it can name. `None`
+/// (issue #192) is the failed refresh — the store is present and could
+/// not be read — so the fold keeps the cached list, never the emptied
+/// one. A missing `traces/` directory is the documented empty fleet,
+/// a successful read, not a failure.
+fn load_items(home: &Path) -> Option<Vec<spiral_core::state::ItemView>> {
+    if !home.join("traces").exists() {
+        return Some(Vec::new());
+    }
+    let store = open_if_present(home)?;
+    let items = store.list_items().ok()?;
+    Some(
+        items
+            .iter()
+            .map(|item| fold(&store.read_item(item).spans))
+            .filter(|view| view.item.is_some())
+            .collect(),
+    )
 }
 
 /// One item's detail (ADR-0001 A3, issue #28): the item's spans read
@@ -740,13 +756,12 @@ fn skip_oversized_line(log: &Path, offset: u64, max_bytes: u64) -> u64 {
 /// fleet, and the stream health. The trace store holds no stream spans
 /// yet — the daemon's stream kinds arrive with [F3] — so the stream word
 /// stays the honest `no-data` until then.
-fn load_health(home: &Path) -> ReactorHealth {
-    let Some(store) = open_if_present(home) else {
-        return ReactorHealth::default();
-    };
-    let Ok(items) = store.list_items() else {
-        return ReactorHealth::default();
-    };
+fn load_health(home: &Path) -> Option<ReactorHealth> {
+    if !home.join("traces").exists() {
+        return Some(ReactorHealth::default());
+    }
+    let store = open_if_present(home)?;
+    let items = store.list_items().ok()?;
 
     let mut last_ingest_ts: Option<String> = None;
     for item in items {
@@ -758,10 +773,10 @@ fn load_health(home: &Path) -> ReactorHealth {
         }
     }
 
-    ReactorHealth {
+    Some(ReactorHealth {
         last_ingest_ts,
         stream: StreamHealth::NoData,
-    }
+    })
 }
 
 /// Open the store only where it already exists. `TraceStore::open` would
@@ -790,6 +805,9 @@ fn takes_over(candidate: &str, incumbent: Option<&str>) -> bool {
 mod tests {
     use super::*;
 
+    /// The force-start endpoint, as the toast's records name it.
+    const ENDPOINT: &str = "/api/runs/octo/widget#7/force-start";
+
     /// The queued answer the endpoint sends, as the toast's ok line.
     #[test]
     fn a_queued_answer_names_the_item() {
@@ -797,31 +815,117 @@ mod tests {
             force_start_answer(
                 200,
                 r#"{"ok":true,"item":"octo/widget#7","span":"s1","state":"queued"}"#,
+                ENDPOINT,
             ),
             Ok("Force-started octo/widget#7 — the manual run is queued.".into()),
         );
     }
 
-    /// A gate refusal carries the endpoint's own words, not a bare code.
+    /// A JSON refusal carries the API's own words, the status and the
+    /// endpoint — the structured record's one line (issue #192).
     #[test]
     fn a_refusal_carries_the_apis_words() {
         assert_eq!(
             force_start_answer(
                 409,
                 r#"{"error":"attempt_in_flight","message":"run 9 is still in flight — a manual run would collide with it"}"#,
+                ENDPOINT,
             ),
-            Err("run 9 is still in flight — a manual run would collide with it".into()),
+            Err(concat!(
+                "refresh failed: HTTP 409 from /api/runs/octo/widget#7/force-start — ",
+                "says: run 9 is still in flight — a manual run would collide with it"
+            )
+            .into()),
         );
     }
 
-    /// A body without the envelope (an unexpected proxy page) falls back
-    /// to the bare HTTP status: the words stay honest.
+    /// A body without the envelope — a gateway's HTML interstitial
+    /// (issue #192) — condenses to one structured line: the status, the
+    /// endpoint, the page's plain-text title, never markup.
     #[test]
-    fn an_unknown_body_reads_as_the_bare_status() {
-        assert_eq!(
-            force_start_answer(502, "<html>bad gateway</html>"),
-            Err("the force-start request failed (HTTP 502)".into()),
+    fn a_gateway_502_page_becomes_one_structured_line() {
+        let words = force_start_answer(
+            502,
+            "<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>",
+            ENDPOINT,
+        )
+        .expect_err("a 502 is refused");
+        assert!(words.contains("gateway error"), "{words:?}");
+        assert!(words.contains("HTTP 502"), "{words:?}");
+        assert!(words.contains(ENDPOINT), "{words:?}");
+        assert!(words.contains("Bad Gateway"), "{words:?}");
+        assert!(
+            !words.contains('<'),
+            "no markup reaches the toast: {words:?}"
         );
+        assert!(!words.contains("nginx"), "no page body: {words:?}");
+        assert!(
+            words.len() <= spiral_core::refresh::MAX_DESCRIPTION_BYTES,
+            "{words:?}"
+        );
+    }
+
+    /// A megabyte error body: the toast keeps the capped line only
+    /// (issue #192's telemetry cap).
+    #[test]
+    fn a_huge_error_body_stays_under_the_cap() {
+        let body = format!(
+            "<html><title>503</title><p>{}</p></html>",
+            "x".repeat(1 << 20)
+        );
+        let words = force_start_answer(503, &body, ENDPOINT).expect_err("a 503 is refused");
+        assert!(
+            words.len() <= spiral_core::refresh::MAX_DESCRIPTION_BYTES,
+            "{words:?}"
+        );
+        assert!(!words.contains("xxxx"), "the fill stays out: {words:?}");
+    }
+
+    /// The store reads (issue #192): a missing `traces/` directory is
+    /// the empty fleet (a successful read), an unreadable store is the
+    /// failed refresh (`None` — the fold keeps its cached list).
+    #[test]
+    fn a_missing_store_refreshes_and_an_unreadable_one_fails() {
+        let empty = gate_home("refresh-empty");
+        assert_eq!(load_items(&empty), Some(Vec::new()));
+        assert_eq!(load_health(&empty), Some(ReactorHealth::default()));
+
+        let broken = gate_home("refresh-broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("traces"), "not a directory").unwrap();
+        assert_eq!(load_items(&broken), None, "the failed fleet refresh");
+        assert_eq!(load_health(&broken), None, "the failed health refresh");
+    }
+
+    /// A readable store: the refresh answers the folded items.
+    #[test]
+    fn a_readable_store_refreshes_the_items() {
+        let home = gate_home("refresh-ok");
+        {
+            let store = TraceStore::open(&home).unwrap();
+            store
+                .append(&gate_span(
+                    Some("masoudghanbarii/spiral#192"),
+                    Some(3),
+                    "2026-12-10T10:00:00Z",
+                    "event_seen",
+                    "abc123def4567890",
+                    &[],
+                ))
+                .unwrap();
+        }
+        let items = load_items(&home).expect("a readable store refreshes");
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0]
+                .item
+                .as_ref()
+                .map(|item| item.to_string())
+                .as_deref(),
+            Some("masoudghanbarii/spiral#192"),
+            "the folded item keeps its name"
+        );
+        assert!(load_health(&home).is_some());
     }
 
     /// The base URL: the loopback default, the variable's non-blank

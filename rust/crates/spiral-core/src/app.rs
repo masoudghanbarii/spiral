@@ -1747,6 +1747,13 @@ pub enum Msg {
     ItemsLoaded(Vec<ItemView>),
     /// `Effect::LoadHealth` finished: the reactor health.
     HealthLoaded(ReactorHealth),
+    /// `Effect::LoadItems` or `Effect::LoadHealth` could not read the
+    /// trace store (issue #192): the failure's one-line words. The fold
+    /// keeps the cached items and health exactly as they were — a
+    /// failed refresh never clears or overwrites them — and raises the
+    /// error toast, so the shown fleet is known-stale until the next
+    /// successful refresh merges the update.
+    RefreshFailed(String),
     /// The operator selected (clicked) a work item.
     Select(ItemRef),
     /// The operator closed the inspector.
@@ -2421,7 +2428,10 @@ fn onboarding_leave(state: &mut AppState, choices: bool) -> Vec<Effect> {
 /// [`LOAD_INTERVAL_SECONDS`] passed since the last load (plus
 /// [`Effect::LoadFactory`] while the factory screen shows), plus the
 /// one-second tail read ([`TAIL_INTERVAL_SECONDS`]) while the Run tab
-/// follows a live run, and ages out a toast past [`TOAST_SECONDS`].
+/// follows a live run, and ages out a toast past [`TOAST_SECONDS`]. A
+/// load the reader thread could not answer with a read
+/// (`Msg::RefreshFailed`, issue #192) leaves the cached items and
+/// health untouched and raises the warning toast.
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::ItemsLoaded(items) => {
@@ -2453,6 +2463,17 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::HealthLoaded(health) => {
             state.health = health;
+            Vec::new()
+        }
+        Msg::RefreshFailed(reason) => {
+            // Issue #192: a failed refresh shows the cached fleet and
+            // health unchanged — the next successful refresh merges the
+            // update — and warns in the words the reader thread capped.
+            state.toast = Some(Toast {
+                ok: false,
+                text: format!("refresh failed — showing cached data: {reason}"),
+                since: state.now,
+            });
             Vec::new()
         }
         Msg::Select(item) => {
@@ -5222,6 +5243,60 @@ mod tests {
         }];
         let same = update(&mut state, Msg::ItemsLoaded(unchanged));
         assert!(same.is_empty(), "no reload while the run list is unchanged");
+    }
+
+    // Issue #192's criterion (d): a failed refresh preserves the cache;
+    // a subsequent success updates it.
+    #[test]
+    fn a_failed_refresh_keeps_the_cached_items_and_warns() {
+        let (mut state, subject) = run_state();
+
+        // The reader thread could not read the store: nothing the fold
+        // holds moves, the selection keeps its subject, and the toast
+        // warns in plain capped words.
+        let cached = state.items.clone();
+        let effects = update(
+            &mut state,
+            Msg::RefreshFailed("the trace store could not be read".into()),
+        );
+        assert!(effects.is_empty(), "a failed refresh asks for nothing");
+        assert_eq!(
+            state.items, cached,
+            "the cached fleet survives the failed refresh"
+        );
+        assert_eq!(
+            state.selected.as_ref(),
+            Some(&subject),
+            "the selection holds"
+        );
+        let toast = state.toast.as_ref().expect("the failure warns");
+        assert!(!toast.ok);
+        assert!(
+            toast.text.contains("cached data"),
+            "the words name the staleness: {:?}",
+            toast.text
+        );
+        assert!(
+            !toast.text.contains('<'),
+            "no markup in the words: {:?}",
+            toast.text
+        );
+        assert!(
+            toast.text.len()
+                <= "refresh failed — showing cached data: ".len()
+                    + crate::refresh::MAX_DESCRIPTION_BYTES
+        );
+
+        // The next successful refresh merges its update normally.
+        let fresh = vec![ItemView {
+            item: Some(subject),
+            state: Some(ItemState::Building),
+            runs: vec![12],
+            ..Default::default()
+        }];
+        update(&mut state, Msg::ItemsLoaded(fresh));
+        assert_eq!(state.items.len(), 1);
+        assert_eq!(state.items[0].runs, vec![12], "the fresh load lands");
     }
 
     #[test]
