@@ -85,6 +85,7 @@ pub mod stuck;
 pub mod switches;
 pub mod sync;
 pub mod sync_plan;
+pub mod task_chat;
 pub mod transcript;
 pub mod trigger_engine;
 pub mod verify;

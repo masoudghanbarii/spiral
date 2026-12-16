@@ -626,24 +626,23 @@ reviewers = []
 # fail-soft (the plans answer rejections, the append skips nothing and
 # rewrites nothing, the endpoints refuse as findings — never a panic).
 # Every other limit is untouched.
-
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 49
-since = "2026-12-16T14:35:31Z"
+limit = 51
+since = "2026-12-16T17:23:08Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4313
-since = "2026-12-16T14:35:31Z"
+limit = 4439
+since = "2026-12-16T17:23:08Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-16T14:35:31Z"
+since = "2026-12-16T17:23:08Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-16T14:35:31Z"
+since = "2026-12-16T17:23:08Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

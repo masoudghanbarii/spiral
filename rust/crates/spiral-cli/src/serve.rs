@@ -42,7 +42,14 @@ use spiral_core::span::{span_id, ts_key, ItemRef, Span, Stage};
 use spiral_core::stage_history::{latest_run_status, parse_stage, RunStatus, CHAIN_DEPTH};
 use spiral_core::state::{self, ItemState, ItemView};
 use spiral_core::sync_plan::{SyncAttemptId, SyncPlanError};
+use spiral_core::task_chat::{
+    action_verb, bind, binding_mode, classify_action, derived_request_id, intake_request,
+    message_entry_id, message_span, observe_reply, raise_class, request_entry_id, revalidate,
+    Intake, LifecycleClass, PendingQuestion, Policy, RequestStatus, RunBinding, ATTR_BOUND_RUN,
+    ATTR_CLASS, ATTR_REQUEST_ID,
+};
 use spiral_core::trigger_engine::{EventKind, TriggerAction, TriggerRule};
+use spiral_store::chat_store::{AppendStatus, ChatEntry, ChatState, ChatStore, ChatStoreError};
 use spiral_store::pipeline_store;
 use spiral_store::run_logs;
 use spiral_store::stage_history as stage_store;
@@ -5117,6 +5124,929 @@ fn locate_session(options: &Options, session_id: &str) -> Option<(TraceStore, It
     None
 }
 
+// ------------------------------------------- per-task chat API (#187)
+
+/// What one chat record did on both edges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recorded {
+    /// Fresh on the log and the trace.
+    Appended,
+    /// The log already held the entry id: nothing written.
+    Duplicate,
+}
+
+/// The per-task chat edges (issue #187): the log store, the timeline
+/// mirror and the state artifact's CAS, built once per request. The
+/// handlers parse their bodies and call in.
+struct TaskChatApi {
+    chat: ChatStore,
+    trace: TraceStore,
+    item: ItemRef,
+}
+
+impl TaskChatApi {
+    fn open(options: &Options, item: &ItemRef) -> Result<TaskChatApi, Value> {
+        let home = resolve_home(options);
+        let chat = ChatStore::open(&home)
+            .map_err(|e| serde_json::json!({"error": "chat_store", "message": format!("{e}")}))?;
+        let trace = TraceStore::open(&home)
+            .map_err(|e| serde_json::json!({"error": "trace_store", "message": format!("{e}")}))?;
+        Ok(TaskChatApi {
+            chat,
+            trace,
+            item: item.clone(),
+        })
+    }
+
+    /// The item's trace spans — the latest read every binding check and
+    /// observation takes.
+    fn spans(&self) -> Vec<Span> {
+        self.trace.read_item(&self.item).spans
+    }
+
+    /// Record one entry on both edges: the log (deduplicated by entry
+    /// id) and the item's trace (one `chat_message` span with the
+    /// fold's chat write barrier — the conversation rides the timeline
+    /// beside the run spans and never moves the work item it talks
+    /// about; the span id derives from the entry id, so a re-recorded
+    /// entry folds once).
+    fn record(&self, entry: &ChatEntry) -> Result<Recorded, Value> {
+        let status = self
+            .chat
+            .append(&self.item, entry)
+            .map_err(|e| serde_json::json!({"error": "chat_store", "message": format!("{e}")}))?;
+        self.trace
+            .append(&self.timeline_span(entry))
+            .map_err(|e| serde_json::json!({"error": "trace_store", "message": format!("{e}")}))?;
+        Ok(match status {
+            AppendStatus::Appended => Recorded::Appended,
+            AppendStatus::Duplicate => Recorded::Duplicate,
+        })
+    }
+
+    /// The timeline span of one chat entry.
+    fn timeline_span(&self, entry: &ChatEntry) -> Span {
+        let mut attrs = serde_json::Map::new();
+        if let Some(request_id) = &entry.request_id {
+            attrs.insert(ATTR_REQUEST_ID.into(), serde_json::json!(request_id));
+        }
+        if let Some(class) = &entry.class {
+            attrs.insert(ATTR_CLASS.into(), serde_json::json!(class));
+        }
+        if let Some(run) = entry.run {
+            attrs.insert(ATTR_BOUND_RUN.into(), serde_json::json!(run));
+        }
+        if let Some(question_id) = &entry.question_id {
+            attrs.insert("question_id".into(), serde_json::json!(question_id));
+        }
+        if let Some(status) = &entry.status {
+            attrs.insert("status".into(), serde_json::json!(status));
+        }
+        message_span(
+            "spiral",
+            &self.item,
+            &entry.id,
+            &entry.ts,
+            &entry.author,
+            entry.identity.as_deref(),
+            &entry.kind,
+            Some(&entry.text),
+            attrs,
+        )
+    }
+
+    /// One optimistic-concurrency mutation of the chat state (issue
+    /// #187, pitfall 3): apply against the fresh version, write it
+    /// under its expected version, and on a conflict retry once after
+    /// the reload; the second conflict is the caller's 409 — the
+    /// stale writer never silently wins.
+    fn cas<F>(&self, mut apply: F) -> Result<u64, ChatStoreError>
+    where
+        F: FnMut(&mut ChatState),
+    {
+        let mut stale = None;
+        for _ in 0..2 {
+            let mut state = self.chat.load_state(&self.item)?;
+            let expected = state.version;
+            apply(&mut state);
+            match self.chat.write_state(&self.item, expected, &state) {
+                Ok(version) => return Ok(version),
+                Err(e @ ChatStoreError::Conflict { .. }) => stale = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(stale.unwrap_or_else(|| ChatStoreError::Io("the chat state never settled".into())))
+    }
+}
+
+/// One typed ledger transition's log entry (issue #187): the shape the
+/// request/confirm/execute edges record, every field in place.
+#[allow(clippy::too_many_arguments)]
+fn lifecycle_entry(
+    item_key: &str,
+    entry_id: &str,
+    kind: &str,
+    author: &str,
+    text: &str,
+    ts: &str,
+    request_id: Option<&str>,
+    class: Option<&LifecycleClass>,
+    status: Option<&RequestStatus>,
+    run: Option<u64>,
+) -> ChatEntry {
+    ChatEntry {
+        kind: kind.to_string(),
+        request_id: request_id.map(|id| id.to_string()),
+        class: class.map(|class| class.as_str().to_string()),
+        status: status.map(|status| status.as_str().to_string()),
+        run,
+        ..ChatEntry::message(entry_id, item_key, author, None, text, ts)
+    }
+}
+
+/// The HTTP body pair of a chat-store error: a state conflict is the
+/// caller's 409 (pitfall 3), every other store failure a 500.
+fn chat_http_error(error: ChatStoreError) -> (u16, Value) {
+    match error {
+        ChatStoreError::Conflict { .. } => (409, chat_error_value(&error)),
+        _ => (500, chat_error_value(&error)),
+    }
+}
+
+/// The replay body of an already-final request: the recorded status,
+/// never a re-execution (the duplicate verdict is idempotent).
+fn replay_status(record: &spiral_core::task_chat::LifecycleRecord) -> (u16, Value) {
+    let code = match record.status {
+        RequestStatus::Pending | RequestStatus::Confirmed => 202,
+        RequestStatus::Executed | RequestStatus::Denied => 200,
+    };
+    (
+        code,
+        serde_json::json!({"ok": true, "request_id": record.request_id,
+            "class": record.class.as_str(), "status": record.status.as_str(),
+            "duplicate": true}),
+    )
+}
+
+/// The JSON shape of one chat-store error.
+fn chat_error_value(error: &ChatStoreError) -> Value {
+    serde_json::json!({"error": error.code(), "message": error.to_string()})
+}
+
+/// The JSON shape of one ledger record (the API's `ledger` array).
+fn chat_record_value(record: &spiral_core::task_chat::LifecycleRecord) -> Value {
+    serde_json::json!({
+        "request_id": record.request_id,
+        "action": record.action,
+        "payload_sha": record.payload_sha,
+        "class": record.class.as_str(),
+        "run": record.run,
+        "status": record.status.as_str(),
+        "created_ts": record.created_ts,
+    })
+}
+
+/// The JSON shape of one chat entry (the API's `entries` array).
+fn chat_entry_value(entry: &ChatEntry) -> Value {
+    let mut value = serde_json::json!({
+        "id": entry.id,
+        "kind": entry.kind,
+        "author": entry.author,
+        "text": entry.text,
+        "ts": entry.ts,
+    });
+    let object = value.as_object_mut().expect("an object");
+    for (key, field) in [
+        ("identity", &entry.identity),
+        ("request_id", &entry.request_id),
+        ("class", &entry.class),
+        ("status", &entry.status),
+        ("question_id", &entry.question_id),
+    ] {
+        if let Some(field) = field {
+            object.insert(key.to_string(), serde_json::json!(field));
+        }
+    }
+    if let Some(run) = entry.run {
+        object.insert("run".into(), serde_json::json!(run));
+    }
+    value
+}
+
+/// The JSON shape of one pending question (the API's `questions` array).
+fn chat_question_value(question: &PendingQuestion) -> Value {
+    serde_json::json!({
+        "question_id": question.question_id,
+        "prompt": question.prompt,
+        "asked_ts": question.asked_ts,
+        "expires_at": question.expires_at,
+        "run": question.run,
+        "fallback": question.fallback,
+    })
+}
+
+/// The per-task chat read (issue #187): `GET /api/items/{item}/chat` —
+/// the work item's conversation log (file order) plus its lifecycle
+/// state (the request ledger and the held questions). The read runs
+/// the expiry pass first, so a GET after an expiry shows the released
+/// holds and the `question_expired` system entries, never a stale hold.
+fn api_task_chat_get(options: &Options, item_text: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let api = match TaskChatApi::open(options, &item) {
+        Ok(api) => api,
+        Err(value) => return json(500, value),
+    };
+    if let Err(e) = api.chat.sync(&item, system_now_f64()) {
+        return json(500, chat_error_value(&e));
+    }
+    let entries = match api.chat.read(&item) {
+        Ok(entries) => entries,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "chat_store", "message": e.to_string()}),
+            )
+        }
+    };
+    let state = match api.chat.load_state(&item) {
+        Ok(state) => state,
+        Err(e) => return json(500, chat_error_value(&e)),
+    };
+    let ledger = state
+        .ledger
+        .values()
+        .map(chat_record_value)
+        .collect::<Vec<_>>();
+    json(
+        200,
+        serde_json::json!({
+            "item": item.to_string(),
+            "entries": entries.iter().map(chat_entry_value).collect::<Vec<_>>(),
+            "state": {
+                "version": state.version,
+                "ledger": ledger,
+                "questions": state.questions.iter().map(chat_question_value).collect::<Vec<_>>(),
+            },
+        }),
+    )
+}
+
+/// The per-task chat write (issue #187): `POST /api/items/{item}/chat` —
+/// one work item's conversation edge. The body's shape picks the edge:
+///
+/// - `{"text"}` — a plain conversational message; recorded in the log
+///   and mirrored on the item's trace timeline (a `chat_message` span
+///   with the fold's chat write barrier — it never moves the item).
+/// - a **typed lifecycle request** — whenever the body names
+///   `request_id` or `action` explicitly, or the text's first word is
+///   a known action verb. Classified at intake into a
+///   [`LifecycleClass`] (`observe` < `mutate` < `run_command`),
+///   content-addressed: the full payload's hash is the request id's
+///   fingerprint, a resend of the same id + payload is the duplicate
+///   verdict (idempotent, never re-executed) and the same id with a
+///   different payload is a conflict, 409. An observation executes at
+///   once; a mutation or a run command answers `202
+///   needs_confirmation` and waits for the confirm edge. A run
+///   command binds one run at intake — a terminal run (live action)
+///   or an in-flight one (resubmission) is a 409 — and the same rule
+///   revalidates against the latest spans at execution time; the
+///   enqueue-time check never stands alone.
+/// - `{"confirm_request_id", "approve"}` — the confirm edge: approve
+///   executes (a park appends the fold's real `parked` span — a
+///   confirmed chat action **is** a state move; a re-queue appends
+///   `retry_initiated`; the other run commands and mutations record
+///   their executed timeline span, the run under `bound_run`), deny
+///   records the refusal. Idempotent: an already-final request
+///   replays its recorded status, never re-executes.
+/// - `{"ask": {"prompt", "expires_in_s", "run", "fallback"}}` — the
+///   bot's question: holds one pending answer until answered or, past
+///   expiry, released by the store's expiry pass (the run resumes in
+///   the recorded fallback; a born-expired question releases on the
+///   next sync).
+/// - `{"question_id", "answer"}` — the answer edge: releases the
+///   hold, records the answer.
+///
+/// Every mutation of the thread's state names the artifact version it
+/// was cut against; a stale writer is refused (`chat_state_conflict`,
+/// 409) and retried once after the fresh reload (pitfall 3).
+///
+/// Responses: 200 recorded/executed, 202 needs_confirmation, 400 bad
+/// shape, 404 unknown reference, 409 conflict / refused binding, 413
+/// oversized body, 500 the store failed.
+fn api_task_chat_post(options: &Options, item_text: &str, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the chat endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the chat body must be one JSON object"}),
+            )
+        }
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let item_key = item.to_string();
+    let api = match TaskChatApi::open(options, &item) {
+        Ok(api) => api,
+        Err(value) => return json(500, value),
+    };
+    let now = system_now_f64();
+    // The expiry pass rides every write edge too: a born-expired or
+    // stale hold releases before the new entry observes it, and the
+    // log records each release (`question_expired`) — the fallback
+    // resumes, never a deadlock (pitfall 4).
+    if let Err(e) = api.chat.sync(&item, now) {
+        return json(500, chat_error_value(&e));
+    }
+    let (ts, nonce) = session_clock();
+    let author = body
+        .get("author")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().chars().take(200).collect::<String>())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "human".to_string());
+    let identity = body
+        .get("identity")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().chars().take(200).collect::<String>())
+        .filter(|text| !text.is_empty());
+
+    // ------------------------------------------------------- question ask
+    if let Some(ask) = body.get("ask") {
+        let Some(prompt) = ask
+            .get("prompt")
+            .and_then(Value::as_str)
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+        else {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_ask",
+                    "message": "the ask must carry a non-empty prompt"}),
+            );
+        };
+        let expires_in_s = ask
+            .get("expires_in_s")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let run = ask.get("run").and_then(Value::as_u64);
+        let fallback = ask
+            .get("fallback")
+            .and_then(Value::as_str)
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| "continue".to_string());
+        let question_id = message_entry_id(&item_key, "spiral", "question", &prompt, &ts, &nonce);
+        let question = PendingQuestion {
+            question_id: question_id.clone(),
+            prompt: prompt.clone(),
+            asked_ts: ts.clone(),
+            expires_at: now + expires_in_s,
+            run,
+            fallback: fallback.clone(),
+        };
+        // The log entry rides first (the log is the conversation's
+        // truth), the hold follows; on a store error the re-send lands
+        // on the same entry id (Duplicate) and re-applies the hold —
+        // deterministic either way.
+        let entry = ChatEntry {
+            kind: "question".to_string(),
+            question_id: Some(question_id.clone()),
+            run,
+            ..ChatEntry::message(
+                &question_id,
+                &item_key,
+                spiral_core::chat::SOURCE,
+                None,
+                &prompt,
+                &ts,
+            )
+        };
+        if let Err(value) = api.record(&entry) {
+            return json(500, value);
+        }
+        let held = question.clone();
+        if let Err(e) = api.cas(move |state| state.questions.push(held.clone())) {
+            return json(
+                409,
+                serde_json::json!({"error": "chat_state_conflict",
+                    "message": e.to_string()}),
+            );
+        }
+        return json(
+            200,
+            serde_json::json!({"ok": true, "item": item_key,
+                "question_id": question_id, "expires_at": question.expires_at,
+                "fallback": fallback, "run": run}),
+        );
+    }
+
+    // ---------------------------------------------------- question answer
+    if let Some(answer) = body.get("answer").and_then(Value::as_str) {
+        let Some(question_id) = body
+            .get("question_id")
+            .and_then(Value::as_str)
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+        else {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_answer",
+                    "message": "the answer must name the question it answers"}),
+            );
+        };
+        let state = match api.chat.load_state(&item) {
+            Ok(state) => state,
+            Err(e) => return json(500, chat_error_value(&e)),
+        };
+        if !state
+            .questions
+            .iter()
+            .any(|question| question.question_id == question_id)
+        {
+            return json(
+                404,
+                serde_json::json!({"error": "unknown_question",
+                    "message": format!("no pending question {question_id}")}),
+            );
+        }
+        let answer = answer.trim().to_string();
+        let entry_id = message_entry_id(&item_key, &author, "answer", &answer, &ts, &nonce);
+        let entry = ChatEntry {
+            kind: "answer".to_string(),
+            question_id: Some(question_id.clone()),
+            ..ChatEntry::message(
+                &entry_id,
+                &item_key,
+                &author,
+                identity.as_deref(),
+                &answer,
+                &ts,
+            )
+        };
+        let held = question_id.clone();
+        if let Err(e) = api.cas(move |state| {
+            state
+                .questions
+                .retain(|question| question.question_id != held)
+        }) {
+            return json(409, chat_error_value(&e));
+        }
+        if let Err(value) = api.record(&entry) {
+            return json(500, value);
+        }
+        return json(
+            200,
+            serde_json::json!({"ok": true, "item": item_key,
+                "question_id": question_id, "answer": answer}),
+        );
+    }
+
+    // --------------------------------------------------------- confirm edge
+    if let Some(request_id) = body
+        .get("confirm_request_id")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+    {
+        let approve = match body.get("approve") {
+            Some(Value::Bool(approve)) => *approve,
+            _ => {
+                return json(
+                    400,
+                    serde_json::json!({"error": "bad_approve",
+                        "message": "the confirm body must carry an explicit \"approve\" boolean"}),
+                )
+            }
+        };
+        return match confirm_request(
+            &api,
+            &request_id,
+            approve,
+            &author,
+            identity.as_deref(),
+            now,
+        ) {
+            Ok(value) => json(200, value),
+            Err((code, value)) => json(code, value),
+        };
+    }
+
+    // ------------------------------------------------ message / new request
+    let Some(text) = body
+        .get("text")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+    else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_text",
+                "message": "the chat body must carry a non-empty \"text\" (or ask, answer, confirm)"}),
+        );
+    };
+    let action = body
+        .get("action")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let named_request_id = body
+        .get("request_id")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    // A body names a typed request when it carries `request_id` or
+    // `action` explicitly, or when the text's first word is a known
+    // action verb. A plain conversational message just records.
+    let typed = named_request_id.is_some()
+        || action.is_some()
+        || spiral_core::task_chat::names_action(&text);
+    if !typed {
+        let entry_id = message_entry_id(&item_key, &author, "message", &text, &ts, &nonce);
+        let entry = ChatEntry::message(
+            &entry_id,
+            &item_key,
+            &author,
+            identity.as_deref(),
+            &text,
+            &ts,
+        );
+        return match api.record(&entry) {
+            Ok(Recorded::Appended) => json(
+                200,
+                serde_json::json!({"ok": true, "item": item_key, "entry_id": entry_id}),
+            ),
+            Ok(Recorded::Duplicate) => json(
+                200,
+                serde_json::json!({"ok": true, "item": item_key, "entry_id": entry_id,
+                    "duplicate": true}),
+            ),
+            Err(value) => json(500, value),
+        };
+    }
+    // The typed request: classify at intake, bind (a run command),
+    // ledger under CAS, policy-route.
+    let action_text = action.unwrap_or_else(|| text.clone());
+    let request_id = named_request_id.unwrap_or_else(|| {
+        derived_request_id(
+            &item_key,
+            &serde_json::json!({"action": action_text, "text": text}),
+        )
+    });
+    let class = classify_action(&action_text);
+    // The bound run: the body's explicit `run` field, else the run
+    // number the action text targets ("cancel run 7").
+    let run = body
+        .get("run")
+        .and_then(Value::as_u64)
+        .or_else(|| spiral_core::task_chat::target_run(&action_text));
+    // The intake binding (pitfall 5's first leg): a run-affecting
+    // command names one run, and the named run must sit at the right
+    // lifecycle point. The refusal is a conflict, and nothing is
+    // recorded — an unbinding request never enters the ledger.
+    if class == LifecycleClass::RunCommand {
+        let mode = binding_mode(&action_verb(&action_text).unwrap_or_default());
+        if let Err(refusal) = bind(&api.spans(), run, mode) {
+            return json(
+                409,
+                serde_json::json!({"error": refusal.code(), "message": refusal.to_string()}),
+            );
+        }
+    }
+    // The ledger intake (pitfall 2): the payload hash decides between
+    // a new request, a duplicate (idempotent, never re-executed) and
+    // a same-id different-payload conflict. The CAS retries once; a
+    // surviving conflict is the 409 the caller retries from.
+    let payload = serde_json::json!({"action": action_text, "text": text, "run": run});
+    let mut verdict: Option<Intake> = None;
+    if let Err(e) = api.cas(|state| {
+        let intake = intake_request(
+            &mut state.ledger,
+            &request_id,
+            &action_text,
+            Some(&payload),
+            run,
+            &ts,
+        );
+        verdict = Some(intake);
+    }) {
+        return json(400, chat_error_value(&e));
+    }
+    let intake = verdict.expect("the intake closure ran against the artifact's every version");
+    let record = match intake {
+        Intake::Conflict {
+            recorded_sha,
+            payload_sha,
+        } => {
+            return json(
+                409,
+                serde_json::json!({"error": "request_conflict",
+                    "message": format!(
+                        "request {request_id} already carries a different payload \
+                         ({recorded_sha} != {payload_sha})"),
+                }),
+            );
+        }
+        Intake::Duplicate(record) => {
+            let (code, value) = replay_status(&record);
+            return json(code, value);
+        }
+        Intake::New(record) => record,
+    };
+    // The policy route: an observation executes at once; a mutation
+    // and a run command wait for the confirm edge.
+    let policy = Policy::default();
+    if policy.needs_confirmation(record.class) {
+        let entry = lifecycle_entry(
+            &item_key,
+            &request_entry_id(&request_id, "requested"),
+            "request",
+            &author,
+            &action_text,
+            &ts,
+            Some(&request_id),
+            Some(&record.class),
+            Some(&RequestStatus::Pending),
+            run,
+        );
+        if let Err(value) = api.record(&entry) {
+            return json(500, value);
+        }
+        return json(
+            202,
+            serde_json::json!({"ok": true, "item": item_key, "request_id": request_id,
+                "class": record.class.as_str(), "status": "needs_confirmation",
+                "run": run}),
+        );
+    }
+    // An observation: the deterministic read-only reply, the ledger to
+    // Executed, the executed entry on the log and the timeline.
+    let entry = lifecycle_entry(
+        &item_key,
+        &request_entry_id(&request_id, "executed"),
+        "executed",
+        &author,
+        &spiral_core::task_chat::observe_reply(&api.spans()),
+        &ts,
+        Some(&request_id),
+        Some(&record.class),
+        Some(&RequestStatus::Executed),
+        run,
+    );
+    if let Err(e) = api.cas(|state| {
+        if let Some(record) = state.ledger.get_mut(&request_id) {
+            record.status = RequestStatus::Executed;
+        }
+    }) {
+        return json(400, chat_error_value(&e));
+    }
+    if let Err(value) = api.record(&entry) {
+        return json(500, value);
+    }
+    json(
+        200,
+        serde_json::json!({"ok": true, "item": item_key, "request_id": request_id,
+            "class": record.class.as_str(), "status": "executed",
+            "reply": entry.text}),
+    )
+}
+
+/// The confirm edge (issue #187): approve executes the recorded action
+/// (a live action or resubmission after the execution-time
+/// revalidation against the latest spans), deny records the refusal.
+/// Idempotent: an already-final request replays its recorded status,
+/// never re-executes.
+fn confirm_request(
+    api: &TaskChatApi,
+    request_id: &str,
+    approve: bool,
+    approver: &str,
+    identity: Option<&str>,
+    now: f64,
+) -> Result<Value, (u16, Value)> {
+    let item = &api.item;
+    let item_key = item.to_string();
+    let (ts, _) = session_clock();
+    let state = api
+        .chat
+        .load_state(item)
+        .map_err(|e| (500, chat_error_value(&e)))?;
+    let Some(record) = state.ledger.get(request_id).cloned() else {
+        return Err((
+            404,
+            serde_json::json!({"error": "unknown_request",
+                "message": format!("no request {request_id} in this thread's ledger")}),
+        ));
+    };
+    // An already-final request replays; the verdict never changes.
+    if matches!(
+        record.status,
+        RequestStatus::Executed | RequestStatus::Denied
+    ) {
+        let (_, value) = replay_status(&record);
+        return Ok(value);
+    }
+    Ok(if !approve {
+        // The denial is a record, not an execution: the ledger to
+        // Denied, the confirmation entry on the log and the timeline.
+        let denied = request_id.to_string();
+        api.cas(move |state| {
+            if let Some(record) = state.ledger.get_mut(&denied) {
+                record.status = RequestStatus::Denied;
+            }
+        })
+        .map_err(chat_http_error)?;
+        let entry = ChatEntry {
+            request_id: Some(request_id.to_string()),
+            class: Some(record.class.as_str().to_string()),
+            status: Some(RequestStatus::Denied.as_str().to_string()),
+            ..ChatEntry::message(
+                &request_entry_id(request_id, "denied"),
+                &item_key,
+                approver,
+                identity,
+                "denied",
+                &ts,
+            )
+        };
+        api.record(&entry).map_err(|value| (500, value))?;
+        serde_json::json!({"ok": true, "item": item_key, "request_id": request_id,
+            "status": "denied"})
+    } else {
+        // The execution: the effective class is the recorded one only
+        // ever raised (pitfall 1), the run command revalidates its
+        // binding against the latest spans (pitfall 5), the run
+        // commands that move state append the fold's real kinds.
+        let action_text = record.action.clone();
+        let verb = action_verb(&action_text).unwrap_or_default();
+        let class = raise_class(record.class, &action_text);
+        let run = record.run;
+        if class == LifecycleClass::RunCommand {
+            let Some(run) = run else {
+                return Err((
+                    409,
+                    serde_json::json!({"error": "binding_missing_run",
+                        "message": "the run-affecting command names no run to act on"}),
+                ));
+            };
+            let mode = binding_mode(&verb);
+            if let Err(refusal) = revalidate(&api.spans(), &RunBinding { run }, mode) {
+                // The refusal is a recorded system note (the request
+                // stays pending — the run may still be alive), and the
+                // answer is the conflict the caller re-checks from.
+                let entry = lifecycle_entry(
+                    &item_key,
+                    &request_entry_id(request_id, "refused"),
+                    "system",
+                    approver,
+                    &refusal.to_string(),
+                    &ts,
+                    Some(request_id),
+                    Some(&class),
+                    Some(&RequestStatus::Pending),
+                    Some(run),
+                );
+                let _ = api.record(&entry);
+                return Err((
+                    409,
+                    serde_json::json!({"error": refusal.code(),
+                        "message": refusal.to_string(), "request_id": request_id}),
+                ));
+            }
+        }
+        // The confirmatory step: the ledger to Confirmed for the
+        // record (the execution follows in this same edge — a crash
+        // between the two replays, the status gates it).
+        let confirmed = request_id.to_string();
+        api.cas(move |state| {
+            if let Some(record) = state.ledger.get_mut(&confirmed) {
+                record.status = RequestStatus::Confirmed;
+            }
+        })
+        .map_err(chat_http_error)?;
+        // The fold's real transition spans: a confirmed park is a
+        // state move (a `parked` span — never carrying the chat
+        // barrier), a re-queue is a `retry_initiated`; the other
+        // run commands and the mutations have no fold move — the
+        // executed entry + its barrier span record them.
+        if class == LifecycleClass::RunCommand {
+            if let Some(run) = run {
+                let span_ts =
+                    spiral_core::lifecycle::iso(Some(now)).unwrap_or_else(|| now.to_string());
+                let fold_kind = match verb.as_str() {
+                    "park" => Some(("parked", serde_json::Map::new())),
+                    "retry" | "rerun" | "restart" | "requeue" => Some((
+                        spiral_core::retry::RETRY_KIND,
+                        serde_json::json!({
+                            spiral_core::retry::OF_RUN_ATTR: run,
+                        })
+                        .as_object()
+                        .cloned()
+                        .expect("an object"),
+                    )),
+                    _ => None,
+                };
+                if let Some((kind, mut fold_attrs)) = fold_kind {
+                    fold_attrs.insert(ATTR_REQUEST_ID.into(), serde_json::json!(request_id));
+                    fold_attrs.insert(ATTR_BOUND_RUN.into(), serde_json::json!(run));
+                    fold_attrs.insert("via".into(), serde_json::json!("chat"));
+                    let span = Span::new(
+                        span_id(
+                            "spiral",
+                            &format!("chat-command:{item_key}:{request_id}:{kind}"),
+                        ),
+                        span_ts,
+                        Some(item.clone()),
+                        None,
+                        Stage::Run,
+                        kind,
+                        spiral_core::chat::SOURCE,
+                        "unknown",
+                        fold_attrs,
+                    );
+                    api.trace.append(&span).map_err(|e| {
+                        (
+                            500,
+                            serde_json::json!({"error": "trace_store",
+                            "message": format!("{e}")}),
+                        )
+                    })?;
+                }
+            }
+        }
+        // The executed record: the ledger to Executed, the entry on
+        // the log and the timeline (this one always carries the chat
+        // barrier — it is the conversation's record of the action).
+        let executed = request_id.to_string();
+        api.cas(move |state| {
+            if let Some(record) = state.ledger.get_mut(&executed) {
+                record.status = RequestStatus::Executed;
+            }
+        })
+        .map_err(chat_http_error)?;
+        let reply = if class == LifecycleClass::Observe {
+            observe_reply(&api.spans())
+        } else {
+            format!("{verb}: executed")
+        };
+        let entry = ChatEntry {
+            request_id: Some(request_id.to_string()),
+            class: Some(class.as_str().to_string()),
+            status: Some(RequestStatus::Executed.as_str().to_string()),
+            run,
+            ..ChatEntry::message(
+                &request_entry_id(request_id, "executed"),
+                &item_key,
+                approver,
+                identity,
+                &reply,
+                &ts,
+            )
+        };
+        api.record(&entry).map_err(|value| (500, value))?;
+        serde_json::json!({"ok": true, "item": item_key, "request_id": request_id,
+            "class": class.as_str(), "status": "executed", "run": run,
+            "reply": reply})
+    })
+}
+
 // ------------------------------------------------- authorization middleware (#124)
 
 /// The default credential of a request that presents no credential at
@@ -5128,7 +6058,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// The loopback console's scopes: every read of the shipped dashboard
 /// plus its retry button, the real-time stream, and the provenance
 /// fields the work-item cards render.
-pub const DASHBOARD_SCOPES: [&str; 28] = [
+pub const DASHBOARD_SCOPES: [&str; 30] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -5181,6 +6111,11 @@ pub const DASHBOARD_SCOPES: [&str; 28] = [
     // The routes gate on the canonical flag independently of scopes.
     "read:switch",
     "write:switch",
+    // The per-task chat console (issue #187): the dashboard reads one
+    // work item's conversation and posts to it — messages, typed
+    // lifecycle requests and their confirmations.
+    "read:chat",
+    "write:chat",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -5410,6 +6345,20 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The per-task chat write (issue #187): one work item's
+                // conversation — a message, a typed lifecycle request,
+                // its confirmation, or a question's ask/answer. The
+                // same write resource names both the log and the run
+                // bookkeeping the write touches, item-scoped.
+                if let Some(item) = item_segment(path, "/api/items/", "/chat") {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "chat",
+                        item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 return None;
             }
             if method != "GET" {
@@ -5483,6 +6432,18 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                 return Some(RoutePermission {
                     action: "read",
                     resource: "runs",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The per-task chat read (issue #187): one work item's
+            // conversation — the log and the thread's lifecycle state,
+            // item-scoped.
+            if let Some(item) = item_segment(path, "/api/items/", "/chat") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "chat",
                     item: Some(item),
                     stream: false,
                     field_scope: false,
@@ -6274,6 +7235,11 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         } else if let Some(item) = restore_item(&path) {
             api_restore(options, retry_guard, &item, &request)
         }
+        // The per-task chat write (issue #187): one work item's
+        // conversation — message / request / confirm / ask / answer.
+        else if let Some(item) = item_segment(&path, "/api/items/", "/chat") {
+            api_task_chat_post(options, &item, &request)
+        }
         // The review decision write (issue #129): the body carries
         // the item, the store dedupes repeats by span id.
         else if path == "/api/reviews" {
@@ -6429,6 +7395,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_item_trace(options, &item) // issue #124
     } else if let Some(item) = item_segment(&path, "/api/items/", "/failure-log") {
         api_item_failure_log(options, &item, &query) // issue #193
+    } else if let Some(item) = item_segment(&path, "/api/items/", "/chat") {
+        api_task_chat_get(options, &item) // issue #187
     } else if path == "/api/triggers" {
         api_triggers(options) // issue #131
     } else if path == "/api/batch" {

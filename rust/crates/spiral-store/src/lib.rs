@@ -6,6 +6,7 @@
 pub mod assignment_store;
 pub mod automation_store;
 pub mod catalog_store;
+pub mod chat_store;
 pub mod credentials;
 pub mod factory_files;
 pub mod health;
