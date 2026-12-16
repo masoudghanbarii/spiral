@@ -45,6 +45,7 @@ pub mod hooks;
 pub mod ingest_daemon;
 pub mod intake;
 pub mod intake_registry;
+pub mod intent;
 pub mod lifecycle;
 pub mod loop_guard;
 pub mod merge_gate;

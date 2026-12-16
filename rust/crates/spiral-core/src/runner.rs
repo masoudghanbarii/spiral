@@ -818,6 +818,118 @@ pub fn model_retry_span(
     )
 }
 
+/// `agent_startup_failed` (issue #169): one attempt's agent invocation
+/// never started — `run_build` erred, the binary was never up (the
+/// exit-code `-1` shape `agent_exit` stays the machine-readable record
+/// of; this span is the readable one). `attrs` keep `model`, `error`
+/// (the `AgentError`'s own words, credential-scrubbed) and
+/// `recovery` — the structured recovery instructions
+/// [`startup_recovery_instructions`] built: the required dirs and the
+/// suggested env fixes the next attempt's context envelope (and the
+/// chain-exhausted comment) carry. `attempt` is the id's
+/// discriminator; two failed starts on one item never share a span.
+#[allow(clippy::too_many_arguments)]
+pub fn agent_startup_failed_span(
+    item: &ItemRef,
+    run: u64,
+    attempt: usize,
+    model: &str,
+    error: &str,
+    recovery: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("model".into(), json!(model));
+    attrs.insert("error".into(), json!(error));
+    if !recovery.is_empty() {
+        attrs.insert("recovery".into(), json!(recovery));
+    }
+    runner_span(
+        format!("agent_startup_failed:{}:{run}:{attempt}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "agent_startup_failed",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The structured recovery instructions (issue #169) for one agent
+/// invocation that never started: the required directories and the
+/// suggested environment fixes, derived from the error's own words —
+/// a pure text read (`error` in, instructions out), never a probe of
+/// the system the instructions are about. Bounded to the words the
+/// error names, so a scrubbed failure surfaces a scrubbed recovery.
+///
+/// The classification is deliberately narrow — a diagnostic aid, never
+/// a gate: a "No such file or directory" reads as the binary (or its
+/// interpreter) missing; a permission error as ownership; the
+/// transcript or temporary-directory names as the writable homes; and
+/// any other shape falls through to the always-true lines (the
+/// checkout, the transcript file, the manual rerun).
+pub fn startup_recovery_instructions(
+    error: &str,
+    binary: &str,
+    repo_dir: &str,
+    log_path: &str,
+    runs_dir: &str,
+) -> String {
+    let lower = error.to_lowercase();
+    let command = if binary.is_empty() {
+        "the agent command".to_string()
+    } else {
+        format!("the agent command `{binary}`")
+    };
+    let mut suggestions: Vec<String> = Vec::new();
+    // The spawn read the binary not: a missing interpreter or an
+    // uninstalled CLI is the classic shape (`No such file or
+    // directory` for the file the execve named).
+    if lower.contains("no such file or directory") || lower.contains("not found") {
+        suggestions.push(format!(
+            "- {command} did not start: install the agent binary and \
+             verify it resolves on `PATH`, then check the factory's \
+             agent command configuration"
+        ));
+    }
+    if lower.contains("permission denied") {
+        suggestions.push(
+            "- a path was refused (permission denied): fix the ownership or \
+             the read/write permission of the run's directories, and never \
+             run the agent as a user that owns not"
+                .to_string(),
+        );
+    }
+    if lower.contains("temporary directory") {
+        suggestions.push(
+            "- the temporary directory failed: point `TMPDIR` at a \
+             writable, existing directory and clear the stale scratch \
+             paths"
+                .to_string(),
+        );
+    }
+    if lower.contains("log") || lower.contains("transcript") || lower.contains("runs") {
+        suggestions.push(format!(
+            "- the transcript could not be written: make `{runs_dir}` \
+             writable for the daemon's user (`SPIRAL_HOME`'s `runs`)"
+        ));
+    }
+    suggestions.push(format!(
+        "- required dirs: `{repo_dir}` (the checkout), `{runs_dir}` (the \
+         transcripts), `{log_path}` (this run's transcript file)"
+    ));
+    suggestions.push(format!(
+        "- suggested env fixes: verify `SPIRAL_HOME` is set the job's \
+         environment expects, rerun the attempt by hand once \
+         {command} answers (`--version`), and re-lease the run with \
+         `spiral report` if the operator retry is the right route"
+    ));
+    let mut text = format!("the agent never started ({error}). Recover:\n");
+    text.push_str(&suggestions.join("\n"));
+    text
+}
+
 /// `agent_exit` (issue #41): the `opencode` process of one attempt came/// back (exit code, wall seconds, the session id when the stream named
 /// one). Routed like the daemon's record — `repo`/`issue` → the item,
 /// and no `run_id`: the span carries no run number (the scorecard tie

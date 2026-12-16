@@ -175,6 +175,22 @@ const AGENT_COMMENT_BODY: &str = "{\"action\":\"created\",\"comment\":{\"body\":
 /// The agent comment's signature, computed offline (as above).
 const D_AGENT_COMMENT: &str = "c6416d700c6a05a5bb51808629588ba7a1058fecad39c445b3d0a1e560bc6041";
 
+/// A one-word ping comment on #41 (issue #169): the health-check shape
+/// the fast path resolves. Byte order as signed, the probe secret.
+const PING_COMMENT_BODY: &str = "{\"action\":\"created\",\"comment\":{\"body\":\"ping\"},\"issue\":{\"number\":41},\"repository\":{\"full_name\":\"masoudghanbarii/spiral\"},\"sender\":{\"login\":\"masoudghanbarii\"}}";
+/// `sha256(redaction-probe-secret-key-42, PING_COMMENT_BODY)`, offline.
+const D_PING_COMMENT: &str = "1aee65cf7007ac4b5f583d4167566a8af1e021a875081de8cc164cf678b40757";
+
+/// One smee line carrying a signed `issue_comment` body (`envelope_line`
+/// names `issues`; the comment events name themselves).
+fn comment_envelope_line(delivery: &str, body_text: &str, signature: &str) -> String {
+    format!(
+        "data: {{\"headers\":{{\"x-github-event\":\"issue_comment\",\
+         \"x-github-delivery\":\"{delivery}\",\
+         \"x-hub-signature-256\":\"sha256={signature}\"}},\"body\":{body_text}}}"
+    )
+}
+
 /// Three `status` bodies carrying the same commit hash in three
 /// spellings (issue #139): a short form nothing explains (`f00d0000`),
 /// a short prefix of the store's known commit, and the known commit's
@@ -1090,6 +1106,155 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
          your run starts when the current one exits."
     ));
     assert!(comments[0].body.ends_with("<!-- probe-runner -->"));
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A ping resolves on the fast path and never queues (issue #169,
+/// pitfall 2): the loop answers the health check in place — one
+/// `fast_path_resolved` span, one marked comment, the ledger's
+/// `acknowledged` disposition — while both queues stay empty and the
+/// fold answers `answered` with the intent. No run id, no build job.
+#[test]
+fn a_ping_resolves_on_the_fast_path_without_queuing() {
+    let home = temp_dir("fast-path-home");
+    std::fs::create_dir_all(&home).unwrap();
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("fast-path-root");
+    std::fs::create_dir_all(&root).unwrap();
+    write_factory(&root, "on");
+    let store = TraceStore::open(&home).unwrap();
+
+    // One source: one signed ping comment, then the stream breaks.
+    let source = FakeEventSource::new_broken(
+        [
+            comment_envelope_line("del-ping", PING_COMMENT_BODY, D_PING_COMMENT),
+            String::new(),
+        ],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source)]);
+    let stop_opener = opener.clone();
+
+    let fake = spiral_exec::github::FakeGitHub::new();
+    let wiring = RunnerWiring {
+        queue: spiral_exec::runner::JobQueue::new(),
+        chain: vec!["test/model".to_string()],
+        marker: "<!-- probe-runner -->".to_string(),
+        provenance: spiral_store::provenance::ProvenanceIndex::new(),
+        github: Some(&fake),
+        runner: None,
+        selection: spiral_core::runner_resolve::RunnerSelection::default(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(|_: &str| None),
+        )),
+    };
+
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: None,
+    };
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "wire-version",
+        owners: &owners,
+        definition: "test-checkout",
+        sync: None,
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
+
+    // The queue gets nothing: the ping never became a build job.
+    assert_eq!(state.queue.len(), 0);
+    assert_eq!(wiring.queue.len(), 0);
+
+    // The trail: the event seen, then the fast-path resolution — the
+    // `queued` span never lands.
+    let item: ItemRef = "masoudghanbarii/spiral#41".parse().unwrap();
+    let kinds: Vec<String> = store
+        .read_item(&item)
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect();
+    assert!(kinds.contains(&"fast_path_resolved".to_string()));
+    assert!(!kinds.contains(&"queued".to_string()));
+    let span = store
+        .read_item(&item)
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "fast_path_resolved")
+        .expect("the fast-path span appends");
+    assert_eq!(
+        span.attrs.get("intent").and_then(serde_json::Value::as_str),
+        Some("health_check")
+    );
+    let response = span
+        .attrs
+        .get("response")
+        .and_then(serde_json::Value::as_str)
+        .expect("the resolution's response rides the span");
+    assert!(response.contains("pong"));
+
+    // The fold: the item answers `answered`, carrying the intent — the
+    // same shape `/api/workitems` reads (issue #169).
+    let view = spiral_core::state::fold(&store.read_item(&item).spans);
+    assert_eq!(view.state, Some(spiral_core::state::ItemState::Answered));
+    assert_eq!(
+        view.intent,
+        Some(spiral_core::intent::TaskIntent::HealthCheck)
+    );
+    assert!(view.recovery_instructions.is_none());
+
+    // The comment: the fast-path ack, the marker last — a comment the
+    // loop guard can never read as user speech.
+    let comments = fake.comments();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].repo, "masoudghanbarii/spiral");
+    assert_eq!(comments[0].issue, 41);
+    assert!(comments[0].body.contains("resolved (no run scheduled)"));
+    assert!(comments[0].body.contains("`health_check`"));
+    assert!(comments[0].body.contains("pong"));
+    assert!(comments[0].body.ends_with("<!-- probe-runner -->"));
+
+    // The ledger: the event is consumed with an acknowledged disposition
+    // (the note keys the same identity the lead admission carried).
+    let records = admissions_of(&home).records().expect("the ledger reads");
+    let lead = records
+        .iter()
+        .find(|record| record.item.as_deref() == Some("masoudghanbarii/spiral#41"))
+        .expect("the ping was admitted");
+    let noted = records
+        .iter()
+        .find(|record| {
+            record.event_key == lead.event_key
+                && record.disposition == Some(spiral_core::admission::Disposition::Acknowledged)
+        })
+        .expect("the disposition is noted");
+    assert!(noted.run.is_none(), "the fast path never took a run id");
 
     std::fs::remove_dir_all(home).unwrap();
     std::fs::remove_dir_all(root).unwrap();

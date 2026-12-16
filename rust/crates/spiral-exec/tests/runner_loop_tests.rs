@@ -1430,6 +1430,81 @@ fn a_spawn_failure_records_exit_minus_one() {
         .contains("All models failed: alpha (exit -1)."));
 }
 
+/// A spawn failure's recovery instructions (issue #169, pitfall 1): the
+/// attempt that never started records an `agent_startup_failed` span
+/// beside its `agent_exit` — the error's own (scrubbed) words, and the
+/// structured recovery steps the fix spells (the required dirs, the
+/// suggested env fixes) — and the chain-exhausted comment surfaces the
+/// same lines where the failure was already reported. The
+/// machine-readable `agent_exit` keeps its `-1` shape.
+#[test]
+fn a_spawn_failure_records_the_recovery_instructions() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_error(
+        "alpha",
+        AgentError::Spawn("No such file or directory (os error 2)".into()),
+    );
+    let store = store("startup-recovery");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1000.0, 1001.0, 1002.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        3,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 3,
+            status: "failed".into()
+        }
+    );
+    let spans = store.read_item(&item()).spans;
+    let startup: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == "agent_startup_failed")
+        .collect();
+    assert_eq!(startup.len(), 1);
+    // The error's own words, as the AgentError named them.
+    let error = attr(startup[0], "error").as_str().unwrap();
+    assert!(error.contains("could not start the agent"));
+    assert!(error.contains("No such file or directory"));
+    // The structured recovery: the summary line, the required dirs and
+    // the suggested env fixes — with the missing-binary read the
+    // error's text produced.
+    let recovery = attr(startup[0], "recovery").as_str().unwrap();
+    assert!(recovery.contains("the agent never started"));
+    assert!(recovery.contains("- required dirs:"));
+    assert!(recovery.contains("- suggested env fixes:"));
+    assert!(recovery.contains("install the agent binary"));
+    assert_eq!(attr(startup[0], "model"), &json!("alpha"));
+    // The machine-readable record keeps its spawn-failure shape.
+    let exits: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == "agent_exit")
+        .collect();
+    assert_eq!(attr(exits[0], "exit_code"), &json!(-1));
+    // The comment surface: the recovery where the failure was reported.
+    let comments = gh.comments();
+    assert!(comments[1].body.contains("All models failed"));
+    let recovered: Vec<_> = comments
+        .iter()
+        .filter(|comment| {
+            comment.body.contains("before a rerun:") && comment.body.contains("- required dirs:")
+        })
+        .collect();
+    assert_eq!(recovered.len(), 1, "the recovery rides one comment");
+}
+
 // ------------------------------------------------------ the empty-run
 // ---------------------------------------------------------- gate (#177)
 

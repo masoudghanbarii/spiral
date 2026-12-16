@@ -209,6 +209,14 @@ pub struct ContextEnvelope {
     pub diff: DiffNote,
     /// The CI results attached to the item, oldest first.
     pub ci: Vec<CiNote>,
+    /// The structured recovery instructions (issue #169): the newest
+    /// `agent_startup_failed` span's `attrs.recovery`, carried to the
+    /// next attempt — an agent whose last invocation never started
+    /// reads what to fix (the required dirs, the suggested env
+    /// fixes) before it runs. Absent while the item never saw a
+    /// startup failure, never an empty string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
     /// The recent span history for the item (at most
     /// [`SPAN_HISTORY_MAX`]), oldest first.
     pub span_history: Vec<SpanNote>,
@@ -465,6 +473,18 @@ pub fn assemble(
             run: span.run,
         })
         .collect::<Vec<_>>();
+    // The recovery instructions (issue #169): the newest
+    // `agent_startup_failed` span's own words — the ordered trail's
+    // last readable `recovery`, empty never carried. A retry assembles
+    // this envelope per attempt, so the next invocation of a chain
+    // whose earlier attempt never started reads the why and the fix.
+    let recovery = ordered
+        .iter()
+        .filter(|span| span.kind == "agent_startup_failed")
+        .filter_map(|span| span.attrs.get("recovery").and_then(Value::as_str))
+        .next_back()
+        .filter(|recovery| !recovery.is_empty())
+        .map(str::to_string);
     ContextEnvelope {
         schema: CONTEXT_SCHEMA,
         item,
@@ -485,6 +505,7 @@ pub fn assemble(
             head_sha: view.and_then(|view| view.head_sha.clone()),
         },
         ci,
+        recovery,
         span_history,
         config,
         caller_context: None,

@@ -48,7 +48,7 @@ use spiral_core::error_classification::classify_transport;
 use spiral_core::factory::{ContentionPolicy, Factory, Mode};
 use spiral_core::intake::{
     admit, claimed_elsewhere_span, contention_span, drain_cleanup_span, drain_started_span,
-    event_seen_span, factory_reload_rejected_span, factory_reloaded_span,
+    event_seen_span, factory_reload_rejected_span, factory_reloaded_span, fast_path_span,
     loop_guard_rejection_span, notify_only_span, parse_sse, queue_full_drop_span, queued_span,
     run_requeued_span, skipped_span, stream_error_classified_span, stream_open_span,
     stream_recovered_span, unmatched_webhook_span, verify_signature_relayed, Admit, IntakeJob,
@@ -2134,6 +2134,75 @@ fn judge_signed(
                             return;
                         }
                     }
+                }
+                // The task-intent fast path (issue #169): an admitted
+                // item that asks for no code work — a health-check
+                // ping, an informational question — resolves here and
+                // now. One response span, one marked comment and the
+                // ledger's disposition: the item closes Answered
+                // without ever seeing the queue — no build job, no run
+                // id, no fleet lease, no fake in-flight work. The
+                // classifier reads exactly the queued material; a
+                // CodeChange (and an unreadable payload, which
+                // classifies to CodeChange) walks on unchanged.
+                let fast_intent = spiral_core::intent::classify_payload(
+                    job.payload
+                        .as_ref()
+                        .unwrap_or(&spiral_core::serde_json::Value::Null),
+                );
+                if fast_intent.is_fast_path() {
+                    // The same bookkeeping the queue feeds (the seen
+                    // record, the cooldown anchor, the hourly cap, the
+                    // per-item count) — a resolved ping costs the
+                    // ledger exactly what a queued run would, minus
+                    // the queue itself.
+                    state.record_fast_path(&job.delivery, &job.item, epoch);
+                    let mut span = fast_path_span(&job, fast_intent, &stamp(epoch), version);
+                    if let Some(found) = &provenance {
+                        found.apply_to(&mut span);
+                    }
+                    append(store, &span);
+                    if let Some(wiring) = runner {
+                        if let Some(github) = wiring.github {
+                            let repo_full = format!("{}/{}", job.item.owner, job.item.repo);
+                            // Issue #249 (pitfall 2): the disposition
+                            // is noted whatever came of the comment —
+                            // the event is consumed either way.
+                            let acked = github
+                                .comment(
+                                    &repo_full,
+                                    job.item.issue,
+                                    &builder_runner::fast_path_ack_comment(
+                                        fast_intent,
+                                        &wiring.marker,
+                                    ),
+                                )
+                                .is_ok();
+                            let disposition = if acked {
+                                Disposition::Acknowledged
+                            } else {
+                                Disposition::FailedAcknowledgement
+                            };
+                            state.record_durable_disposition(&akey, disposition, epoch);
+                            let disposition_note = AdmissionRecord {
+                                event_key: akey.clone(),
+                                at: epoch,
+                                delivery: None,
+                                item: None,
+                                run: None,
+                                disposition: Some(disposition),
+                                ts: stamp(epoch),
+                                tag: String::new(),
+                            };
+                            if let Err(e) = admissions.note(&disposition_note) {
+                                eprintln!(
+                                    "spiral intake: the admission ledger notes \
+                                     the disposition not: {e}"
+                                );
+                            }
+                        }
+                    }
+                    return;
                 }
                 // The queue carries the bookkeeping with it (the seen
                 // record, the item's last-enqueue time, the hourly cap

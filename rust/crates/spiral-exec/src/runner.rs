@@ -971,6 +971,21 @@ pub fn queued_ack_comment(run: u64, chain: &[String], message: &str, marker: &st
     report_comment(Phase::Queued, run, model, message, marker)
 }
 
+/// The fast-path response comment (issue #169): the one comment an
+/// intake-resolved item gets — the intent, the resolution's own words
+/// ([`spiral_core::intent::TaskIntent::response`]) and the daemon
+/// marker last. The marker in the comment body is what the intake's
+/// loop guard reads: a fast-path answer must never be mistaken for
+/// user speech and re-worked into a run.
+pub fn fast_path_ack_comment(intent: spiral_core::intent::TaskIntent, marker: &str) -> String {
+    format!(
+        "✅ **Issue agent · resolved (no run scheduled)** · `{intent}`\n\n\
+         {response}\n{marker}",
+        intent = intent.as_str(),
+        response = intent.response(),
+    )
+}
+
 // ------------------------------------------------------------ the loop
 
 /// The checkout's current branch (issue #224): `git -C <dir> rev-parse
@@ -1664,6 +1679,13 @@ pub fn run_one(
     let mut started_advisor: Option<String> = None;
     let mut warned_minutes = 0u64;
     let mut was_killed = false;
+    // The startup failure (issue #169): a run_build that erred (the
+    // agent never came up) keeps its scrubbed error text and the
+    // recovery instructions built for it — the `agent_startup_failed`
+    // span rides the trail, and the chain-exhausted comment carries
+    // the same lines. Erased at every attempt's start: only the
+    // newest failure's instructions are live.
+    let mut startup_failure: Option<(String, String)> = None;
     while let Some(model) = next_model(&config.chain, attempts) {
         attempts += 1;
         // The renewal checkpoint (issue #114): the token is renewed at
@@ -1977,19 +1999,23 @@ pub fn run_one(
                 advisor: advisor_text,
             },
         );
-        let (code, terminating_signal, terminator, session, duration_s) = match result {
-            Ok(exit) => (
-                exit.code,
-                exit.terminating_signal,
-                exit.terminator,
-                exit.session,
-                exit.duration_s,
-            ),
-            // A spawn failure is an attempt that never came back: the
-            // core's recorded exit code for one (the daemon's rc for a
-            // missing model was its chain moving on — same shape).
-            Err(_) => (-1, None, None, None, 0.0),
-        };
+        let (code, terminating_signal, terminator, session, duration_s, startup_error) =
+            match result {
+                Ok(exit) => (
+                    exit.code,
+                    exit.terminating_signal,
+                    exit.terminator,
+                    exit.session,
+                    exit.duration_s,
+                    None,
+                ),
+                // A spawn failure is an attempt that never came back: the
+                // core's recorded exit code for one (the daemon's rc for a
+                // missing model was its chain moving on — same shape). The
+                // error itself (issue #169) survives the match: the
+                // startup-failure span names it and its recovery.
+                Err(error) => (-1, None, None, None, 0.0, Some(error.to_string())),
+            };
         // The execution-time enforcement's warning (issue #105), the
         // safety net's comment: a fallback whose verdict changed or
         // dropped the request warns here — after the attempt, as
@@ -2028,6 +2054,44 @@ pub fn run_one(
                 version,
             ),
         );
+        // The startup failure's own span (issue #169): an attempt that
+        // never started is recorded beside its `agent_exit` (which
+        // keeps the machine-readable `-1`), with the error's own
+        // words — credential-scrubbed, an env-shaped leak never lands
+        // in the trail — and the structured recovery instructions, so
+        // the next attempt's context envelope and the operator read
+        // the fix where the failure is shown, not buried in logs.
+        // Fail-soft: an unreadable trail never blocks the chain.
+        if let Some(error) = startup_error {
+            // The log hygiene (issue #114): the error text is scrubbed
+            // through the lease's secrets before it reaches the trail —
+            // a credential never echoes into a persisted span.
+            let error = match lease.as_ref() {
+                Some(ticket) => ticket.redact_output(&error),
+                None => error,
+            };
+            let recovery = spiral_core::runner::startup_recovery_instructions(
+                &error,
+                config.home.opencode_path.trim(),
+                repo_dir,
+                &transcript,
+                "spiral/runs",
+            );
+            append(
+                store,
+                &spiral_core::runner::agent_startup_failed_span(
+                    item,
+                    run,
+                    attempts - 1,
+                    &display,
+                    &error,
+                    &recovery,
+                    &ts,
+                    version,
+                ),
+            );
+            startup_failure = Some((display.clone(), recovery));
+        }
         tried.push((display.clone(), code));
         // The interrupted-stop evidence (issue #217): this attempt was
         // ended by its limit (the harness rc 124) or killed to a
@@ -2465,6 +2529,17 @@ pub fn run_one(
                 .map(|(model, code)| format!("{model} (exit {code})"))
                 .collect::<Vec<_>>()
                 .join(", ");
+            // The recovery surface (issue #169): when an attempt never
+            // started, the chain-exhausted comment carries the
+            // structured recovery instructions the span recorded —
+            // the fix the operator (and the retry) needs, where the
+            // failure was already reported, not a buried span.
+            let recovery_text = startup_failure
+                .as_ref()
+                .map(|(_, recovery)| {
+                    format!("\n\nThe agent never started; before a rerun:\n{recovery}")
+                })
+                .unwrap_or_default();
             let _ = github.comment(
                 &repo_full,
                 item.issue,
@@ -2474,7 +2549,7 @@ pub fn run_one(
                     "none",
                     &format!(
                         "All models failed: {attempts_text}. No code or PR was produced — \
-                         see transcript `{transcript}` (local)."
+                         see transcript `{transcript}` (local).{recovery_text}"
                     ),
                     &config.home.marker,
                 ),

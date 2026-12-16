@@ -62,6 +62,96 @@ fn table_row_queued_is_queued() {
     );
 }
 
+// -------------------------------------------------------- the fast path
+// ----------------------------------------------------------- (#169)
+
+/// `fast_path_resolved` → `Answered` (issue #169, pitfall 2): the
+/// question was closed at intake, with the intent riding the view.
+#[test]
+fn table_row_fast_path_resolved_is_answered() {
+    // The fast-path span carries no run number — the intake resolved
+    // the item without ever starting one.
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "fast_path_resolved",
+        None,
+        json!({"intent": "health_check"}),
+    )]);
+    assert_eq!(state_of(&view), Some(ItemState::Answered));
+    assert_eq!(
+        view.intent,
+        Some(spiral_core::intent::TaskIntent::HealthCheck)
+    );
+    // A fast-path item never was a run: no run number, no retries.
+    assert!(view.runs.is_empty());
+}
+
+/// An informational resolution names its own intent in the fold.
+#[test]
+fn table_row_fast_path_resolved_informational_carries_the_intent() {
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "fast_path_resolved",
+        None,
+        json!({"intent": "informational"}),
+    )]);
+    assert_eq!(state_of(&view), Some(ItemState::Answered));
+    assert_eq!(
+        view.intent,
+        Some(spiral_core::intent::TaskIntent::Informational)
+    );
+}
+
+/// A newer fast-path span never drags a run back (issue #169, the
+/// `queued` guard): a build or verify run in flight is not answered
+/// by a ping that arrived while it ran.
+#[test]
+fn table_row_fast_path_resolved_never_drags_a_run_back() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:02:00Z",
+            "fast_path_resolved",
+            None,
+            json!({"intent": "health_check"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+    assert_eq!(view.runs, [11]);
+}
+
+/// An `agent_startup_failed` span's structured recovery (issue #169)
+/// rides the view — the operator (and the next attempt's context) read
+/// it off the item, and the newest failure's instructions win.
+#[test]
+fn an_agent_startup_failed_span_carries_the_recovery() {
+    let view = one(
+        "2026-12-10T21:00:00Z",
+        "agent_startup_failed",
+        json!({"recovery": "the agent never started. Recover:\n- required dirs: a"}),
+    );
+    assert_eq!(
+        view.recovery_instructions,
+        Some("the agent never started. Recover:\n- required dirs: a".to_string())
+    );
+    // A non-recovery shape leaves the last one standing.
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "agent_startup_failed",
+            None,
+            json!({"recovery": "first words"}),
+        ),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "agent_startup_failed",
+            None,
+            json!({}),
+        ),
+    ]);
+    assert_eq!(view.recovery_instructions, Some("first words".to_string()));
+}
+
 /// `run_started` → `Building`.
 #[test]
 fn table_row_run_started_is_building() {

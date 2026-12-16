@@ -707,6 +707,26 @@ fn test_queue_drops_recorded() {
 
 // ---------------------------------------------------------- assignment map
 
+/// A fast-path resolution is never an in-flight run (issue #169,
+/// pitfall 4): the lifecycle's assignment map and the in-flight list
+/// stay empty for an item the intake answered — a resolved ping must
+/// not look like work the pipeline is running.
+#[test]
+fn test_assignment_map_ignores_the_fast_path() {
+    let lines = vec![
+        serde_json::json!({"ts": ts(100.0), "kind": "fast_path_resolved",
+                           "repo": "masoudghanbarii/R", "issue": 10,
+                           "event": "issue_comment", "action": "created",
+                           "intent": "health_check"})
+        .to_string(),
+    ];
+    let p = build(vec![one_text(lines)], None, Some(110.0));
+    let keys = p["assignments"].as_object().expect("assignments is a map");
+    assert!(keys.is_empty(), "the fast path is no assignment");
+    assert_eq!(p["in_flight"], serde_json::json!([]));
+    assert_eq!(p["queue"], serde_json::json!([]));
+}
+
 #[test]
 fn test_assignment_map_only_in_flight() {
     let lines = vec![

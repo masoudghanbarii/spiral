@@ -977,6 +977,25 @@ impl IntakeState {
         self.queue.push_back(job);
     }
 
+    /// Issue #169: record a fast-path resolution — every window
+    /// `record_queued` feeds except the queue itself. The event counts
+    /// (the seen record, the durable admission, the item's cooldown
+    /// anchor, the hourly cap and the per-item count ledger): a
+    /// resolved-with-no-build event costs the same bookkeeping its
+    /// queued sibling would, so cap and cooldown stay honest either
+    /// way. The queue gets nothing — a fast-path item is never a
+    /// waiting job.
+    pub fn record_fast_path(&mut self, delivery: &str, item: &ItemRef, now: f64) {
+        self.record_seen(delivery, now);
+        // Issue #234 (safety layer 2): the admitted event's durable record.
+        self.record_admission(delivery, item, now);
+        self.last_run_by_item.insert(item.clone(), now);
+        self.run_timestamps.push(now);
+        self.run_timestamps
+            .retain(|ts| *ts >= now - HOUR_WINDOW && *ts <= now);
+        self.runs_by_item.entry(item.clone()).or_default().push(now);
+    }
+
     /// How many enqueues fall inside the window `[now - 3600, now]`
     /// (snapshot §8; all repos together). Timestamps after `now` are
     /// clock skew and count toward neither edge of the window.
@@ -1410,6 +1429,48 @@ pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
         ts,
         Some(job.item.clone()),
         "queued",
+        attrs,
+        factory,
+    );
+    crate::attribution::from_job(&job.item, job.payload.as_ref()).apply_to(&mut span);
+    span
+}
+
+/// `fast_path_resolved` (issue #169): the intake's own answer to an
+/// item that asked for no code work — one span, one response, no
+/// build job, no run. The span carries the item's classified
+/// `intent` (snake_case, exactly [`crate::intent::TaskIntent`]'s
+/// spelling) and the `response` the item's comment carried: the
+/// fold's state transition and the audit's why-no-build both read
+/// from it. Everything else about the event is spelled the way
+/// `queued` spells its own — the same event/action/delivery, owner
+/// and labels, so the two admissions read side by side.
+pub fn fast_path_span(
+    job: &IntakeJob,
+    intent: crate::intent::TaskIntent,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = event_attrs_event(&job.event, &job.action, &job.delivery);
+    attrs.insert("intent".into(), json!(intent.as_str()));
+    attrs.insert("response".into(), json!(intent.response()));
+    attrs.insert("queued_epoch".into(), json!(job.queued_epoch));
+    // The owner identity (issue #126), as `queued` records it: the
+    // resolved email rides the span, absent for an owner-less target,
+    // never an empty string.
+    if let Some(owner) = &job.owner {
+        attrs.insert("owner".into(), json!(owner));
+    }
+    // The event's labels (issue #242), as `queued` records them.
+    let labels = payload_label_names(job.payload.as_ref());
+    if !labels.is_empty() {
+        attrs.insert("labels".into(), json!(labels));
+    }
+    let mut span = intake_span(
+        format!("fast_path|{}", job.delivery),
+        ts,
+        Some(job.item.clone()),
+        "fast_path_resolved",
         attrs,
         factory,
     );

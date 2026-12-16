@@ -372,6 +372,21 @@ pub struct ItemView {
     /// item serialises exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
+    /// The task intent the item's newest fast-path resolution carried
+    /// (issue #169): `attrs.intent` of the newest `fast_path_resolved`
+    /// span — `health_check` or `informational`, the snake_case
+    /// spelling the spans carry. An item resolved without a build job
+    /// shows the intent beside its answered state; a full-pipeline
+    /// item (or a pre-#169 item) serialises exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<crate::intent::TaskIntent>,
+    /// Whether the newest `agent_startup_failed` span's structured
+    /// recovery instructions (issue #169) are still live: the
+    /// `attrs.recovery` the span carried, passed to the next attempt's
+    /// context envelope. `None` while the item never saw a startup
+    /// failure — a pre-#169 item serialises exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_instructions: Option<String>,
 }
 
 /// `skip_serializing_if` for the archive flag (issue #189): a false never
@@ -576,6 +591,42 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 // the last-carried set.
                 if let Some(labels) = labels_of(span) {
                     view.labels = labels;
+                }
+            }
+            // The fast path (issue #169): a health-check ping or an
+            // informational request resolved without a run — one span,
+            // one response, no build job queued, nothing ever
+            // started. The span's `attrs.intent` rides the view, and
+            // the item lands in `Answered`: the question was closed
+            // here, not by a pipeline verdict. The same guard `queued`
+            // has — a build or verify run in flight is never dragged
+            // back to answered by a ping that arrived while it ran.
+            "fast_path_resolved" => {
+                if let Some(read) = span
+                    .attrs
+                    .get("intent")
+                    .and_then(Value::as_str)
+                    .and_then(crate::intent::TaskIntent::parse_name)
+                {
+                    view.intent = Some(read);
+                }
+                if !matches!(
+                    state,
+                    Some(ItemState::Building) | Some(ItemState::Verifying)
+                ) {
+                    state = Some(ItemState::Answered);
+                }
+            }
+            // The startup failure (issue #169): the newest structured
+            // recovery instructions ride the view, so an operator (and
+            // the next attempt's context) reads them where the item is
+            // shown instead of hunting the span log. A span without a
+            // readable `recovery` leaves the last one standing.
+            "agent_startup_failed" => {
+                if let Some(recovery) = span.attrs.get("recovery").and_then(Value::as_str) {
+                    if !recovery.is_empty() {
+                        view.recovery_instructions = Some(recovery.to_string());
+                    }
                 }
             }
             // The drain re-queue (issue #155): a waiting job handed to

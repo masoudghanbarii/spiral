@@ -684,23 +684,38 @@ reviewers = []
 # with a span and a failed finish, never a panic. Every other limit is
 # untouched.
 
+# issue #169: the ratchet moves for the task-intent fast path — the
+# lint_suppressions limit rises 56 -> 57, the `agent_startup_failed`
+# span builder carries a `too_many_arguments` allow as its sibling
+# routed builders do; the panicking_calls limit rises 4665 -> 4682,
+# seventeen calls in the regression tests the issue names (the
+# spawn-failure recovery span's attrs and comment surface, the
+# envelope's recovery field and its promise record, the fold's
+# fast-path `Answered` rows and the lifecycle assignment-map
+# regression, and the CLI ping fast path that answers without ever
+# queueing). The production paths add none of the panicking calls — a
+# startup failure spans and answers, never a panic; a fast-path item
+# resolves with a comment and a ledger note. Every other limit is
+# untouched.
+
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 56
-since = "2026-12-16T22:29:06Z"
+limit = 57
+since = "2026-12-16T23:10:04Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4665
-since = "2026-12-16T22:29:06Z"
+limit = 4682
+since = "2026-12-16T23:10:04Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-16T22:29:06Z"
+since = "2026-12-16T23:10:04Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-16T22:29:06Z"
+since = "2026-12-16T23:10:04Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

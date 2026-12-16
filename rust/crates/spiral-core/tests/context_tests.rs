@@ -11,6 +11,7 @@ use spiral_core::context::{
     ContextPropagationConfig, CriterionNote, DiffNote, SpanNote,
 };
 use spiral_core::factory::Mode;
+use spiral_core::runner::agent_startup_failed_span;
 use spiral_core::runner::{agent_exit_span, run_started_span, RUNNER_PROMPT_MAX_CHARS};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::{fold, ItemView};
@@ -227,6 +228,70 @@ fn the_ci_notes_carry_the_completed_results_oldest_first() {
     assert_eq!(note.status.as_deref(), Some("success"));
     assert_eq!(note.sha.as_deref(), Some("abc123"));
     assert_eq!(note.run, Some(1));
+}
+
+// ------------------------------------------------------------- recovery
+
+/// The retry context reads the recovery (issue #169, pitfall 3): after
+/// an attempt never started, the next dispatch's envelope carries the
+/// newest `agent_startup_failed` span's structured recovery
+/// instructions — and the `context_assembled` span names `recovery`
+/// among the fields the injection promised. An older failure's
+/// instructions never shadow the newest one's.
+#[test]
+fn the_envelope_carries_the_newest_startup_recovery() {
+    let item = item();
+    let mut spans = trail();
+    spans.push(agent_startup_failed_span(
+        &item,
+        1,
+        0,
+        "alpha",
+        "could not start the agent: binary missing",
+        "the agent never started (first). Recover:\n- required dirs: a",
+        "2026-12-10T20:58:00Z",
+        VERSION,
+    ));
+    spans.push(agent_startup_failed_span(
+        &item,
+        7,
+        1,
+        "beta",
+        "could not start the agent: temporary directory refused",
+        "the agent never started (second). Recover:\n- required dirs: b",
+        "2026-12-10T22:01:00Z",
+        VERSION,
+    ));
+    let envelope = assemble(&job(), Some(&fold(&spans)), &spans, config());
+    assert_eq!(
+        envelope.recovery.as_deref(),
+        Some("the agent never started (second). Recover:\n- required dirs: b")
+    );
+
+    // The assembled-record promise: the field list names `recovery`.
+    let record = context_assembled_span(&item, 7, 1, &envelope, "ts", VERSION);
+    let fields = record
+        .attrs
+        .get("fields")
+        .and_then(serde_json::Value::as_str)
+        .unwrap();
+    assert!(fields.split(',').any(|name| name == "recovery"));
+}
+
+/// A trail without a startup failure assembles exactly as before
+/// (issue #169): no `recovery` field rides the envelope, and the field
+/// list carries it not.
+#[test]
+fn the_envelope_without_a_startup_failure_carries_no_recovery() {
+    let envelope = assemble(&job(), Some(&view()), &trail(), config());
+    assert_eq!(envelope.recovery, None);
+    let record = context_assembled_span(&item(), 7, 1, &envelope, "ts", VERSION);
+    let fields = record
+        .attrs
+        .get("fields")
+        .and_then(serde_json::Value::as_str)
+        .unwrap();
+    assert!(!fields.split(',').any(|name| name == "recovery"));
 }
 
 #[test]

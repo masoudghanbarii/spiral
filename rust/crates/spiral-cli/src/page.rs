@@ -208,6 +208,12 @@ function itemStatePill(s){if(!s)return pill('dim','—');
 if(s==='archived')return pill('dim','archived');
 const cls=(s==='failed'||s==='rolled_back')?'bad':((s==='building'||s==='verifying'||s==='released'||s==='live'||s==='answered')?'ok':'warn');
 return pill(cls,esc(String(s).replace('_',' ')));}
+// The fast-path intent pill (issue #169): an item the intake resolved
+// without a run — a health-check ping, an informational question —
+// shows the intent that got it there, visibly a no-build answer next
+// to its `answered` state. Every other item renders exactly as before.
+function intentPill(it){if(!it||it.intent!=='health_check'&&it.intent!=='informational')return '';
+return pill('ok','fast path · '+esc(String(it.intent).replace('_',' ')));}
 // The task-to-run provenance (issue #113): the automation that executed
 // the creating run and a copyable `run N` reference, one cell in the
 // source panel. Nothing stamped renders the neutral placeholder — a
@@ -301,7 +307,7 @@ function renderItems(d){const el=document.getElementById('workitems');
 const items=d.items||[];
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" class="rbtn" data-faillog="'+esc(it.item)+'" title="diagnose in page: the run log '+esc(it.failure_log)+'">failure log</button>':'';
-rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(diag?' '+diag:'')+
+rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(intentPill(it)?' '+intentPill(it):'')+(diag?' '+diag:'')+
 '</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'—')+'</td><td class="dim">'+esc(it.agent||'—')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th><th>archive</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';
@@ -496,7 +502,8 @@ out+=clickable?('<th><button type="button" class="lens lbtn" data-stage="'+stage
 :('<th>'+stage+' '+count+'</th>');});
 out+='</tr></table><table style="table-layout:fixed"><tr>';
 BOARD.forEach(function(stage){out+='<td style="vertical-align:top">';
-cols[stage].forEach(function(it){out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+
+cols[stage].forEach(function(it){var ip=intentPill(it);
+out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+(ip?' '+ip:'')+
 '<div class="dim">runs '+esc(it.run_count==null?(it.runs||[]).length:it.run_count)+
 (it.latest_run_status==null?'':' · latest '+runStatusPill(it.latest_run_status))+
 (it.last_outcome==null?'':' · outcome '+cardOutcomePill(it.last_outcome))+'</div></div>';});
