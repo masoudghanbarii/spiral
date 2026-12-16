@@ -224,6 +224,42 @@ fn inspector_appears_when_an_item_is_selected() {
 
     // … plus the only way out of the inspector.
     harness.get_by_label("Close");
+
+    // A non-parked item paints no park note (issue #186): the field is
+    // the parked state's own words, and nothing else names one.
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("park · "))
+            .count(),
+        0,
+        "a non-parked item must not paint a park note"
+    );
+}
+
+/// The parked item's status note (issue #186): the inspector's header
+/// paints the folded park note — the newest park's own words, the same
+/// sentence the executor parked the item with — so the operator reads
+/// the *why* straight from the row's detail, without opening raw spans.
+#[test]
+fn inspector_header_paints_the_park_note() {
+    let detail = spiral_core::app::ItemDetail {
+        view: ItemView {
+            park_note: Some("verifier unavailable".into()),
+            ..view("masoudghanbarii/spiral#186", ItemState::Parked)
+        },
+        groups: Vec::new(),
+        scorecards: Vec::new(),
+        criteria_results: Vec::new(),
+        spans: Vec::new(),
+    };
+    let mut state = state_with(
+        vec![view("masoudghanbarii/spiral#186", ItemState::Parked)],
+        Some(item("masoudghanbarii/spiral#186")),
+    );
+    state.detail = Some(detail);
+
+    let harness = harness(state);
+    harness.get_by_label("park · verifier unavailable");
 }
 
 #[test]

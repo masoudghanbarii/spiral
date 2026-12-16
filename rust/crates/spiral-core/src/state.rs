@@ -309,6 +309,18 @@ pub struct ItemView {
     /// field; the JSON never serialises a guess.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_log: Option<String>,
+    /// The status note the item's newest park carries (issue #186): the
+    /// `parked` or `run_denied` span's own words — the executor's park
+    /// note (`verifier unavailable`, `verifier status not published`),
+    /// the scheduler's spent-retry-budget sentence, the anti-churn stop
+    /// rule's note, or the dispatch denial's reason — folded, so the
+    /// operator's surfaces show *why* a parked item sits parked instead
+    /// of leaving that reason buried in the span log. The note rides
+    /// only a live `Parked` state: a note on a delivered, queued or
+    /// archived item would be a stale inference (the failure-reason
+    /// precedent). `None` otherwise; the field never serialises one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub park_note: Option<String>,
     /// Count of `ci_feedback_retried` spans (issue #212): the CI
     /// failure feedback loop's revise rounds this item's PRs have
     /// spent. The per-PR round limit counts per SHA in
@@ -432,6 +444,10 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // (`None`, a never-started item, restores to `Queued`).
     let mut archived = false;
     let mut pre_archive: Option<ItemState> = None;
+    // The park's status note (issue #186): the newest park-folding
+    // span's own words, kept by the span loop and attached only while
+    // the state it folded to still stands.
+    let mut park_note: Option<String> = None;
 
     for span in spans {
         // last_ts: the newest span's ts. Ties (same key) pick the later
@@ -792,12 +808,24 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             }
             "deploy_healthy" => state = Some(ItemState::Live),
             "rolled_back" => state = Some(ItemState::RolledBack),
-            "parked" => state = Some(ItemState::Parked),
+            "parked" => {
+                // The park's status note (issue #186): the newest park's
+                // own words, folded with the state move — a re-park
+                // replaces the earlier note wholesale, so the view
+                // speaks the present truth.
+                state = Some(ItemState::Parked);
+                park_note = park_note_of(span);
+            }
             // The dispatch-time denial (issue #208): a queued run
             // refused before it started — the owner's authority lapsed
             // mid queue, or the fleet's access said no — parks the
-            // item, deterministic in both directions.
-            "run_denied" => state = Some(ItemState::Parked),
+            // item, deterministic in both directions. Its denial words
+            // (:detail prose, or the stable `reason` code) are this
+            // park's status note (issue #186).
+            "run_denied" => {
+                state = Some(ItemState::Parked);
+                park_note = park_note_of(span);
+            }
             // The operator's archive (issue #189): the span puts the item
             // away. The archive moment's state is remembered for the
             // restore, and the post-arm clamp below holds the item at
@@ -1002,6 +1030,13 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         Some(ItemState::Partial) => view.failure_reason = Some("split".into()),
         _ => {}
     }
+    // The park note (issue #186): only a live `Parked` state carries the
+    // newest park's own words — a delivered, queued or archived item's
+    // older note would be a stale inference (the failure-reason
+    // precedent), so the field leaves the view with the state it named.
+    if state == Some(ItemState::Parked) {
+        view.park_note = park_note;
+    }
     // The failure log's name (issue #193), read after the span loop in
     // the same one place: the attention states carry the canonical log
     // name their surfaces resolve, everything else — a mid-build item
@@ -1098,4 +1133,16 @@ fn attr_str(attrs: &Map<String, Value>, key: &str) -> Option<String> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_string)
+}
+
+/// The parked status note a park-folding arm reads (issue #186): the
+/// first non-empty string attribute of the span's own spellings win —
+/// the executor's and scheduler's `note` (the verifier's park words),
+/// the dispatch denial's `detail` prose, and finally the stable
+/// `reason` code the governance park and the traces without a prose
+/// note carry.
+fn park_note_of(span: &Span) -> Option<String> {
+    ["note", "detail", "reason"]
+        .iter()
+        .find_map(|name| attr_str(&span.attrs, name))
 }

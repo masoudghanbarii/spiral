@@ -681,6 +681,10 @@ fn run_block(state: &AppState, id: u64, block: &Block, ui: &mut Ui, msgs: &mut V
 
 /// The item's header line (ADR-0001 A3): the item's house glyph and
 /// state, and its pull request number, straight from the detail's fold.
+/// Beneath it, the newest park's status note (issue #186): the folded
+/// reason the item sits parked (`verifier unavailable`, the anti-churn
+/// stop rule), so the operator's diagnosis starts from the words, not
+/// from a hunt through the timeline's raw spans.
 fn header(detail: &ItemDetail, ui: &mut Ui) {
     let view = &detail.view;
     let state_word = view
@@ -695,6 +699,10 @@ fn header(detail: &ItemDetail, ui: &mut Ui) {
         ui.label(state_word);
         ui.label(pr);
     });
+    // The status note (issue #186): only a parked view carries one.
+    if let Some(note) = &view.park_note {
+        ui.label(format!("park · {note}"));
+    }
 }
 
 /// The verdict section (ADR-0001 A3): the latest verdict's passed/total

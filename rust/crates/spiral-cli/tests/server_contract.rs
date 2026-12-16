@@ -482,6 +482,89 @@ fn test_workitems_serves_the_provenance_fields() {
     assert!(plain.get("created_by_automation").is_none());
 }
 
+/// The served work-items endpoint carries the newest park's status note
+/// (issue #186): the row the fold produced — the same words the trace
+/// store's span holds — so the dashboard reads *why* an item sits
+/// parked without re-folding raw spans. A never-parked row serialises
+/// no note at all: the field's own absence is the additive contract.
+#[test]
+fn test_workitems_serves_the_park_note() {
+    let home = tmp_path("workitems-park-note");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for (item, ts, kind, attrs) in [
+            (
+                "masoudghanbarii/spiral#186",
+                "2026-12-10T21:00:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ),
+            (
+                "masoudghanbarii/spiral#186",
+                "2026-12-10T21:01:00Z",
+                "parked",
+                serde_json::json!({"sha": "abc123", "note": "verifier unavailable"}),
+            ),
+            (
+                "masoudghanbarii/spiral#40",
+                "2026-12-10T21:02:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ),
+            (
+                "masoudghanbarii/spiral#40",
+                "2026-12-10T21:03:00Z",
+                "parked",
+                serde_json::json!({"reason": "anti-churn-parked"}),
+            ),
+            (
+                "masoudghanbarii/spiral#39",
+                "2026-12-10T21:04:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ),
+        ] {
+            store
+                .append(&work_span(item, None, ts, kind, attrs))
+                .unwrap();
+        }
+    }
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    // The executor's park: the verifier's own park words ride the row
+    // beside the parked state.
+    let noted = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#186"))
+        .expect("the noted parked item");
+    assert_eq!(noted["state"], serde_json::json!("parked"));
+    assert_eq!(
+        noted["park_note"],
+        serde_json::json!("verifier unavailable")
+    );
+    // The code-only park: the stable reason names the park instead.
+    let coded = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#40"))
+        .expect("the coded parked item");
+    assert_eq!(coded["park_note"], serde_json::json!("anti-churn-parked"));
+    // A never-parked row carries no note at all.
+    let plain = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#39"))
+        .expect("the plain item");
+    assert!(plain.get("park_note").is_none());
+}
+
 // ------------------------------------------------- failure-log API (#193)
 
 /// The failed-item fixture (issue #193): one failed round whose

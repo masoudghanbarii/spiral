@@ -497,6 +497,153 @@ fn table_row_parked_is_parked() {
     );
 }
 
+// ------------------------------------- the park's status note (issue #186)
+
+/// The executor's park span (`attrs.note`, the verifier's own park
+/// words) folds the note onto the parked view: the operator surface
+/// reads *why* the item sits parked, the same words the span carries.
+#[test]
+fn the_park_note_folds_with_the_park() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 7}),
+        ),
+        sp(
+            "2026-12-10T21:02:00Z",
+            "parked",
+            None,
+            json!({"sha": "abc", "note": "verifier unavailable"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Parked));
+    assert_eq!(view.park_note.as_deref(), Some("verifier unavailable"));
+}
+
+/// The governance park carries both the stable `reason` code and the
+/// prose `note`; the note (the span's own spellings, `note` first) is
+/// what the view speaks.
+#[test]
+fn the_governance_parks_note_wins_over_its_reason_code() {
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "parked",
+        None,
+        json!({
+            "reason": "anti-churn-parked",
+            "note": "the anti-churn stop rule parked the item after 3 churn-rejected runs",
+        }),
+    )]);
+    assert_eq!(state_of(&view), Some(ItemState::Parked));
+    assert_eq!(
+        view.park_note.as_deref(),
+        Some("the anti-churn stop rule parked the item after 3 churn-rejected runs")
+    );
+}
+
+/// A park span without a note falls back through the span's own
+/// spellings: the governance `reason` code alone names the park.
+#[test]
+fn the_park_reason_code_names_the_park_when_no_note_rides() {
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "parked",
+        None,
+        json!({"reason": "anti-churn-parked"}),
+    )]);
+    assert_eq!(state_of(&view), Some(ItemState::Parked));
+    assert_eq!(view.park_note.as_deref(), Some("anti-churn-parked"));
+}
+
+/// A dispatch denial (`run_denied`, issue #208) parks too: its `detail`
+/// prose is the note; one with neither `detail` nor `note` speaks the
+/// stable `reason` code — the refusal the ticket reads.
+#[test]
+fn the_run_denial_carries_its_own_note() {
+    let detailed = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "run_denied",
+        None,
+        json!({
+            "reason": "owner_unresolved",
+            "detail": "the owner lost mid queue — the account's membership lapsed",
+        }),
+    )]);
+    assert_eq!(
+        detailed.park_note.as_deref(),
+        Some("the owner lost mid queue — the account's membership lapsed")
+    );
+    let coded = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "run_denied",
+        None,
+        json!({"reason": "no_principal"}),
+    )]);
+    assert_eq!(coded.park_note.as_deref(), Some("no_principal"));
+}
+
+/// The newest park wins: a re-park replaces the earlier note wholesale
+/// (the view speaks the present truth, never the history).
+#[test]
+fn the_newest_park_note_wins() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "parked",
+            None,
+            json!({"note": "verifier unavailable"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "parked",
+            None,
+            json!({"note": "verifier status not published"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Parked));
+    assert_eq!(
+        view.park_note.as_deref(),
+        Some("verifier status not published")
+    );
+}
+
+/// The note rides only a live `Parked` state: a re-queued (or delivered)
+/// item's park note is a stale inference the view never carries — the
+/// failure-reason precedent — and the field never serialises on it.
+#[test]
+fn the_park_note_leaves_the_view_with_the_parked_state() {
+    let parked = fold(&[
+        sp("2026-12-10T21:00:00Z", "event_seen", None, json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "parked",
+            None,
+            json!({"note": "verifier unavailable"}),
+        ),
+        sp("2026-12-10T21:02:00Z", "run_started", Some(11), json!({})),
+    ]);
+    assert_eq!(state_of(&parked), Some(ItemState::Building));
+    assert_eq!(parked.park_note, None);
+
+    // The JSON the API serves carries the field only while it has a note
+    // (a pre-#186 view serialises exactly as before).
+    let json = serde_json::to_value(&parked).unwrap();
+    assert!(json.get("park_note").is_none());
+    let note = serde_json::to_value(one(
+        "2026-12-10T21:00:00Z",
+        "parked",
+        json!({"note": "verifier unavailable"}),
+    ))
+    .unwrap();
+    assert_eq!(
+        note.get("park_note"),
+        Some(&serde_json::json!("verifier unavailable"))
+    );
+}
+
 /// `issue_closed` → `Closed`.
 #[test]
 fn table_row_issue_closed_is_closed() {
