@@ -1415,7 +1415,9 @@ fn a_switch_table_under_schema_1_is_told_to_bump_its_stamp() {
         schema: 2,
         ..factory
     };
-    let errors = validate(&bumped, &committed_invariants()).err().unwrap_or_default();
+    let errors = validate(&bumped, &committed_invariants())
+        .err()
+        .unwrap_or_default();
     assert!(
         !errors.iter().any(|e| e.contains("switch")),
         "the bumped file validates its switch manifest: {errors:?}"
@@ -1429,7 +1431,9 @@ fn the_switch_table_refuses_a_source_the_definition_cannot_run() {
     // Enrolled with no declared source is legal: the switch starts at
     // the factory chain head.
     let factory = switch_factory(2, true, None);
-    let errors = validate(&factory, &committed_invariants()).err().unwrap_or_default();
+    let errors = validate(&factory, &committed_invariants())
+        .err()
+        .unwrap_or_default();
     assert!(!errors.iter().any(|e| e.contains("switch")), "{errors:?}");
 
     // The empty field names nothing — a real error, not an absence.
@@ -1456,14 +1460,18 @@ fn the_switch_table_refuses_a_source_the_definition_cannot_run() {
     let factory = switch_factory(2, true, Some("prov/other:cloud"));
     let errors = validate(&factory, &committed_invariants()).expect_err("off-chain source");
     assert!(
-        errors.iter().any(|e| e.contains("is not a models.chain entry")),
+        errors
+            .iter()
+            .any(|e| e.contains("is not a models.chain entry")),
         "{errors:?}"
     );
 
     // And the committed chain's own entry is exactly right.
     let entry = committed_chain[0].clone();
     let factory = switch_factory(2, true, Some(&entry));
-    let errors = validate(&factory, &committed_invariants()).err().unwrap_or_default();
+    let errors = validate(&factory, &committed_invariants())
+        .err()
+        .unwrap_or_default();
     assert!(
         !errors.iter().any(|e| e.contains("switch.source")),
         "{errors:?}"

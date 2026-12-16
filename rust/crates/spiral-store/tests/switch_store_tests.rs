@@ -11,8 +11,8 @@ use spiral_core::owners::AccountDirectory;
 use spiral_core::span::ItemRef;
 use spiral_core::switches::{AutomationConversion, FLAG_ENV};
 use spiral_store::switch_store::{
-    ConfirmRequest, SwitchState, SwitchStore, SwitchStoreError, STATE_FILE, STAGING_FILE,
-    SNAPSHOT_FILE,
+    ConfirmRequest, SwitchState, SwitchStore, SwitchStoreError, SNAPSHOT_FILE, STAGING_FILE,
+    STATE_FILE,
 };
 use spiral_store::trace::TraceStore;
 use std::fs;
@@ -35,7 +35,9 @@ struct FlagEnv<'a> {
 
 impl<'a> FlagEnv<'a> {
     fn at(value: Option<&str>) -> FlagEnv<'a> {
-        let lock = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let prior = std::env::var(FLAG_ENV).ok();
         match value {
             Some(value) => std::env::set_var(FLAG_ENV, value),
@@ -85,7 +87,10 @@ impl Drop for TempHome {
 
 /// The factory chain these tests plan against: two usable entries.
 fn chain() -> Vec<String> {
-    vec!["prov/alpha:cloud".to_string(), "prov/beta:cloud".to_string()]
+    vec![
+        "prov/alpha:cloud".to_string(),
+        "prov/beta:cloud".to_string(),
+    ]
 }
 
 /// One work item.
@@ -176,7 +181,9 @@ fn request(home: &Path, to: &str, expected_from: Option<String>) -> ConfirmReque
         queued_in_flight: vec![item(199), item(200)],
     };
     if request.expected_from.is_none() {
-        request.expected_from = SwitchStore::peek_state(home).expect("the state peeks").source;
+        request.expected_from = SwitchStore::peek_state(home)
+            .expect("the state peeks")
+            .source;
     }
     request
 }
@@ -193,8 +200,10 @@ fn tree(home: &Path) -> Vec<(String, Option<Vec<u8>>)> {
             .collect();
         entries.sort();
         for path in entries {
-            let name =
-                format!("{prefix}{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("?"));
+            let name = format!(
+                "{prefix}{}",
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
+            );
             if path.is_dir() {
                 out.push((format!("{name}/"), None));
                 walk(&path, &format!("{name}/"), out);
@@ -231,7 +240,10 @@ fn the_store_refuses_every_mutation_while_the_flag_is_off() {
     {
         let _flag = FlagEnv::at(None); // the canonical absent shape
         assert!(matches!(
-            store.confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None)),
+            store.confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None)
+            ),
             Err(SwitchStoreError::FlagOff)
         ));
         assert!(matches!(
@@ -249,7 +261,10 @@ fn the_store_refuses_every_mutation_while_the_flag_is_off() {
     {
         let _flag = FlagEnv::at(Some("0"));
         assert!(matches!(
-            store.confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None)),
+            store.confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None)
+            ),
             Err(SwitchStoreError::FlagOff)
         ));
     }
@@ -263,7 +278,10 @@ fn the_flag_opens_with_any_canonical_spelling_and_the_value_is_read_every_call()
         {
             let _flag = FlagEnv::at(Some(value));
             let outcome = store
-                .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+                .confirm(
+                    FACTORY_VERSION,
+                    &request(&home.path, "prov/beta:cloud", None),
+                )
                 .expect("the canonical values open the gate");
             assert_eq!(outcome.revision, 1);
         }
@@ -280,7 +298,10 @@ fn a_failed_confirm_leaves_the_state_intact_the_snapshot_and_backed_by_a_rollbac
     {
         let _flag = FlagEnv::at(Some("1"));
         let first = store
-            .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+            .confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None),
+            )
             .expect("the first switch commits");
         assert_eq!(first.revision, 1);
         let state_before = fs::read(home.path.join("switch").join(STATE_FILE)).expect("bytes");
@@ -309,7 +330,10 @@ fn a_failed_confirm_leaves_the_state_intact_the_snapshot_and_backed_by_a_rollbac
         );
         let snapshot_path = home.path.join("switch").join(SNAPSHOT_FILE);
         let snapshot = committed_snapshot(&snapshot_path);
-        assert_eq!(snapshot["pre"]["revision"], 1, "the snapshot holds the pre-state");
+        assert_eq!(
+            snapshot["pre"]["revision"], 1,
+            "the snapshot holds the pre-state"
+        );
         assert_eq!(snapshot["pre"]["source"], "prov/beta:cloud");
         // And the rollback restores the exact pre-state at a fresh
         // revision — the failed switch's cleanup path, issue #199.
@@ -337,7 +361,10 @@ fn confirm_is_one_atomic_write_and_the_journal_never_survives_it() {
     {
         let _flag = FlagEnv::at(Some("1"));
         let outcome = store
-            .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+            .confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None),
+            )
             .expect("the confirm commits");
         assert!(!outcome.idempotent);
         // The committed document, exactly as the transaction staged it.
@@ -345,8 +372,14 @@ fn confirm_is_one_atomic_write_and_the_journal_never_survives_it() {
         assert_eq!(document["schema"], 1);
         assert_eq!(document["revision"], 1);
         assert_eq!(document["source"], "prov/beta:cloud");
-        assert_eq!(document["converted"].as_array().map(|rows| rows.len()), Some(1));
-        assert_eq!(document["history"].as_array().map(|rows| rows.len()), Some(1));
+        assert_eq!(
+            document["converted"].as_array().map(|rows| rows.len()),
+            Some(1)
+        );
+        assert_eq!(
+            document["history"].as_array().map(|rows| rows.len()),
+            Some(1)
+        );
         assert_eq!(document["history"][0]["id"], "switch:*->prov/beta:cloud:v1");
         // The journal is spent: no staging file, no temp litter, the
         // snapshot held for a future rollback, and the lock released.
@@ -403,14 +436,20 @@ fn an_interrupted_transaction_completes_by_the_same_rename_on_every_mutating_op(
         .expect("the crash lands");
         let store = home.store();
         let outcome = store
-            .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+            .confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None),
+            )
             .expect("the interrupted commit completes");
         assert!(outcome.idempotent, "{outcome:?}");
     }
     let document = committed(&home.path);
     assert_eq!(document["revision"], 2);
     assert_eq!(document["source"], "prov/beta:cloud");
-    assert_eq!(document["converted"][0]["name"], "owned", "the overlay landed with the commit");
+    assert_eq!(
+        document["converted"][0]["name"], "owned",
+        "the overlay landed with the commit"
+    );
     assert!(
         !home.path.join("switch").join(STAGING_FILE).exists(),
         "the completed journal is removed"
@@ -435,7 +474,10 @@ fn an_interrupted_transaction_completes_by_the_same_rename_on_every_mutating_op(
             Err(SwitchStoreError::Refused(_)), // no snapshot: refused AFTER recovery
         ));
         let document = committed(&home.path);
-        assert_eq!(document["revision"], 2, "the journal became the state even so");
+        assert_eq!(
+            document["revision"], 2,
+            "the journal became the state even so"
+        );
         assert!(
             !home.path.join("switch").join(STAGING_FILE).exists(),
             "the recovery consumed the journal"
@@ -452,7 +494,10 @@ fn a_repeated_confirm_answers_from_history_and_writes_absolutely_nothing() {
     {
         let _flag = FlagEnv::at(Some("1"));
         let first = store
-            .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+            .confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None),
+            )
             .expect("the first confirm");
         assert!(!first.idempotent);
         let before = tree(&home.path);
@@ -470,7 +515,10 @@ fn a_repeated_confirm_answers_from_history_and_writes_absolutely_nothing() {
             )
             .expect("the repeat answers");
         assert!(second.idempotent, "{second:?}");
-        assert_eq!(first.transition, second.transition, "the committed transition");
+        assert_eq!(
+            first.transition, second.transition,
+            "the committed transition"
+        );
         assert_eq!(first.revision, second.revision, "no new revision");
         assert_eq!(first.converted, second.converted);
         assert_eq!(first.blocked.len(), second.blocked.len());
@@ -491,7 +539,10 @@ fn a_confirm_planned_from_moved_state_refuses_stale() {
     {
         let _flag = FlagEnv::at(Some("1"));
         store
-            .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+            .confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None),
+            )
             .expect("the first confirm");
         let before = tree(&home.path);
         // The caller planned from the unset state's chain head; the disk
@@ -505,7 +556,10 @@ fn a_confirm_planned_from_moved_state_refuses_stale() {
                 Some("prov/alpha:cloud".to_string()),
             ),
         );
-        assert!(matches!(stale, Err(SwitchStoreError::Stale(_))), "{stale:?}");
+        assert!(
+            matches!(stale, Err(SwitchStoreError::Stale(_))),
+            "{stale:?}"
+        );
         assert_eq!(tree(&home.path), before, "the stale refusal wrote nothing");
     }
 }
@@ -521,7 +575,10 @@ fn switching_to_the_source_already_in_effect_is_refused() {
             FACTORY_VERSION,
             &request(&home.path, "prov/alpha:cloud", None),
         );
-        assert!(matches!(refusal, Err(SwitchStoreError::Refused(_))), "{refusal:?}");
+        assert!(
+            matches!(refusal, Err(SwitchStoreError::Refused(_))),
+            "{refusal:?}"
+        );
         // And nothing was written: the refusal is the whole story.
         assert!(!home.path.join("switch").join(STATE_FILE).exists());
     }
@@ -536,7 +593,10 @@ fn blocked_automations_are_reported_never_converted_and_the_automation_store_is_
     {
         let _flag = FlagEnv::at(Some("1"));
         let outcome = store
-            .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+            .confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None),
+            )
             .expect("the confirm commits");
         // The ownerless automation: blocked, with the policy reason, and
         // its pinned source untouched — the overlay carries the owned
@@ -553,7 +613,10 @@ fn blocked_automations_are_reported_never_converted_and_the_automation_store_is_
         // The conversion overlay in the committed document carries the
         // owned row only — the orphaned automation keeps its pin.
         let document = committed(&home.path);
-        assert_eq!(document["converted"].as_array().map(|rows| rows.len()), Some(1));
+        assert_eq!(
+            document["converted"].as_array().map(|rows| rows.len()),
+            Some(1)
+        );
         // The automation state document: the overlay design means the
         // switch never even opens the automation store — no directory is
         // created under this home, and no automation document is written.
@@ -573,7 +636,10 @@ fn the_rollback_restores_the_exact_pre_state_and_stamps_model_source_rolled_back
     {
         let _flag = FlagEnv::at(Some("1"));
         store
-            .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+            .confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None),
+            )
             .expect("the confirm");
         let rollback = store
             .rollback(FACTORY_VERSION, &[item(199)])
@@ -586,7 +652,10 @@ fn the_rollback_restores_the_exact_pre_state_and_stamps_model_source_rolled_back
         let document = committed(&home.path);
         assert_eq!(document["revision"], 2);
         assert_eq!(document["source"], serde_json::Value::Null);
-        assert_eq!(document["converted"].as_array().map(|rows| rows.len()), Some(0));
+        assert_eq!(
+            document["converted"].as_array().map(|rows| rows.len()),
+            Some(0)
+        );
         let history = document["history"].as_array().expect("history");
         assert_eq!(history.len(), 1, "{history:?}");
         assert_eq!(history[0]["direction"], "rollback");
@@ -602,17 +671,26 @@ fn the_rollback_restores_the_exact_pre_state_and_stamps_model_source_rolled_back
             .flatten()
             .filter(|span| span.kind == "model_source_rolled_back")
             .collect();
-        assert_eq!(stamps.len(), 1, "one rolled-back stamp for item(199): {stamps:?}");
+        assert_eq!(
+            stamps.len(),
+            1,
+            "one rolled-back stamp for item(199): {stamps:?}"
+        );
         // The fleet record carries the audit row.
         let fleet = trace.fleet_spans();
         assert!(
-            fleet.iter().any(|span| span.kind == "model_source_rolled_back"),
+            fleet
+                .iter()
+                .any(|span| span.kind == "model_source_rolled_back"),
             "a fleet-level rollback row exists"
         );
         // A second rollback has nothing to restore — and refuses to
         // guess.
         let again = store.rollback(FACTORY_VERSION, &[]);
-        assert!(matches!(again, Err(SwitchStoreError::Refused(_))), "{again:?}");
+        assert!(
+            matches!(again, Err(SwitchStoreError::Refused(_))),
+            "{again:?}"
+        );
     }
 }
 
@@ -623,7 +701,10 @@ fn the_stamps_drain_inline_then_every_redrain_is_a_dedup_noop() {
         let _flag = FlagEnv::at(Some("1"));
         let store = home.store();
         let outcome = store
-            .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+            .confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None),
+            )
             .expect("the confirm");
         assert_eq!(outcome.stamped, 2);
         assert_eq!(outcome.pending, 0, "the healthy commit drains inline");
@@ -661,7 +742,10 @@ fn the_preview_writes_nothing_on_its_happy_path_or_any_refusal() {
         // A committed state to preview against (the lock and stamps run
         // their own paths above).
         store
-            .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+            .confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None),
+            )
             .expect("the confirm");
         let before = tree(&home.path);
         let chain = chain();
@@ -677,10 +761,16 @@ fn the_preview_writes_nothing_on_its_happy_path_or_any_refusal() {
             directory: directory.as_ref(),
             queued_in_flight: vec![item(199)],
         };
-        let plan = store.preview(&inputs, "prov/new:cloud", true).expect("the preview");
+        let plan = store
+            .preview(&inputs, "prov/new:cloud", true)
+            .expect("the preview");
         assert_eq!(plan.to, "prov/new:cloud");
         assert_eq!(plan.conversions.len(), 1, "the owned automation converts");
-        assert_eq!(plan.blocked.len(), 1, "the ownerless automation is reported");
+        assert_eq!(
+            plan.blocked.len(),
+            1,
+            "the ownerless automation is reported"
+        );
         assert_eq!(tree(&home.path), before, "the happy preview wrote nothing");
 
         // Every refusal: the same byte-identical result.
@@ -730,7 +820,10 @@ fn the_read_only_peek_creates_nothing_and_answers_like_the_state() {
         let _flag = FlagEnv::at(Some("1"));
         let store = home.store();
         store
-            .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+            .confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None),
+            )
             .expect("the confirm");
         let peeked = SwitchStore::peek_state(&home.path).expect("the peek");
         assert_eq!(peeked, store.state().expect("the state"));
@@ -749,7 +842,10 @@ fn the_row_lock_refuses_a_live_holder_and_reclaims_an_expired_lease() {
         let store = home.store();
         fs::create_dir_all(home.path.join("switch").join("lock"))
             .expect("a fresh writer's lock sits there");
-        let busy = store.confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None));
+        let busy = store.confirm(
+            FACTORY_VERSION,
+            &request(&home.path, "prov/beta:cloud", None),
+        );
         assert!(matches!(busy, Err(SwitchStoreError::Busy(_))), "{busy:?}");
         assert!(
             !home.path.join("switch").join(STATE_FILE).exists(),
@@ -763,7 +859,10 @@ fn the_row_lock_refuses_a_live_holder_and_reclaims_an_expired_lease() {
             .expect("the crashed writer's lease");
         let store = SwitchStore::open_with_lease(&home.path, Duration::ZERO).expect("opens");
         let outcome = store
-            .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+            .confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None),
+            )
             .expect("the expired lease is reclaimed once, then the work runs");
         assert_eq!(outcome.revision, 1);
         assert!(!store.lock_held());
@@ -780,10 +879,17 @@ fn the_store_is_private_at_rest_directories_0700_files_0600() {
         let _flag = FlagEnv::at(Some("1"));
         let store = home.store();
         store
-            .confirm(FACTORY_VERSION, &request(&home.path, "prov/beta:cloud", None))
+            .confirm(
+                FACTORY_VERSION,
+                &request(&home.path, "prov/beta:cloud", None),
+            )
             .expect("the confirm");
         let mode = |path: &Path| fs::metadata(path).expect("exists").permissions().mode();
-        assert_eq!(mode(&home.path.join("switch")) & 0o777, 0o700, "the switch dir");
+        assert_eq!(
+            mode(&home.path.join("switch")) & 0o777,
+            0o700,
+            "the switch dir"
+        );
         assert_eq!(
             mode(&home.path.join("switch").join(STATE_FILE)) & 0o777,
             0o600,

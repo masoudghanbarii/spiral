@@ -176,12 +176,8 @@ impl AutomationStore {
         let path = home.into().join(AUTOMATION).join(STATE_FILE);
         let content = match fs::read_to_string(&path) {
             Ok(content) => content,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(LiveState::empty())
-            }
-            Err(e) => {
-                return Err(StoreError::Io(format!("{}: {e}", path.display())))
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LiveState::empty()),
+            Err(e) => return Err(StoreError::Io(format!("{}: {e}", path.display()))),
         };
         serde_json::from_str(&content)
             .map_err(|e| StoreError::Io(format!("{}: {e}", path.display())))

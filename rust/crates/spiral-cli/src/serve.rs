@@ -2430,16 +2430,17 @@ fn switch_body_source(request: &Request) -> Result<String, Vec<u8>> {
 
 /// The store the switch routes act on (the resolved home's `switch/`
 /// subtree), or the 500 it reports.
-fn switch_store_or_fail(options: &Options) -> Result<spiral_store::switch_store::SwitchStore, Vec<u8>> {
+fn switch_store_or_fail(
+    options: &Options,
+) -> Result<spiral_store::switch_store::SwitchStore, Vec<u8>> {
     let home = resolve_home(options);
-    spiral_store::switch_store::SwitchStore::open(&home)
-        .map_err(|e| {
-            switch_send(
-                500,
-                serde_json::json!({"error": "switch_store_error",
+    spiral_store::switch_store::SwitchStore::open(&home).map_err(|e| {
+        switch_send(
+            500,
+            serde_json::json!({"error": "switch_store_error",
                     "message": format!("could not open the switch store: {e}")}),
-            )
-        })
+        )
+    })
 }
 
 /// The automations' live state and the account directory the owner
@@ -2453,7 +2454,10 @@ fn switch_store_or_fail(options: &Options) -> Result<spiral_store::switch_store:
 /// zero-write contract covers directory entries too.
 fn switch_inputs_reads(
     options: &Options,
-) -> (Vec<spiral_core::automation::LiveAutomation>, Option<spiral_core::owners::AccountDirectory>) {
+) -> (
+    Vec<spiral_core::automation::LiveAutomation>,
+    Option<spiral_core::owners::AccountDirectory>,
+) {
     let home = resolve_home(options);
     let automations = spiral_store::automation_store::AutomationStore::peek_state(&home)
         .map(|state| state.automations)
@@ -2521,10 +2525,11 @@ fn api_switch_preview(options: &Options, request: &Request) -> Vec<u8> {
     // The store peek: the committed document read without creating the
     // `switch/` subtree — the preview creates nothing, whatever it
     // answers.
-    let recorded_state = match spiral_store::switch_store::SwitchStore::peek_state(resolve_home(options)) {
-        Ok(state) => state,
-        Err(e) => return switch_error_response(&e),
-    };
+    let recorded_state =
+        match spiral_store::switch_store::SwitchStore::peek_state(resolve_home(options)) {
+            Ok(state) => state,
+            Err(e) => return switch_error_response(&e),
+        };
     let (automations, directory) = switch_inputs_reads(options);
     let inputs = spiral_core::switches::SwitchInputs {
         enrolled: factory.switch.enrolled,

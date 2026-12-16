@@ -79,7 +79,10 @@ pub const FLAG_ENV: &str = "SPIRAL_FLAG_MODEL_SOURCE_SWITCH";
 
 /// Whether one value read from [`FLAG_ENV`] turns the flag on.
 fn value_is_on(text: &str) -> bool {
-    matches!(text.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on")
+    matches!(
+        text.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on"
+    )
 }
 
 /// The flag, read from an injectable source (the test seam; production
@@ -230,13 +233,22 @@ impl std::fmt::Display for SwitchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SwitchError::FlagOff => {
-                write!(f, "the {FLAG_ENV} flag is off; the model-source switch is unavailable")
+                write!(
+                    f,
+                    "the {FLAG_ENV} flag is off; the model-source switch is unavailable"
+                )
             }
             SwitchError::NotEnrolled => {
-                write!(f, "the workspace manifest is not enrolled for the model-source switch")
+                write!(
+                    f,
+                    "the workspace manifest is not enrolled for the model-source switch"
+                )
             }
             SwitchError::BadSource(source) => {
-                write!(f, "model source {source:?} is not a provider/model reference")
+                write!(
+                    f,
+                    "model source {source:?} is not a provider/model reference"
+                )
             }
             SwitchError::Directory(error) => write!(f, "account directory: {error}"),
         }
@@ -254,11 +266,7 @@ fn parse_model_ref(source: &str) -> bool {
 /// resolver, and every layer (API route, store operation, worker path)
 /// passes what it read, so no layer can hold a private stale notion.
 /// The flag is checked first, before anything else (issue #199).
-pub fn plan(
-    inputs: &SwitchInputs<'_>,
-    to: &str,
-    flag: bool,
-) -> Result<SwitchPlan, SwitchError> {
+pub fn plan(inputs: &SwitchInputs<'_>, to: &str, flag: bool) -> Result<SwitchPlan, SwitchError> {
     if !flag {
         return Err(SwitchError::FlagOff);
     }
@@ -379,12 +387,7 @@ impl Transition {
     /// A transition id stable in its facts only (never the clock): the
     /// same facts mean the same logical transition, so a re-drained
     /// stamp dedups correctly.
-    pub fn new(
-        direction: &str,
-        from: Option<&str>,
-        to: Option<&str>,
-        revision: u64,
-    ) -> Transition {
+    pub fn new(direction: &str, from: Option<&str>, to: Option<&str>, revision: u64) -> Transition {
         Transition {
             direction: direction.to_string(),
             from: from.map(str::to_string),
@@ -430,12 +433,7 @@ pub fn span_model_source_transition(
     Span::new(
         span_id(
             SOURCE,
-            &format!(
-                "{}:{}:{}",
-                transition.kind(),
-                item,
-                transition.id
-            ),
+            &format!("{}:{}:{}", transition.kind(), item, transition.id),
         ),
         ts.to_string(),
         Some(item.clone()),
@@ -598,7 +596,11 @@ mod tests {
 
     #[test]
     fn the_plan_refuses_when_any_gate_is_closed() {
-        let autos = vec![automation("one", "ada@example.com", Some("prov/alpha:cloud"))];
+        let autos = vec![automation(
+            "one",
+            "ada@example.com",
+            Some("prov/alpha:cloud"),
+        )];
         // The flag arrives resolved; passing `false` is the refusal,
         // before anything else is even looked at.
         let open = inputs(true, None, &autos, None);
@@ -633,8 +635,12 @@ mod tests {
             automation("elsewhere", "ada@example.com", Some("prov/beta:cloud")),
         ];
         let directory = directory();
-        let planned = plan(&inputs(true, None, &autos, directory.as_ref()), "prov/beta:cloud", true)
-            .expect("the plan");
+        let planned = plan(
+            &inputs(true, None, &autos, directory.as_ref()),
+            "prov/beta:cloud",
+            true,
+        )
+        .expect("the plan");
         assert_eq!(
             planned
                 .conversions
@@ -692,12 +698,7 @@ mod tests {
         );
         // Leg 2: directory None — every owner-carrying automation is
         // unattended, fail-closed.
-        let planned = plan(
-            &inputs(true, None, &autos, None),
-            "prov/beta:cloud",
-            true,
-        )
-        .unwrap();
+        let planned = plan(&inputs(true, None, &autos, None), "prov/beta:cloud", true).unwrap();
         assert_eq!(planned.blocked.len(), 3, "no directory: all blocked");
         // Leg 3: a directory without the recorded owner.
         let planned = plan(
@@ -714,7 +715,10 @@ mod tests {
         assert!(unknown.action.contains("unattended"), "{unknown:?}");
         // And in every leg, nobody was converted while blocked: the
         // conversions carry the owned rows only.
-        assert!(planned.blocked.iter().all(|row| row.action.starts_with("blocked:")));
+        assert!(planned
+            .blocked
+            .iter()
+            .all(|row| row.action.starts_with("blocked:")));
     }
 
     #[test]
@@ -736,10 +740,7 @@ mod tests {
         // No recorded source: the factory chain stands.
         assert_eq!(effective_chain(&factories, true, None, true), factories);
         // An empty recorded entry is unset, not a substitution.
-        assert_eq!(
-            effective_chain(&factories, true, Some(""), true),
-            factories
-        );
+        assert_eq!(effective_chain(&factories, true, Some(""), true), factories);
         // The open case: the recorded source takes the head slot; the
         // factory order stands behind it and the recorded entry is
         // never a duplicate.
@@ -797,7 +798,8 @@ mod tests {
             issue: 199,
         };
         let transition = Transition::new("switch", None, Some("prov/new:cloud"), 7);
-        let switched = span_model_source_transition("2026-12-08T12:00:00Z", &item, "fac0", &transition);
+        let switched =
+            span_model_source_transition("2026-12-08T12:00:00Z", &item, "fac0", &transition);
         // The span folds onto the item's timeline (stage, kind, item),
         // names its producer, and carries the facts it is judged by.
         assert_eq!(switched.stage, crate::span::Stage::Run);

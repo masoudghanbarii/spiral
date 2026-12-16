@@ -66,16 +66,16 @@
 //! makes the chosen plan durable.
 
 use crate::trace::TraceStore;
+use serde::{Deserialize, Serialize};
 use spiral_core::automation::LiveAutomation;
 use spiral_core::lifecycle;
 use spiral_core::owners::AccountDirectory;
 use spiral_core::span::ItemRef;
 use spiral_core::switches::{
     effective_source, flag_enabled_env, plan as plan_pure, span_model_source_fleet,
-    span_model_source_transition, AutomationConversion, AutomationImpact, SwitchInputs,
-    SwitchPlan, Transition,
+    span_model_source_transition, AutomationConversion, AutomationImpact, SwitchInputs, SwitchPlan,
+    Transition,
 };
-use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -356,9 +356,7 @@ impl SwitchStore {
         let path = home.into().join(SWITCH_DIR).join(STATE_FILE);
         let content = match fs::read_to_string(&path) {
             Ok(content) => content,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(SwitchState::empty())
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(SwitchState::empty()),
             Err(e) => return Err(io_error(e, "could not read the switch state")),
         };
         serde_json::from_str(&content)
@@ -539,7 +537,11 @@ impl SwitchStore {
         // nothing — no new revision, no second snapshot, no second
         // span.
         if current.source.as_deref() == Some(request.to.as_str()) {
-            if let Some(transition) = current.history.iter().rev().find(|t| t.direction == "switch")
+            if let Some(transition) = current
+                .history
+                .iter()
+                .rev()
+                .find(|t| t.direction == "switch")
             {
                 return Ok(SwitchOutcome {
                     transition: transition.clone(),
@@ -581,8 +583,7 @@ impl SwitchStore {
         };
         let plan = plan_pure(&inputs, &request.to, flag_enabled_env())
             .map_err(|error| preview_error(&error))?;
-        if effective_source(&request.chain, current.source.as_deref())
-            == Some(request.to.as_str())
+        if effective_source(&request.chain, current.source.as_deref()) == Some(request.to.as_str())
         {
             return Err(SwitchStoreError::Refused(
                 "the request's from and to name the same source".to_string(),
@@ -630,11 +631,7 @@ impl SwitchStore {
         // converted them to a source this switch does not touch — the
         // rollback restores the whole document exactly, so the merge
         // is confined to the committed document's lifetime).
-        let switching: Vec<String> = plan
-            .conversions
-            .iter()
-            .map(|c| c.name.clone())
-            .collect();
+        let switching: Vec<String> = plan.conversions.iter().map(|c| c.name.clone()).collect();
         let mut converted: Vec<AutomationConversion> = next
             .converted
             .iter()
@@ -680,12 +677,8 @@ impl SwitchStore {
         // span is the one audit row they do not repeat).
         if let Ok(trace) = self.trace() {
             let timestamp = now_rfc3339();
-            let fleet = span_model_source_fleet(
-                &timestamp,
-                factory_version,
-                transition,
-                &plan.conversions,
-            );
+            let fleet =
+                span_model_source_fleet(&timestamp, factory_version, transition, &plan.conversions);
             let _ = trace.append(&fleet);
         }
 
@@ -815,10 +808,7 @@ impl SwitchStore {
     /// appended to the trace store — the store's own span-id dedup
     /// makes a re-drain a no-op — and the drained ones are cleared. A
     /// stamp whose append failed stays pending.
-    pub fn drain_stamps(
-        &self,
-        factory_version: &str,
-    ) -> Result<usize, SwitchStoreError> {
+    pub fn drain_stamps(&self, factory_version: &str) -> Result<usize, SwitchStoreError> {
         let _lock = self.acquire_lock()?;
         self.recover_staging()?;
         self.append_pending_locked(factory_version)
@@ -827,10 +817,7 @@ impl SwitchStore {
     /// The pending stamps' append, WITHOUT the lock — the caller holds
     /// it (confirm and rollback drain inline inside their transaction's
     /// lock; [`SwitchStore::drain_stamps`] is the standalone pass).
-    fn append_pending_locked(
-        &self,
-        factory_version: &str,
-    ) -> Result<usize, SwitchStoreError> {
+    fn append_pending_locked(&self, factory_version: &str) -> Result<usize, SwitchStoreError> {
         let mut state = self.state()?;
         if state.pending_stamps.is_empty() {
             return Ok(0);
@@ -849,12 +836,8 @@ impl SwitchStore {
             };
             let transition = transition.clone();
             let timestamp = now_rfc3339();
-            let span = span_model_source_transition(
-                &timestamp,
-                &stamp.item,
-                factory_version,
-                &transition,
-            );
+            let span =
+                span_model_source_transition(&timestamp, &stamp.item, factory_version, &transition);
             match trace.append(&span) {
                 Ok(_) => drained += 1,
                 Err(_) => remaining.push(stamp.clone()),
@@ -900,9 +883,7 @@ fn plan_of_snapshot(snapshot: &Snapshot) -> SwitchPlan {
         .find(|t| t.direction == "switch");
     SwitchPlan {
         from: last_switch.and_then(|t| t.from.clone()),
-        to: last_switch
-            .and_then(|t| t.to.clone())
-            .unwrap_or_default(),
+        to: last_switch.and_then(|t| t.to.clone()).unwrap_or_default(),
         impacts: snapshot.pre.last_impacts.clone(),
         conversions: snapshot.pre.converted.clone(),
         blocked: Vec::new(),
@@ -965,7 +946,10 @@ fn write_private_atomic(path: &Path, body: &str) -> Result<(), SwitchStoreError>
         .map_err(|e| io_error(e, &format!("could not write {}", temp.display())))?;
     if let Err(e) = fs::rename(&temp, path) {
         let _ = fs::remove_file(&temp);
-        return Err(io_error(e, &format!("could not replace {}", path.display())));
+        return Err(io_error(
+            e,
+            &format!("could not replace {}", path.display()),
+        ));
     }
     Ok(())
 }
