@@ -703,15 +703,24 @@ pub enum SkipReason {
     BadRepoSlug,
     /// The resolved runner fleet refuses the principal (issue #208):
     /// the workspace's resolution landed on a restricted fleet and the
-    /// run's owner (the resolved email, issue #126) is not among its
-    /// members — or the restricted fleet's resolution carried no
-    /// principal at all. Deterministic: the same input denies with the
-    /// same reason every time, never a sibling member or another
-    /// fleet. The gate is wiring-dependent (the fleet declarations and
-    /// the directory both read at the edge), so the intake judges it,
-    /// the pure `admit` does not; the fleet and the failure's reason
-    /// ride the span's `fleet` and `access_reason` attributes.
+    /// run's owner (the resolved email, issue #126) is
+    /// not among its members — or the restricted fleet's resolution
+    /// carried no principal at all. Deterministic: the same input
+    /// denies with the same reason every time, never a sibling member
+    /// or another fleet. The gate is wiring-dependent (the fleet
+    /// declarations and the directory both read at the edge), so the
+    /// intake judges it, the pure `admit` does not; the fleet and the
+    /// failure's reason ride the span's `fleet` and `access_reason`
+    /// attributes.
     FleetUnauthorized,
+    /// The serialized payload the event queues exceeds the worker
+    /// delivery's bound (issue #175): the bytes the runner would hand
+    /// its agent — the context envelope is built from this payload —
+    /// cross `[delivery_limits]`'s ceiling, and a delivery the worker
+    /// cannot take never queues. Deterministic: the same body refuses
+    /// every time; the size and the bound ride the skip's span as
+    /// `payload_bytes` and `max_payload_bytes`.
+    PayloadTooLarge,
 }
 
 impl SkipReason {
@@ -721,7 +730,7 @@ impl SkipReason {
     /// `bad_signature`, `not_routed`, `claimed_elsewhere`,
     /// `registry_unavailable`, `owner_unresolved`, `agent_self_identity`,
     /// `bot_identity`, `runs_per_item`, `bad_repo_slug`, `already_admitted`,
-    /// `admission_unavailable`, `fleet_unauthorized`.
+    /// `admission_unavailable`, `fleet_unauthorized`, `payload_too_large`.
     pub fn as_str(&self) -> &'static str {
         match self {
             SkipReason::RepoNotWatched => "repo_not_watched",
@@ -744,6 +753,7 @@ impl SkipReason {
             SkipReason::AlreadyAdmitted => "already_admitted",
             SkipReason::AdmissionUnavailable => "admission_unavailable",
             SkipReason::FleetUnauthorized => "fleet_unauthorized",
+            SkipReason::PayloadTooLarge => "payload_too_large",
         }
     }
 
@@ -1045,7 +1055,9 @@ impl IntakeState {
 /// 10. the per-item run-count ceiling is not reached (issue #139),
 /// 11. the per-item cooldown has passed,
 /// 12. the hourly cap is not reached,
-/// 13. the queue is not full.
+/// 13. the queue is not full,
+/// 14. the payload's serialized bytes are inside the worker delivery's
+///     bound (issue #175).
 pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: f64) -> Admit {
     // 1. The repository slug (issue #225): a full name the one slug
     //    validator refuses — a traversal sequence, all dots, an
@@ -1201,6 +1213,19 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         if open >= limit {
             return Admit::Skip(SkipReason::QueueFull);
         }
+    }
+
+    // 12. The worker delivery's bound (issue #175): the payload's
+    //     serialized bytes are what the runner would hand its agent —
+    //     the context envelope is built from this body — so a payload
+    //     over `[delivery_limits]`'s ceiling never queues. The same
+    //     bound the runner's delivery gate re-reads at the attempt;
+    //     `0` disables it, and a body that serializes not measures
+    //     zero (the gates judge whole bytes, never a partial read).
+    let limits = crate::delivery_limits::DeliveryLimits::from_factory(factory);
+    let payload_bytes = crate::delivery_limits::DeliveryLimits::payload_bytes(event.body.as_ref());
+    if limits.payload_exceeds(payload_bytes) {
+        return Admit::Skip(SkipReason::PayloadTooLarge);
     }
 
     Admit::Queue(IntakeJob {

@@ -134,6 +134,7 @@ fn empty_factory() -> Factory {
         },
         runner_fleets: Vec::new(),
         commit_attribution: None,
+        delivery_limits: Default::default(),
         governance_intake: None,
         target: Vec::new(),
         quality_budget: None,

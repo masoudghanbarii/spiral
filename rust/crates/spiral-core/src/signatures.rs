@@ -78,7 +78,9 @@ const SAMPLE_LIMIT: usize = 5;
 ///   - `diff_size_exceeded` (issue #243), the diff-size guardrail's
 ///     oversized-changeset verdict, signing on its `reason` alone,
 ///   - `commit_attribution_violation` (issue #203), the commit
-///     authorship policy's reject, signing on its `reason` alone.
+///     authorship policy's reject, signing on its `reason` alone,
+///   - `delivery_decode_failure` (issue #175), the worker delivery's
+///     over-bound refusal, signing on its `reason` alone.
 ///
 /// The detail is the first of `attrs.error`, `attrs.status`,
 /// `attrs.note`, `attrs.reason` that exists, normalised (digits, hashes
@@ -111,6 +113,9 @@ pub fn signature(span: &Span) -> Option<String> {
         // run's commits carry an author nothing approved, on the
         // reason alone.
         "commit_attribution_violation" => true,
+        // The worker delivery's refusal (issue #175): the attempt's
+        // payload the bound measured over, on the reason alone.
+        "delivery_decode_failure" => true,
         _ => false,
     };
     if !failing {

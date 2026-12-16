@@ -154,6 +154,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         owner_directory: None,
         runner_selection: None,
         commit_attribution: None,
+        delivery: Default::default(),
     }
 }
 
@@ -4750,4 +4751,253 @@ fn an_unreadable_worktree_fails_the_attribution_step_open() {
         }
     );
     assert!(!item_kinds(&store).contains(&"commit_attribution_violation".to_string()));
+}
+
+// -------------------------------------------------- delivery bounds (#175)
+
+/// One queued job carrying an issues payload whose issue body names
+/// the text the context envelope renders — the size lever a delivery
+/// test pulls (issue #175): a huge body rides the envelope, a small
+/// one does not.
+fn job_with_payload(number: u64, queued_epoch: f64, issue_body: &str) -> IntakeJob {
+    let mut job = job_for(number, queued_epoch);
+    job.payload = Some(json!({
+        "action": "opened",
+        "sender": {"login": "masoudghanbarii"},
+        "repository": {"full_name": REPO},
+        "issue": {"number": job.item.issue, "body": issue_body},
+    }));
+    job
+}
+
+/// The runner's delivery gate (issue #175), direct: an envelope over
+/// `[delivery_limits]`'s ceiling refuses the run — the agent never
+/// runs, the trail records the refusal (`delivery_decode_failure`)
+/// and a failed finish, the visibility line came on and went off, and
+/// the outcome is the refusal class (the run did start).
+#[test]
+fn an_oversize_envelope_refuses_the_delivery_and_never_runs_the_agent() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("delivery-refused");
+    let mut cfg = config(&["alpha"]);
+    cfg.delivery.max_payload_bytes = 1;
+    let mut now = clock(&[1000.0, 1001.0, 1002.0, 1003.0, 1004.0, 1005.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    match &outcome {
+        RunOutcome::DeliveryRefused {
+            repo,
+            run,
+            payload_bytes,
+            limit,
+        } => {
+            assert_eq!(repo, REPO);
+            assert_eq!(*run, 7);
+            assert_eq!(*limit, 1);
+            assert!(
+                payload_bytes > limit,
+                "the envelope ({payload_bytes} bytes) exceeds the bound"
+            );
+        }
+        other => panic!("the delivery refuses: {other:?}"),
+    }
+    assert!(
+        outcome.never_started().is_none(),
+        "the run did start — never-started would lie twice"
+    );
+    assert_eq!(
+        agent.build_calls(),
+        0,
+        "the agent never runs on a refused delivery"
+    );
+    // The trail: the run's own record, complete — the start, the
+    // skill decision, the refusal span, and nothing beyond (the
+    // context never assembled, never wrote).
+    assert_eq!(
+        item_kinds(&store),
+        ["run_started", "skill_decision", "delivery_decode_failure",]
+    );
+    let spans = store.read_item(&item()).spans;
+    let refusal = spans
+        .iter()
+        .find(|span| span.kind == "delivery_decode_failure")
+        .expect("the refusal span");
+    assert_eq!(attr(refusal, "run"), &json!(7));
+    assert_eq!(attr(refusal, "attempts"), &json!(1));
+    assert_eq!(attr(refusal, "reason"), &json!("context_oversize"));
+    assert_eq!(attr(refusal, "decoder_limit"), &json!(1));
+    let recorded = attr(refusal, "payload_bytes").as_u64().expect("bytes");
+    assert!(recorded > 1, "the measured size rides the span");
+    // The run finished failed — the ledger's fleet record.
+    let fleet = store.fleet_spans();
+    let finished: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .collect();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(attr(finished[0], "status"), &json!("failed"));
+    assert_eq!(attr(finished[0], "model"), &json!(null));
+    // The visibility: in-flight on, then off, in call order.
+    let labels = gh.labels();
+    assert_eq!(labels.len(), 2);
+    assert!(labels[0].added && !labels[1].added);
+    assert_eq!(labels[0].label, "agent-run");
+    let assignees = gh.assignees();
+    assert_eq!(assignees.len(), 2);
+    assert!(assignees[0].added && !assignees[1].added);
+    // The start comment; the park warn is the serve loop's line.
+    assert_eq!(gh.comments().len(), 1);
+}
+
+/// The serve loop's refusal counting (issue #175): a job whose
+/// envelope the bound refuses requeues as a fresh run inside the
+/// threshold (the spent id never re-serves — its trail is complete),
+/// parks at the threshold, and the parked item re-arms on the next
+/// small-payload delivery — one success clears the count.
+#[test]
+fn the_serve_loop_parks_the_item_at_the_refusal_threshold_and_rearms_on_a_shrunken_payload() {
+    let huge = job_with_payload(41, 0.0, &"x".repeat(8000));
+    let small = job_with_payload(41, 99.0, "a shrunken payload");
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("delivery-park");
+    let mut cfg = config(&["alpha"]);
+    // A bound between the two envelopes: the small body's envelope
+    // rides under it, the 8000-char body's over it.
+    cfg.delivery.max_payload_bytes = 6000;
+    let queue = JobQueue::new();
+    let (first_run, _) = queue.push(huge);
+    // The gate's stop pattern: the closure pushes the shrunken job on
+    // call 4 (the park has landed, the line is empty) and ends the
+    // loop once the line has fed and drained.
+    let stop_calls = Rc::new(RefCell::new(0u64));
+    let re_queue = Rc::clone(&stop_calls);
+    let pusher = queue.clone();
+    let rearming = small.clone();
+    let mut stop = move || {
+        *re_queue.borrow_mut() += 1;
+        let calls = *re_queue.borrow();
+        if calls == 4 {
+            pusher.push(rearming.clone());
+        }
+        calls > 5
+    };
+    let mut now = clock(&[1000.0; 120]);
+
+    let served = serve(
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+    );
+
+    // The three refusals `continue` before the served count — only
+    // the re-arming run served.
+    assert_eq!(served, 1);
+    assert_eq!(
+        agent.build_calls(),
+        1,
+        "the refusals never dispatch the agent"
+    );
+    assert!(queue.is_empty(), "the parked job never requeued");
+    assert!(queue.current().is_none());
+
+    // Three refusal spans, each on its own fresh run — the refused
+    // run's id is spent, the retry mints one.
+    let spans = store.read_item(&item()).spans;
+    let refusals: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == "delivery_decode_failure")
+        .collect();
+    assert_eq!(refusals.len(), 3);
+    assert_eq!(
+        refusals
+            .iter()
+            .map(|span| attr(span, "run").as_u64().expect("run"))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        3,
+        "one refusal per fresh run id — the retry mints one"
+    );
+    for refusal in &refusals {
+        assert_eq!(attr(refusal, "reason"), &json!("context_oversize"));
+        assert_eq!(attr(refusal, "attempts"), &json!(1));
+        assert_eq!(attr(refusal, "decoder_limit"), &json!(6000));
+        assert!(
+            attr(refusal, "payload_bytes").as_u64().expect("bytes") > 6000,
+            "the oversized envelope's own bytes ride the span"
+        );
+    }
+    // The trail's starts: the original pushed run (refused first) +
+    // two elevated retries + the re-arming run — four runs, distinct
+    // ids, exactly one of them the pushed one. The start's run rides
+    // the span's routed field.
+    let starts: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == "run_started")
+        .map(|span| span.run.expect("the start's routed run"))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    assert_eq!(starts.len(), 4, "one run per refusal plus the re-arm");
+    assert!(starts.contains(&first_run));
+    assert_eq!(
+        starts.iter().filter(|run| **run == first_run).count(),
+        1,
+        "the spent id never re-serves"
+    );
+    // The park: one span, exactly the threshold's shape.
+    let parks: Vec<_> = spans.iter().filter(|span| span.kind == "parked").collect();
+    assert_eq!(parks.len(), 1);
+    assert_eq!(attr(parks[0], "reason"), &json!("delivery_decode_failure"));
+    assert_eq!(attr(parks[0], "failures"), &json!(3));
+    assert_eq!(attr(parks[0], "decoder_limit"), &json!(6000));
+    assert!(
+        attr(parks[0], "payload_bytes").as_u64().expect("bytes") > 6000,
+        "the parked item's last measured size"
+    );
+    // The fleet ledger: the refusal runs finished failed, the
+    // re-arming run succeeded.
+    let fleet = store.fleet_spans();
+    let failed: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished" && attr(span, "status") == &json!("failed"))
+        .collect();
+    assert_eq!(failed.len(), 3, "each refusal finished failed");
+    let succeeded: Vec<_> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished" && attr(span, "status") == &json!("success"))
+        .collect();
+    assert_eq!(succeeded.len(), 1, "the shrunken payload's run finished");
+    // The park's warn comment posts, the four start comments name
+    // their isolation, and the re-arming run closes out: three
+    // refused starts + one re-arming start, its start + done.
+    let comments = gh.comments();
+    assert_eq!(
+        comments.len(),
+        6,
+        "3 refused starts, 1 park warn, re-arm start + done"
+    );
+    assert!(
+        comments.last().expect("comments").body.contains("done**"),
+        "the re-arming run finished loudly"
+    );
+    assert_eq!(
+        comments
+            .iter()
+            .filter(|comment| comment.body.contains("isolated worktree"))
+            .count(),
+        4,
+        "four start comments: three refused + the re-arming run"
+    );
 }

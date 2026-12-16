@@ -197,6 +197,19 @@ policy = "defer"
 [diff_guard]
 max_diff_lines = 2000
 
+# issue #175: the worker delivery's bounds. `max_payload_bytes` is the
+# serialized payload's ceiling in bytes — the intake refuses to queue a
+# webhook body over it (the skip's `payload_too_large`), and the runner
+# refuses to hand its agent a context envelope over it (the attempt's
+# `delivery_decode_failure` span, a failed run — never a clipped file).
+# `0` disables the bound. `decode_failure_threshold` is the consecutive
+# refusals a run's item parks behind (the `parked` span, no more
+# requeues) — under 1 parks at the first refusal. Absent the table the
+# defaults apply: 1 MiB, 3 refusals.
+[delivery_limits]
+max_payload_bytes = 1048576
+decode_failure_threshold = 3
+
 # issue #242: the fleet scheduler's configuration — the priority
 # weights (label to weight, the highest dispatches first), the
 # dependency declarations (`owner/repo#n` waiting on their blockers,
@@ -655,15 +668,26 @@ reviewers = []
 # guard's prune-drain contract) add 15 panicking calls, fourteen of them
 # test verdicts; the retention answers counts, never a panic. Every
 # other limit is untouched.
+
+# issue #175: the ratchet moves for the worker-delivery bounds — the
+# lint_suppressions limit rises 51 -> 53, the two new span builders
+# (`delivery_decode_failure`, the delivery park) carry `too_many_
+# arguments` allows as the other routed builders do; the panicking_
+# calls limit rises 4501 -> 4514, thirteen test verdicts (the
+# admission gate's skip regressions, the serializer escape bounds and
+# the runner's refusal/park/re-arm loop regressions). The production
+# paths add none of the panicking calls — a refused delivery aborts
+# with a span and a failed finish, never a panic. Every other limit is
+# untouched.
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 51
-since = "2026-12-16T19:31:38Z"
+limit = 53
+since = "2026-12-16T22:20:00Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4501
-since = "2026-12-16T21:45:00Z"
+limit = 4514
+since = "2026-12-16T22:20:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

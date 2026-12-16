@@ -258,6 +258,7 @@ fn factory() -> Factory {
         permissions: spiral_core::permissions::Permissions::default(),
         merge: None,
         diff_guard: Default::default(),
+        delivery_limits: Default::default(),
         scheduling: Default::default(),
         governance_intake: None,
         max_simultaneous_runs: None,

@@ -1292,6 +1292,18 @@ pub struct Factory {
     /// default — 2000 lines, the module's lock/snapshot patterns.
     #[serde(default, skip_serializing_if = "DiffGuard::is_absent")]
     pub diff_guard: DiffGuard,
+    /// The `[delivery_limits]` table (issue #175): the worker
+    /// delivery's bounds — the serialized payload's ceiling the
+    /// intake's admission gate and the runner's context-delivery gate
+    /// both read, and the consecutive delivery failures a run's item
+    /// parks behind. Absent is the module default: 1 MiB and 3
+    /// (`spiral_core::delivery_limits`) — an existing factory needs
+    /// no edit.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::delivery_limits::DeliveryLimitsTable::is_absent"
+    )]
+    pub delivery_limits: crate::delivery_limits::DeliveryLimitsTable,
     /// The `[scheduling]` table (issue #242): the fleet scheduler's
     /// priority weights, dependency declarations, per-group concurrency
     /// caps and retry limits. Absent is exactly the pre-scheduler

@@ -201,6 +201,13 @@ pub struct RunnerConfig {
     /// off: no identity env, no verification, no spans, exactly the
     /// pre-#203 behavior.
     pub commit_attribution: Option<spiral_core::commit_attribution::Policy>,
+    /// The worker delivery's bounds (issue #175): the factory's
+    /// `[delivery_limits]` table resolved — the serialized payload's
+    /// ceiling the intake judged at admission and the runner re-reads
+    /// at the agent's context delivery, and the consecutive delivery
+    /// failures a run's item parks behind. The default (1 MiB, 3
+    /// failures) arms every run with exactly the default posture.
+    pub delivery: spiral_core::delivery_limits::DeliveryLimits,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -323,6 +330,25 @@ pub enum RunOutcome {
         /// The escalation rung the window opened at (0 the first).
         attempt: u32,
     },
+    /// The worker delivery's bound refused the run (issue #175): the
+    /// context envelope the attempt would hand the agent serialized
+    /// over `[delivery_limits]`'s ceiling — the delivery happened not
+    /// (never a clipped file), the agent never ran, and the run's own
+    /// record exists (the `run_started`, the `delivery_decode_failure`
+    /// span and the failed `run_finished`). The serve loop counts the
+    /// item's refusals: a retry as a fresh run (this id is spent) at
+    /// the line's front inside the threshold, a park at it — an
+    /// over-bound delivery, retried, only grows.
+    DeliveryRefused {
+        /// The repo full name the run was for.
+        repo: String,
+        /// The id of the refused run — spent; the retry mints fresh.
+        run: u64,
+        /// The bytes the refused envelope measured.
+        payload_bytes: u64,
+        /// The bound it crossed.
+        limit: u64,
+    },
 }
 
 impl RunOutcome {
@@ -340,6 +366,11 @@ impl RunOutcome {
             RunOutcome::Finished { .. } => None,
             RunOutcome::PermissionDenied { .. } => None,
             RunOutcome::MergePermissionDenied { .. } => None,
+            // The delivery refusal (issue #175): the run's own record
+            // exists (the `run_started`, the `delivery_decode_failure`
+            // span and the failed `run_finished`) — the never-started
+            // line would lie twice.
+            RunOutcome::DeliveryRefused { .. } => None,
             RunOutcome::NoCheckout { repo } => Some(format!(
                 "{repo}: no checkout under [repos], the run never started"
             )),
@@ -1752,12 +1783,91 @@ pub fn run_one(
             .home()
             .join("runs")
             .join(format!("{log_name}.context.json", log_name = log_name));
-        let context_file = match context_envelope.to_json() {
-            json if !json.is_empty() => match context_path
+        // The worker delivery's bound (issue #175): the envelope is
+        // measured before anything is written — a non-truncating cap,
+        // never a clipped file. Over the ceiling the delivery aborts
+        // loudly: the `delivery_decode_failure` span names the size it
+        // measured and the bound it crossed, the run finishes failed,
+        // and the run refuses whole (the serve loop counts the item's
+        // refusals — requeue inside the threshold, park at it). An
+        // unarmed bound (`0`) measures nothing.
+        let context_json = context_envelope.to_json();
+        let envelope_bytes = context_json.len() as u64;
+        let delivery_limit = config.delivery.max_payload_bytes as u64;
+        if config.delivery.payload_exceeds(envelope_bytes) {
+            let t_end = now();
+            let ts = iso(Some(t_end)).unwrap_or_default();
+            append(
+                store,
+                &spiral_core::delivery_limits::delivery_decode_failure_span(
+                    item,
+                    run,
+                    attempts,
+                    envelope_bytes,
+                    delivery_limit,
+                    spiral_core::delivery_limits::CONTEXT_OVERSIZE_REASON,
+                    &ts,
+                    version,
+                ),
+            );
+            // The run's failure record (the daemon's ledger order): the
+            // verdict span, then the finish — the run went active (the
+            // start span and the labels are on the trail), so the
+            // aborted attempt finishes failed like any stopped run.
+            append(
+                store,
+                &run_finished_for(
+                    &material.labels,
+                    run,
+                    "failed",
+                    None,
+                    None,
+                    None,
+                    None,
+                    t_end - job.queued_epoch,
+                    &ts,
+                    version,
+                ),
+            );
+            // The cleanup, in every outcome — the same line the
+            // permission gate's deny takes: the sandbox (the worktree
+            // went to work for nothing — the fleet takes it back), the
+            // in-flight visibility, the in-flight slot, the credential
+            // lease and the scoped token.
+            if let (Some(runtime), Some(lease)) = (sandbox, sandbox_lease.take()) {
+                runtime.teardown(lease, "failed", t_end);
+            }
+            let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
+            if !config.home.login.is_empty() {
+                let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
+            }
+            if let Some(queue) = queue {
+                queue.set_current(None);
+            }
+            if let Some(ticket) = lease.take() {
+                ticket.finish(t_end);
+            }
+            if let Some(ticket) = rotation.as_ref() {
+                ticket.finish();
+            }
+            eprintln!(
+                "spiral runner: run {run}'s context envelope is over the \
+                 delivery bound ({envelope_bytes} > {delivery_limit} bytes) \
+                 — delivery refused"
+            );
+            return RunOutcome::DeliveryRefused {
+                repo: repo_full,
+                run,
+                payload_bytes: envelope_bytes,
+                limit: delivery_limit,
+            };
+        }
+        let context_file = if !context_json.is_empty() {
+            match context_path
                 .parent()
                 .map(std::fs::create_dir_all)
                 .unwrap_or(Err(std::io::Error::other("no runs directory")))
-                .and_then(|()| std::fs::write(&context_path, &json))
+                .and_then(|()| std::fs::write(&context_path, &context_json))
             {
                 Ok(()) => Some(context_path.to_string_lossy().into_owned()),
                 Err(_) => {
@@ -1767,8 +1877,9 @@ pub fn run_one(
                     );
                     None
                 }
-            },
-            _ => None,
+            }
+        } else {
+            None
         };
         append(
             store,
@@ -3271,6 +3382,16 @@ pub fn serve(
     // the loop already named on stderr — a spinning park stays silent
     // after its first line, a new park (or a new reason) shouts again.
     let mut parked_notices: BTreeSet<(String, u64, String)> = BTreeSet::new();
+    // The delivery refusals' count (issue #175): (failures, last bytes,
+    // last limit) per item — a run whose envelope the bound refuses
+    // requeues and retries (a quieter trail shrinks the envelope), and
+    // a line that refuses the threshold times in a row parks instead.
+    // A delivery that succeeds clears the count: the item reads
+    // healthy again, never parked behind a stale blip. The retry
+    // itself is a fresh run (`push_elevated`), never the spent id —
+    // the refused attempt's trail is complete, and the fresh run's
+    // spans must not dedup into it.
+    let mut delivery_failures: BTreeMap<String, (u32, u64, u64)> = BTreeMap::new();
     // The pull side line (issue #205): jobs a throttled pull parked —
     // keyed by the epoch each re-dispatches. The popped job has left
     // the waiting line; the side line holds it (its run id) until the
@@ -3531,6 +3652,90 @@ pub fn serve(
             );
             continue;
         }
+        // The delivery refusals (issue #175): the item's consecutive
+        // refusals count up — a requeue with the run id inside the
+        // threshold, a park at it (the parked span and the one comment
+        // are the loud record; the line never re-spins an over-bound
+        // run past the count). A successful delivery anywhere clears
+        // the item's count.
+        if let RunOutcome::DeliveryRefused {
+            run: refused_run,
+            payload_bytes,
+            limit,
+            ..
+        } = &outcome
+        {
+            let item_key = job.item.to_string();
+            let repo_full = format!("{}/{}", job.item.owner, job.item.repo);
+            let threshold = config.delivery.effective_threshold();
+            let failures = delivery_failures
+                .entry(item_key.clone())
+                .and_modify(|entry| entry.0 += 1)
+                .or_insert((1, *payload_bytes, *limit));
+            if failures.0 < threshold {
+                // The retry is a fresh run (the refused run's trail is
+                // complete — its `run_started`, refusal span and failed
+                // finish are recorded): re-serving the spent id would
+                // dedup those spans into a lie. The fresh id takes the
+                // line's front (`push_elevated`), the refused job's
+                // place.
+                let fresh_run = queue.push_elevated(job.clone()).0;
+                let n = failures.0;
+                eprintln!(
+                    "spiral runner: run {refused_run}'s delivery refused \
+                     ({payload_bytes} > {limit} bytes) — requeued as run \
+                     {fresh_run}, {n} of {threshold} refusal(s)"
+                );
+                continue;
+            }
+            // The park branch clears the count as it parks: the
+            // parked item's next queue entry (a fresh event, a
+            // shrunken payload) starts honest. The count's own values
+            // read out first — the map releases before anything reads.
+            let (n, refused_bytes, refused_limit) = *failures;
+            delivery_failures.remove(&item_key);
+            let ts = iso(Some(now())).unwrap_or_default();
+            append(
+                store,
+                &delivery_parked_span(
+                    &job.item,
+                    *refused_run,
+                    n,
+                    refused_bytes,
+                    refused_limit,
+                    &ts,
+                    &config.factory_version,
+                ),
+            );
+            let _ = github.comment(
+                &repo_full,
+                job.item.issue,
+                &report_comment(
+                    Phase::Warn,
+                    *refused_run,
+                    "",
+                    &format!(
+                        "The worker delivery refused this item's context \
+                         envelope {n} times in a row ({refused_bytes} > \
+                         {refused_limit} bytes) — the item is parked. A \
+                         shrunken payload or a raised `[delivery_limits]` \
+                         re-arms the line."
+                    ),
+                    &config.home.marker,
+                ),
+            );
+            eprintln!(
+                "spiral runner: run {refused_run} parked: delivery refused \
+                 ({refused_bytes} > {refused_limit} bytes), {n} consecutive \
+                 refusal(s)"
+            );
+            continue;
+        }
+        // A finished run says something about the item's delivery
+        // health: whatever refusals preceded it, one success clears.
+        if let RunOutcome::Finished { .. } = &outcome {
+            delivery_failures.remove(&job.item.to_string());
+        }
         // The never-started outcomes (issue #232): a refused lease, a
         // refused token and a missing checkout leave no span, no
         // label, no comment — without the line the daemon log shows
@@ -3757,6 +3962,48 @@ fn assignment_parked_span(item: &ItemRef, run: u64, reason: &str, ts: &str, fact
     attrs.insert("note".into(), json!(format!("assignment: {reason}")));
     Span::new(
         spiral_core::span::span_id("spiral", &format!("parked:assignment:{item}:{run}")),
+        ts.to_string(),
+        Some(item.clone()),
+        None,
+        spiral_core::span::Stage::Plan,
+        "parked",
+        "spiral",
+        factory,
+        attrs,
+    )
+}
+
+/// The delivery park's span (issue #175): the item's line parked
+/// behind its consecutive `delivery_decode_failure` refusals — the
+/// run id kept, the reason, the count that tripped and the last
+/// envelope's size against the bound all named, so the fold's
+/// `parked` verdict and the daemon log read the whole story.
+#[allow(clippy::too_many_arguments)]
+fn delivery_parked_span(
+    item: &ItemRef,
+    run: u64,
+    failures: u32,
+    payload_bytes: u64,
+    limit: u64,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("item".into(), json!(item.to_string()));
+    attrs.insert("run".into(), json!(run));
+    attrs.insert("reason".into(), json!("delivery_decode_failure"));
+    attrs.insert("failures".into(), json!(failures));
+    attrs.insert("payload_bytes".into(), json!(payload_bytes));
+    attrs.insert("decoder_limit".into(), json!(limit));
+    attrs.insert(
+        "note".into(),
+        json!(format!(
+            "delivery: the envelope {payload_bytes} bytes over the \
+             {limit}-byte bound, {failures} refusals"
+        )),
+    );
+    Span::new(
+        spiral_core::span::span_id("spiral", &format!("parked:delivery:{item}:{run}")),
         ts.to_string(),
         Some(item.clone()),
         None,

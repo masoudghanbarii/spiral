@@ -89,6 +89,7 @@ fn test_factory() -> Factory {
         frozen: Frozen { paths: vec![] },
         runner_fleets: Vec::new(),
         commit_attribution: None,
+        delivery_limits: Default::default(),
         governance_intake: None,
         target: vec![Target {
             agent: None,

@@ -127,6 +127,7 @@ fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerCon
         owner_directory: None,
         runner_selection: None,
         commit_attribution: None,
+        delivery: Default::default(),
     }
 }
 

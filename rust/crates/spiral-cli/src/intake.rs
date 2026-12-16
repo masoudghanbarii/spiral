@@ -629,6 +629,11 @@ fn build_runner_wiring<'a>(
         // absent is the feature off, the runs authored exactly as
         // before (the machine git config, no verification).
         commit_attribution: factory.commit_attribution.clone(),
+        // The worker delivery's bounds (issue #175): the factory's
+        // `[delivery_limits]` table resolved — the ceiling the
+        // admission gate judged the payload against, re-read here for
+        // the runner's context delivery and the refusal threshold.
+        delivery: spiral_core::delivery_limits::DeliveryLimits::from_factory(factory),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();
@@ -2273,6 +2278,20 @@ fn judge_signed(
                                 .insert("disposition".into(), json!(entry.disposition.as_str()));
                         }
                     }
+                }
+                // The delivery bound's refusal (issue #175): the size
+                // it measured and the bound it crossed — the skipped
+                // span carries both, so an over-bound payload is
+                // attributable at the intake, in bytes.
+                if reason == SkipReason::PayloadTooLarge {
+                    let limits =
+                        spiral_core::delivery_limits::DeliveryLimits::from_factory(factory);
+                    let bytes = spiral_core::delivery_limits::DeliveryLimits::payload_bytes(
+                        webhook.body.as_ref(),
+                    );
+                    span.attrs.insert("payload_bytes".into(), json!(bytes));
+                    span.attrs
+                        .insert("max_payload_bytes".into(), json!(limits.max_payload_bytes));
                 }
                 append(store, &span);
             }

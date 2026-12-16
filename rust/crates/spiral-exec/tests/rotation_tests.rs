@@ -849,6 +849,7 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         owner_directory: None,
         runner_selection: None,
         commit_attribution: None,
+        delivery: Default::default(),
     }
 }
 

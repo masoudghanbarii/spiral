@@ -114,6 +114,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         owner_directory: None,
         runner_selection: None,
         commit_attribution: None,
+        delivery: Default::default(),
     }
 }
 
