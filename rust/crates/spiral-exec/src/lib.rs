@@ -21,6 +21,7 @@ pub mod ingest_github;
 pub mod pipeline_runner;
 pub mod prober;
 pub mod recovery;
+pub mod review_refresh;
 pub mod rotation;
 pub mod runner;
 pub mod sandbox;

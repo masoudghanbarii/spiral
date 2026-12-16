@@ -846,6 +846,26 @@ fn run_verifier(
     let checks = gh.checks(repo, pr).map_err(EffectError::Gh)?;
     let ci = ci_summary(&checks);
 
+    // The review-history snapshot (issue #204): before the verdict, the
+    // pull request's review history is folded into one authoritative
+    // reviewer decision and appended as a `review_snapshot` span for the
+    // state fold. A failed lookup records `unknown` — it never fails the
+    // verification, never blocks, never approves. The recorded
+    // webhook-or-ledger review facts ride only as hints (the fold drops
+    // what the history does not corroborate).
+    crate::review_refresh::collect_snapshot(
+        store,
+        gh,
+        &crate::review_refresh::SnapshotContext {
+            item,
+            repo,
+            pr,
+            run: None,
+            now,
+            factory_version,
+        },
+    );
+
     // The evidence material (issue #248): the changed paths and the PR
     // description — the visual-evidence gate and the failure-mode
     // coverage gate run beside the criteria and CI checks.

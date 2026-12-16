@@ -2327,3 +2327,269 @@ fn the_standing_merge_rehearses_in_shadow_mode() {
         "mode Off decides nothing, writes nothing"
     );
 }
+
+// ------------------------------------- the review snapshots (issue #204)
+
+use spiral_core::review::{span_review_decision, Decision};
+use spiral_core::review_history::{fold_from_span, ReviewSubmission};
+use spiral_exec::review_refresh::refresh_task_reviewer_state;
+
+/// The item of the verifier tests (parse once, panic on the shape —
+/// the tests never unwrap, the budget counts those).
+fn item29() -> ItemRef {
+    match "masoudghanbarii/spiral#29".parse() {
+        Ok(parsed) => parsed,
+        Err(err) => panic!("a valid item ref: {err}"),
+    }
+}
+
+/// One item ref of the test text, likewise.
+fn item_of(text: &str) -> ItemRef {
+    match text.parse() {
+        Ok(parsed) => parsed,
+        Err(err) => panic!("a valid item ref: {err}"),
+    }
+}
+
+/// The fold one snapshot span reads back, panicking when it does not.
+fn read_fold(span: &Span) -> spiral_core::review_history::ReviewFold {
+    match fold_from_span(span) {
+        Some(folded) => folded,
+        None => panic!("the snapshot reads back"),
+    }
+}
+
+/// Append one span, panicking on a store error (the tests never
+/// unwrap).
+fn append_span(store: &TraceStore, span: &Span) {
+    if let Err(err) = store.append(span) {
+        panic!("the span appends: {err}");
+    }
+}
+
+/// The task-level reviewer decision of one item, off the store's views.
+fn reviewer_decision_of(store: &TraceStore) -> Option<String> {
+    let views = match views_from_store(store) {
+        Ok(views) => views,
+        Err(err) => panic!("the store's views fold: {err}"),
+    };
+    let wanted = item29();
+    match views.into_iter().find(|(found, _)| *found == wanted) {
+        Some((_, view)) => view.reviewer_decision,
+        None => panic!("the item folds"),
+    }
+}
+
+/// A recorded review-decision span (the review API's webhook path):
+/// source `spiral`, the decision's kind, the reviewer and round token.
+fn recorded_decision(item_index: u64, decision: Decision, reviewer: &str, ts: &str) -> Span {
+    let item: ItemRef = item_of(&format!("masoudghanbarii/spiral#{item_index}"));
+    span_review_decision(ts, &item, FACTORY, decision, reviewer, "verifier-round-tok")
+}
+
+/// The store's `review_snapshot` spans of the verifier's item.
+fn snapshot_spans(store: &TraceStore) -> Vec<Span> {
+    store
+        .read_item(&item29())
+        .spans
+        .into_iter()
+        .filter(|span| span.kind == "review_snapshot")
+        .collect()
+}
+
+/// The verify stage reads the pull request's review history and appends
+/// the folded decision as a `review_snapshot` span (issue #204) — before
+/// the verdict, whatever it says, and the round trips into the fold.
+#[test]
+fn a_verifier_run_records_the_review_snapshot_span() {
+    let mut h = Harness::new("verifier-review-snapshot");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "diff --git a/x b/x\n+the change\n")
+            .with_reviews(REPO, 5, vec![ReviewSubmission::new("maya", "approved", 7)]);
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(
+        outcome,
+        Outcome::Done,
+        "a readable review history fails nothing"
+    );
+
+    let snapshots = snapshot_spans(&h.store);
+    assert_eq!(snapshots.len(), 1, "one review_snapshot span");
+    let span = &snapshots[0];
+    assert_eq!(span.stage, Stage::Verify);
+    assert_eq!(span.source, "spiral");
+    let folded = read_fold(span);
+    assert_eq!(folded.decision, "approved");
+    assert_eq!(folded.latest.len(), 1);
+    assert_eq!(folded.latest[0].reviewer, "maya");
+    assert_eq!(folded.latest[0].submission, 7);
+    assert_eq!(folded.dropped_hints, 0, "nothing recorded, nothing dropped");
+    // The verdict still landed — the snapshot never replaced it.
+    assert_eq!(verdict_spans(&h.store).len(), 1);
+    // And the fold: the task's reviewer decision rides the view.
+    assert_eq!(reviewer_decision_of(&h.store).as_deref(), Some("approved"));
+}
+
+/// The webhook-recorded review facts are hints (issue #204): a recorded
+/// rejection the fetched submission-ordered history contradicts is
+/// dropped — never a veto of the approval the history supports.
+#[test]
+fn a_recorded_veto_absent_from_the_history_never_blocks_the_verdict() {
+    let mut h = Harness::new("verifier-stale-veto");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "diff --git a/x b/x\n+the change\n")
+            .with_reviews(REPO, 5, vec![ReviewSubmission::new("maya", "approved", 9)]);
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    append_span(
+        &h.store,
+        &recorded_decision(29, Decision::Reject, "maya", "2026-12-11T00:01:00Z"),
+    );
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let snapshots = snapshot_spans(&h.store);
+    assert_eq!(snapshots.len(), 1);
+    let folded = read_fold(&snapshots[0]);
+    assert_eq!(folded.decision, "approved", "the history's word wins");
+    assert_eq!(folded.dropped_hints, 1, "the stale recorded veto dropped");
+}
+
+/// A failed review lookup (the 404, the dead gh) records the unknown
+/// decision and never fails the verification and never approves or
+/// blocks (issue #204, regression 3): the verdict still completes the
+/// action exactly as before.
+#[test]
+fn a_failed_review_lookup_records_unknown_and_changes_nothing() {
+    let mut h = Harness::new("verifier-review-404");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "diff --git a/x b/x\n+the change\n")
+            .with_review_flaw(GhError::Failed {
+                stderr: "gh: HTTP 404: Not Found".into(),
+            });
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(
+        outcome,
+        Outcome::Done,
+        "a failed lookup is not a failed verification"
+    );
+    let snapshots = snapshot_spans(&h.store);
+    assert_eq!(snapshots.len(), 1, "the unknown fold is still the record");
+    let folded = read_fold(&snapshots[0]);
+    assert_eq!(
+        folded.decision, "unknown",
+        "never an approval, never a block"
+    );
+    assert!(folded.latest.is_empty());
+    // The verdict itself is untouched by the lookup's failure.
+    assert_eq!(verdict_spans(&h.store).len(), 1);
+    let fallback = item29();
+    let spans = h.store.read_item(action.item().unwrap_or(&fallback)).spans;
+    assert!(
+        spans.iter().all(|span| span.kind != "action_failed"),
+        "no failed action: the failed read routes nowhere hostile"
+    );
+}
+
+/// Webhook arrival order invariance (issue #204, regression 2) at the
+/// collector: the fake answers the reviews in reverse arrival order and
+/// the decision still reads the submission order's answer — the fold
+/// re-asserts the ascending submission order.
+#[test]
+fn the_collector_folds_submission_order_not_arrival_order() {
+    let mut h = Harness::new("verifier-review-order");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "diff --git a/x b/x\n+the change\n")
+            .with_reviews(
+                REPO,
+                5,
+                // Arrival: the newer submission first (any caller's order).
+                vec![
+                    ReviewSubmission::new("maya", "approved", 11),
+                    ReviewSubmission::new("maya", "changes_requested", 4),
+                ],
+            );
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let snapshots = snapshot_spans(&h.store);
+    assert_eq!(snapshots.len(), 1);
+    let folded = read_fold(&snapshots[0]);
+    assert_eq!(
+        folded.decision, "approved",
+        "submission 11 wins, not arrival"
+    );
+    assert_eq!(folded.latest[0].submission, 11);
+    assert_eq!(folded.latest[0].state, "approved");
+}
+
+/// The background refresh after a run completes (issue #204, regression
+/// 4): the task-level reviewer state updates from the review history —
+/// the state fold carries it, not one run's output.
+#[test]
+fn the_background_refresh_moves_the_task_level_reviewer_state() {
+    let store = store("review-refresh");
+    let gh = FakeGitHub::new().with_reviews(
+        REPO,
+        5,
+        vec![
+            ReviewSubmission::new("maya", "changes_requested", 3),
+            ReviewSubmission::new("maya", "approved", 8),
+        ],
+    );
+    // The item's trace carries its pull request (the refresh reads it
+    // off the newest PR-numbered span).
+    append_span(&store, &pr_opened(29, 5, SHA, "2026-12-11T00:01:00Z"));
+    let item = item29();
+
+    refresh_task_reviewer_state(&store, &gh, &item, REPO, Some(4), NOW, FACTORY);
+
+    assert_eq!(reviewer_decision_of(&store).as_deref(), Some("approved"));
+    let snapshots = snapshot_spans(&store);
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        snapshots[0].run,
+        Some(4),
+        "the run that refreshed rides the span"
+    );
+
+    // Idempotence: the same history re-read appends nothing (the id
+    // folds the content).
+    refresh_task_reviewer_state(&store, &gh, &item, REPO, Some(5), NOW, FACTORY);
+    assert_eq!(
+        snapshot_spans(&store).len(),
+        1,
+        "an unchanged history dedupes"
+    );
+}
+
+/// An item without a pull request has nothing for the background
+/// refresh to read — no span, no error.
+#[test]
+fn the_background_refresh_skips_an_item_without_a_pr() {
+    let store = store("review-refresh-no-pr");
+    let gh =
+        FakeGitHub::new().with_reviews(REPO, 5, vec![ReviewSubmission::new("maya", "approved", 7)]);
+    let item = item29();
+    refresh_task_reviewer_state(&store, &gh, &item, REPO, Some(4), NOW, FACTORY);
+    assert!(
+        snapshot_spans(&store).is_empty(),
+        "no pull request: no refresh, no read"
+    );
+}

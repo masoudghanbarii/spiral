@@ -59,6 +59,7 @@ pub mod release;
 pub mod repo_slug;
 pub mod retry;
 pub mod review;
+pub mod review_history;
 pub mod run_summary;
 pub mod runbook;
 pub mod runner;

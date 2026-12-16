@@ -142,6 +142,14 @@ pub struct ItemView {
     /// this one stays, and the mismatch is exactly a stale verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_sha: Option<String>,
+    /// The authoritative reviewer decision the newest
+    /// `review_snapshot` span recorded (issue #204): `approved`,
+    /// `changes_requested`, `none` or `unknown` — the fold of the pull
+    /// request's fetched review history, never a webhook-only fact. A
+    /// decision read after the span loop, callers route an `unknown`
+    /// (a failed lookup) to the retry path, never to approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_decision: Option<String>,
     /// The state is `Merged` and no `release_published` span followed the
     /// merge.
     pub unreleased: bool,
@@ -765,6 +773,19 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     Some(ItemState::Verifying) | Some(ItemState::ReviewPending)
                 ) {
                     state = Some(ItemState::Parked);
+                }
+            }
+            // The review-history snapshot (issue #204): the verify
+            // stage's fold of the pull request's fetched review
+            // history. `spiral`-sourced like the review spans — the
+            // same kind from any other source is inert. The decision
+            // rides the view, newest snapshot wins (an `unknown`
+            // snapshot — a failed lookup — overwrites too: the callers
+            // route it to the retry path, never to approval). It moves
+            // no state: the gate's verdicts still read the round spans.
+            "review_snapshot" if span.source == crate::review::SOURCE => {
+                if let Some(folded) = crate::review_history::fold_from_span(span) {
+                    view.reviewer_decision = Some(folded.decision);
                 }
             }
             // The human review gate (issue #129): a `spiral`-sourced

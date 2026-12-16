@@ -2377,6 +2377,22 @@ pub fn run_one(
         ),
     );
 
+    // The reviewer state's background refresh (issue #204): the run is
+    // over; the task-level reviewer decision re-reads the pull
+    // request's review history (hints reconciled, a failed read recorded
+    // as unknown — never an approval, never a block) so the state fold —
+    // not the run's output — carries it. An item without a pull request
+    // has nothing to refresh.
+    crate::review_refresh::refresh_task_reviewer_state(
+        store,
+        github,
+        item,
+        &repo_full,
+        Some(run),
+        &ts,
+        version,
+    );
+
     // The sandbox's reclaim (issue #122): in every outcome — success,
     // failure or timeout — the lease is torn down and the sandbox goes
     // back to the fleet. Without a lease there is nothing to reclaim.

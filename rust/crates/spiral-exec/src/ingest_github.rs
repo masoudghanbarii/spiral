@@ -557,8 +557,15 @@ fn ingest_item(
                     .find(|target| target.repo == repo)
                     .and_then(|target| review::ReviewRules::for_target(target, trusted_authors));
                 // The spans of the pass so far (the gate reads the freshest
-                // review state, this pass's appends included).
-                let spans = store.read_item(item).spans;
+                // review state, this pass's appends included). The
+                // recorded review facts ride as hints first (issue #204):
+                // a negative record (`review_rejected` / `review_dismissed`)
+                // a fresher fetched history does not corroborate is stale —
+                // reconciled out here, never a veto of an approval the
+                // history supports. No snapshot on the trace (or a failed
+                // lookup's unknown one) leaves the spans whole.
+                let raw_spans = store.read_item(item).spans;
+                let (spans, _) = spiral_core::review_history::reconcile_spans(&raw_spans);
                 // Issue #146 (merge confidence) + #237 (the merge gate):
                 // the gate judges the exact commit — the PR's head must
                 // match the SHA the verifier *reviewed* (the newest

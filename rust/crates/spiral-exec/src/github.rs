@@ -236,6 +236,16 @@ pub trait GitHub {
     /// ADR-0001 D7): the soak-policy `changed_files` material, in gh's
     /// order.
     fn pr_files(&self, repo: &str, pr: u64) -> Result<Vec<String>, GhError>;
+    /// The review submissions of pull request `pr` on `repo` (issue
+    /// #204), the review history REST returns paginated, in ascending
+    /// submission order (the API's own order, never webhook arrival
+    /// order). A failed read is the caller's unknown decision — never
+    /// approval, never a block.
+    fn pr_reviews(
+        &self,
+        repo: &str,
+        pr: u64,
+    ) -> Result<Vec<spiral_core::review_history::ReviewSubmission>, GhError>;
     /// Publish one release on `repo` (issue #33, ADR-0001 D7): create the
     /// Git tag `tag` at `target_sha` with `notes` as the release body.
     /// The executor performs this only in mode `On`.
@@ -881,6 +891,13 @@ pub struct FakeGitHub {
     branch_cis: std::collections::BTreeMap<(String, String), (String, String)>,
     /// Changed files per `(repo, pr)` (issue #33).
     files: std::collections::BTreeMap<(String, u64), Vec<String>>,
+    /// Review submissions per `(repo, pr)` (issue #204), in the order
+    /// the fake answers (ascending submission order, like the fetched
+    /// history). Unconfigured PRs answer none.
+    reviews: std::collections::BTreeMap<
+        (String, u64),
+        Vec<spiral_core::review_history::ReviewSubmission>,
+    >,
     /// Deploy runs per `(repo, workflow)` (issue #34), in the configured
     /// order. Unconfigured workflows answer no runs.
     workflows: std::collections::BTreeMap<(String, String), Vec<Run>>,
@@ -969,6 +986,11 @@ pub struct FakeGitHub {
     /// else; an exhausted queue lets the call through — the same shape
     /// the check-run calls' flaw queue has (issue #253).
     pr_read_flaws: std::cell::RefCell<std::collections::VecDeque<GhError>>,
+    /// The queued `pr_reviews` read flaws (issue #204): each review-history
+    /// read consumes one queued error and fails with it; an exhausted
+    /// queue lets the call through. The failed lookup the reconciliation
+    /// tests inject (a 404, a rate limit).
+    review_flaws: std::cell::RefCell<std::collections::VecDeque<GhError>>,
     /// The queued `set_status` flaws (issue #237): each `set_status`
     /// call on `repo` consumes one queued error and fails with it
     /// before recording anything; `None` = success. The permissions
@@ -1014,6 +1036,14 @@ impl FakeGitHub {
     /// the rate-limit and the unreachable reads precisely.
     pub fn with_pr_read_flaw(self, flaw: GhError) -> Self {
         self.pr_read_flaws.borrow_mut().push_back(flaw);
+        self
+    }
+
+    /// Queue one review-history read flaw (issue #204): the next
+    /// `pr_reviews` read consumes it and fails with it — the failed
+    /// lookup the fold routes to `unknown`, never to approval or a block.
+    pub fn with_review_flaw(self, flaw: GhError) -> Self {
+        self.review_flaws.borrow_mut().push_back(flaw);
         self
     }
 
@@ -1068,6 +1098,19 @@ impl FakeGitHub {
     /// Configure the changed files of one pull request (issue #33).
     pub fn with_files(mut self, repo: &str, pr: u64, files: Vec<String>) -> Self {
         self.files.insert((repo.into(), pr), files);
+        self
+    }
+
+    /// Configure the review submissions of one pull request (issue
+    /// #204), in the order the fetch answers (ascending submission
+    /// order — the history's own shape the fold reads).
+    pub fn with_reviews(
+        mut self,
+        repo: &str,
+        pr: u64,
+        reviews: Vec<spiral_core::review_history::ReviewSubmission>,
+    ) -> Self {
+        self.reviews.insert((repo.into(), pr), reviews);
         self
     }
 
@@ -1450,6 +1493,22 @@ impl GitHub for FakeGitHub {
         self.fail(repo)?;
         Ok(self
             .files
+            .get(&(repo.to_string(), pr))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn pr_reviews(
+        &self,
+        repo: &str,
+        pr: u64,
+    ) -> Result<Vec<spiral_core::review_history::ReviewSubmission>, GhError> {
+        if let Some(flaw) = self.review_flaws.borrow_mut().pop_front() {
+            return Err(flaw);
+        }
+        self.fail(repo)?;
+        Ok(self
+            .reviews
             .get(&(repo.to_string(), pr))
             .cloned()
             .unwrap_or_default())
@@ -2634,6 +2693,24 @@ impl GitHub for GhCli {
         parse_pr_files(&value)
     }
 
+    /// The review submissions of one pull request (issue #204): the
+    /// reviews REST endpoint, paged whole (`--paginate --slurp`) so the
+    /// answer is the complete history in ascending submission order.
+    fn pr_reviews(
+        &self,
+        repo: &str,
+        pr: u64,
+    ) -> Result<Vec<spiral_core::review_history::ReviewSubmission>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/pulls/{pr}/reviews?per_page=100"),
+            "--paginate".into(),
+            "--slurp".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        Ok(parse_pr_reviews(&value))
+    }
+
     /// Publish one release (issue #33): `gh release create <tag>
     /// --target <sha> --notes <notes>`. The response (the release URL)
     /// goes unread; the exit status answers the call.
@@ -3340,6 +3417,59 @@ fn parse_pr_files(value: &Value) -> Result<Vec<String>, GhError> {
         .filter_map(|entry| entry.get("path").and_then(Value::as_str))
         .map(str::to_string)
         .collect())
+}
+
+/// The review history `gh api repos/…/pulls/…/reviews?per_page=100
+/// --paginate --slurp` answers (issue #204): the reviews' JSON, the
+/// pages slurped into one array of page-arrays, flattened in the
+/// answer's order — ascending submission order, the API's own shape.
+/// A plain single array (a page without slurp, or one short answer)
+/// reads the same. Entries with no usable `id` are skipped, never a
+/// shape error: a review the caller cannot order is a review the fold
+/// cannot place.
+fn parse_pr_reviews(value: &Value) -> Vec<spiral_core::review_history::ReviewSubmission> {
+    use spiral_core::review_history::ReviewSubmission;
+    let pages: Vec<&Value> = match value {
+        // `--slurp`: one array whose members are each page's array.
+        Value::Array(pages) => pages
+            .iter()
+            .flat_map(|page| match page {
+                Value::Array(entries) => entries.iter().collect(),
+                // A slurped answer with a bare member stays readable.
+                entry => vec![entry],
+            })
+            .collect(),
+        other => vec![other],
+    };
+    let mut submissions = Vec::new();
+    for entry in pages {
+        let Some(id) = entry.get("id").and_then(Value::as_u64) else {
+            continue;
+        };
+        let state = entry
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_lowercase();
+        let reviewer = entry
+            .pointer("/user/login")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let submitted_at = entry
+            .get("submitted_at")
+            .or_else(|| entry.get("submittedAt"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        submissions.push(ReviewSubmission {
+            reviewer,
+            state,
+            submission: id,
+            submitted_at,
+        });
+    }
+    submissions
 }
 
 #[cfg(test)]

@@ -1906,3 +1906,86 @@ mod transition_trace {
         assert_eq!(view.state, None);
     }
 }
+
+// ------------------------------------- the review_snapshot fold (issue #204)
+
+use spiral_core::review_history::{fold_submissions, span_review_snapshot, ReviewSubmission};
+
+/// A `review_snapshot` span of one fetched history fold (via the real
+/// span builder, source `spiral`).
+fn item204() -> ItemRef {
+    match ITEM.parse() {
+        Ok(parsed) => parsed,
+        Err(err) => panic!("a valid item ref: {err}"),
+    }
+}
+
+fn snapshot(ts: &str, reviewer: &str, state: &str, submission: u64) -> Span {
+    let folded = fold_submissions(&[ReviewSubmission::new(reviewer, state, submission)]);
+    span_review_snapshot(ts, &item204(), "3fa9c1e2b7d0", 77, None, &folded)
+}
+
+/// The fold's `reviewer_decision` rides the view from the newest
+/// `review_snapshot` span (issue #204) — and only from a `spiral`-sourced
+/// one.
+#[test]
+fn reviewer_decision_follows_the_newest_snapshot_span() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "pr_opened", None, json!({"pr": 77})),
+        snapshot("2026-12-10T21:05:00Z", "maya", "approved", 7),
+    ]);
+    assert_eq!(view.reviewer_decision.as_deref(), Some("approved"));
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+
+    // A later snapshot is the word the fold carries.
+    let view = fold(&[
+        snapshot("2026-12-10T21:05:00Z", "maya", "approved", 7),
+        snapshot("2026-12-10T21:10:00Z", "sam", "changes_requested", 9),
+    ]);
+    assert_eq!(view.reviewer_decision.as_deref(), Some("changes_requested"));
+}
+
+/// A failed lookup's unknown snapshot overwrites a previous known one:
+/// the callers route unknown to the retry path, never to approval.
+#[test]
+fn an_unknown_snapshot_is_a_decision_the_fold_carries() {
+    let view = fold(&[snapshot("2026-12-10T21:05:00Z", "maya", "approved", 7), {
+        let folded = spiral_core::review_history::ReviewFold::unknown();
+        span_review_snapshot(
+            "2026-12-10T21:15:00Z",
+            &item204(),
+            "3fa9c1e2b7d0",
+            77,
+            None,
+            &folded,
+        )
+    }]);
+    assert_eq!(view.reviewer_decision.as_deref(), Some("unknown"));
+}
+
+/// A foreign-source `review_snapshot` is inert (the review spans'
+/// source rule).
+#[test]
+fn a_foreign_source_review_snapshot_is_inert() {
+    let mut foreign = snapshot("2026-12-10T21:05:00Z", "maya", "approved", 7);
+    foreign.source = "agent".into();
+    let view = fold(&[foreign]);
+    assert_eq!(
+        view.reviewer_decision.as_deref(),
+        None,
+        "no state from an agent pose"
+    );
+    assert_eq!(state_of(&view), None);
+}
+
+/// The snapshot moves no state — the gate's verdicts still read the
+/// round spans, the item stays where its pipeline put it.
+#[test]
+fn a_review_snapshot_never_moves_the_state() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(3), json!({})),
+        snapshot("2026-12-10T21:05:00Z", "maya", "approved", 7),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+    assert_eq!(view.reviewer_decision.as_deref(), Some("approved"));
+}
