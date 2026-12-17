@@ -451,7 +451,11 @@ fn backfill_run_metadata(o: &mut Map<String, Value>, src: &Value) {
     // (issue #210): the ledger row (or a later entry) that knows the
     // member and the turn fills them — the same rule the metadata keys
     // follow, the sources the fold can trust, never a guess.
-    for key in ["automation", "stage", "agent", "turn"] {
+    // `run_type` rides the same rule (issue #289): a queued record or a
+    // ledger row that knows the run's origin types the run whose start
+    // line pre-dates the discriminator — verbatim, never guessed from a
+    // shared field.
+    for key in ["run_type", "automation", "stage", "agent", "turn"] {
         let set = o
             .get(key)
             .map(|v| {
@@ -582,6 +586,17 @@ fn new_run(entry: &Value) -> Value {
     r.insert(
         "stage".into(),
         entry.get("stage").cloned().unwrap_or(nul.clone()),
+    );
+    // The run's origin (issue #289): a dedicated `run_type` field —
+    // scheduled | manual | retry | fallback — is the ONLY discriminator
+    // for the type badge. Two runs sharing a command id must render
+    // distinct labels, so no shared field (automation, event, action)
+    // may serve as the discriminator. Passes through only when the
+    // run's own record carries it; null when it does not — the pure
+    // layer never guesses, and an unrecognised origin never renders.
+    r.insert(
+        "run_type".into(),
+        entry.get("run_type").cloned().unwrap_or(nul.clone()),
     );
     // The pinned rotation member and its turn (issue #210): the
     // dispatch's own fields, surfaced verbatim — `agent` names the
@@ -808,6 +823,13 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
     r.insert(
         "stage".into(),
         entry.get("stage").cloned().unwrap_or(nul.clone()),
+    );
+    // The run's origin (issue #289) — same dedicated-discriminator
+    // rule as `new_run`: `run_type` passes through only when the
+    // finish record carries it, null otherwise.
+    r.insert(
+        "run_type".into(),
+        entry.get("run_type").cloned().unwrap_or(nul.clone()),
     );
     r.insert("finished_ts".into(), num_or_null(ts));
     r.insert(
@@ -1402,6 +1424,12 @@ fn ledger_only_run(row: &Value) -> Value {
     r.insert(
         "stage".into(),
         row.get("stage").cloned().unwrap_or(nul.clone()),
+    );
+    // The run's origin (issue #289): same dedicated-discriminator rule —
+    // passes through only when the ledger row carries it.
+    r.insert(
+        "run_type".into(),
+        row.get("run_type").cloned().unwrap_or(nul.clone()),
     );
     r.insert("finished_ts".into(), num_or_null(ts));
     r.insert(

@@ -3161,13 +3161,22 @@ fn api_item_trace(options: &Options, item_text: &str) -> Vec<u8> {
         }
     };
     let safe = item_text.replace('/', "__").replace('#', "_");
-    let disposition = format!("Content-Disposition: attachment; filename=trace-{safe}.jsonl\r\n");
-    send_extra(
-        200,
-        &bytes,
-        "application/x-ndjson; charset=utf-8",
-        &disposition,
-    )
+    // The download's name follows the payload (issue #289): the same
+    // signature rule the artifact naming carries — gzip-compressed
+    // bytes (the `1f 8b` magic on file) download with a `.jsonl.gz`
+    // name and the gzip media type, so the extraction tools the
+    // download feeds are never told a plain-file lie; everything else
+    // names as it always has.
+    let (ctype, filename) = if spiral_core::run_artifact::is_gzip_signature(&bytes) {
+        ("application/gzip", format!("trace-{safe}.jsonl.gz"))
+    } else {
+        (
+            "application/x-ndjson; charset=utf-8",
+            format!("trace-{safe}.jsonl"),
+        )
+    };
+    let disposition = format!("Content-Disposition: attachment; filename={filename}\r\n");
+    send_extra(200, &bytes, ctype, &disposition)
 }
 
 /// The failure-log route's own read cap (issue #193): one anchored

@@ -806,24 +806,32 @@ reviewers = []
 # the spiral-store audit-span test add 51 panicking calls (test
 # verdicts and fixture reads only; the door answers typed Result
 # denials and never panics). Every other limit is untouched.
+#
+# issue #289: the ratchet moves for the run-detail correctness layer —
+# the run-detail contract's live HTTP round-trips (loopback GET
+# verdicts, header reads and fixture parses) plus the run-type and
+# schedule-edit fixture rows add 23 panicking calls, all in test
+# code. The product paths add none: the pure origin discriminator, the
+# schedule-edit validator, the fetch policy and the artifact naming
+# answer typed values and never panic. Every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 62
-since = "2026-12-17T14:10:26Z"
+since = "2026-12-17T15:50:06Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5061
-since = "2026-12-17T14:10:26Z"
+limit = 5084
+since = "2026-12-17T15:50:06Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-17T14:10:26Z"
+since = "2026-12-17T15:50:06Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-17T14:10:26Z"
+since = "2026-12-17T15:50:06Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

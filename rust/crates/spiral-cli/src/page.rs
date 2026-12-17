@@ -87,7 +87,14 @@ function runPill(r){if(r.status)return pill(r.status==='success'?'ok':(r.status=
 if(r.in_flight)return pill('ok','in-flight');
 if(r.flagged)return pill('warn',r.flagged);
 return pill('warn','unknown');}
+// The run-type badge (issue #289): keyed off the dedicated `run_type`
+// field ONLY — never the command id, and never the automation/event/action
+// display label, so two runs that share a command id still render their
+// own origin. An unrecognised value renders no badge, never a wrong one.
+const RUN_TYPE_LABELS={schedule:'Scheduled',manual:'Manual',retry:'Retry',fallback:'Fallback'};
+function runTypeLabel(r){return RUN_TYPE_LABELS[String(r.run_type||'').toLowerCase()]||'';}
 function timeline(r){const parts=[];
+const rt=runTypeLabel(r);if(rt)parts.push(pill('',rt));
 if(r.seen_iso)parts.push('seen '+shortIso(r.seen_iso));
 if(r.queued_iso)parts.push('queued'+(r.queue_position!=null?' #'+esc(r.queue_position):'')+' '+shortIso(r.queued_iso));
 if(r.started_iso)parts.push('<b>started</b> '+shortIso(r.started_iso));
@@ -131,6 +138,10 @@ esc(String(r.repo||'').split('/')[1]||r.repo||'—')+'</td>'+
 '<td>'+transcriptCell(r,live)+'</td></tr>';}
 const TH='<tr><th>status</th><th>issue</th><th>repo</th><th>event</th><th>run</th><th>agent</th><th>started</th><th>total run time</th><th>transcript</th></tr>';
 async function poll(){try{const res=await fetch('/api/lifecycle',{cache:'no-store'});
+// The not-found verdict (issue #289): a 404 is an answer, not a
+// fault — the terminal state comes back immediately, the backoff
+// schedule is never entered, and no further poll is scheduled.
+if(res.status===404){terminalNotFound('HTTP 404 — the lifecycle source is gone');return;}
 if(!res.ok)throw new Error('HTTP '+res.status);
 const d=await res.json();render(d);
 // The active-run poll's cadence (issue #260): runs in flight or queued
@@ -143,14 +154,24 @@ pollDelayMs=((d.in_flight&&d.in_flight.length)||(d.queue&&d.queue.length))?POLL_
 document.getElementById('refreshed').textContent+=' · poll '+fmtS(pollDelayMs/1000);}
 catch(e){document.getElementById('refreshed').textContent='fetch failed: '+e;pollDelayMs=POLL_FAST_MS;}
 finally{schedulePoll();}}
+// The not-found indication (issue #289): the terminal 404 renders
+// once — an honest, alert-role statement that the run detail source is
+// gone — and the poll loop ends; a retried 404 is a parked view that
+// says nothing new on any retry. The controller itself stops
+// rescheduling once the verdict is terminal.
+function terminalNotFound(reason){pollTerminal=true;
+document.getElementById('warnbar').innerHTML=
+'<div id="notFound" class="warnbar" role="alert">⚠ run detail source unavailable ('+esc(String(reason))+') — not found; not retrying</div>';}
 // The backoff controller: one timer, armed each read with the last read's
 // verdict — and at least POLL_FAST_MS — re-arms itself until the page is
-// closed. `poll()` reads once; `schedulePoll()` reads forever.
+// closed or the poll met a terminal answer. `poll()` reads once;
+// `schedulePoll()` reads forever.
 const POLL_FAST_MS=5000;
 const POLL_MAX_MS=48000;
 let pollDelayMs=POLL_FAST_MS;
 let pollTimer=null;
-function schedulePoll(){if(!pollTimer)pollTimer=setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
+let pollTerminal=false;
+function schedulePoll(){if(!pollTerminal&&!pollTimer)pollTimer=setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
 function render(d){
 document.getElementById('refreshed').textContent='updated '+shortIso(d.generated_ts)+
 ' · parse_errors='+esc(d.parse_errors);

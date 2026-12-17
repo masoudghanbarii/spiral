@@ -314,6 +314,134 @@ fn a_run_row_carries_the_automations_name_and_stage_key() {
 }
 
 #[test]
+fn a_run_row_carries_the_dedicated_run_type_discriminator() {
+    // Regression (issue #289): the run type is a dedicated discriminator
+    // that rides the lifecycle fold untouched — never guessed from a
+    // shared field (command id, automation name, event label). Two runs
+    // that share the same command id but differ in origin must render
+    // distinct labels, which is only possible if the fold carries the
+    // explicit `run_type` key through every row builder.
+    let (t0, t2) = (100.0, 111.5);
+
+    // The start line carries it: pass-through, guess-free.
+    let p = build(
+        vec![one_text(vec![
+            run_line_kw(
+                t0,
+                2,
+                "masoudghanbarii/R",
+                30,
+                &[("run_type", Value::String("schedule".into()))],
+            ),
+            finish_line_kw(t2, 2, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    assert_eq!(
+        p["recent_runs"][0]["run_type"],
+        serde_json::json!("schedule")
+    );
+
+    // The start carried none: a queued line before it backfills the type,
+    // and so does a ledger row that recorded the dispatcher.
+    let queued = serde_json::json!({
+        "ts": ts(t0), "kind": "queued", "event": "issues",
+        "repo": "masoudghanbarii/R", "issue": 30, "action": "opened",
+        "delivery": "d1", "queue_size": 2, "run_type": "manual"
+    });
+    let p = build(
+        vec![one_text(vec![
+            queued.to_string(),
+            run_line(t0 + 10.0, 3),
+            finish_line_kw(t2, 3, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    assert_eq!(p["recent_runs"][0]["run_type"], serde_json::json!("manual"));
+
+    // A ledger finish truth carries it too: a run whose start line
+    // predates the discriminator is still typed by the ledger row.
+    let ledger = serde_json::json!({"runs": [{"ts": ts(t2), "ts_epoch": t2, "run_id": 5,
+        "repo": "masoudghanbarii/R", "issue": 30, "status": "success",
+        "duration_s": 12.0, "run_type": "retry"}]});
+    let p = build(
+        vec![one_text(vec![run_line(t0, 5)])],
+        Some(ledger),
+        Some(t2 + 1.0),
+    );
+    assert_eq!(p["recent_runs"][0]["run_type"], serde_json::json!("retry"));
+
+    // A ledger-only run (post-rotation history) keeps the type whole.
+    let ledger = serde_json::json!({"runs": [{"ts": ts(t2), "ts_epoch": t2, "run_id": 5,
+        "repo": "masoudghanbarii/R", "issue": 30, "status": "success",
+        "duration_s": 12.0, "run_type": "fallback"}]});
+    let p = build(vec![], Some(ledger), Some(t2 + 1.0));
+    let r = &p["recent_runs"][0];
+    assert_eq!(r["run_id"], serde_json::json!(5));
+    assert_eq!(r["run_type"], serde_json::json!("fallback"));
+
+    // Two runs sharing the same command id but differing in origin stay
+    // distinct: the discriminator is per-run, never derived from the
+    // shared field (issue #289 pitfall: mislabeling via a shared field).
+    let p = build(
+        vec![one_text(vec![
+            run_line_kw(
+                t0,
+                6,
+                "masoudghanbarii/R",
+                30,
+                &[
+                    ("run_type", Value::String("schedule".into())),
+                    ("command", Value::String("spiral sweep".into())),
+                ],
+            ),
+            finish_line_kw(t0 + 5.0, 6, "success", 5.0, &[]),
+            run_line_kw(
+                t0 + 10.0,
+                7,
+                "masoudghanbarii/R",
+                30,
+                &[
+                    ("run_type", Value::String("manual".into())),
+                    ("command", Value::String("spiral sweep".into())),
+                ],
+            ),
+            finish_line_kw(t2, 7, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    let by_id: Vec<(i64, Value)> = p["recent_runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["run_id"].as_i64().unwrap(), r["run_type"].clone()))
+        .collect();
+    assert_eq!(
+        by_id,
+        vec![
+            (7, serde_json::json!("manual")),
+            (6, serde_json::json!("schedule"))
+        ]
+    );
+
+    // A run with no type anywhere keeps the key present and null — the
+    // row shape is stable, and the page simply renders no badge.
+    let (t0, t2) = (100.0, 111.5);
+    let p = build(
+        vec![one_text(vec![
+            run_line(t0, 4),
+            finish_line_kw(t2, 4, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    assert!(p["recent_runs"][0]["run_type"].is_null());
+}
+
+#[test]
 fn a_run_row_surfaces_the_pinned_owner_and_turn() {
     // The pinned ownership (issue #210) folds from four homes at once:
     // the daemon's start line, a ledger row (the backfill), the queue
