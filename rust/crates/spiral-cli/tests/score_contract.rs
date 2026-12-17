@@ -355,15 +355,17 @@ fn serve(home: &Path) -> (u16, PathBuf) {
     (port, home)
 }
 
-/// `GET /api/scorecards` on an empty store: `{"scorecards": []}`, and
-/// nothing else (exactly the spec shape).
+/// `GET /api/scorecards` on an empty store: `{"scorecards": []}`, the
+/// spec shape plus the response envelope's version stamp (issue #292)
+/// — the payload keys, envelope aside, are exactly the spec's.
 #[test]
 fn scorecards_api_empty_store_is_exactly_the_empty_shape() {
     let home = temp_dir("api-empty");
     let (port, home) = serve(&home);
     let (status, payload) = get(port, "/api/scorecards");
     assert_eq!(status, 200);
-    let keys: Vec<String> = payload.as_object().unwrap().keys().cloned().collect();
+    let mut keys: Vec<String> = payload.as_object().unwrap().keys().cloned().collect();
+    keys.retain(|key| key != "schema_version");
     assert_eq!(keys, vec!["scorecards"]);
     assert!(payload["scorecards"].as_array().unwrap().is_empty());
     let _ = fs::remove_dir_all(&home);
