@@ -442,7 +442,9 @@ pub fn startup_errors(
         errors.extend(table.validation_errors(&format!("target {repo}'s identity override")));
     }
     if let Resolution::Refused { reason } = resolve(factory_wide, None, settings) {
-        errors.push(format!("the runner's identity resolution refuses runs: {reason}"));
+        errors.push(format!(
+            "the runner's identity resolution refuses runs: {reason}"
+        ));
     }
     errors
 }
