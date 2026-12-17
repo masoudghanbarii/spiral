@@ -158,6 +158,7 @@ fn test_factory() -> Factory {
         Budgets, Frozen, Improve, Mode, Models, Modes, Promotion, Release, Target, Watch,
     };
     Factory {
+        identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
         merge_policy: Default::default(),
         pipeline: Default::default(),
@@ -229,6 +230,7 @@ fn test_factory() -> Factory {
         delivery_limits: Default::default(),
         governance_intake: None,
         target: vec![Target {
+            identity: None,
             agent: None,
             repo: "masoudghanbarii/spiral".into(),
             default_branch: "master".into(),

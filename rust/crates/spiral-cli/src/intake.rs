@@ -436,6 +436,52 @@ fn build_runner_wiring<'a>(
     github: &'a dyn GitHub,
     store: &TraceStore,
 ) -> Option<RunnerWiring<'a>> {
+    // The identity gate (issue #291, step 5): the daemon validates its
+    // git commit identity before anything queues. The settings store's
+    // entry is read off the one settings file — the same
+    // `spiral_core::app::Settings` deserialization the desktop wrote,
+    // the same `GitIdentity` struct this wiring rides. A line whose
+    // resolution refuses — `fallback = "error"` over an identity the
+    // configuration cannot produce — unwires the runner fail-closed:
+    // the runs queue nowhere, because the demand was never met. The
+    // per-block defects without the demand are named on stderr and
+    // queueing rides on — the run-time resolver degrades them per
+    // each block's own fallback.
+    let settings_identity = std::fs::read_to_string(home.join(SETTINGS_JSON))
+        .ok()
+        .and_then(|text| serde_json::from_str::<spiral_core::app::Settings>(&text).ok())
+        .and_then(|settings| settings.identity);
+    let identity_errors = spiral_core::git_identity::startup_errors(
+        factory.identity.as_ref(),
+        &factory
+            .target
+            .iter()
+            .filter_map(|target| {
+                target
+                    .identity
+                    .as_ref()
+                    .map(|identity| (target.repo.as_str(), identity))
+            })
+            .collect::<Vec<_>>(),
+        settings_identity.as_ref(),
+    );
+    match spiral_core::git_identity::startup_block_reason(
+        factory.identity.as_ref(),
+        settings_identity.as_ref(),
+    ) {
+        Some(reason) => {
+            for error in &identity_errors {
+                eprintln!("spiral intake: the runner is unwired: identity: {error}");
+            }
+            eprintln!("spiral intake: the runner is unwired: identity: {reason}");
+            return None;
+        }
+        None => {
+            for error in &identity_errors {
+                eprintln!("spiral intake: identity: {error}");
+            }
+        }
+    }
     let home_file = home.join(LOCAL_TOML);
     let Ok(home_text) = std::fs::read_to_string(&home_file) else {
         eprintln!(
@@ -658,6 +704,25 @@ fn build_runner_wiring<'a>(
         // factory's `[modes] scan` — off by default, an old definition
         // never queries the advisory database.
         scan_mode: factory.modes.scan,
+        // The run's git identity (issue #291): the factory's
+        // `[identity]` tables (the definition-wide one plus each
+        // target's own override, keyed by `owner/repo`) as the
+        // operator wrote them, and the settings store's entry read off
+        // the one settings file (the gate above read it). The
+        // resolution and the worktree write happen per run in
+        // `run_one` — this wiring carries the raw halves.
+        identity_factory: factory.identity.clone(),
+        identity_targets: factory
+            .target
+            .iter()
+            .filter_map(|target| {
+                target
+                    .identity
+                    .as_ref()
+                    .map(|identity| (target.repo.clone(), identity.clone()))
+            })
+            .collect(),
+        identity_settings: settings_identity,
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();
@@ -1143,6 +1208,10 @@ fn prune_worktrees(repo_root: &Path) -> usize {
 /// The `local.toml` name of the relay configuration (issue #40), under
 /// the spiral home: the file `opencode_path` lives in too.
 const LOCAL_TOML: &str = "local.toml";
+/// The settings store's one file (issue #50): `settings.json` under
+/// the Spiral home. The identity gate (issue #291) reads the same
+/// deserialization the desktop persists.
+const SETTINGS_JSON: &str = "settings.json";
 
 /// Read `[intake] relay_url` and `hook_secret` out of a `local.toml` —
 /// the pure read [`intake_config`] makes. `None` is no relay configured

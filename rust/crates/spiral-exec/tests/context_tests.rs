@@ -91,6 +91,9 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// A config with `chain` and the loop tests' template.
 fn config(chain: &[&str]) -> RunnerConfig {
     RunnerConfig {
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
         scheduling: Default::default(),
         runbook: None,
         home: home(),

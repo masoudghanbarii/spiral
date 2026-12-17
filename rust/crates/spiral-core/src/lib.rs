@@ -47,6 +47,7 @@ pub mod failed_step;
 pub mod fetch_policy;
 pub mod flags;
 pub mod force_start;
+pub mod git_identity;
 pub mod governance;
 pub mod hooks;
 pub mod ingest_daemon;

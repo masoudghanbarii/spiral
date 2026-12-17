@@ -79,6 +79,9 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// table at all — the gate inert).
 fn config_with_merge(table: Option<&str>) -> RunnerConfig {
     RunnerConfig {
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
         scheduling: Default::default(),
         runbook: None,
         home: home(),

@@ -86,6 +86,7 @@ fn call_tuned(
     advisor: Option<&str>,
 ) -> spiral_exec::agent::AgentExit {
     runner.set_builder_context(BuilderContext {
+        identity_committer: None,
         run: 1,
         repo: "masoudghanbarii/spiral".into(),
         issue: 145,

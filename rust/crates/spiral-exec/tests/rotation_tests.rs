@@ -826,6 +826,9 @@ fn runner_home() -> spiral_core::runner::RunnerHome {
 /// The runner config under test: one model, the rotation carried.
 fn runner_config(rotation: RotationConfig) -> RunnerConfig {
     RunnerConfig {
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
         scheduling: Default::default(),
         runbook: None,
         home: runner_home(),

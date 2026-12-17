@@ -446,6 +446,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         Budgets, Frozen, Improve, Mode, Models, Modes, Promotion, Release, Target, Watch,
     };
     spiral_core::factory::Factory {
+        identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
         merge_policy: Default::default(),
         pipeline: Default::default(),
@@ -512,6 +513,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         },
         frozen: Frozen { paths: vec![] },
         target: vec![Target {
+            identity: None,
             agent: None,
             repo: "masoudghanbarii/spiral".into(),
             default_branch: "master".into(),

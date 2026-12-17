@@ -25,6 +25,7 @@ const SECRET: &str = "hook-secret";
 /// A factory with one watched target and the daemon's effective budgets.
 fn test_factory() -> Factory {
     Factory {
+        identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
         merge_policy: Default::default(),
         pipeline: Default::default(),
@@ -96,6 +97,7 @@ fn test_factory() -> Factory {
         delivery_limits: Default::default(),
         governance_intake: None,
         target: vec![Target {
+            identity: None,
             agent: None,
             repo: "masoudghanbarii/spiral".into(),
             default_branch: "master".into(),
@@ -713,6 +715,7 @@ fn admit_skips_queue_full_and_drops_the_new_job() {
     // the queue can overflow — the drop fires when the queue is already
     // full (a tighter knob, or queue state restored across a restart).
     let factory = Factory {
+        identity: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         budgets: Budgets {
             script_seconds: 30,

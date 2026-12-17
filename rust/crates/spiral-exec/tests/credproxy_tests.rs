@@ -910,6 +910,9 @@ fn clock(steps: &[f64]) -> impl FnMut() -> f64 + '_ {
 fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -> RunnerConfig {
     let _ = revoked;
     RunnerConfig {
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
         scheduling: Default::default(),
         runbook: None,
         home: home(),
@@ -950,6 +953,9 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
 
 fn no_proxy_config() -> RunnerConfig {
     RunnerConfig {
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
         scheduling: Default::default(),
         runbook: None,
         home: home(),

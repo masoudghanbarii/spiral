@@ -762,6 +762,14 @@ pub struct Target {
     /// definition-wide agent settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSettings>,
+    /// The target's own identity override (issue #291): the target's
+    /// fields fill the definition-wide `[identity]` table's (a
+    /// repository's commits carry the target's pair where the target
+    /// names one, the definition's otherwise). Absent means no
+    /// override — the definition-wide table (and then the settings
+    /// store's entry) decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::git_identity::IdentityConfig>,
 }
 
 /// The `[review_thresholds]` table of `factory.toml` (issue #196): the
@@ -1445,6 +1453,16 @@ pub struct Factory {
     /// run behaves exactly as before a policy existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_attribution: Option<crate::commit_attribution::Policy>,
+    /// The `[identity]` table (issue #291): the run's git commit
+    /// identity — the author and committer pairs the runner resolves
+    /// and writes into the worktree's local git config before the
+    /// agent spawns. A present table is the resolution's first source
+    /// (the settings store's entry never substitutes under it); absent
+    /// means the app settings store's `identity` entry and then the
+    /// ambient global config decide — an existing factory needs no
+    /// edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::git_identity::IdentityConfig>,
     /// The `[credential_scopes]` table (issue #288): scoped credential
     /// isolation for agent runs — the run type → named credential set
     /// mapping and the set definitions (the closed credential
@@ -2605,6 +2623,23 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                      email address (form person@example.com)"
                 ));
             }
+        }
+    }
+
+    // The [identity] table (issue #291): the run's git commit
+    // identity — the definition-wide table and every target's own
+    // override are checked alike: fields non-empty, emails in email
+    // form, the committer pair named together, and a `fallback =
+    // "error"` table complete (the demand the run-time refusal is
+    // never left to discover as a surprise).
+    if let Some(identity) = &factory.identity {
+        errors.extend(identity.validation_errors("the [identity] table"));
+    }
+    for target in &factory.target {
+        if let Some(identity) = &target.identity {
+            errors.extend(
+                identity.validation_errors(&format!("target {}'s identity override", target.repo)),
+            );
         }
     }
 

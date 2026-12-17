@@ -284,6 +284,21 @@ hosts = ["github.com", "api.github.com"]
 credentials = ["repo_read", "repo_push", "api_write"]
 hosts = ["github.com", "api.github.com"]
 
+# issue #291: the run's git commit identity — the author (and, where it
+# differs, the committer) pair the daemon resolves once per run and
+# writes into the worktree's local git config before the agent spawns.
+# Every worktree commit this daemon's lines produce carries this
+# attribution, whatever the builder machine's ambient global config
+# held. The committer pair left unnamed defaults to the author pair;
+# `fallback` (ambient_global by default) decides what a run does when
+# no source resolves a usable identity — `error` refuses the run
+# outright. The app settings store's `identity` entry resolves when
+# this table is absent; while this table stands, the settings never
+# substitute under it.
+[identity]
+author_name = "Masoud"
+author_email = "132745849+masoudghanbarii@users.noreply.github.com"
+
 [[target]]
 repo = "masoudghanbarii/spiral"
 default_branch = "master"
@@ -819,24 +834,32 @@ reviewers = []
 # detect-classify-recover regressions (classification, one-attempt,
 # backup-and-salvage, the UTC stamp) add 13 panicking calls, all in
 # test fixture setup. Every other limit is untouched.
+#
+# issue #291: the ratchet moves for the run's git commit identity —
+# the resolution/injection regressions (the settings entry through the
+# worktree write, the demanded-refusal and write-refusal denials, the
+# target override fill) add 7 panicking calls, all in test code. Every
+# other limit is untouched.
+
+
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 62
-since = "2026-12-17T15:50:06Z"
+since = "2026-12-17T19:05:56Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5097
-since = "2026-12-17T17:37:28Z"
+limit = 5104
+since = "2026-12-17T19:05:56Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-17T15:50:06Z"
+since = "2026-12-17T19:05:56Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-17T15:50:06Z"
+since = "2026-12-17T19:05:56Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

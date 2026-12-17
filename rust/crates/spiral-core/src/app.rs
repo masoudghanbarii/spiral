@@ -2311,6 +2311,17 @@ pub struct Settings {
     /// reads the same file as its pre-run validation's request.
     #[serde(default)]
     pub model_efforts: BTreeMap<String, String>,
+    /// The runner's git commit identity (issue #291): the four fields
+    /// (author and committer pairs) the daemon resolves into every
+    /// worktree's local git config — the resolution's second source,
+    /// read when the factory definition names no `[identity]` table.
+    /// The same [`crate::git_identity::GitIdentity`] struct the
+    /// daemon's runner configuration deserializes: one wire contract,
+    /// never a drifted copy. `None` is no entry — the ambient global
+    /// config (and then the factory table, when it appears later) is
+    /// the only spelling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::git_identity::GitIdentity>,
 }
 
 /// The Ready screen's checklist (issue #50): the choices made, one line
@@ -6546,6 +6557,7 @@ mod tests {
                     project: Some(std::path::PathBuf::from("~/spiral")),
                     shell_integration: true,
                     model_efforts: BTreeMap::new(),
+                    identity: None,
                 })]
         );
         assert_eq!(state.onboarding, None, "the flow is closed");

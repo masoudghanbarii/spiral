@@ -151,6 +151,9 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// `catalog` the issue #105 wiring the tests spell per case.
 fn config(chain: &[&str]) -> RunnerConfig {
     RunnerConfig {
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
         scheduling: Default::default(),
         runbook: None,
         home: home(),
@@ -295,6 +298,7 @@ fn a_success_runs_one_attempt_and_reports_done() {
         .ends_with(spiral_core::runner::DEFAULT_MARKER));
     // The label and assignee went on before the run and came off after.
     let labels = gh.labels();
+
     assert_eq!(labels.len(), 2);
     assert!(labels[0].added && !labels[1].added && labels[0].label == labels[1].label);
     let assignees = gh.assignees();
@@ -330,6 +334,244 @@ fn a_success_runs_one_attempt_and_reports_done() {
     assert_eq!(attr(finished[0], "status"), &serde_json::json!("success"));
     assert_eq!(attr(finished[0], "model"), &serde_json::json!("alpha"));
     assert_eq!(attr(finished[0], "duration_s"), &serde_json::json!(107.0));
+}
+
+// ------------------------------------------------------- git identity
+// (issue #291): the run's commit identity — resolved in the fixed
+// precedence, written into the worktree's config before the builder
+// spawns, named on the run's start span, and failed closed.
+
+/// The settings store's spelling (issue #291): the author pair alone,
+/// the committer pair left to default to it.
+fn settings_identity() -> spiral_core::git_identity::GitIdentity {
+    spiral_core::git_identity::GitIdentity {
+        author_name: "Ada Lovelace".into(),
+        author_email: "ada@example.com".into(),
+        committer_name: String::new(),
+        committer_email: String::new(),
+    }
+}
+
+#[test]
+fn the_settings_identity_is_resolved_written_and_named_on_the_span() {
+    // The settings entry (the app level) applies with no factory table
+    // at all — the app level beats the ambient global config — and the
+    // applied identity reaches the injected write edge before the
+    // builder spawns, the committer pair defaulted to the author's.
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("settings-identity");
+    let cfg = RunnerConfig {
+        identity_settings: Some(settings_identity()),
+        ..config(&["alpha"])
+    };
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+
+    // The write edge carried the resolved identity (the settings'
+    // fields, the committer pair defaulted) and it led the builder's
+    // first call — never a spawn on an unwritten identity.
+    assert_eq!(
+        agent.identity_writes(),
+        vec![spiral_core::git_identity::GitIdentity {
+            author_name: "Ada Lovelace".into(),
+            author_email: "ada@example.com".into(),
+            committer_name: "Ada Lovelace".into(),
+            committer_email: "ada@example.com".into(),
+        }]
+    );
+    assert!(agent.identity_write_led_build());
+    // The start span names where the identity came from: the settings.
+    let started = &store.read_item(&item()).spans[0];
+    assert_eq!(
+        attr(started, "identity_source"),
+        &serde_json::json!("settings")
+    );
+}
+
+#[test]
+fn the_target_overrides_fields_fill_the_definition_wide_identity() {
+    // The factory's `[identity]` table names the definition-wide pair;
+    // the target's own override fills one field. Both are the factory
+    // layer: the settings entry (none here) is never consulted.
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("target-identity");
+    let wide = spiral_core::git_identity::IdentityConfig {
+        author_name: Some("Fac Owner".into()),
+        author_email: Some("fac@example.com".into()),
+        committer_name: Some("Fac Owner".into()),
+        committer_email: Some("fac@example.com".into()),
+        fallback: spiral_core::git_identity::IdentityFallback::AmbientGlobal,
+    };
+    let mut target = wide.clone();
+    target.author_email = Some("target@example.com".into());
+    let cfg = RunnerConfig {
+        identity_factory: Some(wide),
+        identity_targets: [(REPO.to_string(), target)].into_iter().collect(),
+        ..config(&["alpha"])
+    };
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+
+    // The written identity: the target's email, the definition's
+    // everything else — and the distinct committer pair rides the
+    // builder env too (the `GIT_COMMITTER_*` variant the config's
+    // `user.*` keys cannot spell).
+    let written = &agent.identity_writes()[0];
+    assert_eq!(written.author_name, "Fac Owner");
+    assert_eq!(written.author_email, "target@example.com");
+    assert_eq!(written.committer_email, "fac@example.com");
+    assert!(written.committer_differs());
+    let started = &store.read_item(&item()).spans[0];
+    assert_eq!(
+        attr(started, "identity_source"),
+        &serde_json::json!("factory")
+    );
+}
+
+#[test]
+fn a_demanded_identity_the_config_cannot_produce_denies_the_run() {
+    // The demanding table (fallback = "error") spells half an
+    // identity: the run refuses before anything starts — no lease, no
+    // labels, no comments, no builder call; the trail carries only the
+    // `run_denied` span, signed on the stable reason.
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("demanded-refusal");
+    let cfg = RunnerConfig {
+        identity_factory: Some(spiral_core::git_identity::IdentityConfig {
+            author_name: Some("Fac Owner".into()),
+            author_email: None,
+            committer_name: None,
+            committer_email: None,
+            fallback: spiral_core::git_identity::IdentityFallback::Error,
+        }),
+        ..config(&["alpha"])
+    };
+    let mut now = clock(&[1000.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: spiral_exec::runner::IDENTITY_UNRESOLVED_REASON.into(),
+        }
+    );
+    // Nothing ran: no builder, no write, no comment, no label.
+    assert_eq!(agent.build_calls(), 0);
+    assert!(agent.identity_writes().is_empty());
+    assert!(gh.comments().is_empty());
+    assert!(gh.labels().is_empty());
+    // One span only, the denial's own, signed.
+    assert_eq!(item_kinds(&store), ["run_denied"]);
+    let denied = &store.read_item(&item()).spans[0];
+    assert_eq!(
+        attr(denied, "reason"),
+        &serde_json::json!(spiral_exec::runner::IDENTITY_UNRESOLVED_REASON)
+    );
+    assert!(
+        format!("{:?}", attr(denied, "detail")).contains("fallback"),
+        "the detail names the demand: {:?}",
+        attr(denied, "detail")
+    );
+}
+
+#[test]
+fn a_failed_identity_write_denies_the_run_never_an_ambient_commit() {
+    // The resolution produced an identity but the config write failed:
+    // the run denies the same way — a run never commits under an
+    // ambient stranger because its write broke (the fail-closed edge
+    // and the injection path exist and are consulted).
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_failing_identity_write()
+        .with_build_exit("alpha", 0);
+    let store = store("write-refusal");
+    let cfg = RunnerConfig {
+        identity_settings: Some(settings_identity()),
+        ..config(&["alpha"])
+    };
+    let mut now = clock(&[1000.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: spiral_exec::runner::IDENTITY_UNAPPLIED_REASON.into(),
+        }
+    );
+    assert_eq!(agent.build_calls(), 0);
+    assert!(agent.identity_writes().is_empty());
+    assert!(gh.comments().is_empty());
+    assert_eq!(item_kinds(&store), ["run_denied"]);
+    let denied = &store.read_item(&item()).spans[0];
+    assert_eq!(
+        attr(denied, "reason"),
+        &serde_json::json!(spiral_exec::runner::IDENTITY_UNAPPLIED_REASON)
+    );
 }
 
 /// One git command inside `dir`, hard-failing on a non-zero exit — the

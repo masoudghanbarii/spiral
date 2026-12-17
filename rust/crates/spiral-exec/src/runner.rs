@@ -235,6 +235,23 @@ pub struct RunnerConfig {
     /// and records one `security_finding` span per advisory on the
     /// work item's trail.
     pub scan_mode: spiral_core::factory::Mode,
+    /// The run's git identity, the factory half (issue #291): the
+    /// definition's `[identity]` table as the operator wrote it.
+    /// `None` is no factory block — the settings store's entry (and
+    /// then the ambient global config) decides.
+    pub identity_factory: Option<spiral_core::git_identity::IdentityConfig>,
+    /// The run's git identity, the per-repo half (issue #291): each
+    /// target's own `identity` override, keyed by the target's
+    /// `owner/repo` — the fields that fill the definition-wide table's
+    /// for that repository's runs.
+    pub identity_targets: BTreeMap<String, spiral_core::git_identity::IdentityConfig>,
+    /// The run's git identity, the settings half (issue #291): the
+    /// app settings store's `identity` entry, read off
+    /// `$SPIRAL_HOME`/`settings.json` by the daemon's wiring — the same
+    /// [`spiral_core::git_identity::GitIdentity`] struct the settings
+    /// layer wrote. `None` is no entry (and the resolution's ambient
+    /// fallback, unless the factory table demands error).
+    pub identity_settings: Option<spiral_core::git_identity::GitIdentity>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -1182,6 +1199,83 @@ pub fn run_one(
         }
     }
 
+    // The run's git identity (issue #291): resolved once per run, in
+    // the fixed precedence — the factory's `[identity]` tables (the
+    // target's own fields fill the definition-wide ones), then the
+    // settings store's entry, then the fallback. The resolution and
+    // the applied identity's worktree write both fail closed before
+    // anything runs: no credential lease, no labels, no comments — a
+    // run whose identity the configuration demanded and could not
+    // produce or write never commits under an ambient stranger.
+    let identity = spiral_core::git_identity::resolve(
+        config.identity_factory.as_ref(),
+        config.identity_targets.get(&repo_full),
+        config.identity_settings.as_ref(),
+    );
+    let identity_source: &'static str = match &identity {
+        spiral_core::git_identity::Resolution::Applied { source, .. } => source.as_str(),
+        spiral_core::git_identity::Resolution::AmbientGlobal => {
+            spiral_core::git_identity::IdentityFallback::AmbientGlobal.as_str()
+        }
+        spiral_core::git_identity::Resolution::Refused { reason } => {
+            let ts = iso(Some(now())).unwrap_or_default();
+            append(
+                store,
+                &run_denied_span(
+                    item,
+                    run,
+                    &ts,
+                    &config.factory_version,
+                    IDENTITY_UNRESOLVED_REASON,
+                    job.owner.as_deref(),
+                    reason,
+                ),
+            );
+            return RunOutcome::Denied {
+                repo: repo_full,
+                reason: IDENTITY_UNRESOLVED_REASON.to_string(),
+            };
+        }
+    };
+    // The committer variant (issue #291): a committer pair distinct
+    // from the author pair cannot ride the worktree config's `user.*`
+    // keys — it rides the builder child's `GIT_COMMITTER_*` env, set
+    // ahead of the attribution's env so the run's explicit authorship
+    // policy (issue #203) wins where both name the variable.
+    let identity_committer = match &identity {
+        spiral_core::git_identity::Resolution::Applied { identity, .. }
+            if identity.committer_differs() =>
+        {
+            Some((
+                identity.committer_name.clone(),
+                identity.committer_email.clone(),
+            ))
+        }
+        _ => None,
+    };
+    if let spiral_core::git_identity::Resolution::Applied { identity, .. } = &identity {
+        if let Err(detail) = agent.write_worktree_identity(std::path::Path::new(repo_dir), identity)
+        {
+            let ts = iso(Some(now())).unwrap_or_default();
+            append(
+                store,
+                &run_denied_span(
+                    item,
+                    run,
+                    &ts,
+                    &config.factory_version,
+                    IDENTITY_UNAPPLIED_REASON,
+                    job.owner.as_deref(),
+                    &detail,
+                ),
+            );
+            return RunOutcome::Denied {
+                repo: repo_full,
+                reason: IDENTITY_UNAPPLIED_REASON.to_string(),
+            };
+        }
+    }
+
     // The pause's cancel (issue #160): a job whose payload names a
     // token (`{"cancel_checkpoint": "cp-…"}`) ends the pause instead —
     // the record closes `cancelled` (no resume ever speaks that token
@@ -1780,6 +1874,13 @@ pub fn run_one(
                 .insert(spiral_core::runner_log::ATTR_LOG_SCOPE.into(), json!(scope));
         }
     }
+    // The identity source (issue #291): where the run's git identity
+    // came from — the resolution's provenance, the answer a
+    // misattributed commit's trail always carries. `ambient_global`
+    // when nothing configured one: the machine's own spelling.
+    started
+        .attrs
+        .insert("identity_source".into(), json!(identity_source));
     append(store, &started);
 
     // In-flight visibility, warn-only like the daemon's apply.
@@ -2498,6 +2599,11 @@ pub fn run_one(
             // resolved, none otherwise — the child's `git commit`s
             // read it as they run.
             attribution: attribution.env.clone(),
+            // The run's base committer pair (issue #291): the env
+            // variant of the resolved identity's distinct committer
+            // (the worktree config carries the author pair), unset
+            // when the pairs agree.
+            identity_committer: identity_committer.clone(),
             // The one-command deadline (issue #285): the factory's
             // configured bound, already clamped to the attempt's own
             // ceiling above — the env number the agent sees is one it
@@ -3946,6 +4052,17 @@ fn append(store: &TraceStore, span: &spiral_core::span::Span) {
 /// (issue #208): one code, on every span the check produces, so the
 /// repeated refusal carries one signature.
 pub const OWNER_UNRESOLVED_REASON: &str = "owner_unresolved";
+
+/// The identity refusal's stable reason (issue #291): the configuration
+/// demanded a git identity (`fallback = "error"`) and the resolution
+/// could not produce one — the same spelling on every such denial, the
+/// failure one signature.
+pub const IDENTITY_UNRESOLVED_REASON: &str = "identity_unresolved";
+
+/// The identity write's refusal reason (issue #291): the resolution
+/// produced an identity but the machine's git config write failed —
+/// fail-closed, like the resolution's own refusal.
+pub const IDENTITY_UNAPPLIED_REASON: &str = "identity_unapplied";
 
 /// The owner's authority, re-read at the dequeue itself (issue #208):
 /// the same five conditions the intake resolved under, freshly — an

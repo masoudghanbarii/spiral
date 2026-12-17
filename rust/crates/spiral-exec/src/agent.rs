@@ -144,6 +144,15 @@ pub struct BuilderContext {
     /// `SPIRAL_ATTRIBUTION_TRAILER`. `None` is the pre-#203 shape: no
     /// identity env at all, the machine's git config as before.
     pub attribution: Option<spiral_core::commit_attribution::CommitEnv>,
+    /// The run's base committer pair (issue #291), when the resolved
+    /// identity spells one distinct from its author: the builder
+    /// child's `GIT_COMMITTER_NAME`/`GIT_COMMITTER_EMAIL` — the
+    /// variant a worktree-local git config cannot spell (its
+    /// `user.*` keys name the author). The author pair and the
+    /// committer default live in the worktree config, written before
+    /// this context ever rides. `None` keeps the env unset — the
+    /// config's author pair is the committer's too.
+    pub identity_committer: Option<(String, String)>,
     /// The run's one-command wall-clock deadline in seconds (issue
     /// #285), from the factory `[budgets]` `command_deadline_seconds`
     /// (already clamped to the attempt ceiling at the use site). The
@@ -171,6 +180,7 @@ impl Default for BuilderContext {
             labels: Vec::new(),
             context_file: None,
             attribution: None,
+            identity_committer: None,
             command_deadline_seconds: spiral_core::cmd_safety::DEFAULT_COMMAND_DEADLINE_SECS,
         }
     }
@@ -237,6 +247,29 @@ pub trait AgentRunner {
     fn worktree_commit_count(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<u64> {
         let _ = (repo_dir, worktree);
         None
+    }
+
+    /// The run's base identity edge (issue #291): write the resolved
+    /// identity into the checkout's git config before the builder
+    /// spawns (`git config --local user.name`/`user.email` — the pair
+    /// every worktree of that checkout's commits reads: the author
+    /// pair, and the committer default where the block names no
+    /// distinct committer). A distinct committer pair does not fit the
+    /// config's `user.*` keys; it rides the child's `GIT_COMMITTER_*`
+    /// env off the [`BuilderContext`] instead. The default is the
+    /// unwired edge — the error the resolution's fail-closed posture
+    /// reports (a run whose configured identity could not be written
+    /// is denied, never left to an ambient commit).
+    fn write_worktree_identity(
+        &self,
+        repo_dir: &std::path::Path,
+        identity: &spiral_core::git_identity::GitIdentity,
+    ) -> Result<(), String> {
+        let _ = identity;
+        Err(format!(
+            "the agent runner's identity edge is unwired (repo_dir {})",
+            repo_dir.display()
+        ))
     }
 
     /// The commit-attribution step's read (issue #203): every commit
@@ -659,6 +692,14 @@ impl AgentRunner for OpenCodeRunner {
             }),
             Err(e) => Err(e),
         }
+    }
+
+    fn write_worktree_identity(
+        &self,
+        repo_dir: &std::path::Path,
+        identity: &spiral_core::git_identity::GitIdentity,
+    ) -> Result<(), String> {
+        write_local_identity(repo_dir, identity)
     }
 
     fn worktree_commit_count(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<u64> {
@@ -1203,6 +1244,16 @@ fn builder_env(
     {
         cmd.env("SPIRAL_AGENT_CONTEXT_FILE", path);
     }
+    // The run's base committer pair (issue #291): the identity variant
+    // the worktree's local git config cannot spell — a committer
+    // distinct from the author rides the env every `git commit` in the
+    // worktree reads. Set ahead of the attribution's env (issue #203):
+    // the run's explicit authorship policy overrides the base identity
+    // where both name the same variable.
+    if let Some((name, email)) = &context.identity_committer {
+        cmd.env("GIT_COMMITTER_NAME", name)
+            .env("GIT_COMMITTER_EMAIL", email);
+    }
     // The commit attribution (issue #203): the identity env one
     // `git commit` in the worktree reads — the author the policy
     // resolved, the optional committer pair (unset keeps the
@@ -1230,6 +1281,43 @@ fn builder_env(
             }
         }
     }
+}
+
+/// The identity write the edge performs (issue #291): `git config
+/// --local user.name`/`user.email` on the checkout — the pair every
+/// worktree of that checkout's commits reads, the author pair, and the
+/// committer's too wherever the block names no distinct committer
+/// (a distinct committer rides the child's `GIT_COMMITTER_*` env off
+/// the [`BuilderContext`]). Both keys before the builder spawns; the
+/// first failure is the caller's denial — never a half-set identity.
+fn write_local_identity(
+    repo_dir: &std::path::Path,
+    identity: &spiral_core::git_identity::GitIdentity,
+) -> Result<(), String> {
+    for (key, value) in [
+        ("user.name", identity.author_name.as_str()),
+        ("user.email", identity.author_email.as_str()),
+    ] {
+        let outcome = Command::new("git")
+            .args([
+                "-C",
+                &repo_dir.to_string_lossy(),
+                "config",
+                "--local",
+                key,
+                value,
+            ])
+            .output()
+            .map_err(|e| format!("git config --local {key} spawned not: {e}"))?;
+        if !outcome.status.success() {
+            return Err(format!(
+                "git config --local {key} failed ({}): {}",
+                outcome.status,
+                String::from_utf8_lossy(&outcome.stderr).trim()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Kill the child's process group: `kill -TERM -<pid>` (or `-KILL`),
@@ -1479,6 +1567,18 @@ pub struct FakeAgentRunner {
     /// The directory the attempt transcripts land in (issue #158);
     /// `None` keeps the fake's inert log path.
     runs_dir: Option<std::path::PathBuf>,
+    /// The git identities the [`AgentRunner::write_worktree_identity`]
+    /// edge (issue #291) recorded, in call order — the resolved spell
+    /// the runner handed the edge. Empty when no run wrote one.
+    identity_writes: std::cell::RefCell<Vec<spiral_core::git_identity::GitIdentity>>,
+    /// Whether an identity write was recorded before the current
+    /// builder call (issue #291): the order guard — the config write
+    /// rides ahead of the builder spawn, never behind.
+    identity_write_led_build: std::cell::Cell<bool>,
+    /// Whether the identity edge answers with a failure (issue #291):
+    /// the broken machine config write, the run must deny fail-closed,
+    /// never commit under an ambient stranger.
+    identity_write_fails: std::cell::Cell<bool>,
 }
 
 impl FakeAgentRunner {
@@ -1491,6 +1591,25 @@ impl FakeAgentRunner {
     pub fn with_answer(mut self, model: &str, text: &str) -> Self {
         self.answers.insert(model.into(), text.into());
         self
+    }
+
+    /// Configure the identity edge (issue #291) to fail: the broken
+    /// `git config --local` write, the run deny path's sibling shape.
+    pub fn with_failing_identity_write(self) -> Self {
+        self.identity_write_fails.set(true);
+        self
+    }
+
+    /// The identities the write edge recorded, in call order (issue
+    /// #291).
+    pub fn identity_writes(&self) -> Vec<spiral_core::git_identity::GitIdentity> {
+        self.identity_writes.borrow().clone()
+    }
+
+    /// Whether an identity write preceded the builder's first call
+    /// (issue #291): the order guard.
+    pub fn identity_write_led_build(&self) -> bool {
+        self.identity_write_led_build.get()
     }
 
     /// Configure a failure of one model.
@@ -1637,6 +1756,22 @@ impl AgentRunner for FakeAgentRunner {
         *self.pending_context.borrow_mut() = Some(context);
     }
 
+    fn write_worktree_identity(
+        &self,
+        _repo_dir: &std::path::Path,
+        identity: &spiral_core::git_identity::GitIdentity,
+    ) -> Result<(), String> {
+        // The failure knob (issue #291): the broken `git config
+        // --local` the real edge reports, the run's deny shape.
+        if self.identity_write_fails.get() {
+            return Err(
+                "git config --local user.name failed: the fake's broken config".to_string(),
+            );
+        }
+        self.identity_writes.borrow_mut().push(identity.clone());
+        Ok(())
+    }
+
     fn run_build(
         &self,
         repo_dir: &std::path::Path,
@@ -1648,6 +1783,12 @@ impl AgentRunner for FakeAgentRunner {
     ) -> Result<AgentExit, AgentError> {
         let StepTuning { effort, advisor } = tuning;
         self.build_calls.set(self.build_calls.get() + 1);
+        // The order guard (issue #291): an identity already written
+        // when the builder's first attempt rides means the config
+        // write led the spawn.
+        if !self.identity_writes.borrow().is_empty() {
+            self.identity_write_led_build.set(true);
+        }
         let context = self.pending_context.borrow_mut().take().unwrap_or_default();
         let context_log = context.log.clone();
         self.builder_calls.borrow_mut().push(BuilderCall {
@@ -1767,6 +1908,7 @@ mod tests {
             labels: labels.iter().map(|l| (*l).to_string()).collect(),
             context_file: None,
             attribution: None,
+            identity_committer: None,
             command_deadline_seconds: 300,
         }
     }

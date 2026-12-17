@@ -32,6 +32,7 @@ fn home(label: &str) -> std::path::PathBuf {
 
 fn target(repo: &str) -> Target {
     Target {
+        identity: None,
         repo: repo.to_string(),
         default_branch: "master".to_string(),
         max_diff_lines: None,
