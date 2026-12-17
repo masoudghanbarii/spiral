@@ -814,6 +814,11 @@ reviewers = []
 # code. The product paths add none: the pure origin discriminator, the
 # schedule-edit validator, the fetch policy and the artifact naming
 # answer typed values and never panic. Every other limit is untouched.
+#
+# issue #290: the ratchet moves for the store's startup recovery — the
+# detect-classify-recover regressions (classification, one-attempt,
+# backup-and-salvage, the UTC stamp) add 13 panicking calls, all in
+# test fixture setup. Every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -822,8 +827,8 @@ limit = 62
 since = "2026-12-17T15:50:06Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5084
-since = "2026-12-17T15:50:06Z"
+limit = 5097
+since = "2026-12-17T17:37:28Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
