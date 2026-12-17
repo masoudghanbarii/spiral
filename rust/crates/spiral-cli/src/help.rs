@@ -208,6 +208,11 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
                 "the deterministic merge-gate tripwire: evaluate diffs, apply the outcome",
             ),
             e(
+                "scanner",
+                "spiral scanner <path> [--json] [--escalate <dir>]",
+                "the dependency-vulnerability scanner: lockfile pins, OSV advisories, verified fixes",
+            ),
+            e(
                 "update",
                 "spiral update [--check]",
                 "check for a newer release or self-install it",

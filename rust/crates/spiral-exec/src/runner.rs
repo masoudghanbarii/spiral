@@ -228,6 +228,13 @@ pub struct RunnerConfig {
     /// dispatch is exactly the pre-#284 one-shot invocation, no gate,
     /// no session spans, no behavior change.
     pub backend: Option<crate::backend::BackendOptions>,
+    /// The dependency-vulnerability scanner's mode (issue #287): the
+    /// factory's `[modes] scan`. `Mode::Off` (the default) scans
+    /// nothing — every run is exactly the pre-#287 shape; `Mode::On`
+    /// scans each successful run's worktree for lockfile advisories
+    /// and records one `security_finding` span per advisory on the
+    /// work item's trail.
+    pub scan_mode: spiral_core::factory::Mode,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -3533,6 +3540,25 @@ pub fn run_one(
                 &ts,
                 version,
             );
+        }
+        // The dependency-vulnerability scan (issue #287): a successful
+        // run whose factory arms `[modes] scan` has its worktree
+        // scanned for lockfile advisories — one `security_finding`
+        // span per advisory on the work item's trail, idempotent by
+        // the span id, every fix version re-verified against the
+        // advisory database. Fail-soft like every trail step: a scan
+        // that cannot answer records the failure and the run proceeds.
+        if config.scan_mode == spiral_core::factory::Mode::On {
+            if let Some(wt_path) = agent.worktree_path(std::path::Path::new(repo_dir), &wt) {
+                crate::scanner::scan_checkout_for_run(
+                    store,
+                    version,
+                    item,
+                    Some(run),
+                    &wt_path,
+                    &ts,
+                );
+            }
         }
     }
     // The run's finish (the run's own record): a refused run (issue

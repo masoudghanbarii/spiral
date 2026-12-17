@@ -180,6 +180,9 @@ fn config(chain: &[&str]) -> RunnerConfig {
         commit_attribution: None,
         delivery: Default::default(),
         backend: None,
+        // The issue #287 scan is off in every existing test: the modes
+        // gate the feature, the base config never arms it.
+        scan_mode: spiral_core::factory::Mode::Off,
     }
 }
 

@@ -82,6 +82,7 @@ pub mod runner;
 pub mod runner_image;
 pub mod runner_log;
 pub mod runner_resolve;
+pub mod scanner;
 pub mod scheduler;
 pub mod scorecard;
 pub mod settings_sync;

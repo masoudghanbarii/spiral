@@ -15,3 +15,9 @@ spiral-store = { path = "../spiral-store" }
 spiral-exec = { path = "../spiral-exec" }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "0.9"
+
+# The integration tests' throwaway checkouts and stores (the same
+# shape the other crates' tests use; ADR-0001 D13 — already a
+# workspace dev-dependency, no new third-party crate).
+[dev-dependencies]
+tempfile = "3"

@@ -103,6 +103,7 @@ fn config_with_manifest(manifest_toml: &str) -> RunnerConfig {
         commit_attribution: None,
         delivery: Default::default(),
         backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
     }
 }
 

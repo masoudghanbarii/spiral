@@ -467,6 +467,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
             script: Mode::Off,
             optimize: Mode::Off,
             delivery: Mode::Off,
+            scan: Mode::Off,
             verify: Mode::On,
             release: Mode::Shadow,
             rollback: Mode::Off,

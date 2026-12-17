@@ -42,6 +42,7 @@ use spiral_cli::pr;
 use spiral_cli::release_check;
 use spiral_cli::report;
 use spiral_cli::run;
+use spiral_cli::scanner;
 use spiral_cli::score;
 use spiral_cli::serve::{self, Options, StartError};
 use spiral_cli::stage;
@@ -86,6 +87,7 @@ fn main() {
         Some("template") => std::process::exit(template::run(&argv[1..])),
         Some("workspace") => std::process::exit(template::run_workspace(&argv[1..])),
         Some("verify") => std::process::exit(verify::run(&argv[1..])),
+        Some("scanner") => std::process::exit(scanner::run(&argv[1..])),
         Some("update") => std::process::exit(update::run(&argv[1..])),
         Some("--version") | Some("-V") => println!("{}", update::version_string()),
         // Grouped help (issue #236): the listing renders under category

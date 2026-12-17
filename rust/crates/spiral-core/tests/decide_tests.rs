@@ -89,6 +89,7 @@ fn empty_factory() -> Factory {
             script: spiral_core::factory::Mode::Off,
             optimize: spiral_core::factory::Mode::Off,
             stage: spiral_core::factory::Mode::Off,
+            scan: spiral_core::factory::Mode::Off,
             delivery: spiral_core::factory::Mode::Off,
             verify: Mode::Shadow,
             release: Mode::Shadow,

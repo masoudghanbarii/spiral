@@ -944,6 +944,7 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
         commit_attribution: None,
         delivery: Default::default(),
         backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
     }
 }
 
@@ -978,6 +979,7 @@ fn no_proxy_config() -> RunnerConfig {
         commit_attribution: None,
         delivery: Default::default(),
         backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
     }
 }
 

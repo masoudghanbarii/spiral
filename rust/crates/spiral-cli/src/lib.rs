@@ -35,6 +35,7 @@ pub mod quality;
 pub mod release_check;
 pub mod report;
 pub mod run;
+pub mod scanner;
 pub mod score;
 pub mod serve;
 pub mod stage;

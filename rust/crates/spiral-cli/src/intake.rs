@@ -654,6 +654,10 @@ fn build_runner_wiring<'a>(
         // selection on the shared handles built above — the table
         // absent is `None`, the plain single backend.
         backend,
+        // The dependency-vulnerability scanner (issue #287): the
+        // factory's `[modes] scan` — off by default, an old definition
+        // never queries the advisory database.
+        scan_mode: factory.modes.scan,
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

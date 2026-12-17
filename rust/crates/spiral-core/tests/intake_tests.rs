@@ -46,6 +46,7 @@ fn test_factory() -> Factory {
             script: Mode::Off,
             optimize: spiral_core::factory::Mode::Off,
             stage: spiral_core::factory::Mode::Off,
+            scan: spiral_core::factory::Mode::Off,
             delivery: spiral_core::factory::Mode::Off,
             verify: Mode::On,
             release: Mode::Shadow,

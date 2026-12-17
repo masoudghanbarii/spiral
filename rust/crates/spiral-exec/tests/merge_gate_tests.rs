@@ -111,6 +111,7 @@ fn config_with_merge(table: Option<&str>) -> RunnerConfig {
         commit_attribution: None,
         delivery: Default::default(),
         backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
     }
 }
 

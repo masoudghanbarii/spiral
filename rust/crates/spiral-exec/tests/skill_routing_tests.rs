@@ -133,6 +133,7 @@ fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerCon
         commit_attribution: None,
         delivery: Default::default(),
         backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
     }
 }
 

@@ -327,6 +327,13 @@ pub struct Modes {
     /// to off, so an old definition never opens the write path.
     #[serde(default)]
     pub stage: Mode,
+    /// The dependency-vulnerability scanner (issue #287): `off` scans
+    /// nothing, `on` scans every successful run's worktree for
+    /// lockfile advisories and records `security_finding` spans.
+    /// Optional key; factories default to off, so an old definition
+    /// never queries the advisory database.
+    #[serde(default)]
+    pub scan: Mode,
 }
 
 /// The `[promotion]` table of `factory.toml` (ADR-0001 D10): how many

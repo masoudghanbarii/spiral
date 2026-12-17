@@ -571,14 +571,17 @@ fn the_modes_map_names_every_capability_the_factory_declares() {
         optimize: Mode::Off,
         script: spiral_core::factory::Mode::Off,
         stage: Mode::Off,
+        scan: Mode::Off,
     };
     let map = modes_map(&modes);
     assert_eq!(map.get("release").map(String::as_str), Some("shadow"));
     assert_eq!(map.get("improve").map(String::as_str), Some("on"));
     assert_eq!(map.get("verify").map(String::as_str), Some("off"));
-    // The map names the dispatch modes only: `script` and the stage
-    // verbs ride the catalog's own gating, not the item context.
+    // The map names the dispatch modes only: `script`, the stage
+    // verbs and the runner-side scan (issue #287) ride their own
+    // gating, not the item context.
     assert_eq!(map.len(), 7);
+    assert_eq!(map.get("scan"), None, "scan stays runner-side");
 }
 
 // ---------------------------------------------------------------- spans

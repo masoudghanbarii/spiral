@@ -855,6 +855,7 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         commit_attribution: None,
         delivery: Default::default(),
         backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
     }
 }
 
