@@ -1,6 +1,6 @@
 ---
 issue: 286
-pr: 0
+pr: 1142
 area: verify
 status: shipped
 date: 2026-12-17
