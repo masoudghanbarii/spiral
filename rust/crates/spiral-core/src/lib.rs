@@ -28,6 +28,7 @@ pub mod confidence;
 pub mod confidence_gate;
 pub mod context;
 pub mod cost;
+pub mod credential_scopes;
 pub mod decide;
 pub mod defects;
 pub mod definition;

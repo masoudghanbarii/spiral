@@ -262,6 +262,28 @@ system = "linear"
 "In Review" = "verifying"
 "Done" = "merged"
 
+# issue #288: scoped credential isolation for agent runs. `runs` maps a
+# run type to the one named credential set its agent may hold; `sets`
+# define each set — the credentials it carries (the closed vocabulary:
+# repo_read, repo_push, api_write) and the exact hosts those values may
+# travel to. A run type absent from `runs` holds no credentials, an
+# empty set grants nothing, and there is no global-token fallback: the
+# runtime strips every credential-bearing variable from the child
+# environment first, then injects only the granted set through the
+# door. Grants live inside explicit windows; narrowings apply at once;
+# and every grant, revoke and denial lands in the run's trace as a
+# credential_* span.
+[credential_scopes]
+runs = { build = "agent_read", verify = "agent_read", analyze = "agent_read", release = "agent_ship" }
+
+[credential_scopes.sets.agent_read]
+credentials = ["repo_read"]
+hosts = ["github.com", "api.github.com"]
+
+[credential_scopes.sets.agent_ship]
+credentials = ["repo_read", "repo_push", "api_write"]
+hosts = ["github.com", "api.github.com"]
+
 [[target]]
 repo = "masoudghanbarii/spiral"
 default_branch = "master"
@@ -774,25 +796,34 @@ reviewers = []
 # the factory `[backend]`/`[tracker]` table suites add 67 panicking
 # calls (test verdicts only; the backend production paths answer
 # Result and never panic). Every other limit is untouched.
-
+#
+# issue #288: the ratchet moves for the credential door — the pure
+# `spiral-core::credential_scopes` suite (the broker's grant/revoke/
+# transition edge, the fail-closed window verdicts, the env
+# sanitizer's strip-then-inject rows, the git credential helper's
+# protocol and refusals, the redirect guard's header drops and the
+# factory `[credential_scopes]` parse/validate/round-trip rows) plus
+# the spiral-store audit-span test add 51 panicking calls (test
+# verdicts and fixture reads only; the door answers typed Result
+# denials and never panics). Every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 62
-since = "2026-12-17T08:22:18Z"
+since = "2026-12-17T14:10:26Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5010
-since = "2026-12-17T08:22:18Z"
+limit = 5061
+since = "2026-12-17T14:10:26Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-17T08:22:18Z"
+since = "2026-12-17T14:10:26Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-17T08:22:18Z"
+since = "2026-12-17T14:10:26Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

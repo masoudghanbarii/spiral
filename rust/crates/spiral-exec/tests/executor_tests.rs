@@ -256,6 +256,7 @@ fn factory() -> Factory {
         },
         runner_fleets: Vec::new(),
         commit_attribution: None,
+        credential_scopes: Default::default(),
         target: Vec::new(),
         quality_budget: None,
         backend: Default::default(),

@@ -1445,6 +1445,19 @@ pub struct Factory {
     /// run behaves exactly as before a policy existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_attribution: Option<crate::commit_attribution::Policy>,
+    /// The `[credential_scopes]` table (issue #288): scoped credential
+    /// isolation for agent runs — the run type → named credential set
+    /// mapping and the set definitions (the closed credential
+    /// vocabulary plus the host allowlist each set may travel to).
+    /// Absent is the door closed: no run type holds any credential,
+    /// and the runtime's sanitizer still strips every
+    /// credential-bearing variable from every child environment it
+    /// would have run — an existing factory needs no edit.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::credential_scopes::CredentialScopes::is_absent"
+    )]
+    pub credential_scopes: crate::credential_scopes::CredentialScopes,
     /// The `[governance_intake]` table (issue #180): the
     /// improvement-PR protocol's intake gate, the mode every capability
     /// speaks — `off` is the gate nowhere (an absent table is exactly
@@ -2594,6 +2607,13 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             }
         }
     }
+
+    // The [credential_scopes] table (issue #288): the door's config
+    // hygiene — every `runs` value names a defined set, every set
+    // holds at least one credential from the closed vocabulary, and
+    // the host lists are non-empty and deduplicated. The absent (or
+    // present-but-empty) table has nothing to check here.
+    errors.extend(factory.credential_scopes.validation_errors());
 
     if errors.is_empty() {
         Ok(())

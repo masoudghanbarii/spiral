@@ -534,6 +534,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         diff_guard: Default::default(),
         scheduling: Default::default(),
         commit_attribution: None,
+        credential_scopes: Default::default(),
         delivery_limits: Default::default(),
         governance_intake: None,
         runner_fleets: Vec::new(),
