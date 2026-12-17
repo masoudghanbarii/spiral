@@ -163,14 +163,17 @@ fn the_sanitizer_strips_the_parents_secrets_then_injects_only_the_scoped_set() {
         env.get("SPIRAL_CRED_REPO_READ").map(String::as_str),
         Some("read-token")
     );
-    assert!(env.get("SPIRAL_CRED_REPO_PUSH").is_none());
-    assert!(env.get("SPIRAL_CRED_API_WRITE").is_none());
+    assert!(
+        !env.contains_key("SPIRAL_CRED_REPO_PUSH")
+            && !env.contains_key("SPIRAL_CRED_API_WRITE"),
+        "only the scoped set is injected"
+    );
     // Every credential-bearing parent variable is gone; the ordinary
     // ones ride.
     assert!(!env.contains_key("GH_TOKEN"));
     assert!(!env.contains_key("GITHUB_TOKEN"));
     assert!(!env.contains_key("API_SECRET"));
-    assert!(env.get("PATH").is_some());
+    assert!(env.contains_key("PATH"));
     let leaked = env
         .keys()
         .filter(|name| is_credential_env_name(name) && !name.starts_with("SPIRAL_CRED_"))
@@ -188,7 +191,7 @@ fn a_scope_without_a_push_grant_injects_neither_push_nor_a_global_token() {
     let grant = door.begin(4, "build", T0, T60).expect("the run scopes");
 
     let env = sanitize_environment(&base, &grant);
-    assert!(env.get("GITHUB_TOKEN").is_none());
+    assert!(!env.contains_key("GITHUB_TOKEN"));
     for (name, _value) in grant.env_pairs() {
         assert!(env.contains_key(&name), "{name} is granted");
     }
