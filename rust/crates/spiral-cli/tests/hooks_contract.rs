@@ -479,6 +479,7 @@ fn the_intake_records_a_signed_delivery_on_its_hook_and_none_on_a_rejected_one()
         owners: &spiral_core::owners::TargetOwners::default(),
         definition: "hooks-checkout",
         sync: None,
+        plugins: None,
     };
     let _state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     // The wiring: only the *signed* delivery was recorded, and by the
@@ -662,4 +663,218 @@ fn get(port: u16, path: &str) -> (u16, Vec<u8>, HashMap<String, String>) {
         }
     }
     (status, buf[header_end + 4..].to_vec(), headers)
+}
+
+// ---------------------------------------------------------------------------
+// The queue-time plugin gate (issue #293)
+// ---------------------------------------------------------------------------
+
+/// The hook factory carrying one `[[target.plugins]]` reference (the
+/// schema-2 spelling).
+const PLUGIN_FACTORY_TOML: &str = r#"schema = 2
+trusted_authors = ["masoudghanbarii"]
+
+[modes]
+verify = "off"
+release = "off"
+rollback = "off"
+improve = "off"
+intake = "on"
+
+[promotion]
+after = 5
+
+[budgets]
+retries_per_item = 3
+run_minutes = 60
+runs_per_hour = 10
+
+[models]
+chain = ["test/model"]
+
+[release]
+quiet_minutes = 5
+
+[watch]
+minutes = 10
+
+[improve]
+max_open = 5
+trial_items = 2
+
+[frozen]
+paths = ["scripts/ci.sh"]
+
+[[target]]
+repo = "masoudghanbarii/spiral"
+default_branch = "master"
+release = "tag"
+cd = false
+
+[[target.plugins]]
+name = "lint"
+source = "github:octo/lint-plugin"
+"#;
+
+/// The plugin-carrying factory under a fresh checkout root.
+fn plugin_checkout() -> PathBuf {
+    let root = temp_dir("plugin-queue-root");
+    std::fs::create_dir_all(root.join("factory")).unwrap();
+    std::fs::write(root.join("factory/factory.toml"), PLUGIN_FACTORY_TOML).unwrap();
+    std::fs::write(
+        root.join("factory/invariants.toml"),
+        "schema = 1\n\n[ceilings]\nretries_per_item = 5\nrun_minutes = 90\nruns_per_hour = 20\nimprove_max_open = 10\n\n[frozen]\npaths = [\"scripts/ci.sh\"]\n",
+    )
+    .unwrap();
+    root
+}
+
+/// One signed `issues/opened` delivery judged against a frame whose
+/// plugin catalog is wired: the enqueue's verdict rides the catalog,
+/// nothing else changed from the hooks contract's own stream.
+fn judge_one_plugin_delivery(
+    label: &str,
+    catalog: Option<&spiral_store::plugin_catalog::PluginCatalog>,
+) -> (PathBuf, PathBuf, TraceStore) {
+    let home = temp_dir(label);
+    let root = plugin_checkout();
+    std::fs::create_dir_all(&home).unwrap();
+    let store = TraceStore::open(&home).unwrap();
+    let hooks_store = HookStore::open(&home).unwrap();
+    seed_active(&hooks_store, "masoudghanbarii/spiral", 7777);
+
+    let source = FakeEventSource::new_broken(
+        vec![envelope_line("del-plug", 41, D41), String::new()],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new(vec![Some(source), None]);
+    let stop_opener = opener.clone();
+
+    let epochs: Vec<f64> = vec![
+        10.0, // stream open
+        11.0, // the delivery judged
+        60.0, // the break
+        63.0, // the failed reopen
+    ];
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(epochs)));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || queue.borrow_mut().pop_front().expect("script exhausted")
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: None,
+    };
+    let claims = spiral_store::intake_claims::IntakeClaimStore::open(&home).unwrap();
+    let factory = spiral_store::factory_files::load_factory(&root).unwrap().0;
+    let admissions = spiral_store::intake_admissions::IntakeAdmissionStore::open(&home).unwrap();
+    let frame = spiral_cli::intake::LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "plugin-queue-contract",
+        owners: &spiral_core::owners::TargetOwners::default(),
+        definition: "plugin-queue-checkout",
+        sync: None,
+        plugins: catalog,
+    };
+    let _state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
+    (home, root, store)
+}
+
+#[test]
+fn an_event_whose_reference_does_not_resolve_is_never_queued_and_says_why() {
+    let home = temp_dir("plugin-queue-deny-home");
+    // The catalog is wired but its document is absent: the first-run
+    // state, where every declared reference fails closed.
+    let catalog = spiral_store::plugin_catalog::PluginCatalog::open(&home).unwrap();
+    std::fs::remove_dir_all(std::path::Path::new(&home).join("plugins")).unwrap();
+    let (home, root, store) = judge_one_plugin_delivery("plugin-queue-deny", Some(&catalog));
+
+    let item: spiral_core::span::ItemRef = "masoudghanbarii/spiral#41".parse().unwrap();
+    let trail = store.read_item(&item);
+    let kinds: Vec<_> = trail.spans.iter().map(|span| span.kind.as_str()).collect();
+    assert!(
+        !kinds.contains(&"queued"),
+        "a reference that resolves not never queues: {kinds:?}"
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == "plugin_denied")
+            .count(),
+        1,
+        "one span per failed reference: {kinds:?}"
+    );
+    let denied = trail
+        .spans
+        .iter()
+        .find(|span| span.kind == "plugin_denied")
+        .expect("the denial");
+    assert_eq!(denied.kind, "plugin_denied");
+    assert_eq!(
+        denied.attrs["error_class"],
+        serde_json::json!("source_not_found")
+    );
+    assert_eq!(denied.attrs["plugin"], serde_json::json!("lint"));
+    assert_eq!(
+        denied.attrs["source"],
+        serde_json::json!("github:octo/lint-plugin")
+    );
+    let detail = denied.attrs["detail"].as_str().expect("the whole detail");
+    assert!(
+        detail.contains("source not found"),
+        "the classified prose rides whole: {detail}"
+    );
+
+    // The delivery is still seen (a redelivery cannot re-judge), and
+    // the hook ledger records the judgment exactly as before.
+    let hooks_store = HookStore::open(&home).unwrap();
+    let ledger = hooks_store.read();
+    let record = ledger.hooks.get("masoudghanbarii/spiral").unwrap();
+    assert_eq!(record.last_delivery_s, Some(11.0));
+
+    cleanup(&home);
+    cleanup(&root);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn an_event_whose_reference_resolves_queues_exactly_as_before() {
+    let home = temp_dir("plugin-queue-healthy-home");
+    // The catalog carries the source the reference names: the gate
+    // reads the snapshot, resolves, and the queue takes the job.
+    let catalog = spiral_store::plugin_catalog::PluginCatalog::open(&home).unwrap();
+    catalog
+        .put(spiral_store::plugin_catalog::CatalogDocument {
+            schema_version: 1,
+            sources: vec![spiral_store::plugin_catalog::CatalogSource {
+                source: "github:octo/lint-plugin".into(),
+                ..Default::default()
+            }],
+            secrets: Default::default(),
+        })
+        .unwrap();
+    let (home, root, store) = judge_one_plugin_delivery("plugin-queue-healthy", Some(&catalog));
+
+    let item: spiral_core::span::ItemRef = "masoudghanbarii/spiral#41".parse().unwrap();
+    let trail = store.read_item(&item);
+    let kinds: Vec<_> = trail.spans.iter().map(|span| span.kind.as_str()).collect();
+    assert!(
+        kinds.contains(&"queued"),
+        "a resolved reference queues exactly as before: {kinds:?}"
+    );
+    assert!(
+        !kinds.contains(&"plugin_denied"),
+        "a resolved reference denies nothing: {kinds:?}"
+    );
+
+    cleanup(&home);
+    cleanup(&root);
+    let _ = std::fs::remove_dir_all(&home);
 }

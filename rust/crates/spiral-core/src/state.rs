@@ -1077,6 +1077,17 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 state = Some(ItemState::Parked);
                 park_note = park_note_of(span);
             }
+            // The queue-time plugin denial (issue #293): the job's
+            // insertion itself was refused — the item is seen, never
+            // queued — and its denial words (the classified prose the
+            // span's `detail` carries) surface as this park's status
+            // note, the same posture the dispatch denial keeps. The
+            // operator's dashboard shows the denied item and *why*
+            // nothing ever queued for it.
+            "plugin_denied" => {
+                state = Some(ItemState::Parked);
+                park_note = park_note_of(span);
+            }
             // The operator's archive (issue #189): the span puts the item
             // away. The archive moment's state is remembered for the
             // restore, and the post-arm clamp below holds the item at

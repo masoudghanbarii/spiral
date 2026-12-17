@@ -826,6 +826,8 @@ fn runner_home() -> spiral_core::runner::RunnerHome {
 /// The runner config under test: one model, the rotation carried.
 fn runner_config(rotation: RotationConfig) -> RunnerConfig {
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         identity_factory: None,
         identity_targets: Default::default(),
         identity_settings: None,

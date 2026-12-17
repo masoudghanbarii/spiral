@@ -67,6 +67,10 @@ pub mod observability;
 pub mod owners;
 pub mod permissions;
 pub mod pipeline;
+/// Plugin and extension loading validation for factory targets (issue
+/// #293): the reference type, the classed errors and the two-layer
+/// validation the issue asks for (definition load and run queue).
+pub mod plugins;
 pub mod pr_import;
 pub mod provenance;
 pub mod quality;

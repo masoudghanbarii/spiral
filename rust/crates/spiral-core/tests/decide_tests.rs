@@ -1282,6 +1282,7 @@ fn the_standing_merge_waits_for_the_gated_review_round() {
     // completes it.
     let mut factory = empty_factory();
     factory.target.push(spiral_core::factory::Target {
+        plugins: Vec::new(),
         identity: None,
         agent: None,
         repo: REPO.into(),

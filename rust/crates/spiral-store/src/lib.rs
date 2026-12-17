@@ -19,6 +19,10 @@ pub mod migrate;
 pub mod observability_store;
 pub mod owner_directory;
 pub mod pipeline_store;
+/// The server-side plugin-catalog store (issue #293): the resolution
+/// state the validation layer reads, schema-stamped, 0600, written
+/// atomically.
+pub mod plugin_catalog;
 pub mod provenance;
 pub mod regressions;
 pub mod retry_store;

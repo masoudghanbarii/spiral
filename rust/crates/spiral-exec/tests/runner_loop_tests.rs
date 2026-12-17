@@ -151,6 +151,8 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// `catalog` the issue #105 wiring the tests spell per case.
 fn config(chain: &[&str]) -> RunnerConfig {
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         identity_factory: None,
         identity_targets: Default::default(),
         identity_settings: None,
@@ -362,6 +364,8 @@ fn the_settings_identity_is_resolved_written_and_named_on_the_span() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = store("settings-identity");
     let cfg = RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         identity_settings: Some(settings_identity()),
         ..config(&["alpha"])
     };
@@ -426,6 +430,8 @@ fn the_target_overrides_fields_fill_the_definition_wide_identity() {
     let mut target = wide.clone();
     target.author_email = Some("target@example.com".into());
     let cfg = RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         identity_factory: Some(wide),
         identity_targets: [(REPO.to_string(), target)].into_iter().collect(),
         ..config(&["alpha"])
@@ -478,6 +484,8 @@ fn a_demanded_identity_the_config_cannot_produce_denies_the_run() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = store("demanded-refusal");
     let cfg = RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         identity_factory: Some(spiral_core::git_identity::IdentityConfig {
             author_name: Some("Fac Owner".into()),
             author_email: None,
@@ -539,6 +547,8 @@ fn a_failed_identity_write_denies_the_run_never_an_ambient_commit() {
         .with_build_exit("alpha", 0);
     let store = store("write-refusal");
     let cfg = RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         identity_settings: Some(settings_identity()),
         ..config(&["alpha"])
     };
@@ -2290,6 +2300,8 @@ fn a_target_override_tightens_or_loosens_the_ceiling() {
     let mut overrides = BTreeMap::new();
     overrides.insert(REPO.to_string(), 100_u64);
     let cfg = RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         scheduling: Default::default(),
         runbook: None,
         diff_guard: spiral_core::diff_guard::GuardConfig {
@@ -4197,6 +4209,8 @@ fn a_configured_empty_pool_parks_the_run_and_never_falls_back() {
     let agent = FakeAgentRunner::new();
     let trace = store("assignment-park");
     let cfg = RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         assignment: Some(spiral_exec::runner::AssignmentConfig { home: home.clone() }),
         ..config(&["alpha"])
     };
@@ -4292,6 +4306,8 @@ fn the_pinned_pool_alternates_owners_across_consecutive_runs() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let trace = store("alternation");
     let cfg = RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         assignment: Some(spiral_exec::runner::AssignmentConfig { home: home.clone() }),
         ..config(&["alpha"])
     };
@@ -4343,6 +4359,8 @@ fn an_unconfigured_rotation_dispatches_unpinned_without_parking() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let trace = store("legacy");
     let cfg = RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         assignment: Some(spiral_exec::runner::AssignmentConfig { home: home.clone() }),
         ..config(&["alpha"])
     };
@@ -6961,5 +6979,334 @@ fn the_serve_loop_parks_a_quota_wait_and_requeues_the_run_for_its_window() {
             comment.body
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ------------------------------------------------- the plugin reference gates (#293)
+
+/// The source identifier the plugin tests reference: the shorthand
+/// grammar's shape.
+const PLUGIN_SOURCE: &str = "github:octo/lint-plugin";
+
+/// A config with the plugin half wired: the target's references keyed
+/// by `owner/repo` (the map `identity_targets` keys by) and the catalog
+/// directory the dispatch re-reads.
+fn config_with_plugins(
+    chain: &[&str],
+    refs: Vec<spiral_core::plugins::PluginRef>,
+    catalog_dir: std::path::PathBuf,
+) -> RunnerConfig {
+    let mut refs_by_repo = std::collections::BTreeMap::new();
+    refs_by_repo.insert(REPO.to_string(), refs);
+    let mut cfg = config(chain);
+    cfg.plugin_refs = refs_by_repo;
+    cfg.plugin_catalog = Some(catalog_dir);
+    cfg
+}
+
+/// The catalog dir with one document: the row, under the only source
+/// the tests reference, the healthy state carries one more revision
+/// than the factory's pin, the cache identifier the failure spans
+/// name, and the transport failure's recorded detail.
+fn plugin_catalog(
+    label: &str,
+    row: spiral_store::plugin_catalog::CatalogSource,
+    secrets: std::collections::BTreeMap<String, spiral_store::plugin_catalog::CatalogSecret>,
+) -> (
+    std::path::PathBuf,
+    spiral_store::plugin_catalog::PluginCatalog,
+) {
+    let dir = temp_dir(label);
+    let catalog = spiral_store::plugin_catalog::PluginCatalog::open_dir(&dir).unwrap();
+    catalog
+        .put(spiral_store::plugin_catalog::CatalogDocument {
+            schema_version: 1,
+            sources: vec![row],
+            secrets,
+        })
+        .unwrap();
+    (dir, catalog)
+}
+
+/// One healthy source row: reachable, authenticated, revisions ahead
+/// of the factory's pin, cached.
+fn healthy_source() -> spiral_store::plugin_catalog::CatalogSource {
+    spiral_store::plugin_catalog::CatalogSource {
+        source: PLUGIN_SOURCE.into(),
+        revisions: vec!["v1.2.4".into()],
+        cached_as: Some("cache-lint-7".into()),
+        ..Default::default()
+    }
+}
+
+/// The reference the tests dispatch: pinned one revision behind the
+/// catalog's resolved state, secret'd.
+fn plugin_ref() -> spiral_core::plugins::PluginRef {
+    spiral_core::plugins::PluginRef {
+        name: "lint".into(),
+        source: PLUGIN_SOURCE.into(),
+        revision: Some("v1.2.3".into()),
+        secret: Some("LINT_API_TOKEN".into()),
+    }
+}
+
+/// The dispatch's denial: one item span, kind `run_denied`.
+fn denial(store: &TraceStore) -> spiral_core::span::Span {
+    let trail = store.read_item(&item());
+    assert!(!trail.spans.is_empty(), "the denial is on the trail");
+    trail.spans[0].clone()
+}
+
+#[test]
+fn a_revision_off_the_resolved_state_is_denied_at_dispatch_and_never_falls_back() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let store = store("plugin-revision");
+    let (dir, _catalog) =
+        plugin_catalog("plugin-revision-cat", healthy_source(), Default::default());
+    let cfg = config_with_plugins(
+        &["alpha"],
+        vec![spiral_core::plugins::PluginRef {
+            name: "lint".into(),
+            source: PLUGIN_SOURCE.into(),
+            revision: Some("v1.2.3".into()),
+            secret: None,
+        }],
+        dir.clone(),
+    );
+    let mut now = clock(&[1000.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.to_string(),
+            reason: "plugin_unresolved".to_string(),
+        }
+    );
+    // The pin the resolved state does not carry is named, never
+    // replaced by a default revision: the agent is never invoked.
+    assert_eq!(agent.build_calls(), 0, "no silent fallback to a default");
+    let denied = denial(&store);
+    assert_eq!(denied.kind, "run_denied");
+    assert_eq!(attr(&denied, "reason"), &json!("plugin_unresolved"));
+    assert_eq!(
+        attr(&denied, "error_class"),
+        &json!("revision_not_available")
+    );
+    assert_eq!(attr(&denied, "plugin"), &json!("lint"));
+    assert_eq!(attr(&denied, "source"), &json!(PLUGIN_SOURCE));
+    assert_eq!(attr(&denied, "revision"), &json!("v1.2.3"));
+    // The cached identifier the catalog holds rides the span too: the
+    // operator sees the cache against the pin, and a checkout failure
+    // is explicit here, never a silent re-fetch.
+    assert_eq!(attr(&denied, "cached_as"), &json!("cache-lint-7"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unexpanded_secret_denies_the_dispatch_and_names_its_reference() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let store = store("plugin-secret");
+    // The source itself is healthy; the secret-expansion table carries
+    // no entry for the reference the factory names.
+    let (dir, _catalog) = plugin_catalog("plugin-secret-cat", healthy_source(), Default::default());
+    let cfg = config_with_plugins(
+        &["alpha"],
+        vec![spiral_core::plugins::PluginRef {
+            name: "lint".into(),
+            source: PLUGIN_SOURCE.into(),
+            revision: None,
+            secret: Some("LINT_API_TOKEN".into()),
+        }],
+        dir.clone(),
+    );
+    let mut now = clock(&[1000.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.to_string(),
+            reason: "plugin_unresolved".to_string(),
+        }
+    );
+    assert_eq!(agent.build_calls(), 0, "the expansion is the server's");
+    let denied = denial(&store);
+    assert_eq!(denied.kind, "run_denied");
+    assert_eq!(
+        attr(&denied, "error_class"),
+        &json!("secret_expansion_failed")
+    );
+    // The specific reference is named — never the material, and no
+    // generic `plugin failed` prose.
+    assert_eq!(attr(&denied, "secret"), &json!("LINT_API_TOKEN"));
+    assert_eq!(attr(&denied, "plugin"), &json!("lint"));
+    let detail = attr(&denied, "detail").as_str().expect("the detail");
+    assert!(
+        detail.contains("LINT_API_TOKEN"),
+        "the failing reference is named in the detail: {detail}"
+    );
+    assert!(
+        !detail.to_lowercase().contains("token:"),
+        "no secret material: {detail}"
+    );
+    // A secret failure names no source: it decides before resolution.
+    assert!(denied.attrs.get("source").is_none(), "{:?}", denied.attrs);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dispatch_denial_fetches_nothing_and_leaves_the_catalog_untouched() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let store = store("plugin-unreachable");
+    // The source's transport is down, with the resolution's recorded
+    // detail; the run is denied off the snapshot alone.
+    let (dir, _catalog) = plugin_catalog(
+        "plugin-unreachable-cat",
+        spiral_store::plugin_catalog::CatalogSource {
+            source: PLUGIN_SOURCE.into(),
+            revisions: vec!["v1.2.4".into()],
+            transport: spiral_store::plugin_catalog::CatalogTransport::Unreachable,
+            detail: "the relay's last attempt timed out after 30s (refused 3 times in a row)"
+                .into(),
+            ..Default::default()
+        },
+        Default::default(),
+    );
+    let before = std::fs::read(dir.join("catalog.json")).expect("the catalog document reads");
+    let cfg = config_with_plugins(
+        &["alpha"],
+        vec![spiral_core::plugins::PluginRef {
+            name: "lint".into(),
+            source: PLUGIN_SOURCE.into(),
+            revision: None,
+            secret: None,
+        }],
+        dir.clone(),
+    );
+    let mut now = clock(&[1000.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.to_string(),
+            reason: "plugin_unresolved".to_string(),
+        }
+    );
+    // Nothing was fetched at run time: zero GitHub interactions at
+    // all, the store's snapshot alone decided — no lazy resolution
+    // ever races the queue.
+    assert_eq!(gh.calls(), 0, "no fetch at the dispatch");
+    assert_eq!(gh.comments(), Vec::new());
+    assert_eq!(agent.build_calls(), 0);
+    // And the catalog's document is byte-identical: the validation
+    // only ever reads, writes nothing back.
+    let after = std::fs::read(dir.join("catalog.json")).expect("the document reads again");
+    assert_eq!(before, after, "the catalog sits untouched");
+    let denied = denial(&store);
+    assert_eq!(denied.kind, "run_denied");
+    assert_eq!(attr(&denied, "error_class"), &json!("network_unreachable"));
+    let detail = attr(&denied, "detail").as_str().expect("the detail");
+    assert!(
+        detail.contains("timed out after 30s"),
+        "the transport's detail rides whole: {detail}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reference_that_resolves_never_denies_the_dispatch() {
+    // The healthy row: the factory's pin inside the resolved state's
+    // revisions, the secret reference the expansion table resolves.
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("plugin-healthy");
+    let (dir, _catalog) = plugin_catalog(
+        "plugin-healthy-cat",
+        spiral_store::plugin_catalog::CatalogSource {
+            source: PLUGIN_SOURCE.into(),
+            revisions: vec!["v1.2.4".into(), "v1.2.3".into()],
+            cached_as: Some("cache-lint-7".into()),
+            ..Default::default()
+        },
+        [(
+            "LINT_API_TOKEN".to_string(),
+            spiral_store::plugin_catalog::CatalogSecret::default(),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let cfg = config_with_plugins(&["alpha"], vec![plugin_ref()], dir.clone());
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    // The resolved reference reads nothing at the dispatch — no gate
+    // span, no denial — and the run proceeds exactly as the pre-#293
+    // dispatch did.
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    let trail = store.read_item(&item());
+    let kinds: Vec<_> = trail.spans.iter().map(|span| span.kind.as_str()).collect();
+    assert!(
+        !kinds.contains(&"run_denied"),
+        "a resolved reference denies nothing: {kinds:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

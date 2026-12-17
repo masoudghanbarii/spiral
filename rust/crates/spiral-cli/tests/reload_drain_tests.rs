@@ -430,6 +430,7 @@ fn a_change_seen_at_a_judged_frame_ends_the_stream_without_an_error() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -524,6 +525,7 @@ fn a_change_seen_at_the_reconnect_ends_the_cycle_without_a_second_error() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 

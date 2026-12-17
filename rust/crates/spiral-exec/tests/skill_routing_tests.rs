@@ -104,6 +104,8 @@ fn skill(name: &str, priority: i64, label: &str, rules: Vec<StopRule>) -> SkillD
 /// The config with the given registries.
 fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerConfig {
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         identity_factory: None,
         identity_targets: Default::default(),
         identity_settings: None,

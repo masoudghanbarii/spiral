@@ -4065,3 +4065,94 @@ fn test_dashboard_renders_the_archived_board_and_its_buttons() {
         "the archived filter guards both board and panel"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The plugin denials' prose on the board (issue #293)
+// ---------------------------------------------------------------------------
+
+/// The whole prose a plugin denial carries (issue #293): the failing
+/// reference, its classified failure and the resolution's own detail —
+/// long past any historical 200- or 250-character cut, ending in a tag
+/// the assertions can name.
+fn long_plugin_prose() -> String {
+    format!(
+        "the resolution recorded: revision v1.2.3 vanished from the resolved state \
+         while the pin still names it, the cache holds cache-lint-7 against the older \
+         tree, and the operator's own fix-up note rides the record whole: {}END-#293",
+        "d".repeat(300)
+    )
+}
+
+/// The plugin denials' detail reaches the board JSON untruncated
+/// (issue #293): both validation points' denial spans — the queue-time
+/// `plugin_denied` and the dispatch-time `run_denied` — fold their
+/// whole `detail` into the item's status note, so the dashboard's rows
+/// speak the failure verbatim, never a cut of it.
+#[test]
+fn the_plugin_denial_detail_reaches_the_board_json_untruncated() {
+    let home = tmp_path("plugin-detail-board");
+    let store = TraceStore::open(&home).unwrap();
+    let prose = long_plugin_prose();
+
+    // The queue-time denial: the job never queued, the span carries the
+    // classified prose whole.
+    let queue_error = spiral_core::plugins::PluginError::RevisionNotAvailable {
+        plugin: "lint".into(),
+        source: "github:octo/lint-plugin".into(),
+        revision: "v1.2.3".into(),
+        cached_as: Some("cache-lint-7".into()),
+        detail: prose.clone(),
+    };
+    let queue_item: spiral_core::span::ItemRef = "masoudghanbarii/spiral#291".parse().unwrap();
+    store
+        .append(&spiral_core::intake::plugin_denied_span(
+            &queue_item,
+            &queue_error,
+            "2026-12-16T09:00:00Z",
+            "test-factory",
+        ))
+        .unwrap();
+
+    // The dispatch-time denial: the run refused before it started, the
+    // same whole-prose posture.
+    let run_error = spiral_core::plugins::PluginError::NetworkUnreachable {
+        plugin: "lint".into(),
+        source: "github:octo/lint-plugin".into(),
+        detail: prose.clone(),
+    };
+    let run_item: spiral_core::span::ItemRef = "masoudghanbarii/spiral#292".parse().unwrap();
+    store
+        .append(&spiral_core::runner::plugin_run_denied_span(
+            &run_item,
+            7,
+            "2026-12-16T09:05:00Z",
+            "test-factory",
+            &run_error,
+        ))
+        .unwrap();
+
+    let payload = server::workitems_payload(&home);
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+    let rows = payload["items"].as_array().expect("the board rows");
+    for item in [&queue_item, &run_item] {
+        let row = rows
+            .iter()
+            .find(|row| row["item"] == serde_json::json!(item.to_string()))
+            .unwrap_or_else(|| panic!("the denied item rides the board: {item}"));
+        assert_eq!(row["state"], serde_json::json!("parked"), "{row}");
+        // The whole prose, not a prefix of it: the note ends in the
+        // tag, every byte between in place.
+        assert_eq!(
+            row["park_note"].as_str().map(|note| note.contains(&prose)),
+            Some(true),
+            "the prose reaches the JSON whole: {}",
+            row["park_note"]
+        );
+    }
+    // And the error classes ride the attrs the API reads beside the
+    // note, so the classification itself reaches the dashboard, not
+    // just the prose.
+    let text = payload.to_string();
+    assert!(text.contains("END-#293"), "the tag survived the fold");
+    let _ = std::fs::remove_dir_all(std::path::Path::new(&home));
+}

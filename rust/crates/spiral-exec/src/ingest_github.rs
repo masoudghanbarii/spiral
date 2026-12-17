@@ -1737,6 +1737,7 @@ mod tests {
     /// the target defaults (issue #211).
     fn confidence_target(policy: confidence_gate::ConfidenceGatePolicy) -> Target {
         Target {
+            plugins: Vec::new(),
             identity: None,
             agent: None,
             repo: String::from("octo/sp"),
@@ -3005,6 +3006,7 @@ mod tests {
     /// A `[[target]]` with the deploy workflow and rollback input set.
     fn deploy_target() -> Target {
         Target {
+            plugins: Vec::new(),
             identity: None,
             agent: None,
             repo: String::from("octo/sp"),
@@ -3158,6 +3160,7 @@ mod tests {
     /// (issue #35).
     fn plain_target(repo: &str) -> Target {
         Target {
+            plugins: Vec::new(),
             identity: None,
             agent: None,
             repo: repo.into(),
@@ -3475,6 +3478,7 @@ mod tests {
     /// the same `ada` in the trusted authors (the write set).
     fn gate_target(repo: &str) -> Target {
         Target {
+            plugins: Vec::new(),
             identity: None,
             agent: None,
             repo: repo.into(),
@@ -3735,6 +3739,7 @@ mod tests {
             PullRequest::merged(5, "abc123", "2026-12-10T10:00:00Z", "2026-12-10T15:00:00Z"),
         );
         let target = Target {
+            plugins: Vec::new(),
             identity: None,
             agent: None,
             repo: "octo/sp".into(),
@@ -3832,6 +3837,7 @@ mod tests {
             ],
         );
         let target = Target {
+            plugins: Vec::new(),
             identity: None,
             agent: None,
             repo: "octo/sp".into(),
@@ -3955,6 +3961,7 @@ mod tests {
         // considered again (Building), the old park in its spans still.
         seed(&store, &it, "run_started", "2026-12-10T11:45:00Z", &[]);
         let target = Target {
+            plugins: Vec::new(),
             identity: None,
             agent: None,
             repo: "octo/sp".into(),

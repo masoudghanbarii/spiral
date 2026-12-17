@@ -97,6 +97,8 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// A single-model config.
 fn config() -> RunnerConfig {
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         identity_factory: None,
         identity_targets: Default::default(),
         identity_settings: None,

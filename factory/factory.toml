@@ -840,26 +840,29 @@ reviewers = []
 # worktree write, the demanded-refusal and write-refusal denials, the
 # target override fill) add 7 panicking calls, all in test code. Every
 # other limit is untouched.
-
-
-
+#
+# issue #293: the ratchet moves for the plugin-loading validation —
+# spiral_core::plugins (the reference grammar, the classed errors, the
+# two validation points), spiral_store::plugin_catalog (the fail-closed
+# store) and the five regression tests' verdicts add 51 panicking
+# calls; every other limit is untouched.
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 62
-since = "2026-12-17T19:05:56Z"
+since = "2026-12-17T21:51:52Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5104
-since = "2026-12-17T19:05:56Z"
+limit = 5155
+since = "2026-12-17T21:51:52Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-17T19:05:56Z"
+since = "2026-12-17T21:51:52Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-17T19:05:56Z"
+since = "2026-12-17T21:51:52Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

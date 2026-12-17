@@ -527,6 +527,62 @@ pub fn run_denied_span(
     )
 }
 
+/// The plugin gate's denial reason (issue #293): the stable code the
+/// `run_denied` span's `reason` carries — the classification and the
+/// failing reference (plugin, source, revision, cached identifier,
+/// secret) ride the attrs, the prose never the reason, so every
+/// refusal of the same shape carries the same signature.
+pub const PLUGIN_UNRESOLVED_REASON: &str = "plugin_unresolved";
+
+/// The dequeue-time plugin denial (issue #293): a dispatched run's
+/// target carries plugin and extension references and one of them no
+/// longer resolves at the dispatch itself — the revision moved off the
+/// resolved state, the cache's checkout is gone, the secret does not
+/// expand, the source is gone or its transport is down. The run is
+/// denied before anything runs: one `run_denied` span, the same id
+/// scheme and kind [`run_denied_span`] uses (a run's one denial), the
+/// failing reference's every field plus the classified `error_class`
+/// and the whole detail on the attrs — no fallback to a default
+/// revision, no re-queue, no fetch at execution.
+pub fn plugin_run_denied_span(
+    item: &ItemRef,
+    run: u64,
+    ts: &str,
+    factory_version: &str,
+    error: &crate::plugins::PluginError,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("reason".into(), json!(PLUGIN_UNRESOLVED_REASON));
+    attrs.insert("error_class".into(), json!(error.class().code()));
+    attrs.insert("plugin".into(), json!(error.plugin()));
+    if let Some(source) = error.source() {
+        attrs.insert("source".into(), json!(source));
+    }
+    if let Some(revision) = error.revision() {
+        attrs.insert("revision".into(), json!(revision));
+    }
+    if let Some(cached) = error.cached_as() {
+        attrs.insert("cached_as".into(), json!(cached));
+    }
+    if let Some(secret) = error.secret() {
+        attrs.insert("secret".into(), json!(secret));
+    }
+    attrs.insert("detail".into(), json!(error.to_string()));
+    // The id signs one failing reference's denial: the plugin name
+    // keeps several failed references' spans distinct against the
+    // store's id deduplication, so every failure of the dispatch is
+    // on the trail, none folded away.
+    runner_span(
+        format!("run_denied:{}:{run}:{}", item_key(item), error.plugin()),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "run_denied",
+        attrs,
+        factory_version,
+    )
+}
+
 // ------------------------------------------------------------------ home
 
 /// The runner's configuration out of `$SPIRAL_HOME`/`local.toml`

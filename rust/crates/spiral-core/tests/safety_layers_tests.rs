@@ -230,6 +230,7 @@ fn test_factory() -> Factory {
         delivery_limits: Default::default(),
         governance_intake: None,
         target: vec![Target {
+            plugins: Vec::new(),
             identity: None,
             agent: None,
             repo: "masoudghanbarii/spiral".into(),

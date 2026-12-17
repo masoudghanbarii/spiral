@@ -1673,6 +1673,70 @@ pub fn queue_full_drop_span(event: &WebhookEvent, ts: &str, factory: &str) -> Sp
     span
 }
 
+/// `plugin_denied` (issue #293): a job's target carries plugin and
+/// extension references and one of them did not resolve at queue time —
+/// the job was denied before anything inserted, one span per failed
+/// reference. The failure's class rides the stable `error_class` code
+/// beside the plugin's name, its source and, when the failure is about
+/// one, the revision pin, the cached identifier or the secret
+/// reference; `detail` carries the whole prose, never truncated — the
+/// API and the dashboard read the same fields.
+pub fn plugin_denied_span(
+    item: &ItemRef,
+    error: &crate::plugins::PluginError,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("error_class".into(), json!(error.class().code()));
+    attrs.insert("plugin".into(), json!(error.plugin()));
+    if let Some(source) = error.source() {
+        attrs.insert("source".into(), json!(source));
+    }
+    if let Some(revision) = error.revision() {
+        attrs.insert("revision".into(), json!(revision));
+    }
+    if let Some(cached) = error.cached_as() {
+        attrs.insert("cached_as".into(), json!(cached));
+    }
+    if let Some(secret) = error.secret() {
+        attrs.insert("secret".into(), json!(secret));
+    }
+    attrs.insert("detail".into(), json!(error.to_string()));
+    intake_span(
+        format!(
+            "plugin_denied|{item}|{}|{}|{ts}",
+            error.plugin(),
+            error.class().code()
+        ),
+        ts,
+        Some(item.clone()),
+        "plugin_denied",
+        attrs,
+        factory,
+    )
+}
+
+/// `plugin_check` (issue #293): the load-time plugin validation's
+/// record — one span for a definition that carries plugins, the
+/// checked reference count and every error whole on the attributes.
+/// Fleet-level (no item): the definition's own verdict, the same shape
+/// `factory_reload_rejected` records its load failures in.
+pub fn plugin_check_span(checks: usize, errors: &[String], ts: &str, factory: &str) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("checks".into(), json!(checks));
+    attrs.insert("ok".into(), json!(errors.is_empty()));
+    attrs.insert("errors".into(), json!(errors));
+    intake_span(
+        format!("plugin_check|{ts}"),
+        ts,
+        None,
+        "plugin_check",
+        attrs,
+        factory,
+    )
+}
+
 /// `stream_open`: the relay stream opened (a fleet-level span, no item).
 pub fn stream_open_span(ts: &str, factory: &str) -> Span {
     intake_span(

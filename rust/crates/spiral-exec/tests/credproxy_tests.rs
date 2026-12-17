@@ -910,6 +910,8 @@ fn clock(steps: &[f64]) -> impl FnMut() -> f64 + '_ {
 fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -> RunnerConfig {
     let _ = revoked;
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         identity_factory: None,
         identity_targets: Default::default(),
         identity_settings: None,
@@ -953,6 +955,8 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
 
 fn no_proxy_config() -> RunnerConfig {
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         identity_factory: None,
         identity_targets: Default::default(),
         identity_settings: None,
@@ -1308,6 +1312,8 @@ fn serve_pins_each_dispatch_and_skips_a_duplicate_delivery() {
     )))
     .expect("the trace store opens");
     let cfg = RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
         scheduling: Default::default(),
         runbook: None,
         assignment: Some(spiral_exec::runner::AssignmentConfig {

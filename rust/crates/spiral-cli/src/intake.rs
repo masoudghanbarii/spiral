@@ -49,10 +49,11 @@ use spiral_core::factory::{ContentionPolicy, Factory, Mode};
 use spiral_core::intake::{
     admit, claimed_elsewhere_span, contention_span, drain_cleanup_span, drain_started_span,
     event_seen_span, factory_reload_rejected_span, factory_reloaded_span, fast_path_span,
-    loop_guard_rejection_span, notify_only_span, parse_sse, queue_full_drop_span, queued_span,
-    run_requeued_span, skipped_span, stream_error_classified_span, stream_open_span,
-    stream_recovered_span, unmatched_webhook_span, verify_signature_relayed, Admit, IntakeJob,
-    IntakeState, SkipReason, SseEvent, WebhookEvent, HOUR_WINDOW,
+    loop_guard_rejection_span, notify_only_span, parse_sse, plugin_check_span, plugin_denied_span,
+    queue_full_drop_span, queued_span, run_requeued_span, skipped_span,
+    stream_error_classified_span, stream_open_span, stream_recovered_span, unmatched_webhook_span,
+    verify_signature_relayed, Admit, IntakeJob, IntakeState, SkipReason, SseEvent, WebhookEvent,
+    HOUR_WINDOW,
 };
 use spiral_core::intake_registry::{
     intake_event_key, overlap_warnings, ClaimOutcome, IntakeDefinition,
@@ -160,6 +161,24 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         Err(exit) => return exit,
     };
 
+    // The plugin references (issue #293): the load-time external
+    // validation. A factory without references opens nothing (the
+    // pre-#293 posture, byte for byte); one with references reads the
+    // spiral home's plugin catalog — a store that reads not is
+    // fail-closed, the intake refuses to run (exit 2). References
+    // that resolve not are not a load refusal: the queue-time gate
+    // denies their events with the full spans, the same posture the
+    // owner resolution's per-target failures keep — but they are
+    // named here once, and the `plugin_check` span records the
+    // verdict the daemon started under.
+    let plugin_load = match plugin_load_verdict(home, &factory) {
+        Ok(verdict) => verdict,
+        Err(message) => {
+            eprintln!("spiral intake: cannot read the plugin catalog: {message}");
+            return 2;
+        }
+    };
+
     let store = match TraceStore::open(home) {
         Ok(store) => store,
         Err(e) => {
@@ -167,6 +186,31 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
             return 1;
         }
     };
+
+    // The load's plugin verdict (issue #293), recorded only for a
+    // definition that carries references: the checked count and every
+    // error whole on the attrs (the same whole-detail posture every
+    // plugin span keeps), plus the list on stderr — the operator sees
+    // the daemon's starting posture in the trail it can already read.
+    if let Some(errors) = &plugin_load {
+        let epoch = serve::system_now_f64();
+        append(
+            &store,
+            &plugin_check_span(
+                factory
+                    .target
+                    .iter()
+                    .map(|target| target.plugins.len())
+                    .sum::<usize>(),
+                errors,
+                &stamp(epoch),
+                &version,
+            ),
+        );
+        for error in errors {
+            eprintln!("spiral intake: {error}");
+        }
+    }
 
     // The cross-definition intake claim registry (issue #127): the
     // append-only file side, under the same home. Unopenable, the
@@ -278,6 +322,23 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
                 waiting.len()
             );
         }
+        // The queue-time plugin resolution's store (issue #293), opened
+        // per cycle against the current definition: a definition that
+        // carries no references never touches the home's layout (the
+        // pre-#293 posture); one that does fail-closes per cycle on a
+        // store that cannot open — the queue-time gate then denies by
+        // reference, with the full spans, never queues past the gate.
+        let plugin_catalog = match plugin_load_verdict(home, &factory) {
+            Ok(None) => None,
+            Ok(Some(_)) => Some(
+                spiral_store::plugin_catalog::PluginCatalog::open(home)
+                    .expect("the store opened under plugin_load_verdict a moment ago"),
+            ),
+            Err(message) => {
+                eprintln!("spiral intake: cannot read the plugin catalog: {message}");
+                return 2;
+            }
+        };
         let frame = LoopFrame {
             store: &store,
             claims: &claims,
@@ -287,6 +348,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
             owners: &owners,
             definition: &definition_id(repo_root),
             sync,
+            plugins: plugin_catalog.as_ref(),
         };
         // The hooks are rebuilt per cycle: the watcher is borrowed by
         // the hook only while the stream runs, so the cycle's adoption
@@ -420,6 +482,38 @@ fn load_owner_resolutions(home: &Path, factory: &Factory) -> Result<TargetOwners
         eprintln!("spiral intake: the owner of {repo} is unresolved: {error}");
     }
     Ok(resolutions)
+}
+
+/// The plugin half of a definition's load-time validation (issue #293):
+/// every `[[target]]` plugin reference must resolve against the spiral
+/// home's plugin catalog before the daemon adopts the definition (and
+/// before the intake's first cycle runs), the same load-time posture
+/// the owner resolutions keep. The grammar and schema half rode the
+/// parse itself ([`spiral_core::plugins::definition_errors`] runs
+/// inside `Factory::validate`); this is the external half.
+///
+/// - `Ok(None)`: the definition carries no references — the store is
+///   never opened, the home's layout untouched, exactly the pre-#293
+///   posture.
+/// - `Ok(Some(errors))`: the load's verdict, empty when every
+///   reference resolved.
+/// - `Err(message)`: the store itself reads not — fail-closed.
+fn plugin_load_verdict(home: &Path, factory: &Factory) -> Result<Option<Vec<String>>, String> {
+    if !factory
+        .target
+        .iter()
+        .any(|target| !target.plugins.is_empty())
+    {
+        return Ok(None);
+    }
+    let catalog =
+        spiral_store::plugin_catalog::PluginCatalog::open(home).map_err(|e| e.to_string())?;
+    match catalog.snapshot() {
+        Ok(snapshot) => Ok(Some(spiral_core::plugins::load_time_errors(
+            factory, &snapshot,
+        ))),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Assemble the runner side (issue #41): the runner home out of `$SPIRAL_HOME`'s
@@ -723,6 +817,20 @@ fn build_runner_wiring<'a>(
             })
             .collect(),
         identity_settings: settings_identity,
+        // The queue-time and dequeue-time plugin validation (issue
+        // #293): the spiral home's plugin catalog, plus each target's
+        // references keyed by `owner/repo` the same map
+        // `identity_targets` keys by. A factory without references
+        // carries empty maps — the runners gate nothing (exactly the
+        // pre-#293 dispatches); one with references re-resolves at the
+        // dequeue itself.
+        plugin_catalog: Some(home.join("plugins")),
+        plugin_refs: factory
+            .target
+            .iter()
+            .filter(|target| !target.plugins.is_empty())
+            .map(|target| (target.repo.clone(), target.plugins.clone()))
+            .collect(),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();
@@ -1068,6 +1176,50 @@ impl FactoryWatch {
                         ),
                     );
                     return false;
+                }
+                // The plugin references (issue #293): the external half
+                // of the load-time validation on the candidate
+                // definition — every declared source must resolve
+                // against the plugin catalog before the daemon adopts
+                // it. A catalog that reads not, or a reference that
+                // resolves not, rejects the reload: the full list on
+                // the `factory_reload_rejected` span, the daemon never
+                // off its wiring. A definition without references
+                // validates nothing — exactly the pre-#293 posture.
+                match plugin_load_verdict(&self.home, &factory) {
+                    Ok(None) => {}
+                    Ok(Some(errors)) if errors.is_empty() => {}
+                    verdict => {
+                        self.last_rejected = Some(version);
+                        let epoch = (self.now)();
+                        let errors = match verdict {
+                            Err(message) => {
+                                vec![format!(
+                                    "plugin catalog: the store reads not — the reload fails \
+                                     closed: {message}"
+                                )]
+                            }
+                            Ok(Some(errors)) => errors,
+                            _ => Vec::new(),
+                        };
+                        for error in &errors {
+                            eprintln!("spiral intake: {error}");
+                        }
+                        let checked = factory
+                            .target
+                            .iter()
+                            .map(|target| target.plugins.len())
+                            .sum::<usize>();
+                        append(
+                            &self.store,
+                            &plugin_check_span(checked, &errors, &stamp(epoch), &self.current),
+                        );
+                        append(
+                            &self.store,
+                            &factory_reload_rejected_span(&errors, &stamp(epoch), &self.current),
+                        );
+                        return false;
+                    }
                 }
                 self.candidate = Some((factory, version));
                 true
@@ -1468,6 +1620,14 @@ pub struct LoopFrame<'a> {
     /// under the home: the durable enqueue's edge. `None` keeps the
     /// intake exactly as before (the observe-first activation).
     pub sync: Option<&'a SyncStore>,
+    /// The plugin catalog the queue-time validation resolves against
+    /// (issue #293), when the definition carries references — `None`
+    /// never opens, exactly the pre-#293 posture: a definition with no
+    /// plugin entries queues exactly as before. A definition with
+    /// references and a `None` catalog (the tests' simplest shape)
+    /// fail-closes per reference at the same gate — the span names the
+    /// unwired store.
+    pub plugins: Option<&'a spiral_store::plugin_catalog::PluginCatalog>,
 }
 
 /// The intake loop (issue #40). Until `stop`: open the stream, emit
@@ -1854,6 +2014,7 @@ fn judge_signed(
         owners,
         definition,
         sync: _sync,
+        plugins,
     } = frame;
     {
         // A signed delivery is seen, whatever the gates then say — the
@@ -2296,6 +2457,55 @@ fn judge_signed(
                         }
                     }
                     return;
+                }
+                // The queue-time plugin validation (issue #293), the last
+                // gate before anything is inserted: the job's target's
+                // references must resolve against the current plugin
+                // catalog — a source gone, a revision off the resolved
+                // state, an unreachable transport, a failed
+                // authentication or an unexpanded secret denies the
+                // insertion. The event is seen and its spans are on the
+                // trail; nothing queues. One span per failed reference,
+                // the stable `error_class` code, the failing
+                // reference's every field and the whole detail on the
+                // attrs. No lazy fetch: the snapshot is the server's
+                // resolution, and a snapshot that reads not resolves
+                // nothing — fail-closed. A target with no references
+                // reads nothing: exactly the pre-#293 queue.
+                if let Some(refs) = factory
+                    .target(&repo_full)
+                    .map(|target| target.plugins.as_slice())
+                    .filter(|refs| !refs.is_empty())
+                {
+                    let attempted = match plugins.map(|catalog| catalog.snapshot()) {
+                        Some(Ok(snapshot)) => Ok(snapshot),
+                        other => Err(match other {
+                            Some(Err(e)) => spiral_core::plugins::CatalogSnapshot::unresolved(
+                                refs,
+                                &e.to_string(),
+                            ),
+                            _ => spiral_core::plugins::CatalogSnapshot::unresolved(
+                                refs,
+                                "the plugin catalog reads not — no store wired or the store                                  cannot open",
+                            ),
+                        }),
+                    };
+                    let failures = match attempted {
+                        Ok(snapshot) => {
+                            spiral_core::plugins::validate_at_queue(refs, &snapshot).err()
+                        }
+                        Err(errors) => Some(errors),
+                    };
+                    if let Some(failures) = failures {
+                        state.record_seen(&webhook.delivery, epoch);
+                        for error in &failures {
+                            append(
+                                store,
+                                &plugin_denied_span(&job.item, error, &stamp(epoch), version),
+                            );
+                        }
+                        return;
+                    }
                 }
                 // The queue carries the bookkeeping with it (the seen
                 // record, the item's last-enqueue time, the hourly cap

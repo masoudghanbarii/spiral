@@ -513,6 +513,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         },
         frozen: Frozen { paths: vec![] },
         target: vec![Target {
+            plugins: Vec::new(),
             identity: None,
             agent: None,
             repo: "masoudghanbarii/spiral".into(),

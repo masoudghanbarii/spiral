@@ -192,6 +192,19 @@ pub struct RunnerConfig {
     /// nothing — exactly the pre-#208 behavior: an owner the intake
     /// resolved rides the job un-validated at the dequeue.
     pub owner_directory: Option<PathBuf>,
+    /// The plugin catalog the dequeue-time plugin re-validation
+    /// re-reads (issue #293): the spiral home's `plugins/` path,
+    /// wired from the intake's own spiral home. `None` (an unwired
+    /// catalog) reads as one that resolves nothing for a target
+    /// carrying references — the dispatch fails closed, never past
+    /// the gate.
+    pub plugin_catalog: Option<PathBuf>,
+    /// The targets' plugin and extension references (issue #293),
+    /// keyed by the target's `owner/repo` the same map
+    /// [`RunnerConfig::identity_targets`] keys by. A target with no
+    /// entry (or an empty one) runs exactly as before — no gate, no
+    /// spans, no read.
+    pub plugin_refs: BTreeMap<String, Vec<spiral_core::plugins::PluginRef>>,
     /// The quota pause's retry budget (issue #158): the factory's
     /// `[budgets] retries_per_item`, the hard maximum of quota waits
     /// one work item's lineage may take — a lineage past it fails
@@ -1197,6 +1210,61 @@ pub fn run_one(
                 }
             }
         }
+    }
+
+    // The dequeue-time plugin re-validation (issue #293): the target's
+    // plugin and extension references must still resolve at the
+    // dispatch itself, re-read from the plugin catalog — a revision
+    // that moved off the resolved state, a cache gone, a secret that
+    // stopped expanding, a source that vanished or its transport down.
+    // Nothing is fetched here and nothing falls back: the run is
+    // denied with the stable `plugin_unresolved` reason, one
+    // `run_denied` span per failed reference (the failing reference's
+    // every field, the classified error and the whole detail on the
+    // attrs), no credential lease, no labels, no comments — the same
+    // nothing-else shape the owner gate above keeps. A target with no
+    // references reads nothing: exactly the pre-#293 runs.
+    let denied: Option<Vec<spiral_core::plugins::PluginError>> = config
+        .plugin_refs
+        .get(&repo_full)
+        .filter(|refs| !refs.is_empty())
+        .and_then(|refs| {
+            let attempted = match config
+                .plugin_catalog
+                .as_ref()
+                .map(|dir| spiral_store::plugin_catalog::PluginCatalog::open_dir(dir))
+            {
+                Some(Ok(catalog)) => catalog.snapshot().map_err(|e| {
+                    spiral_core::plugins::CatalogSnapshot::unresolved(refs, &e.to_string())
+                }),
+                Some(Err(_)) | None => Err(spiral_core::plugins::CatalogSnapshot::unresolved(
+                    refs,
+                    "the plugin catalog reads not — no store wired or the store cannot open",
+                )),
+            };
+            match attempted {
+                Ok(snapshot) => spiral_core::plugins::validate_at_queue(refs, &snapshot).err(),
+                Err(errors) => Some(errors),
+            }
+        });
+    if let Some(errors) = denied {
+        for error in &errors {
+            let ts = iso(Some(now())).unwrap_or_default();
+            append(
+                store,
+                &spiral_core::runner::plugin_run_denied_span(
+                    item,
+                    run,
+                    &ts,
+                    &config.factory_version,
+                    error,
+                ),
+            );
+        }
+        return RunOutcome::Denied {
+            repo: repo_full,
+            reason: spiral_core::runner::PLUGIN_UNRESOLVED_REASON.to_string(),
+        };
     }
 
     // The run's git identity (issue #291): resolved once per run, in

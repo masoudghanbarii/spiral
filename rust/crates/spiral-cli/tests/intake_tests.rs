@@ -382,6 +382,7 @@ fn the_loop_judges_events_and_lives_through_a_break() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     // The queue: exactly the two signed events, in order.
@@ -581,6 +582,7 @@ fn the_agents_own_unmarked_comment_cannot_loop_the_intake() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -710,6 +712,7 @@ fn a_runaway_item_stops_at_the_run_count_ceiling() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -855,6 +858,7 @@ fn a_sha_no_known_commit_explains_is_named_not_dropped() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -983,6 +987,7 @@ fn the_loop_recovered_gap_counts_the_whole_outage() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let _ = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     let fleet = store.fleet_spans();
@@ -1080,6 +1085,7 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
     // The intake's own ledger queued the job as before...
@@ -1184,6 +1190,7 @@ fn a_ping_resolves_on_the_fast_path_without_queuing() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
 
@@ -1311,6 +1318,7 @@ fn an_unwired_loop_queues_without_comments() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     assert_eq!(state.queue.len(), 1);
@@ -1409,6 +1417,7 @@ macro_rules! contention_loop {
             owners: &owners,
             definition: "test-checkout",
             sync: None,
+            plugins: None,
         };
         let $state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&$wiring));
     };
@@ -1897,6 +1906,7 @@ fn a_self_identified_followup_is_stamped_with_the_inflight_run() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
     // Both follow-ups queued (the marker gate guards the automation's
@@ -2027,6 +2037,7 @@ fn the_owner_gate_queues_the_resolved_and_skips_the_unresolved() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -2103,6 +2114,7 @@ fn the_owner_gate_skips_the_unresolved_and_leaves_no_queue_entry() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -2306,6 +2318,7 @@ fn loop_for_source(
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     (store, claims, state)
@@ -2812,6 +2825,7 @@ fn an_event_for_a_fleet_its_owner_is_no_member_of_never_queues() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
 
@@ -2893,6 +2907,7 @@ fn a_member_owner_queues_under_the_targets_fleet() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
 
@@ -2988,6 +3003,7 @@ fn the_durable_ledger_refuses_a_redelivery_after_the_jobs_are_gone() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state1 = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
     assert_eq!(state1.queue.len(), 1, "the first delivery queues");
@@ -3076,6 +3092,7 @@ fn the_durable_ledger_refuses_a_redelivery_after_the_jobs_are_gone() {
         owners: &owners,
         definition: "test-checkout",
         sync: None,
+        plugins: None,
     };
     let state2 = stream_loop(&opener2, HOOK_SECRET, &frame2, &mut hooks2, Some(&wiring2));
 

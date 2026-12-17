@@ -770,6 +770,18 @@ pub struct Target {
     /// store's entry) decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<crate::git_identity::IdentityConfig>,
+    /// The target's plugin and extension references (issue #293): the
+    /// external code sources the target's runs depend on, each with its
+    /// source identifier, an optional revision pin and an optional
+    /// secret reference. Absent (or empty) means none — every run of a
+    /// target before the feature, and one without external
+    /// dependencies, dispatches exactly as before. The references are
+    /// validated at definition load ([`validate`], grammar and schema;
+    /// the catalog's resolvability at `spiral factory check` and the
+    /// daemon's load), at job insertion and at the dispatch itself
+    /// ([`crate::plugins`]) — never lazily at execution.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<crate::plugins::PluginRef>,
 }
 
 /// The `[review_thresholds]` table of `factory.toml` (issue #196): the
@@ -1844,6 +1856,16 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                 ));
             }
         }
+    }
+
+    // The [[target]] plugins (issue #293): the file's own rules — the
+    // schema gate (a schema-2 feature), each reference's grammar and
+    // the duplicate-name check. The source resolvability rides the
+    // catalog snapshot at `spiral factory check` and at the daemon's
+    // load; the queue-time and dispatch-time checks deny jobs at their
+    // own points, never here (the pure validate carries no snapshot).
+    for error in crate::plugins::definition_errors(factory) {
+        errors.push(error);
     }
 
     if factory.trusted_authors.is_empty() {
