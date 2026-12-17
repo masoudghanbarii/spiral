@@ -290,6 +290,10 @@ pub struct RulePatch {
     pub label: Option<Option<String>>,
     pub target_stage: Option<Option<Stage>>,
     pub action: Option<TriggerAction>,
+    /// The patch's body extensions (issue #292): `None` keeps the
+    /// rule's current extensions, `Some` replaces them with the
+    /// body's verbatim map — the POST is the write's whole statement.
+    pub extensions: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// Update one rule by id: the patched rule comes back, or `Ok(None)`
@@ -306,7 +310,7 @@ pub fn update_rule(
     let Some(rule) = read.rules.iter().find(|r| r.id == id) else {
         return Ok(None);
     };
-    let updated = TriggerRule::validated(
+    let mut updated = TriggerRule::validated(
         rule.id.clone(),
         patch.event.unwrap_or(rule.event),
         patch.repo.clone().unwrap_or_else(|| rule.repo.clone()),
@@ -317,6 +321,13 @@ pub fn update_rule(
         patch.enabled.unwrap_or(rule.enabled),
     )
     .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+    // The body's opaque extensions replace the rule's when the patch
+    // carries any; an extension-free patch keeps the rule's (issue
+    // #292) — the write is additive over the fields it names.
+    updated.extensions = patch
+        .extensions
+        .clone()
+        .unwrap_or_else(|| rule.extensions.clone());
     let kept: Vec<TriggerRule> = read
         .rules
         .iter()

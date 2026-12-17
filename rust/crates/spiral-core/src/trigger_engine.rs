@@ -44,7 +44,7 @@
 
 use crate::span::{ItemRef, Stage};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// The schema version of the trigger artifact's records.
@@ -283,6 +283,13 @@ pub struct TriggerRule {
     /// pitfall 2). Only pull-request events consult it.
     #[serde(default)]
     pub pr_filter: PrScopeFilter,
+    /// The creating/patching request's opaque body extensions (issue
+    /// #292): the POST keys outside the rule schema's named fields,
+    /// verbatim — accepted and persisted, never stripped and never
+    /// rejected. Empty (and not serialized) for rules a pre-#292
+    /// client or another surface created.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub extensions: Map<String, Value>,
 }
 
 /// Why a rule document was refused (`TriggerRule::validated`).
@@ -395,6 +402,7 @@ impl TriggerRule {
             action,
             enabled,
             pr_filter,
+            extensions: Map::new(),
         })
     }
 

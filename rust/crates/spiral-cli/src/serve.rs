@@ -1107,6 +1107,25 @@ fn send(code: u16, body: &[u8], ctype: &str) -> Vec<u8> {
 }
 
 fn send_extra(code: u16, body: &[u8], ctype: &str, extra_headers: &str) -> Vec<u8> {
+    // The response envelope (issue #292): every JSON body this server
+    // answers carries its schema version — sealed here, at the one
+    // funnel every route shares, so a client can always read what it is
+    // talking to. A body that already names a version (the manifest
+    // exchange keeps its negotiated stamp) is left exactly as it is; a
+    // body that is not JSON or not object-shaped passes through
+    // untouched (fail-soft: the envelope never invents a parse failure
+    // the route did not make, and non-object bodies keep their shape).
+    let body: std::borrow::Cow<[u8]> = if ctype.starts_with("application/json") {
+        match serde_json::from_slice::<Value>(body) {
+            Ok(value) => match serde_json::to_vec(&spiral_core::contract::seal(value)) {
+                Ok(sealed) => std::borrow::Cow::Owned(sealed),
+                Err(_) => std::borrow::Cow::Borrowed(body),
+            },
+            Err(_) => std::borrow::Cow::Borrowed(body),
+        }
+    } else {
+        std::borrow::Cow::Borrowed(body)
+    };
     let reason = match code {
         200 => "OK",
         400 => "Bad Request",
@@ -1131,7 +1150,7 @@ fn send_extra(code: u16, body: &[u8], ctype: &str, extra_headers: &str) -> Vec<u
         extra_headers,
     );
     let mut out = head.into_bytes();
-    out.extend_from_slice(body);
+    out.extend_from_slice(&body);
     out
 }
 
@@ -2006,13 +2025,26 @@ fn api_trigger_create(options: &Options, request: &Request) -> Vec<u8> {
         Ok(fields) => fields,
         Err(response) => return response,
     };
+    // The versioned-body gate (issue #292): the envelope check, the
+    // named fields, and the opaque extensions in one classification,
+    // before any effect.
+    let classified = match contract_gate("/api/triggers", fields) {
+        Ok(classified) => classified,
+        Err(refusal) => {
+            return json(
+                refusal.code,
+                json!({"ok": false, "error": refusal.error, "message": refusal.message}),
+            )
+        }
+    };
+    let fields = classified.fields;
     let Some(id) = fields.get("id").and_then(Value::as_str) else {
         return json(
             400,
             json!({"ok": false, "error": "bad_body", "message": "id is required"}),
         );
     };
-    let rule = match trigger_rule_of(&fields, id) {
+    let mut rule = match trigger_rule_of(&fields, id) {
         Ok(rule) => rule,
         Err(message) => {
             return json(
@@ -2021,6 +2053,9 @@ fn api_trigger_create(options: &Options, request: &Request) -> Vec<u8> {
             )
         }
     };
+    // The body's opaque extensions ride the stored rule verbatim
+    // (issue #292) — accepted and persisted, never stripped.
+    rule.extensions = classified.extensions;
     match trigger_state::add_rule(&home, &rule) {
         Ok(Some(stored)) => json(201, json!({"ok": true, "created": true, "rule": &stored})),
         Ok(None) => json(
@@ -2106,6 +2141,19 @@ fn api_trigger_update(options: &Options, request: &Request) -> Vec<u8> {
         Ok(fields) => fields,
         Err(response) => return response,
     };
+    // The versioned-body gate (issue #292): the envelope check, the
+    // named fields, and the opaque extensions in one classification,
+    // before any effect.
+    let classified = match contract_gate("/api/triggers/update", fields) {
+        Ok(classified) => classified,
+        Err(refusal) => {
+            return json(
+                refusal.code,
+                json!({"ok": false, "error": refusal.error, "message": refusal.message}),
+            )
+        }
+    };
+    let fields = classified.fields;
     let Some(id) = fields.get("id").and_then(Value::as_str) else {
         return json(
             400,
@@ -2120,6 +2168,14 @@ fn api_trigger_update(options: &Options, request: &Request) -> Vec<u8> {
                 json!({"ok": false, "error": "bad_rule", "message": message}),
             )
         }
+    };
+    // The body is the whole statement of its extensions (issue #292):
+    // the classified map carries over verbatim — the update answers
+    // with exactly what the body carried, the empty map of an
+    // extension-free patch included.
+    let patch = trigger_state::RulePatch {
+        extensions: Some(classified.extensions),
+        ..patch
     };
     match trigger_state::update_rule(&home, id, &patch) {
         Ok(Some(updated)) => json(200, json!({"ok": true, "updated": true, "rule": &updated})),
@@ -2157,6 +2213,19 @@ fn api_trigger_delete(options: &Options, request: &Request) -> Vec<u8> {
         Ok(fields) => fields,
         Err(response) => return response,
     };
+    // The versioned-body gate (issue #292): the delete's envelope check
+    // and named/extension split. A delete has no record for extensions
+    // to ride — the gate's job here is the version contract itself.
+    let classified = match contract_gate("/api/triggers/delete", fields) {
+        Ok(classified) => classified,
+        Err(refusal) => {
+            return json(
+                refusal.code,
+                json!({"ok": false, "error": refusal.error, "message": refusal.message}),
+            )
+        }
+    };
+    let fields = classified.fields;
     let Some(id) = fields.get("id").and_then(Value::as_str) else {
         return json(
             400,
@@ -3849,7 +3918,20 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
         None
     } else {
         match serde_json::from_slice::<Value>(&request.body) {
-            Ok(Value::Object(map)) => Some(map),
+            Ok(Value::Object(map)) => {
+                // The versioned-body gate (issue #292): the envelope
+                // check and the named/extension split, before effect.
+                let classified = match contract_gate("/api/runs/retry", map) {
+                    Ok(classified) => classified,
+                    Err(refusal) => {
+                        return json(
+                            refusal.code,
+                            serde_json::json!({"error": refusal.error, "message": refusal.message}),
+                        )
+                    }
+                };
+                Some((classified.fields, classified.extensions))
+            }
             Ok(_) => None,
             Err(_) => {
                 return json(
@@ -3860,14 +3942,16 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
             }
         }
     };
-    let note = body.as_ref().and_then(|map| {
-        map.get("note")
+    let note = body.as_ref().and_then(|(fields, _)| {
+        fields
+            .get("note")
             .and_then(Value::as_str)
             .filter(|note| !note.trim().is_empty())
             .map(|note| note.trim().chars().take(200).collect::<String>())
     });
-    let follow_up = body.as_ref().and_then(|map| {
-        map.get(spiral_core::retry::FOLLOW_UP_ATTR)
+    let follow_up = body.as_ref().and_then(|(fields, _)| {
+        fields
+            .get(spiral_core::retry::FOLLOW_UP_ATTR)
             .and_then(Value::as_str)
             .filter(|text| !text.trim().is_empty())
             .map(|text| text.trim().chars().take(1000).collect::<String>())
@@ -3935,6 +4019,11 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
                     spiral_core::retry::FOLLOW_UP_ATTR.into(),
                     serde_json::json!(follow_up),
                 );
+            }
+            // The body's opaque extensions ride the recorded retry
+            // (issue #292): one `attrs` entry, verbatim.
+            if let Some((_, extensions)) = &body {
+                record_extensions(&mut attrs, extensions);
             }
             let span = Span::new(
                 span_id("spiral", &format!("retry:{key}:{}:{now}", plan.of_run)),
@@ -4029,29 +4118,46 @@ fn api_force_start(
                 "message": "the request body is over the force-start endpoint's size cap"}),
         );
     }
-    let body: Option<serde_json::Map<String, Value>> = if request.body.is_empty() {
+    let body: Option<(
+        serde_json::Map<String, Value>,
+        serde_json::Map<String, Value>,
+    )> = if request.body.is_empty() {
         None
     } else {
         match serde_json::from_slice::<Value>(&request.body) {
-            Ok(Value::Object(map)) => Some(map),
+            Ok(Value::Object(map)) => {
+                // The versioned-body gate (issue #292): the envelope
+                // check and the named/extension split, before
+                // effect.
+                let classified = match contract_gate("/api/runs/force-start", map) {
+                    Ok(classified) => classified,
+                    Err(refusal) => {
+                        return json(
+                            refusal.code,
+                            serde_json::json!({"error": refusal.error, "message": refusal.message}),
+                        )
+                    }
+                };
+                Some((classified.fields, classified.extensions))
+            }
             Ok(_) | Err(_) => {
                 return json(
                     400,
                     serde_json::json!({"error": "bad_body",
-                        "message": "the force-start body must be empty or one JSON object"}),
+                            "message": "the force-start body must be empty or one JSON object"}),
                 )
             }
         }
     };
     let note = body
         .as_ref()
-        .and_then(|map| map.get("note"))
+        .and_then(|(fields, _)| fields.get("note"))
         .and_then(Value::as_str)
         .filter(|note| !note.trim().is_empty())
         .map(|note| note.trim().chars().take(200).collect::<String>());
     let operator = body
         .as_ref()
-        .and_then(|map| map.get("operator"))
+        .and_then(|(fields, _)| fields.get("operator"))
         .and_then(Value::as_str)
         .unwrap_or(spiral_core::force_start::DEFAULT_OPERATOR);
     // The item ref in canonical spelling governs (the same text decodes
@@ -4113,8 +4219,13 @@ fn api_force_start(
         Ok(()) => {
             // The queue signal: one new span, linked to the same work
             // item — nothing on file is rewritten.
-            let span =
+            let mut span =
                 spiral_core::force_start::force_start_span(&item, now, operator, note.as_deref());
+            // The body's opaque extensions ride the recorded manual run
+            // (issue #292): one `attrs` entry, verbatim.
+            if let Some((_, extensions)) = &body {
+                record_extensions(&mut span.attrs, extensions);
+            }
             match store.append(&span) {
                 Ok(_) => json(
                     200,
@@ -4425,6 +4536,202 @@ fn review_factory() -> Option<(spiral_core::factory::Factory, String)> {
     spiral_store::factory_files::load_factory(std::path::Path::new("."))
         .ok()
         .map(|(factory, _, version)| (factory, version))
+}
+
+// ------------------------------------------------ contract negotiation (#292)
+
+/// A versioned-request gate refusal (issue #292): the status, the
+/// stable error code, and the message the route family's body builder
+/// replies with — `ok`-shaped for the trigger routes, `error`-shaped
+/// for the store routes.
+struct ContractRefusal {
+    code: u16,
+    error: &'static str,
+    message: String,
+}
+
+/// The versioned-request gate (issue #292): classify one parsed request
+/// body against its route's registered schema — the envelope's version
+/// check, the named fields, and the opaque extensions. The unsupported
+/// and invalid versions refuse before any effect (a capability
+/// mismatch the client can read, never a silent drop).
+fn contract_gate(
+    route: &str,
+    fields: serde_json::Map<String, Value>,
+) -> Result<spiral_core::contract::ClassifiedBody, ContractRefusal> {
+    match spiral_core::contract::classify_body(fields, route) {
+        Ok(classified) => Ok(classified),
+        Err(spiral_core::contract::SchemaError::Unsupported {
+            requested,
+            supported,
+        }) => Err(ContractRefusal {
+            code: 400,
+            error: "schema_version",
+            message: format!(
+                "this server speaks the schema at most version {supported}; the request asked \
+                 for {requested} (GET /api/manifest names what this build speaks)"
+            ),
+        }),
+        Err(spiral_core::contract::SchemaError::Invalid(value)) => Err(ContractRefusal {
+            code: 400,
+            error: "schema_version",
+            message: format!(
+                "schema_version must be a positive integer the server supports; the body named \
+                 {value}"
+            ),
+        }),
+        Err(spiral_core::contract::SchemaError::UnknownRoute(route)) => Err(ContractRefusal {
+            code: 500,
+            error: "schema_registry",
+            message: format!("no schema registry entry for {route}"),
+        }),
+    }
+}
+
+/// The extensions entry a record carries (issue #292): the request's
+/// opaque extensions ride the recorded span as one `attrs` entry,
+/// verbatim — and only when the body carried at least one, so a
+/// pre-#292 client's records stay byte-shape-identical to the
+/// pre-#292 ones.
+fn record_extensions(
+    attrs: &mut serde_json::Map<String, Value>,
+    extensions: &serde_json::Map<String, Value>,
+) {
+    if !extensions.is_empty() {
+        attrs.insert(
+            spiral_core::contract::EXTENSIONS_FIELD.to_string(),
+            serde_json::json!(extensions),
+        );
+    }
+}
+
+/// The server side of the manifest exchange (issue #292): the
+/// capability manifest of this build — the contract pieces it speaks
+/// plus the factory's modes and budgets as capability flags. A factory
+/// that cannot be read folds to the minimal manifest: this is a
+/// capability advertisement, fail-soft by construction, never a
+/// load-time failure.
+fn server_manifest() -> spiral_core::contract::CapabilityManifest {
+    let factory = review_factory().map(|(factory, _)| factory);
+    spiral_core::contract::CapabilityManifest::from_factory("spiral-serve", factory.as_ref())
+}
+
+/// `GET /api/manifest` (issue #292): this build's capability manifest
+/// — the schema version, the contract pieces, and the factory's
+/// capabilities and budgets. `null`-free JSON, sealed with the
+/// envelope like every response.
+fn api_manifest_get(_options: &Options) -> Vec<u8> {
+    match serde_json::to_vec(&server_manifest()) {
+        Ok(body) => send(200, &body, "application/json; charset=utf-8"),
+        // The manifest derives from serialisable structures; this arm
+        // is the defensive answer, in the route family's error shape.
+        Err(_) => send(
+            500,
+            b"{\"error\": \"manifest\", \"message\": \"the manifest could not be serialised\"}",
+            "application/json; charset=utf-8",
+        ),
+    }
+}
+
+/// `POST /api/manifest` (issue #292): the schema handshake — the
+/// client's capability manifest in, the negotiated common ground out:
+/// the version both sides answer each other at, the capabilities they
+/// share, per route the optional fields a request may carry, and the
+/// client flags this server does not speak (`unsupported`) — a visible
+/// mismatch, never a silent drop. The body's keys outside the manifest
+/// schema ride the reply's `extensions` echo, verbatim. No state
+/// changes: the read scope governs this POST.
+fn api_manifest_handshake(request: &Request) -> Vec<u8> {
+    if request.too_large {
+        return send(
+            413,
+            b"{\"error\": \"body_too_large\", \"message\": \"the request body is over the \
+             manifest endpoint's size cap\"}",
+            "application/json; charset=utf-8",
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return send(
+                400,
+                b"{\"error\": \"bad_body\", \"message\": \"the manifest body must be one JSON \
+                 object\"}",
+                "application/json; charset=utf-8",
+            )
+        }
+    };
+    // The client manifest, read field by field — the manual read keeps
+    // the body's unknown keys in hand for the reply's extensions echo,
+    // instead of refusing them the way a plain derive would.
+    let capabilities: std::collections::BTreeSet<String> = body
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut optional_fields = std::collections::BTreeMap::new();
+    if let Some(routes) = body.get("optional_fields").and_then(Value::as_object) {
+        for (route, fields) in routes {
+            let named: std::collections::BTreeSet<String> = fields
+                .as_array()
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !named.is_empty() {
+                optional_fields.insert(route.clone(), named);
+            }
+        }
+    }
+    let client = spiral_core::contract::CapabilityManifest {
+        component: body
+            .get("component")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown-client")
+            .to_string(),
+        schema_version: body
+            .get("schema_version")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        capabilities,
+        optional_fields,
+    };
+    // The extensions echo (issue #292): the body's keys outside the
+    // manifest schema, verbatim — present in the reply only when the
+    // body carried any, so the plain handshake reply stays stable.
+    let extensions: serde_json::Map<String, Value> = body
+        .iter()
+        .filter(|(key, _)| !spiral_core::contract::MANIFEST_SCHEMA_FIELDS.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let server = server_manifest();
+    let deal = spiral_core::contract::negotiate(&server, &client);
+    let mut reply = serde_json::json!({
+        "schema_version": deal.schema_version,
+        "server": server,
+        "client": client,
+        "negotiated": deal,
+    });
+    if !extensions.is_empty() {
+        if let Value::Object(fields) = &mut reply {
+            fields.insert("extensions".to_string(), serde_json::json!(extensions));
+        }
+    }
+    send(
+        200,
+        reply.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
 }
 
 /// GET /api/reviews (issue #129): the review rounds and decisions read
@@ -4982,6 +5289,19 @@ fn api_review_decision(options: &Options, request: &Request) -> Vec<u8> {
             )
         }
     };
+    // The versioned-body gate (issue #292): the envelope check and the
+    // named/extension split, before any gate validation or record.
+    let classified = match contract_gate("/api/reviews", body) {
+        Ok(classified) => classified,
+        Err(refusal) => {
+            return json(
+                refusal.code,
+                serde_json::json!({"error": refusal.error, "message": refusal.message}),
+            )
+        }
+    };
+    let body = classified.fields;
+    let review_extensions = classified.extensions;
     let field_of = |name: &str| -> Option<String> {
         body.get(name)
             .and_then(Value::as_str)
@@ -5084,14 +5404,18 @@ fn api_review_decision(options: &Options, request: &Request) -> Vec<u8> {
     ) {
         Ok(()) => {
             let now = system_now_f64();
-            spiral_core::review::span_review_decision(
+            let mut span = spiral_core::review::span_review_decision(
                 lifecycle::iso(Some(now)).unwrap_or_default().as_str(),
                 &item,
                 &factory_version,
                 decision,
                 &reviewer,
                 token.as_deref().unwrap_or_default(),
-            )
+            );
+            // The body's opaque extensions ride the recorded decision
+            // (issue #292): one `attrs` entry, verbatim.
+            record_extensions(&mut span.attrs, &review_extensions);
+            span
         }
         Err(rejection) => {
             let (code, error, message) = match rejection {
@@ -6771,9 +7095,10 @@ fn confirm_request(
 /// drops this default and makes the presented scopes govern instead.
 pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// The loopback console's scopes: every read of the shipped dashboard
-/// plus its retry button, the real-time stream, and the provenance
-/// fields the work-item cards render.
-pub const DASHBOARD_SCOPES: [&str; 31] = [
+/// plus its retry button, the real-time stream, the provenance fields
+/// the work-item cards render, and the API contract's manifest
+/// (issue #292).
+pub const DASHBOARD_SCOPES: [&str; 32] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -6834,6 +7159,9 @@ pub const DASHBOARD_SCOPES: [&str; 31] = [
     // The stage-action console (issue #188): the dashboard's stage
     // verbs move items through the catalog's guarded move and merge.
     "write:stage",
+    // The API contract's console (issue #292): the dashboard reads the
+    // capability manifest and drives the schema handshake.
+    "read:manifest",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -6894,13 +7222,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/actions") => resource_route("actions"), // issue #207
         ("GET", "/api/triggers") => resource_route("triggers"), // issue #131
         ("GET", "/api/reviews") => resource_route("reviews"), // issue #129
+        // The capability manifest (issue #292): the read that names
+        // what this build speaks, and — at its POST twin — the
+        // handshake that negotiates the common ground.
+        ("GET", "/api/manifest") => resource_route("manifest"),
         ("GET", "/api/merge_gate") => resource_route("merge_gate"), // issue #235
         ("GET", "/api/scheduling") => resource_route("scheduling"), // issue #242
-        ("GET", "/api/dora") => resource_route("dora"),       // issue #239
+        ("GET", "/api/dora") => resource_route("dora"),             // issue #239
         ("GET", "/api/integrations") => resource_route("integrations"), // issue #209
-        ("GET", "/api/sessions") => resource_route("sessions"), // issue #149
-        ("GET", "/api/batch") => resource_route("batch"),     // issue #264
-        ("GET", "/api/pipelines") => resource_route("pipelines"), // issue #206
+        ("GET", "/api/sessions") => resource_route("sessions"),     // issue #149
+        ("GET", "/api/batch") => resource_route("batch"),           // issue #264
+        ("GET", "/api/pipelines") => resource_route("pipelines"),   // issue #206
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
         ("GET", "/api/stream") => {
@@ -6920,6 +7252,18 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         }
         _ => {
             if method == "POST" {
+                // The schema handshake (issue #292): the manifest
+                // exchange performs no write — the read scope governs
+                // the POST, exactly like its GET twin.
+                if path == "/api/manifest" {
+                    return Some(RoutePermission {
+                        action: "read",
+                        resource: "manifest",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 // The trigger rules' CRUD (issue #131): one write
                 // resource, item-less (the body names the rule id).
                 if path == "/api/triggers"
@@ -8034,6 +8378,12 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         } else if path == "/api/pipelines/delete" {
             api_pipeline_delete(options, &request)
         }
+        // The schema handshake (issue #292): the client's manifest in,
+        // the negotiated common ground out — a read-shaped POST, the
+        // manifest route never writes.
+        else if path == "/api/manifest" {
+            api_manifest_handshake(&request)
+        }
         // The model-source switch's writes (issue #199): the confirm
         // (the atomic transaction) and the rollback (the saved
         // snapshot's restore), beside the preview POST — it plans and
@@ -8150,6 +8500,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_task_chat_get(options, &item) // issue #187
     } else if path == "/api/triggers" {
         api_triggers(options) // issue #131
+    } else if path == "/api/manifest" {
+        api_manifest_get(options) // issue #292: the capability manifest
     } else if path == "/api/batch" {
         api_batch_list(options) // issue #264
     } else if path == "/api/pipelines" {

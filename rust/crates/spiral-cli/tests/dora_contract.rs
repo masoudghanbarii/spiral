@@ -187,9 +187,13 @@ fn http_dora_serves_the_weekly_rows_and_their_narrowing() {
     assert_eq!(soft["rows"].as_array().unwrap().len(), 2);
 
     // The parity acceptance item: the payload module returns the same
-    // numbers the route serves for the same store.
+    // numbers the route serves for the same store. The HTTP body
+    // carries the response envelope (issue #292) on top — removed
+    // here, the envelope being the transport's, not the module's.
     let payload = dora_payload(home.to_str().unwrap(), None, None, None).unwrap();
-    assert_eq!(payload, api, "payload module vs GET /api/dora");
+    let mut sealed = payload.clone();
+    sealed["schema_version"] = serde_json::json!(1);
+    assert_eq!(sealed, api, "payload module vs GET /api/dora");
     let _ = fs::remove_dir_all(&home);
 }
 

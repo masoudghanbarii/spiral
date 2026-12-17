@@ -225,6 +225,15 @@ pub struct Span {
     /// never silently swallowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_context: Option<RunContext>,
+    /// The keys a future schema version names beyond this build's field
+    /// set (issue #292): captured verbatim on parse, re-emitted on
+    /// write — an older build reading a newer trace round-trips the
+    /// fields it does not know, never silently dropping one into a
+    /// rewrite. Empty (and not serialized) on every record this build
+    /// wrote: the field is the forward-compatibility gate, not an
+    /// extension point for request bodies (those ride `attrs`).
+    #[serde(default, flatten, skip_serializing_if = "Map::is_empty")]
+    pub extensions: Map<String, serde_json::Value>,
 }
 
 /// The FNV-1a 64-bit offset basis; `span_id("", "")` is this value.
@@ -309,6 +318,7 @@ impl Span {
             created_by_run: None,
             created_by_automation: None,
             run_context: None,
+            extensions: Map::new(),
         }
     }
 

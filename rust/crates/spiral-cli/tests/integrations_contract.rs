@@ -248,7 +248,14 @@ fn the_payload_module_matches_what_the_routes_serve() {
     let port = serve(&home, None);
     let (_, from_route) = get(port, "/api/integrations");
     let from_module = integrations_payload(&home, None).unwrap();
-    assert_eq!(from_route, from_module);
+    // The route's body carries the sealed response envelope (issue
+    // #292) on top of the shared payload — the parity is of the
+    // payload, so the transport's stamp comes off.
+    let mut exposed = from_route;
+    if let serde_json::Value::Object(fields) = &mut exposed {
+        fields.remove("schema_version");
+    }
+    assert_eq!(exposed, from_module);
     let (_, _, text_from_route) = get_raw(port, "/metrics");
     let text_from_module = metrics_exposition(&home).unwrap();
     assert_eq!(text_from_route, text_from_module);
