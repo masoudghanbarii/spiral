@@ -90,6 +90,32 @@ impl Shell {
         let (msgs_tx, msgs) = mpsc::channel();
         let home = spiral_store::trace::spiral_home();
 
+        // The guarded store initialization (issue #290): where a store
+        // home already stands, open it and run the schema migrations
+        // under startup recovery — a stale schema (a home an older
+        // build wrote) is classified, backed up and rebuilt exactly
+        // once, so the window opens where the bare open would leave a
+        // crash. A first launch with no home yet skips the guard
+        // entirely: the app must not create anything in `$SPIRAL_HOME`
+        // as a side effect of merely starting, and the reader thread's
+        // `open_if_present` below reads an absent traces/ as an empty
+        // fleet. A failure here is logged, never a crash: the reader
+        // thread answers an unreadable store with what it can read.
+        if home.join("traces").exists() {
+            match spiral_store::startup_recovery::guarded_open(&home) {
+                Ok(startup) => {
+                    if let Some(report) = startup.recovered {
+                        eprintln!(
+                            "spiral: store schema recovered; the old home is at {}; salvaged {} items",
+                            report.backup.display(),
+                            report.salvaged.len()
+                        );
+                    }
+                }
+                Err(e) => eprintln!("spiral: store unavailable at startup: {e}"),
+            }
+        }
+
         let reader_home = home.clone();
         std::thread::Builder::new()
             .name("spiral-app:store-reader".into())

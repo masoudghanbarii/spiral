@@ -27,6 +27,7 @@ pub mod setup_store;
 pub mod stage_actions;
 pub mod stage_history;
 pub mod stage_index;
+pub mod startup_recovery;
 pub mod switch_store;
 pub mod sync;
 pub mod sync_plan;

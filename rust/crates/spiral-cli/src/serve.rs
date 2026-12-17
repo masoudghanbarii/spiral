@@ -984,6 +984,39 @@ impl AgentDashboard {
         }
         let listener = TcpListener::bind((bind.as_str(), port as u16))
             .map_err(|e| StartError::OSError(format!("{}", e)))?;
+        // The guarded store initialization (issue #290): where a store
+        // home already stands (an explicitly configured one — the
+        // deployment exports SPIRAL_HOME; an empty option means the
+        // store is opened lazily per request, exactly as before),
+        // open it and run the schema migrations under startup
+        // recovery — a stale schema is classified, backed up and
+        // rebuilt exactly once, so the daemon serves where the bare
+        // open would leave it down. A failure is logged, never a
+        // refusal to serve: the degraded routes read what they can.
+        if !bound_opts.home.is_empty() {
+            let store_home = std::path::PathBuf::from(&bound_opts.home);
+            if store_home.join("traces").exists() {
+                match spiral_store::startup_recovery::guarded_open(&store_home) {
+                    Ok(startup) => {
+                        if let Some(report) = startup.recovered {
+                            eprintln!(
+                                "spiral serve: startup-recovery: {}",
+                                serde_json::json!({
+                                    "reset": true,
+                                    "original_error": report.original_error,
+                                    "backup": report.backup.display().to_string(),
+                                    "salvaged": report.salvaged,
+                                    "salvage_errors": report.salvage_errors,
+                                })
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("spiral serve: store initialization failed: {e}");
+                    }
+                }
+            }
+        }
         Ok(AgentDashboard {
             listener,
             options: Arc::new(bound_opts),
