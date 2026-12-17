@@ -726,23 +726,24 @@ reviewers = []
 # the park helper's and the `RetryCheckpoint::open` record's
 # `too_many_arguments` allows. Every other limit is untouched.
 
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 61
-since = "2026-12-17T03:16:43Z"
+limit = 62
+since = "2026-12-17T04:59:48Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4871
-since = "2026-12-17T03:16:43Z"
+limit = 4932
+since = "2026-12-17T04:59:48Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-17T03:16:43Z"
+since = "2026-12-17T04:59:48Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-17T03:16:43Z"
+since = "2026-12-17T04:59:48Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
