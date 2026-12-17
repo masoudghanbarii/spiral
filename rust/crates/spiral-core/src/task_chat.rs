@@ -646,6 +646,7 @@ fn status_word(status: RunStatus) -> &'static str {
         RunStatus::Interrupted => "interrupted",
         RunStatus::Split => "split",
         RunStatus::NoChangeNeeded => "no_change_needed",
+        RunStatus::Checkpoint => "checkpoint",
         RunStatus::Failed => "failed",
     }
 }

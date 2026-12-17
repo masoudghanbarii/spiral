@@ -152,10 +152,14 @@ pub fn group_of(state: ItemState) -> StateGroup {
         ItemState::Building | ItemState::Verifying => StateGroup::Running,
         // The review gate (issue #129): waiting on a human, not moving.
         // A split (issue #217) waits for the rest of the work the same
-        // way — a partial run is not done and not failed.
-        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending | ItemState::Partial => {
-            StateGroup::Waiting
-        }
+        // way — a partial run is not done and not failed. A checkpoint
+        // pause (issue #160) waits the same wait — on the human's
+        // answer, not moving.
+        ItemState::Seen
+        | ItemState::Queued
+        | ItemState::ReviewPending
+        | ItemState::Partial
+        | ItemState::AwaitingInput => StateGroup::Waiting,
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
@@ -883,6 +887,7 @@ fn outcome_word(outcome: Outcome) -> &'static str {
         Outcome::Interrupted => "interrupted",
         Outcome::Split => "split",
         Outcome::NoChangeNeeded => "no changes needed",
+        Outcome::Checkpoint => "paused for input",
         Outcome::Failed => "failed",
     }
 }
@@ -3435,8 +3440,14 @@ fn step_selection(state: &mut AppState, direction: isize) {
 pub fn glyph(state: ItemState) -> &'static str {
     match state {
         ItemState::Building | ItemState::Verifying => "●",
-        // A split (issue #217) waits for the rest of its work.
-        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending | ItemState::Partial => "○",
+        // A split (issue #217) waits for the rest of its work; a
+        // checkpoint pause (issue #160) waits the review gate's wait —
+        // on the human's answer.
+        ItemState::Seen
+        | ItemState::Queued
+        | ItemState::ReviewPending
+        | ItemState::Partial
+        | ItemState::AwaitingInput => "○",
         // An archived item (issue #189) is shelved, not failing: the
         // settled glyph, the same one the done states paint.
         ItemState::Archived => "✓",
@@ -3660,7 +3671,7 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 14] = [
+    const ALL_STATES: [ItemState; 17] = [
         ItemState::Seen,
         ItemState::Queued,
         ItemState::Building,
@@ -3674,6 +3685,9 @@ mod tests {
         ItemState::Failed,
         ItemState::Parked,
         ItemState::RolledBack,
+        ItemState::Interrupted,
+        ItemState::Partial,
+        ItemState::AwaitingInput,
         ItemState::Archived,
     ];
 
@@ -3808,7 +3822,14 @@ mod tests {
                 "○" => assert!(
                     matches!(
                         state,
-                        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending
+                        ItemState::Seen
+                            | ItemState::Queued
+                            | ItemState::ReviewPending
+                            // A split (issue #217) waits for the rest of
+                            // its work; a checkpoint pause (issue #160)
+                            // waits the same wait — on the human's answer.
+                            | ItemState::Partial
+                            | ItemState::AwaitingInput
                     ),
                     "○ is only for waiting states, saw {state:?}"
                 ),
@@ -3829,7 +3850,12 @@ mod tests {
                 "⚡" => assert!(
                     matches!(
                         state,
-                        ItemState::Failed | ItemState::Parked | ItemState::RolledBack
+                        // An interrupted run (issue #217) needs the
+                        // operator the same way a failure does.
+                        ItemState::Failed
+                            | ItemState::Parked
+                            | ItemState::RolledBack
+                            | ItemState::Interrupted
                     ),
                     "⚡ is only for attention states, saw {state:?}"
                 ),
@@ -4791,6 +4817,7 @@ mod tests {
             Outcome::Interrupted | Outcome::NoChangeNeeded | Outcome::Split => {
                 unreachable!("the folded run below is failed")
             }
+            Outcome::Checkpoint => unreachable!("the folded run below is failed"),
             Outcome::Failed => "failed",
         };
         assert_eq!(group_header(&groups[0], &cards), format!("Run 11 · {word}"));
@@ -4887,6 +4914,7 @@ mod tests {
                     Outcome::Interrupted | Outcome::NoChangeNeeded | Outcome::Split => {
                         unreachable!("the folded run below is failed")
                     }
+                    Outcome::Checkpoint => unreachable!("the folded run below is failed"),
                     Outcome::Failed => "failed",
                 }
             )

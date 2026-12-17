@@ -407,6 +407,9 @@ pub enum Phase {
     Done,
     /// The run failed (failure shape).
     Fail,
+    /// The run paused for human input at its checkpoint (issue #160)
+    /// — the question the resume answers.
+    Checkpoint,
 }
 
 impl Phase {
@@ -420,6 +423,7 @@ impl Phase {
             Phase::Summary => "summary",
             Phase::Done => "done",
             Phase::Fail => "fail",
+            Phase::Checkpoint => "checkpoint",
         }
     }
 
@@ -435,6 +439,7 @@ impl Phase {
             "summary" => Phase::Summary,
             "done" => Phase::Done,
             "fail" => Phase::Fail,
+            "checkpoint" => Phase::Checkpoint,
             _ => return None,
         })
     }
@@ -449,6 +454,7 @@ impl Phase {
             Phase::Summary => "✅",
             Phase::Done => "🏁",
             Phase::Fail => "❌",
+            Phase::Checkpoint => "⏸",
         }
     }
 }
@@ -1046,6 +1052,138 @@ pub fn run_finished_span(
     )
 }
 
+/// The mid-step human input checkpoint's own record (issue #160): the
+/// agent's pause — one span kind, four states — `checkpoint` (the
+/// pause, item `Building` → `AwaitingInput`), `checkpoint_resumed`
+/// (the resume, `AwaitingInput` → `Building`),
+/// `checkpoint_cancelled` and `checkpoint_expired` (the pause ends
+/// failed, `AwaitingInput` → `Failed`).
+///
+/// Routed like the run spans: `run` → run, `repo`/`issue` → item.
+/// The pause's `attrs` keep the token (the record's key), the
+/// question and position the agent asked, and the optional worktree
+/// and deadline the record carries.
+///
+/// Pure: takes data and returns data — no I/O, no clock, no spawning.
+#[allow(clippy::too_many_arguments)]
+pub fn checkpoint_span(
+    item: &ItemRef,
+    run: u64,
+    token: &str,
+    request: &crate::checkpoint::CheckpointRequest,
+    worktree: Option<&str>,
+    deadline: Option<&str>,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("token".into(), json!(token));
+    attrs.insert("question".into(), json!(request.question));
+    attrs.insert("position".into(), json!(request.position));
+    if let Some(worktree) = worktree {
+        attrs.insert("worktree".into(), json!(worktree));
+    }
+    if let Some(deadline) = deadline {
+        attrs.insert("deadline".into(), json!(deadline));
+    }
+    runner_span(
+        format!("checkpoint:{token}"),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "checkpoint",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The `checkpoint_resumed` span (issue #160): the pause's answer —
+/// the run the resume dispatches, with the answer and position the
+/// prompt received. A paused item moves back to `Building` on this
+/// span alone (one-gate, only from `AwaitingInput`), so a cancelled
+/// or expired pause's resume is a refusal the fold never moves.
+pub fn checkpoint_resumed_span(
+    item: &ItemRef,
+    run: u64,
+    token: &str,
+    answer: &str,
+    position: Option<&str>,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("token".into(), json!(token));
+    attrs.insert("answer".into(), json!(answer));
+    if let Some(position) = position {
+        attrs.insert("position".into(), json!(position));
+    }
+    runner_span(
+        format!("checkpoint_resumed:{token}"),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "checkpoint_resumed",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The `checkpoint_cancelled` span (issue #160): the pause ended
+/// cancelled — a cancelled step does not resume, the item fails in
+/// place (the gates' precedent, only from `AwaitingInput`).
+pub fn checkpoint_cancelled_span(
+    item: &ItemRef,
+    run: u64,
+    token: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("token".into(), json!(token));
+    runner_span(
+        format!("checkpoint_cancelled:{token}"),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "checkpoint_cancelled",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The `checkpoint_expired` span (issue #160): the pause's deadline
+/// passed while it stayed open — the sweep (or a too-late resume)
+/// records it, the anti-forever-pause contract's failure shape, only
+/// from `AwaitingInput`.
+pub fn checkpoint_expired_span(
+    item: &ItemRef,
+    run: u64,
+    token: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("token".into(), json!(token));
+    runner_span(
+        format!("checkpoint_expired:{token}"),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "checkpoint_expired",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The agent's request file read: the sibling
+/// [`CHECKPOINT_FILE`](crate::runner::CHECKPOINT_FILE)'s JSON — the
+/// question, the position and the optional pause timeout. Fail-open:
+/// an unreadable or empty file names no request (`None`), the pause
+/// records with spare wordings instead of never pausing.
+pub fn parse_checkpoint_request(text: &str) -> Option<crate::checkpoint::CheckpointRequest> {
+    serde_json::from_str(text.trim()).ok()
+}
+
 /// `run_elapsed_warning` (issue #41): a run still in flight after
 /// `minutes` whole minutes (the daemon's watchdog kind). Routed:
 /// `run_id` → run, `repo`/`issue` → item. `attrs` keep `minutes`.
@@ -1161,13 +1299,25 @@ pub const EMPTY_RUN_REASON: &str = "empty-run";
 /// failure (issue #177) as before.
 pub const STATUS_FILE: &str = ".spiral-status";
 
-/// The mark's spellings (issue #217): the only contents of
+/// The mark's spellings (issue #217, then #160): the contents of
 /// [`STATUS_FILE`] the runner honors — a `split` (the run delivered
-/// only its portion of work divided across runs) or a
-/// `no_change_needed` (the issue needed no code change). Anything else
-/// in the file reads as no mark at all.
+/// only its portion of work divided across runs), a
+/// `no_change_needed` (the issue needed no code change) or a
+/// `checkpoint` (issue #160, the mid-step human input pause — the
+/// sibling request file carries the words). Anything else in the file
+/// reads as no mark at all.
 pub const STATUS_SPLIT: &str = "split";
 pub const STATUS_NO_CHANGE_NEEDED: &str = "no_change_needed";
+/// The mid-step human input checkpoint (issue #160): the agent's
+/// `.spiral-status` mark naming the run stopped to ask a human a
+/// question — the runner records the pause, saves the
+/// `CheckpointRecord` and releases the slot; a resume answers it.
+pub const STATUS_CHECKPOINT: &str = "checkpoint";
+/// The sibling request file the checkpoint mark names (issue #160):
+/// the question, the pause position and the optional pause timeout,
+/// JSON — the runner reads it off the worktree with the mark, and an
+/// unreadable or missing file fails open (a pause with no words).
+pub const CHECKPOINT_FILE: &str = ".spiral-checkpoint";
 
 // -------------------------------------------------- the fleet sandbox
 // ------------------------------------------------------- configuration

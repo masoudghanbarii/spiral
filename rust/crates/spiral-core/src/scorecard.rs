@@ -63,6 +63,10 @@ pub enum Outcome {
     Interrupted,
     Split,
     NoChangeNeeded,
+    /// The agent's mid-step human input checkpoint (issue #160): the
+    /// run paused to ask a question — a non-failure stop, the pause
+    /// resumes in a later run.
+    Checkpoint,
     Failed,
 }
 
@@ -117,7 +121,8 @@ impl OutcomeClassification {
             | Outcome::PermissionDenied
             | Outcome::Interrupted
             | Outcome::Split
-            | Outcome::NoChangeNeeded => (false, true, OutcomeCategory::NonFailureStop),
+            | Outcome::NoChangeNeeded
+            | Outcome::Checkpoint => (false, true, OutcomeCategory::NonFailureStop),
             Outcome::Failed => (true, true, OutcomeCategory::Failure),
         };
         Self {
@@ -675,6 +680,9 @@ fn score_run(
         // ambiguous action is a real failure whatever its agent wrote.
         match finished_status.as_deref() {
             Some("interrupted") | Some("timeout") => Outcome::Interrupted,
+            Some("checkpoint") if !in_run_action_failed && !in_run_action_ambiguous => {
+                Outcome::Checkpoint
+            }
             Some("split") | Some("no_change_needed")
                 if card.ci_red == 0
                     && card.verdicts_failed == 0

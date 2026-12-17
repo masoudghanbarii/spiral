@@ -9,14 +9,16 @@ use serde_json::json;
 use spiral_core::governance::DiffSummary;
 use spiral_core::intake::{queued_span, IntakeJob};
 use spiral_core::lifecycle::iso;
-use spiral_core::runner::{run_log_name, worktree_name};
+use spiral_core::runner::{
+    run_log_name, worktree_name, CHECKPOINT_FILE, STATUS_CHECKPOINT, STATUS_FILE,
+};
 use spiral_core::scheduler::SchedulingConfig;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_exec::agent::{AgentError, AgentExit, AgentRunner, FakeAgentRunner, StepTuning};
 use spiral_exec::github::{FakeGitHub, Issue};
 use spiral_exec::runner::{
     queue_ack_message, queued_ack_comment, reconcile_manual_runs, reconcile_retries, run_one,
-    serve, Current, JobQueue, RunOutcome, RunnerConfig,
+    serve, sweep_expired_checkpoints, Current, JobQueue, RunOutcome, RunnerConfig,
 };
 use spiral_store::trace::TraceStore;
 use spiral_test_timing::{check_headroom, Readiness, ReadinessGate};
@@ -109,6 +111,23 @@ fn queued_onto(store: &TraceStore, job: &IntakeJob, ts: &str) {
     store
         .append(&queued_span(job, ts, "test-factory"))
         .expect("the queued span appends");
+}
+
+/// One hand-built item span (the checkpoint tests' pause
+/// preconditions): `kind` with `run` and `stamp`, the run stage the
+/// runner's own spans carry.
+fn span_at(kind: &str, run: &str, stamp: Option<&str>, attrs: serde_json::Value) -> Span {
+    Span::new(
+        span_id("spiral", &format!("{kind}:{run}:precondition")),
+        stamp.unwrap_or_default().to_string(),
+        Some(item()),
+        run.parse::<u64>().ok(),
+        Stage::Run,
+        kind,
+        "spiral",
+        "test-factory",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
 }
 
 /// The runner home of the tests: one checkout, assignment on, the
@@ -5075,4 +5094,727 @@ fn the_serve_loop_parks_the_item_at_the_refusal_threshold_and_rearms_on_a_shrunk
         4,
         "four start comments: three refused + the re-arming run"
     );
+}
+// ------------------------------------------------- the human input pause
+// ------------------------------------------------------- (issue #160)
+
+/// A unique temp directory standing in for one named worktree.
+fn checkpoint_worktree_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "spiral-mark-{}-{}-{}",
+        label,
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("the worktree stand-in");
+    dir
+}
+
+const PAUSE_REQUEST_TEXT: &str = "{\"question\": \"Which branch should this land on?\", \
+ \"position\": \"deep in the fold\", \"timeout_s\": 3600}";
+
+/// The pause, the slot and the notification (tests 1 and 7 of issue
+/// #160): the agent's own `checkpoint` mark pauses the run — the
+/// finish spells `checkpoint`, the store keeps the durable record,
+/// the fold moves the item to `AwaitingInput`, the comment asks the
+/// question with the resume token — and, the slot's whole contract,
+/// the runner slot is freed in the same pass: the serve loop runs the
+/// next item's build while the first one waits, and the paused one
+/// keeps its label and assignee (claimed, never re-dispatched).
+#[test]
+fn a_checkpoint_mark_pauses_the_run_and_releases_the_slot() {
+    use spiral_core::state::{fold, ItemState};
+    use spiral_store::checkpoint_store::CheckpointStore;
+
+    let ts = iso(Some(0.0)).expect("the stamp");
+    let wt41 = worktree_name(&item(), &ts);
+    let dir = checkpoint_worktree_dir("pause41");
+    std::fs::write(dir.join(STATUS_FILE), STATUS_CHECKPOINT).expect("the mark file");
+    std::fs::write(dir.join(CHECKPOINT_FILE), PAUSE_REQUEST_TEXT).expect("the request file");
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_worktree_mark_dir(&wt41, &dir);
+    let store = store("checkpoint-pause");
+    let cfg = config(&["alpha"]);
+    // The serving line: #41 pauses, #42 completes while #41 waits.
+    let queue = JobQueue::new();
+    let pause_job = job_for(41, 1.0);
+    let next = job_for(42, 2.0);
+    let (pause_run, _) = queue.push(pause_job.clone());
+    let (_next_run, _) = queue.push(next.clone());
+    queued_onto(&store, &pause_job, &ts);
+    queued_onto(&store, &next, &ts);
+    let gh = FakeGitHub::new();
+    {
+        let served = Rc::new(RefCell::new(0u64));
+        let counter = Rc::clone(&served);
+        let mut stop = move || {
+            let mut count = counter.borrow_mut();
+            *count += 1;
+            *count > 2
+        };
+        let mut now = clock(&[]);
+        let ran = serve(
+            &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        );
+        assert_eq!(ran, 2, "both items ran: the pause released the slot");
+    }
+    assert_eq!(agent.build_calls(), 2);
+    let calls = agent.builder_calls();
+    assert_eq!(calls[0].context.issue, 41, "the pausing run went first");
+    assert_eq!(
+        calls[1].context.issue, 42,
+        "the next item acquired the released slot"
+    );
+
+    // The pause's trail: the run's own `checkpoint` span carries the
+    // token, the question, the worktree and the deadline the record
+    // keeps.
+    let spans = store.read_item(&item()).spans;
+    let pause = spans
+        .iter()
+        .find(|span| span.kind == "checkpoint")
+        .expect("the pause span");
+    assert_eq!(pause.run, Some(pause_run));
+    let token = pause.attrs["token"].as_str().expect("the token");
+    assert!(token.starts_with("cp-"), "{token}");
+    assert_eq!(
+        pause.attrs["question"],
+        json!("Which branch should this land on?")
+    );
+    assert_eq!(pause.attrs["worktree"], json!(wt41));
+    assert!(
+        pause.attrs.contains_key("deadline"),
+        "the 3600s window reads"
+    );
+
+    // The durable record: open, the record the resume speaks.
+    let checkpoints = CheckpointStore::open(store.home()).expect("the checkpoint store");
+    let records = checkpoints.list().expect("the listing");
+    assert_eq!(records.len(), 1);
+    let record = &records[0];
+    assert_eq!(record.token, token);
+    assert_eq!(
+        record.status,
+        spiral_core::checkpoint::CheckpointStatus::Open
+    );
+    assert_eq!(
+        record.question_spelling(),
+        "Which branch should this land on?"
+    );
+    assert_eq!(record.worktree.as_deref(), Some(wt41.as_str()));
+    assert!(record.deadline.is_some());
+    assert!(record.deadline_epoch.is_some());
+
+    // The fold: the paused item is `AwaitingInput` — not failed, not
+    // closed. The finish rides the fleet record like the other stop
+    // marks' folds.
+    let mut trail = spans.to_vec();
+    trail.extend(
+        store
+            .fleet_spans()
+            .into_iter()
+            .filter(|span| span.kind == "run_finished" && span.run == Some(pause_run)),
+    );
+    assert_eq!(fold(&trail).state, Some(ItemState::AwaitingInput));
+
+    // The comment (the pause's notification): the question and the
+    // token, plainly — and no done note for the pausing run. The two
+    // runs each leave a start and an end comment.
+    let comments = gh.comments();
+    assert_eq!(comments.len(), 4);
+    assert!(comments[1]
+        .body
+        .starts_with(&format!("⏸ **Issue agent · run {pause_run} · checkpoint**")));
+    assert!(comments[1]
+        .body
+        .contains("Which branch should this land on?"));
+    assert!(comments[1].body.contains(&format!("`{token}`")));
+    assert!(comments[1].body.contains("deep in the fold"));
+    assert!(!comments.iter().any(|comment| comment.repo == REPO
+        && comment.issue == 41
+        && comment.body.contains("· done**")));
+
+    // The claim stands: the pause removed neither the label nor the
+    // assignee — the successor's finish removed its own.
+    assert!(
+        !gh.labels()
+            .iter()
+            .any(|call| call.issue == 41 && !call.added),
+        "the paused item keeps its label: {:?}",
+        gh.labels()
+    );
+    assert!(
+        !gh.assignees()
+            .iter()
+            .any(|call| call.issue == 41 && !call.added),
+        "the paused item keeps its assignee"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The resume (test 4 of issue #160): a job whose payload names an
+/// open record's token and the human's answer resumes the pause from
+/// the recorded position — the same worktree, the prompt riding the
+/// token, the question and the answer, the record closed `resumed`
+/// with the answer, and the item building again.
+#[test]
+fn a_resume_job_continues_the_paused_run_from_its_position() {
+    use spiral_core::checkpoint::{CheckpointRecord, CheckpointRequest, CheckpointStatus};
+    use spiral_core::state::{fold, ItemState};
+    use spiral_store::checkpoint_store::CheckpointStore;
+
+    let store = store("checkpoint-resume");
+    let cfg = config(&["alpha"]);
+    // The record the pause wrote: an open pause, its own worktree.
+    let token = "cp-resume-me";
+    let wt = "issue-41-parked";
+    let open = CheckpointRecord::open(
+        &item(),
+        29,
+        token.into(),
+        &CheckpointRequest {
+            question: "Which branch should this land on?".into(),
+            position: "deep in the fold".into(),
+            timeout_s: None,
+        },
+        "2026-12-10T21:00:00Z",
+        Some(wt.into()),
+        None,
+    );
+    CheckpointStore::open(store.home())
+        .expect("the checkpoint store")
+        .save(&open)
+        .expect("the record saves");
+    // The stand-in worktree the resume reads: created empty — no
+    // mark, no request — the resumed agent finished its work.
+    let dir = checkpoint_worktree_dir("resume41");
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_worktree_mark_dir(wt, &dir);
+    let gh = FakeGitHub::new();
+    let mut resume = job(998.0);
+    resume.payload = Some(json!({
+        "resume": {"token": token, "answer": "the checkpoint branch"}
+    }));
+    // A rising ramp (the trail-order precedent): every span of the
+    // resume run stamps a distinct second, the trail reads append
+    // order.
+    let ramp: Vec<f64> = (0..40).map(|i| 1000.0 + f64::from(i)).collect();
+    let mut now = clock(&ramp);
+
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &resume, 12, None, &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 12,
+            status: "success".into()
+        }
+    );
+    // The prompt: the resume block above the run's own material — the
+    // token, the position, the question and the answer.
+    let call = &agent.builder_calls()[0];
+    assert!(
+        call.prompt
+            .contains(&format!("Resumed checkpoint `{token}`")),
+        "{}",
+        call.prompt
+    );
+    assert!(call.prompt.contains("deep in the fold"));
+    assert!(call.prompt.contains("Which branch should this land on?"));
+    assert!(call.prompt.contains("the checkpoint branch"));
+    // The position the resume stands at: the record's own worktree.
+    assert_eq!(call.worktree, wt);
+    // The trail: the resume span before the resumed run's start, the
+    // finished run a successful one — the fold reads `Answered`.
+    let kinds = item_kinds(&store);
+    // The resume's trail: the run's start stamps the run window's
+    // beginning (earliest), the pause's resume span joins next on
+    // the record's clock — pause story above, run below.
+    let resumed_position = kinds
+        .iter()
+        .position(|kind| kind == "checkpoint_resumed")
+        .expect("the resume span");
+    let started_position = kinds
+        .iter()
+        .position(|kind| kind == "run_started")
+        .expect("the started span");
+    assert!(resumed_position > started_position, "{kinds:?}");
+    let mut trail = store.read_item(&item()).spans.to_vec();
+    trail.extend(
+        store
+            .fleet_spans()
+            .into_iter()
+            .filter(|span| span.kind == "run_finished" && span.run == Some(12)),
+    );
+    assert_eq!(fold(&trail).state, Some(ItemState::Answered));
+    // The record: closed `resumed`, the answer carried.
+    let read = CheckpointStore::open(store.home())
+        .expect("the checkpoint store")
+        .load(token)
+        .expect("the load reads")
+        .expect("the record exists");
+    assert_eq!(read.status, CheckpointStatus::Resumed);
+    assert_eq!(read.answer.as_deref(), Some("the checkpoint branch"));
+    assert!(read.ended_at.is_some());
+
+    // A second answer to the same token is refused (the doubled
+    // answer's guard): the denial, no run, the record unmoved.
+    let mut again = job(997.0);
+    again.payload = Some(json!({
+        "resume": {"token": token, "answer": "an echo"}
+    }));
+    let mut now = clock(&[900.0, 1000.0]);
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &again, 13, None, &mut now,
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: "checkpoint_resumed".into()
+        }
+    );
+    assert_eq!(agent.build_calls(), 1, "the refused resume never ran");
+    let read = CheckpointStore::open(store.home())
+        .expect("the checkpoint store")
+        .load(token)
+        .expect("the load reads")
+        .expect("the record exists");
+    assert_eq!(read.answer.as_deref(), Some("the checkpoint branch"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The cancel and the too-late resume (test 5 of issue #160): a
+/// cancelled step does not resume — the cancel closes the record, the
+/// item fails, and the token's next resume is refused. The deadline's
+/// expiry fails a pause that stayed open past it — the sweep's move —
+/// and the expired token keeps refusing; the sweep repeats honestly.
+#[test]
+fn a_cancelled_or_expired_pause_never_resumes() {
+    use spiral_core::checkpoint::{CheckpointRecord, CheckpointRequest, CheckpointStatus};
+    use spiral_core::state::{fold, ItemState};
+    use spiral_store::checkpoint_store::CheckpointStore;
+
+    // The cancel: a payload naming the token ends the pause.
+    let cancel_store = store("checkpoint-cancel");
+    let cfg = config(&["alpha"]);
+    let token = "cp-cancel-me";
+    let open = CheckpointRecord::open(
+        &item(),
+        29,
+        token.into(),
+        &CheckpointRequest::default(),
+        "2026-12-10T21:00:00Z",
+        None,
+        None,
+    );
+    CheckpointStore::open(cancel_store.home())
+        .expect("the checkpoint store")
+        .save(&open)
+        .expect("the record saves");
+    // The pause's own trail: the paused run started (its span stamps
+    // sit below the cancel's clock), then the run's `checkpoint` span
+    // — the fold the cancel's ending joins reads `AwaitingInput`.
+    cancel_store
+        .append(&span_at(
+            "run_started",
+            "29",
+            iso(Some(800.0)).as_deref(),
+            json!({}),
+        ))
+        .expect("the paused run's start appends");
+    cancel_store
+        .append(&span_at(
+            "checkpoint",
+            "29",
+            iso(Some(801.0)).as_deref(),
+            json!({"token": token}),
+        ))
+        .expect("the pause span appends");
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let gh = FakeGitHub::new();
+    let mut cancel = job(998.0);
+    cancel.payload = Some(json!({"cancel_checkpoint": token}));
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0, 1105.0]);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &cancel_store,
+        &cfg,
+        None,
+        None,
+        &cancel,
+        30,
+        None,
+        &mut now,
+    );
+    assert_eq!(agent.build_calls(), 0, "a cancel never runs");
+    assert!(
+        matches!(outcome, RunOutcome::Denied { .. }),
+        "the cancel denies itself"
+    );
+    // The record: closed `cancelled` — and the trail's span moves the
+    // item the pause held to `Failed`.
+    let read = CheckpointStore::open(cancel_store.home())
+        .expect("the checkpoint store")
+        .load(token)
+        .expect("the load reads")
+        .expect("the record exists");
+    assert_eq!(read.status, CheckpointStatus::Cancelled);
+    assert!(item_kinds(&cancel_store).contains(&"checkpoint_cancelled".to_string()));
+    assert_eq!(
+        fold(&cancel_store.read_item(&item()).spans).state,
+        Some(ItemState::Failed)
+    );
+    // The comment names the cancel.
+    assert!(gh
+        .comments()
+        .last()
+        .expect("the cancel comment")
+        .body
+        .contains("checkpoint was cancelled"));
+
+    // The cancelled token's next resume is refused: a cancelled step
+    // does not resume.
+    let mut resume = job(997.0);
+    resume.payload = Some(json!({
+        "resume": {"token": token, "answer": "too late"}
+    }));
+    let mut now = clock(&[900.0, 1000.0]);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &cancel_store,
+        &cfg,
+        None,
+        None,
+        &resume,
+        31,
+        None,
+        &mut now,
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: "checkpoint_cancelled".into()
+        }
+    );
+    assert_eq!(agent.build_calls(), 0);
+    assert_eq!(agent.builder_calls().len(), 0);
+
+    // The expiry: an open pause past its deadline — the sweep's move.
+    // The record closes `expired`, the `checkpoint_expired` span moves
+    // the item to `Failed`, and the comment names the deadline.
+    let expiry_store = store("checkpoint-expire");
+    let token = "cp-sweep-me";
+    let stale = CheckpointRecord::open(
+        &item(),
+        29,
+        token.into(),
+        &CheckpointRequest {
+            question: "q".into(),
+            position: "p".into(),
+            timeout_s: None,
+        },
+        "2026-12-10T21:00:00Z",
+        None,
+        Some(("2026-12-10T21:10:00Z".into(), 995.0)),
+    );
+    CheckpointStore::open(expiry_store.home())
+        .expect("the checkpoint store")
+        .save(&stale)
+        .expect("the record saves");
+    // The pause's own trail: the paused run started, then the run's
+    // `checkpoint` span — the fold the expiry's ending joins reads
+    // `AwaitingInput`.
+    expiry_store
+        .append(&span_at(
+            "run_started",
+            "29",
+            iso(Some(900.0)).as_deref(),
+            json!({}),
+        ))
+        .expect("the paused run's start appends");
+    expiry_store
+        .append(&span_at(
+            "checkpoint",
+            "29",
+            iso(Some(901.0)).as_deref(),
+            json!({"token": token}),
+        ))
+        .expect("the pause span appends");
+    let gh = FakeGitHub::new();
+    let expired = sweep_expired_checkpoints(&gh, &expiry_store, &cfg, 996.0);
+    assert_eq!(expired, 1);
+    let read = CheckpointStore::open(expiry_store.home())
+        .expect("the checkpoint store")
+        .load(token)
+        .expect("the load reads")
+        .expect("the record exists");
+    assert_eq!(read.status, CheckpointStatus::Expired);
+    assert_eq!(
+        fold(&expiry_store.read_item(&item()).spans).state,
+        Some(ItemState::Failed)
+    );
+    assert!(item_kinds(&expiry_store).contains(&"checkpoint_expired".to_string()));
+    assert!(gh
+        .comments()
+        .last()
+        .expect("the expiry comment")
+        .body
+        .contains("checkpoint expired"));
+
+    // The expired token's next resume is refused — a pause the
+    // deadline passed never resumes, however late the answer.
+    let mut resume = job(996.0);
+    resume.payload = Some(json!({
+        "resume": {"token": token, "answer": "too late"}
+    }));
+    let mut now = clock(&[900.0, 1000.0]);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &expiry_store,
+        &cfg,
+        None,
+        None,
+        &resume,
+        32,
+        None,
+        &mut now,
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: "checkpoint_expired".into()
+        }
+    );
+    assert_eq!(agent.builder_calls().len(), 0);
+
+    // The sweep repeats honestly: a second pass over an all-expired
+    // store records nothing new.
+    let again = sweep_expired_checkpoints(&gh, &expiry_store, &cfg, 997.0);
+    assert_eq!(again, 0);
+    assert_eq!(
+        item_kinds(&expiry_store)
+            .iter()
+            .filter(|kind| **kind == "checkpoint_expired")
+            .count(),
+        1
+    );
+}
+
+/// The scheduler's deferral (test 6 of issue #160): a paused
+/// predecessor (`AwaitingInput` in the fold) blocks its dependent —
+/// the pass defers the dependent with the unresolved-dependencies
+/// reason while the predecessor waits for the human, nothing
+/// dispatches, and the dependent stays in the line.
+#[test]
+fn a_paused_predecessor_defers_its_dependent() {
+    use spiral_core::scheduler::SchedulingConfig;
+    use spiral_core::state::{fold, ItemState};
+
+    let queue = JobQueue::new();
+    let mut cfg = config(&["alpha"]);
+    cfg.scheduling = SchedulingConfig {
+        dependencies: BTreeMap::from([(format!("{REPO}#42"), vec![format!("{REPO}#41")])]),
+        ..SchedulingConfig::default()
+    };
+    let store = store("sched-paused-blocker");
+    let ts = iso(Some(1.0)).expect("the stamp");
+    // The predecessor's pause is already in the store — a paused item
+    // holds no queue entry, it waits for the human.
+    let paused = job_for(41, 1.0);
+    queued_onto(&store, &paused, &ts);
+    // The pause's own trail: the paused run started, then the run's
+    // `checkpoint` span — `Building` → `AwaitingInput`.
+    store
+        .append(&span_at(
+            "run_started",
+            "29",
+            iso(Some(2.0)).as_deref(),
+            json!({}),
+        ))
+        .expect("the paused run's start appends");
+    store
+        .append(&span_at(
+            "checkpoint",
+            "29",
+            iso(Some(3.0)).as_deref(),
+            json!({"token": "cp-earlier"}),
+        ))
+        .expect("the pause span appends");
+    assert_eq!(
+        fold(&store.read_item(&item()).spans).state,
+        Some(ItemState::AwaitingInput)
+    );
+    // The dependent queues and waits on the pause.
+    let dependent = job_for(42, 2.0);
+    queue.push(dependent.clone());
+    queued_onto(&store, &dependent, &ts);
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let served_count = Rc::new(RefCell::new(0u64));
+    let counter = Rc::clone(&served_count);
+    let mut stop = move || {
+        *counter.borrow_mut() += 1;
+        *counter.borrow() > 1
+    };
+    let ramp: Vec<f64> = (0..60).map(|i| 1000.0 + f64::from(i)).collect();
+    let mut now = clock(&ramp);
+
+    let served = serve(
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+    );
+
+    // Nothing ran: the only queued item waits on the pause.
+    assert_eq!(served, 0);
+    assert_eq!(agent.build_calls(), 0);
+    let (remaining, _) = queue.try_pop().expect("the dependent still waits");
+    assert_eq!(remaining.item.to_string(), format!("{REPO}#42"));
+    // The pass's own decision: the deferral names the pause.
+    let decided = decided_spans(&store);
+    assert_eq!(decided.len(), 1, "one changed plan, one span");
+    assert!(decided[0].attrs["deferred"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .any(|entry| entry["item"] == json!(format!("{REPO}#42"))
+            && entry["reason"].as_str().is_some_and(|reason| {
+                reason.contains("unresolved dependencies") && reason.contains(&format!("{REPO}#41"))
+            })));
+}
+
+/// The end-to-end (test 8 of issue #160): one store, two serving
+/// passes — a pausing run, then the resume's run. The item pauses,
+/// the answer arrives, the run resumes from the recorded position and
+/// finishes, and the trail tells the whole story.
+#[test]
+fn a_paused_run_resumes_and_completes_end_to_end() {
+    use spiral_core::state::{fold, ItemState};
+    use spiral_store::checkpoint_store::CheckpointStore;
+
+    let ts = iso(Some(0.0)).expect("the stamp");
+    let dir = checkpoint_worktree_dir("e2e41");
+    std::fs::write(dir.join(STATUS_FILE), STATUS_CHECKPOINT).expect("the mark file");
+    std::fs::write(dir.join(CHECKPOINT_FILE), PAUSE_REQUEST_TEXT).expect("the request file");
+    // The worktree answer is global (`with_worktree_path`, the split
+    // mark's precedent): the runner names its worktree off its own
+    // stamp, the fake answers the same stand-in for any name.
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_worktree_path(&dir);
+    let store = store("checkpoint-e2e");
+    let cfg = config(&["alpha"]);
+    let queue = JobQueue::new();
+    let pause_job = job_for(41, 1.0);
+    let (_pause_run, _) = queue.push(pause_job.clone());
+    queued_onto(&store, &pause_job, &ts);
+    let gh = FakeGitHub::new();
+    {
+        let served = Rc::new(RefCell::new(0u64));
+        let counter = Rc::clone(&served);
+        let mut stop = move || {
+            let mut count = counter.borrow_mut();
+            *count += 1;
+            *count > 1
+        };
+        let ramp: Vec<f64> = (0..60).map(|i| 1000.0 + f64::from(i)).collect();
+        let mut now = clock(&ramp);
+        assert_eq!(
+            serve(&queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false),
+            1
+        );
+    }
+    // The pause held: the item is `AwaitingInput`, the record open.
+    let trail = store.read_item(&item());
+    eprintln!(
+        "E2E TRAIL: {:?}",
+        trail
+            .spans
+            .iter()
+            .map(|s| (s.kind.clone(), s.run, s.ts.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(fold(&trail.spans).state, Some(ItemState::AwaitingInput));
+    let checkpoints = CheckpointStore::open(store.home()).expect("the checkpoint store");
+    let records = checkpoints.list().expect("the listing");
+    assert_eq!(records.len(), 1);
+    let token = records[0].token.clone();
+
+    // The answer arrives: the resume job queues and the line runs it.
+    let mut resume_job = job_for(41, 2.0);
+    resume_job.payload = Some(json!({
+        "resume": {"token": token, "answer": "the checkpoint branch"}
+    }));
+    let (resume_run, _) = queue.push(resume_job.clone());
+    // A later ramp: the resumed run's stamps sit above the pause
+    // run's, the trail reads append order across both serves.
+    let ramp: Vec<f64> = (0..60).map(|i| 1200.0 + f64::from(i)).collect();
+    let mut now = clock(&ramp);
+    // The same worktree stand-in now reads as a finished run: the
+    // resumed agent's work, no mark again.
+    std::fs::write(dir.join(STATUS_FILE), "").expect("the mark clears");
+    {
+        let served = Rc::new(RefCell::new(0u64));
+        let counter = Rc::clone(&served);
+        let mut stop = move || {
+            let mut count = counter.borrow_mut();
+            *count += 1;
+            *count > 2
+        };
+        let ran = serve(
+            &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        );
+        assert_eq!(ran, 1, "only the resume ran");
+    }
+    // The whole story: the pause span, then the resumed run — its
+    // start stamps the run window's beginning and the resume span
+    // joins next (the pause's story, on the record's clock), a
+    // finished, successful run. The fold reads `Answered`, the
+    // record `Resumed` with the answer.
+    let trail = store.read_item(&item());
+    let kinds: Vec<&str> = trail.spans.iter().map(|span| span.kind.as_str()).collect();
+    let pause_position = kinds
+        .iter()
+        .position(|kind| *kind == "checkpoint")
+        .expect("the pause span");
+    let resumed_position = kinds
+        .iter()
+        .position(|kind| kind == &"checkpoint_resumed")
+        .expect("the resume span");
+    assert!(pause_position < resumed_position, "{kinds:?}");
+    let mut spans = trail.spans.to_vec();
+    spans.extend(
+        store
+            .fleet_spans()
+            .into_iter()
+            .filter(|span| span.kind == "run_finished" && span.run == Some(resume_run)),
+    );
+    assert_eq!(fold(&spans).state, Some(ItemState::Answered));
+    let record = checkpoints
+        .load(&token)
+        .expect("the load reads")
+        .expect("the record exists");
+    assert_eq!(
+        record.status,
+        spiral_core::checkpoint::CheckpointStatus::Resumed
+    );
+    assert_eq!(record.answer.as_deref(), Some("the checkpoint branch"));
+    // The done note fired for the completed run — the resume ran a
+    // build to the end.
+    assert!(gh
+        .comments()
+        .iter()
+        .any(|comment| comment.body.contains("· done**")));
+    let _ = std::fs::remove_dir_all(&dir);
 }

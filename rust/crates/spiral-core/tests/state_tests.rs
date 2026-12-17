@@ -2730,3 +2730,203 @@ fn the_runner_fleet_folds_off_the_newest_run_record() {
     };
     assert!(line.contains("\"runner\":\"fleet-a\""), "{line}");
 }
+
+// --------------------------------------------- the checkpoint pause rows
+// ------------------------------------------------------- (issue #160)
+
+/// The pause, resume, cancel and expiry rows: each of the four
+/// checkpoint kinds is a one-gate move the fold flips only from the
+/// state it names — a replayed or stale record's span never drags a
+/// delivered, failed or mid-flight item along.
+///
+///   - `checkpoint` (the pause) moves `Building` → `AwaitingInput`.
+///   - `checkpoint_resumed` moves `AwaitingInput` → `Building`.
+///   - `checkpoint_cancelled` and `checkpoint_expired` move
+///     `AwaitingInput` → `Failed`.
+#[test]
+fn table_row_checkpoint_pause_resume_cancel_and_expiry() {
+    // The pause: a building run stops to ask the human.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "checkpoint",
+            Some(11),
+            json!({"token": "cp-tok", "question": "which branch?"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
+
+    // The resume: the answer arrives, the item builds again.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "checkpoint_resumed",
+            Some(12),
+            json!({"token": "cp-tok", "answer": "master"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+
+    // The cancel: the operator ends the pause, the item fails in
+    // place — a cancelled step does not resume.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "checkpoint_cancelled",
+            Some(12),
+            json!({"token": "cp-tok"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+
+    // The expiry: the deadline passed, the pause fails the same way.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "checkpoint_expired",
+            Some(12),
+            json!({"token": "cp-tok"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// The checkpoint kinds are one-gate moves: a pause span on an item
+/// that is not building moves nothing, a resume on a failed item
+/// moves nothing — the gates' flips never leak.
+#[test]
+fn the_checkpoint_kinds_flip_only_from_their_named_states() {
+    // A pause with no building state: no move.
+    let view = fold(&[sp(
+        "2026-12-10T21:01:00Z",
+        "checkpoint",
+        Some(11),
+        json!({}),
+    )]);
+    assert_eq!(state_of(&view), None);
+    // A pause on a failed item: failed stays failed.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "failed"}),
+        ),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+    // A resume with nothing paused: no move, not failed.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "checkpoint_resumed",
+            Some(11),
+            json!({}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+    // A cancel over an already-resumed item: the resume stands.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:02:00Z",
+            "checkpoint_resumed",
+            Some(12),
+            json!({}),
+        ),
+        sp(
+            "2026-12-10T21:03:00Z",
+            "checkpoint_cancelled",
+            Some(12),
+            json!({}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+}
+
+/// The pause's state survives a replayed queued span (issue #160's
+/// `queued` guard): a resume enqueues the job, the intake's queued
+/// span arrives while the item sits `AwaitingInput` — the fold never
+/// drags the paused item back to `Queued`.
+#[test]
+fn a_queued_span_never_drags_an_awaiting_input_item_back() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+        sp("2026-12-10T21:02:00Z", "queued", None, json!({})),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
+}
+
+/// The finish's own `checkpoint` status (issue #160) is the same
+/// pause the span names: `Building` → `AwaitingInput` — masked by the
+/// run's negative facts exactly the `split` mark is — and a plain
+/// no-status finish never pauses.
+#[test]
+fn a_run_finished_checkpoint_status_is_awaiting_input() {
+    // The clean pause: the finish spells the checkpoint.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "checkpoint"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
+    // The mask: a pausing run whose discrete action failed is a
+    // failure whatever the finish said — the agent's word never
+    // hides one.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "action_failed",
+            Some(11),
+            json!({"name": "verify", "status": "failed"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "checkpoint"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+    // A finish with no status keeps the old behavior: the fallthrough
+    // failure, never a pause.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "run_finished", Some(11), json!({})),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// The paused item is a non-failure stop everywhere the fold's
+/// consumers read: the failure reason sits unset and the state
+/// serialises `awaiting_input` (the stage filters' spelling).
+#[test]
+fn an_awaiting_input_item_names_no_failure_and_reads_snake_case() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
+    assert_eq!(view.failure_reason, None);
+    // The serialised spelling the stage drawer filters with.
+    let Ok(line) = serde_json::to_string(&view) else {
+        panic!("the view does not serialise");
+    };
+    assert!(line.contains(r#""state":"awaiting_input""#), "{line}");
+}

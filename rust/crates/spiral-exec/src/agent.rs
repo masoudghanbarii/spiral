@@ -1423,6 +1423,12 @@ pub struct FakeAgentRunner {
     /// worktree checkout the status-file read lands in; `None` is the
     /// unreadable worktree the read fails open on.
     worktree_dir: Option<std::path::PathBuf>,
+    /// The per-worktree directories `worktree_path` answers with
+    /// (issue #160): a named worktree reads its own directory, so one
+    /// fake can carry a pausing worktree and a finishing one. The map
+    /// is consulted first; a name it does not carry falls through to
+    /// [`Self::worktree_dir`].
+    worktree_dirs: std::collections::BTreeMap<String, std::path::PathBuf>,
 }
 
 impl FakeAgentRunner {
@@ -1500,6 +1506,17 @@ impl FakeAgentRunner {
     /// the worktree checkout the status-file read reads.
     pub fn with_worktree_path(mut self, path: &std::path::Path) -> Self {
         self.worktree_dir = Some(path.to_path_buf());
+        self
+    }
+
+    /// Configure the directory one named worktree's status-file read
+    /// answers with (issue #160): the pause mark is a worktree's own,
+    /// so one fake can carry the pausing worktree and — in a later
+    /// run — the finishing one. The per-worktree map outranks the
+    /// global [`Self::with_worktree_path`].
+    pub fn with_worktree_mark_dir(mut self, worktree: &str, path: &std::path::Path) -> Self {
+        self.worktree_dirs
+            .insert(worktree.to_string(), path.to_path_buf());
         self
     }
 
@@ -1608,9 +1625,12 @@ impl AgentRunner for FakeAgentRunner {
     fn worktree_path(
         &self,
         _repo_dir: &std::path::Path,
-        _worktree: &str,
+        worktree: &str,
     ) -> Option<std::path::PathBuf> {
-        self.worktree_dir.clone()
+        self.worktree_dirs
+            .get(worktree)
+            .cloned()
+            .or_else(|| self.worktree_dir.clone())
     }
 
     fn worktree_diff_summary(

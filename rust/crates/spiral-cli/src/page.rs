@@ -55,7 +55,7 @@ timeline{font-size:11px}
 <div id="stageBox" class="panel" style="display:none;margin-top:6px" role="dialog" aria-modal="true"
 aria-labelledby="stageTitle" aria-describedby="stageMeta" tabindex="-1">
 <div><b id="stageTitle"></b> <span class="dim" id="stageMeta"></span>
-<select id="stageStatus" aria-label="stage status filter"><option value="">all</option><option value="in_flight">in flight</option><option value="success">success</option><option value="interrupted">interrupted</option><option value="split">split</option><option value="no_change_needed">no change needed</option><option value="failed">failed</option></select>
+<select id="stageStatus" aria-label="stage status filter"><option value="">all</option><option value="in_flight">in flight</option><option value="success">success</option><option value="interrupted">interrupted</option><option value="split">split</option><option value="no_change_needed">no change needed</option><option value="checkpoint">paused for input</option><option value="failed">failed</option></select>
 <input id="stageFilter" placeholder="filter item or run" style="margin-left:4px" aria-label="filter the stage history by item or run" aria-describedby="stageError">
 <span id="stageError" role="alert" style="margin-left:4px"></span>
 <button id="stageClose" type="button" class="lens">✕ close</button></div>

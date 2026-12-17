@@ -320,6 +320,8 @@ fn state_name(state: ItemState) -> &'static str {
         // The non-failure stops (issue #217).
         ItemState::Interrupted => "interrupted",
         ItemState::Partial => "partial",
+        // The checkpoint pause (issue #160) waits on the human.
+        ItemState::AwaitingInput => "awaiting_input",
         ItemState::RolledBack => "rolled_back",
         ItemState::Archived => "archived",
     }

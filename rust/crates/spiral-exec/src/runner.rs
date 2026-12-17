@@ -31,10 +31,11 @@ use spiral_core::governance::{classify, stop_rule, ChurnClass};
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::{
-    agent_exit_span, display_model, empty_run_span, model_retry_span, next_model,
-    render_builder_prompt, report_comment, run_denied_span, run_elapsed_warning_span,
-    run_finished_span, run_log_name, run_started_span, worktree_name, BuilderJob, Phase,
-    RunnerHome, RUNNER_PROMPT_MAX_CHARS,
+    agent_exit_span, checkpoint_cancelled_span, checkpoint_expired_span, checkpoint_resumed_span,
+    checkpoint_span, display_model, empty_run_span, model_retry_span, next_model,
+    parse_checkpoint_request, render_builder_prompt, report_comment, run_denied_span,
+    run_elapsed_warning_span, run_finished_span, run_log_name, run_started_span, worktree_name,
+    BuilderJob, Phase, RunnerHome, CHECKPOINT_FILE, RUNNER_PROMPT_MAX_CHARS, STATUS_CHECKPOINT,
 };
 use spiral_core::runner_resolve::{RunnerSelection, RunnerSelector};
 use spiral_core::scheduler::{self as scheduler, SchedItem};
@@ -1101,6 +1102,176 @@ pub fn run_one(
         }
     }
 
+    // The pause's cancel (issue #160): a job whose payload names a
+    // token (`{"cancel_checkpoint": "cp-…"}`) ends the pause instead —
+    // the record closes `cancelled` (no resume ever speaks that token
+    // again), the item fails in place (`checkpoint_cancelled`, the
+    // fold's one-gate move) and one comment says so. A token with no
+    // record, or a pause not open (resumed, expired, already
+    // cancelled), is a denial without a second move.
+    if let Some(token) = spiral_core::checkpoint::cancel_request(job.payload.as_ref()) {
+        let opened = spiral_store::checkpoint_store::CheckpointStore::open(store.home());
+        let record = match &opened {
+            Ok(checkpoints) => checkpoints.load(token).ok().flatten(),
+            Err(_) => None,
+        };
+        let ts = iso(Some(now())).unwrap_or_default();
+        match record {
+            Some(record) if record.status == spiral_core::checkpoint::CheckpointStatus::Open => {
+                if let Ok(checkpoints) = opened {
+                    let item_ref = item.clone();
+                    append(
+                        store,
+                        &checkpoint_cancelled_span(
+                            &item_ref,
+                            record.run,
+                            token,
+                            &ts,
+                            &config.factory_version,
+                        ),
+                    );
+                    let mut ended = record.clone();
+                    ended.close(
+                        spiral_core::checkpoint::CheckpointStatus::Cancelled,
+                        None,
+                        &ts,
+                    );
+                    let _ = checkpoints.save(&ended);
+                    let _ = github.comment(
+                        &repo_full,
+                        item.issue,
+                        &report_comment(
+                            Phase::Fail,
+                            run,
+                            "none",
+                            &format!(
+                                "The checkpoint was cancelled (issue #160): \
+                                 the pause `{token}` ended with no answer — \
+                                 the run failed and nothing resumes. The \
+                                 issue can be reopened for a fresh queueing."
+                            ),
+                            &config.home.marker,
+                        ),
+                    );
+                }
+                return RunOutcome::Denied {
+                    repo: repo_full,
+                    reason: format!("checkpoint_cancelled:{token}"),
+                };
+            }
+            _ => {
+                append(
+                    store,
+                    &run_denied_span(
+                        item,
+                        run,
+                        &ts,
+                        &config.factory_version,
+                        "checkpoint_cancel_refused",
+                        job.owner.as_deref(),
+                        &format!("the cancel of checkpoint `{token}` named no open pause"),
+                    ),
+                );
+                return RunOutcome::Denied {
+                    repo: repo_full,
+                    reason: format!("checkpoint_cancel_refused:{token}"),
+                };
+            }
+        }
+    }
+
+    // The pause's answer (issue #160): a job whose payload carries a
+    // resume request (`{"resume": {"token", "answer"}}`) resumes the
+    // recorded checkpoint — the record loads off the store's home,
+    // and every refusal is decided BEFORE anything runs: no lease, no
+    // span beyond the denial's own, no labels, and one comment that
+    // tells the human what happened to their answer. An open, fresh
+    // record carries: the resume's spans and prompt read it below.
+    let mut resume = None;
+    if let Some(request) = spiral_core::checkpoint::resume_request(job.payload.as_ref()) {
+        let reader = spiral_store::checkpoint_store::CheckpointStore::open(store.home());
+        let record = match &reader {
+            Ok(reader) => reader.load(&request.token).ok().flatten(),
+            Err(_) => None,
+        };
+        let t_now = now();
+        match spiral_core::checkpoint::resume_refusal(record.as_ref(), t_now) {
+            Some(refusal) => {
+                // The deadline's expiry also closes the record and
+                // fails the item — the paused item past its pause
+                // window is the anti-forever-pause contract's failure
+                // shape, recorded here (the sweep's own move, on the
+                // resume's evidence).
+                if refusal == spiral_core::checkpoint::Refusal::Expired {
+                    if let (Some(record), Ok(reader)) = (record.as_ref(), &reader) {
+                        let ts = iso(Some(t_now)).unwrap_or_default();
+                        let item_ref = item.clone();
+                        append(
+                            store,
+                            &checkpoint_expired_span(
+                                &item_ref,
+                                record.run,
+                                &record.token,
+                                &ts,
+                                &config.factory_version,
+                            ),
+                        );
+                        let mut ended = record.clone();
+                        ended.close(
+                            spiral_core::checkpoint::CheckpointStatus::Expired,
+                            None,
+                            &ts,
+                        );
+                        let _ = reader.save(&ended);
+                    }
+                }
+                let ts = iso(Some(t_now)).unwrap_or_default();
+                append(
+                    store,
+                    &run_denied_span(
+                        item,
+                        run,
+                        &ts,
+                        &config.factory_version,
+                        refusal.as_str(),
+                        job.owner.as_deref(),
+                        &format!(
+                            "the resume of checkpoint `{}:{}` was refused",
+                            request.token,
+                            refusal.as_str()
+                        ),
+                    ),
+                );
+                let _ = github.comment(
+                    &repo_full,
+                    item.issue,
+                    &report_comment(
+                        Phase::Fail,
+                        run,
+                        "none",
+                        &format!(
+                            "The checkpoint answer was refused \
+                             (`{}`): the pause the answer arrives for is \
+                             unknown, or it no longer waits — resumed, \
+                             cancelled or expired. Nothing resumed.",
+                            refusal.as_str(),
+                        ),
+                        &config.home.marker,
+                    ),
+                );
+                return RunOutcome::Denied {
+                    repo: repo_full,
+                    reason: refusal.as_str().to_string(),
+                };
+            }
+            None => {
+                if let Some(record) = record {
+                    resume = Some((record, request));
+                }
+            }
+        }
+    }
+
     // The credential lease (issue #102): each agent run requests a
     // lease before starting. A refused lease never starts the run —
     // no span, no label, no comment, and nothing orphaned (the
@@ -1129,7 +1300,15 @@ pub fn run_one(
     let t0 = now();
     let ts0 = iso(Some(t0)).unwrap_or_default();
     let log_name = run_log_name(item, run, &ts0);
-    let wt = worktree_name(item, &ts0);
+    // The resume's worktree (issue #160): the paused record's own
+    // worktree, not a fresh name — the run resumes standing where it
+    // paused, the committed work still in the tree. Absent or unset
+    // (or never a record), the fresh worktree name as always.
+    let wt = resume
+        .as_ref()
+        .and_then(|(record, _)| record.worktree.as_deref().filter(|wt| !wt.is_empty()))
+        .map(str::to_string)
+        .unwrap_or_else(|| worktree_name(item, &ts0));
     // The Rust runner's transcript path, in the comment and the span.
     let transcript = format!("spiral/runs/{log_name}");
 
@@ -1247,6 +1426,37 @@ pub fn run_one(
         None => &serde_json::Value::Object(empty),
     };
     let material = BuilderJob::from_payload(item, &job.event, payload);
+    // The resume's own trail (issue #160), ahead of the run's start
+    // record: the pause's answer — one `checkpoint_resumed` span (the
+    // fold's one-gate move, `AwaitingInput` → `Building`, this span
+    // alone) and the record's rewrite, the answer carried. From here
+    // on a second resume of the same token is refused — the record
+    // says resumed before the run starts, the store ahead of the
+    // trail.
+    if let Some((record, request)) = &resume {
+        let resume_ts = iso(Some(now())).unwrap_or_default();
+        append(
+            store,
+            &checkpoint_resumed_span(
+                item,
+                run,
+                &record.token,
+                &request.answer,
+                Some(&record.position),
+                &resume_ts,
+                &config.factory_version,
+            ),
+        );
+        if let Ok(reader) = spiral_store::checkpoint_store::CheckpointStore::open(store.home()) {
+            let mut ended = record.clone();
+            ended.close(
+                spiral_core::checkpoint::CheckpointStatus::Resumed,
+                Some(&request.answer),
+                &resume_ts,
+            );
+            let _ = reader.save(&ended);
+        }
+    }
     // The steering's own trace record (issue #174): a rerun that
     // carries a follow-up names it on the `run_started` span, so the
     // timeline shows what context the attempt received — read the same
@@ -1343,6 +1553,25 @@ pub fn run_one(
     // The prompt, rendered once from the material above (the queued
     // payload — issue #121's URL and labels ride the same snapshot).
     let prompt = render_builder_prompt(&config.template, &material, RUNNER_PROMPT_MAX_CHARS);
+    // The resume's prompt (issue #160): the pause's record rides its
+    // own block — the position the agent paused at, the question and
+    // the human's answer — so the agent stands at the recorded
+    // position, not at the prompt's start. A resumed run reads the
+    // answer the same way any mid-run fact does: from its input.
+    let prompt = match &resume {
+        Some((record, request)) => format!(
+            "{prompt}\n\n---\n\n# Resumed checkpoint `{token}`\n\nYou \
+             paused this task at a checkpoint; a human answered. Resume \
+             from exactly where you paused — the committed work is still \
+             in the worktree.\n\n- Position: {position}\n- Question: \
+             {question}\n- Answer: {answer}\n",
+            token = record.token,
+            position = record.position_spelling(),
+            question = record.question_spelling(),
+            answer = request.answer,
+        ),
+        None => prompt,
+    };
     let timeout_s = config.run_minutes.saturating_mul(60);
 
     // The context envelope's configuration (issue #136): the budgets,
@@ -2277,9 +2506,24 @@ pub fn run_one(
             .filter(|mark| {
                 mark == spiral_core::runner::STATUS_SPLIT
                     || mark == spiral_core::runner::STATUS_NO_CHANGE_NEEDED
+                    || mark == STATUS_CHECKPOINT
             })
     } else {
         None
+    };
+    // The pause's own words (issue #160): the mark's sibling request
+    // file — the question, the position and the optional pause
+    // timeout. Read with the mark, before the verdict, so the comment
+    // and the record speak the agent's words. Fail-open: a missing or
+    // unreadable file pauses with the spare wordings, never no pause.
+    let checkpoint_request = if agent_mark.as_deref() == Some(STATUS_CHECKPOINT) {
+        agent
+            .worktree_path(std::path::Path::new(repo_dir), &wt)
+            .and_then(|path| std::fs::read_to_string(path.join(CHECKPOINT_FILE)).ok())
+            .and_then(|text| parse_checkpoint_request(&text))
+            .unwrap_or_default()
+    } else {
+        Default::default()
     };
     let (status, model, session): (&str, Option<&str>, Option<&str>) = match &started {
         Some((model, session)) => {
@@ -2295,6 +2539,15 @@ pub fn run_one(
                 // agent's mark and the measured no-op agree — the run
                 // stopped because there was nothing to change.
                 "no_change_needed"
+            } else if agent_mark.as_deref() == Some(STATUS_CHECKPOINT) {
+                // The mid-step human input checkpoint (issue #160): the
+                // agent's own pause — the run stopped to ask a human a
+                // question. The measured gates still outrank it (a
+                // diff they refuse is a failure above), and it
+                // outranks the measured no-op: a pause before any
+                // commit is a pause, not the empty-run failure — the
+                // question is the work this run did.
+                "checkpoint"
             } else if !empty_run && agent_mark.as_deref() == Some(spiral_core::runner::STATUS_SPLIT)
             {
                 // The explicit partial mark (issue #217): the agent
@@ -2334,7 +2587,89 @@ pub fn run_one(
         session.map(str::to_string),
     );
 
+    // The pause's key and clock (issue #160), minted once before the
+    // comments: the token names the record the resume speaks, the
+    // deadline is the request's window (seconds, from now) — the
+    // machine half for the record, the human spelling for its attrs.
+    // The clock is the run's own end stamp — no second tick, the
+    // durations below stay the run's.
+    let ts_pause = iso(Some(t_end)).unwrap_or_default();
+    let checkpoint_token = if status == "checkpoint" {
+        Some(spiral_core::checkpoint::CheckpointRecord::mint_token(
+            item, run, &ts_pause,
+        ))
+    } else {
+        None
+    };
+    // The deadline pair: the human spelling for the record and the
+    // comment, the epoch for the record's pure compare (now + the
+    // request's window).
+    let checkpoint_deadline = if status == "checkpoint" {
+        checkpoint_request.timeout_s.map(|seconds| {
+            (
+                iso(Some(t_end + seconds as f64)).unwrap_or_default(),
+                t_end + seconds as f64,
+            )
+        })
+    } else {
+        None
+    };
+    // The pause's record (issue #160), built once before the comments:
+    // the comment names its question, the trail carries its span and
+    // the store keeps its JSON — one shape, every surface.
+    let checkpoint_record = checkpoint_token.as_ref().map(|token| {
+        spiral_core::checkpoint::CheckpointRecord::open(
+            item,
+            run,
+            token.clone(),
+            &checkpoint_request,
+            &ts_pause,
+            Some(wt.clone()),
+            checkpoint_deadline.clone(),
+        )
+    });
+
     match (&started, empty_run, rejection.as_ref()) {
+        (Some(_), _, None) if status == "checkpoint" => {
+            // The mid-step human input checkpoint (issue #160): the
+            // pause's public comment — the question and the token the
+            // answer speaks. Never the done note (the issue closes
+            // for nothing) and never a failure face: the run is
+            // waiting, its slot released either way — the queue's
+            // next job runs while this one waits.
+            let model_text = started.as_ref().map(|(model, _)| display_model(model));
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Checkpoint,
+                    run,
+                    model_text.unwrap_or("none"),
+                    &format!(
+                        "The run paused for human input (issue #160): \
+                         **{question}** — the agent's checkpoint token is \
+                         `{token}`; resume it with the token and the \
+                         answer.\n\n- Position: {position}\n- Worktree: \
+                         `{wt}`\n- Deadline: {deadline}",
+                        question = checkpoint_record
+                            .as_ref()
+                            .map(|r| r.question_spelling())
+                            .unwrap_or("(none)"),
+                        token = checkpoint_token.as_deref().unwrap_or("unknown"),
+                        position = checkpoint_record
+                            .as_ref()
+                            .map(|r| r.position_spelling())
+                            .unwrap_or("(none)"),
+                        wt = wt,
+                        deadline = checkpoint_deadline
+                            .as_ref()
+                            .map(|(human, _)| human.clone())
+                            .unwrap_or_else(|| "none — the pause waits until the resume".into()),
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
         (Some((model, session)), false, None) => {
             // A split mark (issue #217) reads beside the done note:
             // this run delivered its portion of a deliberate split —
@@ -2744,6 +3079,46 @@ pub fn run_one(
         version,
     );
 
+    // The pause's own trail (issue #160): one `checkpoint` span — the
+    // fold's one-gate move, `Building` → `AwaitingInput` — then the
+    // durable record under the store home, the document the resume
+    // speaks. The trail carries the pause even if the write fails
+    // (fail-open, like the marks); the failure only goes to the daemon
+    // log.
+    if status == "checkpoint" {
+        if let Some(record) = checkpoint_record.as_ref() {
+            append(
+                store,
+                &checkpoint_span(
+                    item,
+                    run,
+                    &record.token,
+                    &checkpoint_request,
+                    Some(&wt),
+                    record.deadline.as_deref(),
+                    &ts,
+                    version,
+                ),
+            );
+            match spiral_store::checkpoint_store::CheckpointStore::open(store.home()) {
+                Ok(checkpoints) => {
+                    if let Err(error) = checkpoints.save(record) {
+                        eprintln!(
+                            "spiral runner: run {run} checkpoint: the record \
+                             kept itself out of the store ({error})"
+                        );
+                    }
+                }
+                Err(error) => {
+                    eprintln!(
+                        "spiral runner: run {run} checkpoint: the store did \
+                         not open ({error})"
+                    );
+                }
+            }
+        }
+    }
+
     // The sandbox's reclaim (issue #122): in every outcome — success,
     // failure or timeout — the lease is torn down and the sandbox goes
     // back to the fleet. Without a lease there is nothing to reclaim.
@@ -2752,10 +3127,17 @@ pub fn run_one(
     }
 
     // The cleanup, in every outcome (the daemon's `finally`), and the
-    // in-flight slot off.
-    let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
-    if !config.home.login.is_empty() {
-        let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
+    // in-flight slot off. A paused checkpoint (issue #160) keeps its
+    // label and assignee — the work pauses claimed, waiting on the
+    // human's answer, never re-dispatched from under the pause — and
+    // frees its runner slot all the same: the queue's next job runs
+    // while this one waits.
+    let paused = status == "checkpoint";
+    if !paused {
+        let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
+        if !config.home.login.is_empty() {
+            let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
+        }
     }
     if let Some(queue) = queue {
         queue.set_current(None);
@@ -3351,6 +3733,91 @@ fn retry_payload(
 /// ticket stays un-served and the next pass retries the read, so a
 /// rerun never starts without the original context beside its
 /// follow-up. Each pass returns the entries it enqueued.
+// ----------------------------------------------------- checkpoints (#160)
+/// The pause's deadline sweep (issue #160): every open record whose
+/// deadline has passed leaves the anti-forever-pause contract — one
+/// `checkpoint_expired` span (the fold's one-gate move,
+/// `AwaitingInput` → `Failed`), one fail comment naming the expiry,
+/// and the record rewritten `expired` so later passes and later
+/// resumes read the same verdict. An unopenable store, a record the
+/// reader refuses (unknown schema, fail-closed) or an item the
+/// comment could not reach is a skip, not a crash: the sweep repeats
+/// next empty window.
+///
+/// The store read decides the move, never the trail alone: a record
+/// the fold already failed (cancelled by an operator's span) is left
+/// to the record's own status — the sweep expires only still-open
+/// records. Returns the count of records it expired.
+pub fn sweep_expired_checkpoints(
+    github: &dyn GitHub,
+    store: &TraceStore,
+    config: &RunnerConfig,
+    now: f64,
+) -> usize {
+    let checkpoints = match spiral_store::checkpoint_store::CheckpointStore::open(store.home()) {
+        Ok(checkpoints) => checkpoints,
+        Err(error) => {
+            eprintln!("spiral runner: checkpoint sweep: the store did not open ({error})");
+            return 0;
+        }
+    };
+    let records = match checkpoints.list() {
+        Ok(records) => records,
+        Err(error) => {
+            eprintln!("spiral runner: checkpoint sweep: the listing failed ({error})");
+            return 0;
+        }
+    };
+    let version = &config.factory_version;
+    let ts = iso(Some(now)).unwrap_or_default();
+    let mut expired = 0usize;
+    for record in records {
+        if record.status != spiral_core::checkpoint::CheckpointStatus::Open
+            || !spiral_core::checkpoint::past_deadline(&record, now)
+        {
+            continue;
+        }
+        let item = match record.item.parse::<ItemRef>() {
+            Ok(item) => item,
+            Err(_) => continue,
+        };
+        let repo_full = format!("{}/{}", item.owner, item.repo);
+        append(
+            store,
+            &checkpoint_expired_span(&item, record.run, &record.token, &ts, version),
+        );
+        let mut ended = record.clone();
+        ended.close(
+            spiral_core::checkpoint::CheckpointStatus::Expired,
+            None,
+            &ts,
+        );
+        let _ = checkpoints.save(&ended);
+        let _ = github.comment(
+            &repo_full,
+            item.issue,
+            &report_comment(
+                Phase::Fail,
+                record.run,
+                "none",
+                &format!(
+                    "The checkpoint expired (issue #160): the pause deadline \
+                     `{}` passed with no answer — the run failed and the \
+                     slot it held is free. Reopening the issue queues it \
+                     fresh.",
+                    record.deadline.as_deref().unwrap_or("unknown"),
+                ),
+                &config.home.marker,
+            ),
+        );
+        expired += 1;
+    }
+    if expired > 0 {
+        eprintln!("spiral runner: checkpoint sweep expired {expired} pause(s)");
+    }
+    expired
+}
+
 pub fn reconcile_retries(
     queue: &JobQueue,
     github: &dyn GitHub,
@@ -3596,6 +4063,11 @@ pub fn serve(
                 last_reconcile = tick;
                 reconcile_manual_runs(queue, github, store, config, tick);
                 reconcile_retries(queue, github, store, config, tick);
+                // The pause's deadline sweep (issue #160): the same
+                // idle window the reconciles ride — a pause the
+                // deadline passed leaves the line even when nothing
+                // else wakes it.
+                sweep_expired_checkpoints(github, store, config, tick);
             }
             if park_idle {
                 if scheduling_on && !queue.is_empty() {

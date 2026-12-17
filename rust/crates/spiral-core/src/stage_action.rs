@@ -672,6 +672,7 @@ pub fn state_spelling(state: ItemState) -> String {
         ItemState::RolledBack => "rolled_back".into(),
         ItemState::Interrupted => "interrupted".into(),
         ItemState::Partial => "partial".into(),
+        ItemState::AwaitingInput => "awaiting_input".into(),
         ItemState::Archived => "archived".into(),
     }
 }

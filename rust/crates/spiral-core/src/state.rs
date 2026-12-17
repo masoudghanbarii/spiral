@@ -59,6 +59,16 @@ pub enum ItemState {
     /// runs, this run published only its portion. Not a failure; the
     /// item waits for the rest.
     Partial,
+    /// The mid-step human input checkpoint (issue #160): the agent
+    /// stopped mid-task to ask a question — the runner recorded the
+    /// pause (the `checkpoint` span, or the finish's own status
+    /// `checkpoint`), its runner slot released and the durable
+    /// `CheckpointRecord` saved. Not a failure and not a stop: the
+    /// item waits for the human input, and a resume
+    /// (`checkpoint_resumed`) returns it to `Building`. A cancelled or
+    /// expired pause (`checkpoint_cancelled` / `checkpoint_expired`,
+    /// the deadline's anti-forever contract) fails it instead.
+    AwaitingInput,
     /// The operator's archive (issue #189): the work item is put away —
     /// out of the active boards — until an explicit `restored` span
     /// brings it back. The restore returns the item to the state it
@@ -91,6 +101,7 @@ impl ItemState {
             ItemState::RolledBack => "rolled_back",
             ItemState::Interrupted => "interrupted",
             ItemState::Partial => "partial",
+            ItemState::AwaitingInput => "awaiting_input",
             ItemState::Archived => "archived",
         }
     }
@@ -114,6 +125,7 @@ impl ItemState {
             "rolled_back" => Some(ItemState::RolledBack),
             "interrupted" => Some(ItemState::Interrupted),
             "partial" => Some(ItemState::Partial),
+            "awaiting_input" => Some(ItemState::AwaitingInput),
             "archived" => Some(ItemState::Archived),
             _ => None,
         }
@@ -581,7 +593,9 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             "queued" => {
                 if !matches!(
                     state,
-                    Some(ItemState::Building) | Some(ItemState::Verifying)
+                    Some(ItemState::Building)
+                        | Some(ItemState::Verifying)
+                        | Some(ItemState::AwaitingInput)
                 ) {
                     state = Some(ItemState::Queued);
                 }
@@ -814,12 +828,50 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     && state == Some(ItemState::Building)
                 {
                     state = Some(ItemState::Closed);
+                } else if status == Some("checkpoint")
+                    && !in_run_action_failed
+                    && !in_run_action_ambiguous
+                    && state == Some(ItemState::Building)
+                {
+                    // The mid-step human input checkpoint (issue #160):
+                    // the agent's own pause — the run finished waiting,
+                    // the work resumes in a later run's checkpoint
+                    // resume. The same mask discipline the `split` mark
+                    // keeps: a pausing run whose discrete actions
+                    // failed or ended ambiguously is a failure
+                    // whatever the mark said.
+                    state = Some(ItemState::AwaitingInput);
                 } else if !status_success && state == Some(ItemState::Building) {
                     state = Some(ItemState::Failed);
                 }
                 // A success with a pull request so far leaves the state
                 // (verifying, …) unchanged; any other status off
                 // `Building` leaves it unchanged too.
+            }
+            // The mid-step checkpoint record's own spans (issue #160):
+            // the pause, the resume, the cancel and the deadline
+            // expiry — each the one-gate move the statuses follow
+            // (flip only from the state they name), so a replayed or
+            // stale record never drags a delivered or mid-flight item.
+            "checkpoint" => {
+                if state == Some(ItemState::Building) {
+                    state = Some(ItemState::AwaitingInput);
+                }
+            }
+            "checkpoint_resumed" => {
+                if state == Some(ItemState::AwaitingInput) {
+                    state = Some(ItemState::Building);
+                }
+            }
+            "checkpoint_cancelled" => {
+                if state == Some(ItemState::AwaitingInput) {
+                    state = Some(ItemState::Failed);
+                }
+            }
+            "checkpoint_expired" => {
+                if state == Some(ItemState::AwaitingInput) {
+                    state = Some(ItemState::Failed);
+                }
             }
             // The empty-run gate (issue #177): a run that produced no
             // commits fails. Only a `Building` item flips — an item

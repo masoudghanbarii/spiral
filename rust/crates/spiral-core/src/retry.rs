@@ -74,6 +74,7 @@ fn outcome_of(status: RunStatus) -> Outcome {
         RunStatus::Interrupted => Outcome::Interrupted,
         RunStatus::Split => Outcome::Split,
         RunStatus::NoChangeNeeded => Outcome::NoChangeNeeded,
+        RunStatus::Checkpoint => Outcome::Checkpoint,
         RunStatus::Failed => Outcome::Failed,
     }
 }

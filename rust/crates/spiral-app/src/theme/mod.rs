@@ -199,9 +199,11 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
         ItemState::Failed | ItemState::RolledBack => t::ERROR,
         // The non-failure stops (issue #217): an interrupted run needs
         // the operator (the attention hue, never the error red); a
-        // split waits for the rest of its work (the waiting hue).
+        // split waits for the rest of its work (the waiting hue). The
+        // checkpoint pause (issue #160) waits the same hue — on the
+        // human's answer.
         ItemState::Interrupted => t::WARNING,
-        ItemState::Partial => t::INFO,
+        ItemState::Partial | ItemState::AwaitingInput => t::INFO,
         // An archived item (issue #189) is deliberately shelved: the
         // muted done hue, never a warning or an error.
         ItemState::Archived => t::TEXT_MUTED,

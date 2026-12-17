@@ -62,6 +62,10 @@ pub enum RunStatus {
     /// The latest `run_finished` names the agent's no-change-needed
     /// determination (issue #217).
     NoChangeNeeded,
+    /// The latest `run_finished` names the agent's mid-step checkpoint
+    /// (issue #160): the run paused for human input, the pause
+    /// resumes in a later run.
+    Checkpoint,
     /// The latest `run_finished` readable status is anything else.
     Failed,
 }
@@ -70,7 +74,7 @@ impl RunStatus {
     /// The query-string spelling of a status filter: `in_flight` (the
     /// `in-flight` alias accepted), `success`, and the non-failure
     /// stops (`interrupted` — the legacy `timeout` alias accepted,
-    /// `split`, `no_change_needed`), `failed`.
+    /// `split`, `no_change_needed`, `checkpoint`), `failed`.
     pub fn parse(text: &str) -> Option<RunStatus> {
         match text.trim() {
             "in_flight" | "in-flight" => Some(RunStatus::InFlight),
@@ -78,6 +82,7 @@ impl RunStatus {
             "interrupted" | "timeout" => Some(RunStatus::Interrupted),
             "split" => Some(RunStatus::Split),
             "no_change_needed" => Some(RunStatus::NoChangeNeeded),
+            "checkpoint" => Some(RunStatus::Checkpoint),
             "failed" => Some(RunStatus::Failed),
             _ => None,
         }
@@ -223,6 +228,7 @@ pub fn run_status(spans: &[&Span]) -> RunStatus {
             Some("interrupted") | Some("timeout") => RunStatus::Interrupted,
             Some("split") => RunStatus::Split,
             Some("no_change_needed") => RunStatus::NoChangeNeeded,
+            Some("checkpoint") => RunStatus::Checkpoint,
             _ => RunStatus::Failed,
         },
         None => RunStatus::InFlight,
