@@ -700,15 +700,28 @@ reviewers = []
 
 
 
+
+# issue #160: the ratchet moves for the mid-step human input
+# checkpoint — the pure `spiral-core::checkpoint` module's regression
+# suite (the record's open/close, the refusal grammar, the deadline
+# compare, the payload readers), the state fold's pause/resume/cancel/
+# expiry rows, the checkpoint store's round-trip and fail-closed
+# suites and the runner loop's pause/resume/cancel/sweep/deferral/e2e
+# regressions add 88 panicking calls (test verdicts and fixture writes
+# only; the production paths answer words, records and Option, never a
+# panic). Plus one lint suppression: the five-attr pause span's
+# `too_many_arguments` allow, the run-span shape the other builders
+# share. Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 57
-since = "2026-12-16T23:21:02Z"
+limit = 58
+since = "2026-12-17T01:23:37Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4686
-since = "2026-12-16T23:21:02Z"
+limit = 4774
+since = "2026-12-17T01:23:37Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
