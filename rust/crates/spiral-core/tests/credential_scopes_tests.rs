@@ -164,8 +164,7 @@ fn the_sanitizer_strips_the_parents_secrets_then_injects_only_the_scoped_set() {
         Some("read-token")
     );
     assert!(
-        !env.contains_key("SPIRAL_CRED_REPO_PUSH")
-            && !env.contains_key("SPIRAL_CRED_API_WRITE"),
+        !env.contains_key("SPIRAL_CRED_REPO_PUSH") && !env.contains_key("SPIRAL_CRED_API_WRITE"),
         "only the scoped set is injected"
     );
     // Every credential-bearing parent variable is gone; the ordinary
