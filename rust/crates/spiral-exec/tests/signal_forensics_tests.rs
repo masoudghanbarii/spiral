@@ -97,6 +97,7 @@ fn call_tuned(
         labels: vec![],
         context_file: Some(String::new()),
         attribution: None,
+        command_deadline_seconds: 300,
     });
     runner
         .run_build(

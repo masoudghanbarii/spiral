@@ -363,6 +363,13 @@ pub struct Budgets {
     /// `spiral.*` calls a script may make (issue #201; default 200).
     #[serde(default = "default_script_operations")]
     pub script_operations: u64,
+    /// The fine-grained wall-clock deadline one shell command inside a
+    /// run carries when the agent does not bound it itself (issue
+    /// #285; default 300). The prompt contract names it, the builder
+    /// environment carries it, and the guard's rewrites impose it — a
+    /// hang one command long, never a hang to the attempt ceiling.
+    #[serde(default = "default_command_deadline_seconds")]
+    pub command_deadline_seconds: u64,
 }
 
 /// The default of the optional `[budgets]` `cooldown_seconds` (issue #40).
@@ -383,6 +390,12 @@ fn default_script_seconds() -> u64 {
 /// The default of the optional `[budgets]` `script_operations` (issue #201).
 fn default_script_operations() -> u64 {
     200
+}
+
+/// The default of the optional `[budgets]` `command_deadline_seconds`
+/// (issue #285): [`crate::cmd_safety::DEFAULT_COMMAND_DEADLINE_SECS`].
+fn default_command_deadline_seconds() -> u64 {
+    crate::cmd_safety::DEFAULT_COMMAND_DEADLINE_SECS
 }
 
 /// The `[switch]` table of `factory.toml` (issue #199): the workspace
@@ -1903,6 +1916,19 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                  (e.g. a value at or below {ceiling})"
             ));
         }
+    }
+
+    // The command deadline (issue #285): a deadline of zero is not a
+    // bound at all — it is a configuration error, not an "immediate"
+    // kill. It carries no invariant ceiling: it always sits far below
+    // the run's own `run_minutes` bound by construction, and the uses
+    // clamp it to the attempt ceiling (`min(deadline, timeout)`).
+    if factory.budgets.command_deadline_seconds == 0 {
+        errors.push(
+            "factory.toml: budgets.command_deadline_seconds must be greater than 0 (e.g. \
+             budgets.command_deadline_seconds = 300)"
+                .to_string(),
+        );
     }
 
     if factory.models.chain.is_empty() {

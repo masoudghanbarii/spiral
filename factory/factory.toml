@@ -42,6 +42,12 @@ runs_per_hour = 10
 # script may take and the `spiral.*` operations it may attempt.
 script_seconds = 30
 script_operations = 200
+# issue #285: the fine-grained wall-clock deadline on one agent shell
+# command when the agent does not bound it itself — the prompt contract
+# names it, the builder environment carries it, and the command guard's
+# `timeout` rewrites impose it. A hang is one command long, never a run
+# to the attempt ceiling.
+command_deadline_seconds = 300
 
 [models]
 chain = ["ollama-cloud/glm-5.3-flash:cloud", "llamacpp/qwen4"]

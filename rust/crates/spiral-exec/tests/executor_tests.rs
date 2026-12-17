@@ -219,6 +219,7 @@ fn factory() -> Factory {
         budgets: spiral_core::factory::Budgets {
             script_seconds: 30,
             script_operations: 200,
+            command_deadline_seconds: 300,
             retries_per_item: 3,
             run_minutes: 60,
             runs_per_hour: 10,

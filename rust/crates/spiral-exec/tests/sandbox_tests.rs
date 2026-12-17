@@ -102,6 +102,7 @@ fn config() -> RunnerConfig {
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
+        command_deadline_seconds: 300,
         // The quota pause's budget (issue #158): the tests' factory
         // count, one pause over it fails clean.
         quota_retries: 3,

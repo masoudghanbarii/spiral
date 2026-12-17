@@ -101,7 +101,7 @@ pub struct AgentExit {
 /// not carry (issue #41): the run's identity for the agent's
 /// environment and the transcript. The runner loop sets it before each
 /// job through [`AgentRunner::set_builder_context`].
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuilderContext {
     /// The runner's run serial (1-based; the loop owns the counter).
     pub run: u64,
@@ -144,6 +144,36 @@ pub struct BuilderContext {
     /// `SPIRAL_ATTRIBUTION_TRAILER`. `None` is the pre-#203 shape: no
     /// identity env at all, the machine's git config as before.
     pub attribution: Option<spiral_core::commit_attribution::CommitEnv>,
+    /// The run's one-command wall-clock deadline in seconds (issue
+    /// #285), from the factory `[budgets]` `command_deadline_seconds`
+    /// (already clamped to the attempt ceiling at the use site). The
+    /// agent reads it through `SPIRAL_COMMAND_TIMEOUT_SECONDS` so its
+    /// own `timeout` wraps agree with the guard's contract.
+    pub command_deadline_seconds: u64,
+}
+
+/// A context without the loop's values is still complete: every field
+/// an identity carries its zero or empty value — except the command
+/// deadline (issue #285), whose default is the guard's, because a
+/// zero-second deadline is not "immediate", it is a configuration
+/// error never shipped by accident.
+impl Default for BuilderContext {
+    fn default() -> Self {
+        BuilderContext {
+            run: 0,
+            repo: String::new(),
+            issue: 0,
+            event: String::new(),
+            action: String::new(),
+            log: String::new(),
+            marker: String::new(),
+            issue_url: None,
+            labels: Vec::new(),
+            context_file: None,
+            attribution: None,
+            command_deadline_seconds: spiral_core::cmd_safety::DEFAULT_COMMAND_DEADLINE_SECS,
+        }
+    }
 }
 
 /// The step's resolved tuning (issue #213) one builder invocation
@@ -1126,12 +1156,14 @@ impl OpenCodeRunner {
 
 /// The child's environment (issue #41): the run's identity the agent's
 /// `spiral report` needs (`SPIRAL_RUN_ID`, `SPIRAL_MODEL`,
-/// `SPIRAL_REPO`), the home (`SPIRAL_HOME`) and the marker
-/// (`SPIRAL_MARKER`); the origin's external issue URL and labels ride
-/// as `SPIRAL_ISSUE_URL` and `SPIRAL_ISSUE_LABELS` when the queued
-/// event carried them (issue #121) — unset otherwise, never a
-/// placeholder. `PATH` gains the binary's directory first, so a
-/// `local.toml` `opencode_path` can bring its own tools.
+/// `SPIRAL_REPO`), the home (`SPIRAL_HOME`), the marker
+/// (`SPIRAL_MARKER`) and the command deadline
+/// (`SPIRAL_COMMAND_TIMEOUT_SECONDS`, issue #285); the origin's
+/// external issue URL and labels ride as `SPIRAL_ISSUE_URL` and
+/// `SPIRAL_ISSUE_LABELS` when the queued event carried them (issue
+/// #121) — unset otherwise, never a placeholder. `PATH` gains the
+/// binary's directory first, so a `local.toml` `opencode_path` can
+/// bring its own tools.
 fn builder_env(
     cmd: &mut Command,
     model: &str,
@@ -1143,7 +1175,14 @@ fn builder_env(
         .env("SPIRAL_MODEL", model)
         .env("SPIRAL_REPO", &context.repo)
         .env("SPIRAL_HOME", home)
-        .env("SPIRAL_MARKER", &context.marker);
+        .env("SPIRAL_MARKER", &context.marker)
+        // The one-command deadline the guard enforces (issue #285) — so
+        // the agent's own `timeout` wraps and the run's contract agree
+        // on one number, the factory's.
+        .env(
+            "SPIRAL_COMMAND_TIMEOUT_SECONDS",
+            context.command_deadline_seconds.to_string(),
+        );
     if let Some(url) = context
         .issue_url
         .as_deref()
@@ -1728,6 +1767,7 @@ mod tests {
             labels: labels.iter().map(|l| (*l).to_string()).collect(),
             context_file: None,
             attribution: None,
+            command_deadline_seconds: 300,
         }
     }
 

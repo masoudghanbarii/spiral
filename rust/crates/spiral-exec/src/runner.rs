@@ -87,6 +87,12 @@ pub struct RunnerConfig {
     /// `factory.budgets.run_minutes`: each attempt's enforced limit, in
     /// minutes.
     pub run_minutes: u64,
+    /// `factory.budgets.command_deadline_seconds` (issue #285): the
+    /// one-command wall-clock deadline, in seconds, the guard enforces
+    /// around a builder's shell commands — the prompt contract names
+    /// it, the builder environment carries it, the transcript scan
+    /// judges against it. Every use clamps it to the attempt ceiling.
+    pub command_deadline_seconds: u64,
     /// `factory/prompts/builder.md`, read by the CLI before the jobs.
     pub template: String,
     /// The factory version the spans stamp.
@@ -1799,8 +1805,24 @@ pub fn run_one(
     );
 
     // The prompt, rendered once from the material above (the queued
-    // payload — issue #121's URL and labels ride the same snapshot).
-    let prompt = render_builder_prompt(&config.template, &material, RUNNER_PROMPT_MAX_CHARS);
+    // payload — issue #121's URL and labels ride the same snapshot),
+    // then the command-execution contract appended inside the same
+    // budget (issue #285): the rules the agent reads before it issues
+    // a command. The deadline number comes from the factory's
+    // `[budgets]` — never from an edited prompt file — so the contract
+    // the agent reads and the guard's rewrites stay one source of
+    // truth.
+    let deadline = config
+        .command_deadline_seconds
+        .min(config.run_minutes.saturating_mul(60).max(1));
+    let guard = spiral_core::cmd_safety::contract_block(deadline);
+    let guard_chars = guard.chars().count();
+    let prompt = render_builder_prompt(
+        &config.template,
+        &material,
+        RUNNER_PROMPT_MAX_CHARS.saturating_sub(guard_chars + 1),
+    );
+    let prompt = format!("{prompt}\n{guard}");
     // The resume's prompt (issue #160): the pause's record rides its
     // own block — the position the agent paused at, the question and
     // the human's answer — so the agent stands at the recorded
@@ -2469,6 +2491,11 @@ pub fn run_one(
             // resolved, none otherwise — the child's `git commit`s
             // read it as they run.
             attribution: attribution.env.clone(),
+            // The one-command deadline (issue #285): the factory's
+            // configured bound, already clamped to the attempt's own
+            // ceiling above — the env number the agent sees is one it
+            // can always trust.
+            command_deadline_seconds: deadline,
         });
         // The sandbox heartbeat (issue #122): between the attempts the
         // lease is re-checked — a sandbox running out of life mid-run
@@ -2588,6 +2615,24 @@ pub fn run_one(
             }
         }
         let ts = iso(Some(now())).unwrap_or_default();
+        // The command-execution guard's scan (issue #285): the
+        // attempt's transcript, its shell commands judged, and every
+        // intervention — rewrite or refusal — a span on the run's
+        // trail. The scan itself is pure (ADR-0001 D2); the file read
+        // is the only I/O, and an unreadable transcript reads as empty
+        // — a missing log is never a failure, it is nothing to judge.
+        let transcript =
+            std::fs::read_to_string(store.home().join("runs").join(&log_name)).unwrap_or_default();
+        for span in spiral_core::cmd_safety::guard_spans_for_attempt(
+            &transcript,
+            item,
+            run,
+            attempts - 1,
+            &ts,
+            version,
+        ) {
+            append(store, &span);
+        }
         append(
             store,
             &agent_exit_span(

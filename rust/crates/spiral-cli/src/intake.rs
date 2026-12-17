@@ -514,6 +514,9 @@ fn build_runner_wiring<'a>(
         home: runner_home,
         chain,
         run_minutes: factory.budgets.run_minutes,
+        // The one-command deadline (issue #285): the factory's guard
+        // budget, the runner clamps it to the attempt ceiling in use.
+        command_deadline_seconds: factory.budgets.command_deadline_seconds,
         // The quota pause's retry budget (issue #158): the factory's
         // `[budgets] retries_per_item` — the same line the delivery
         // retry budget reads — the hard maximum of quota waits one
