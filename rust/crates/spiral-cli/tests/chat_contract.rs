@@ -768,13 +768,15 @@ fn the_chat_edge_shaped_errors_read_back() {
     );
     assert_eq!(status, 404, "{body}");
     assert_eq!(body["error"], serde_json::json!("unknown_request"));
-    // An unknown item is a 400, unread.
+    // A malformed item reference is the classified not-found (issue
+    // #282, 404 `invalid_key`) — unread, never a bogus 500.
     let (status, body) = post(
         port,
         &chat_path("masoudghanbarii/spiral#-1"),
         r##"{"text": "hi"}"##,
     );
-    assert_eq!(status, 400, "{body}");
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"], serde_json::json!("invalid_key"));
     // An oversized body is refused unread with 413 (the declared
     // length is checked at the head, before any body byte is read —
     // the head-only socket the other endpoint tests use).

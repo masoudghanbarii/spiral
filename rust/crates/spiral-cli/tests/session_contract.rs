@@ -332,9 +332,11 @@ fn the_api_gates_opens_in_flight_unknown_and_duplicate() {
     let fresh_id = fresh["session"]["session_id"].as_str().unwrap().to_string();
     assert_ne!(fresh_id, session_id, "a new session, a new identity");
 
-    // Malformed bodies refuse unread (413/400 paths).
+    // Malformed bodies refuse unread (413/400 paths); a malformed item
+    // reference is the classified not-found (issue #282).
     let (code, refused) = post(port, "/api/sessions/open", r##"{"item": "nope"}"##);
-    assert_eq!(code, 400, "missing run: {refused}");
+    assert_eq!(code, 404, "malformed item: {refused}");
+    assert_eq!(refused["error"], serde_json::json!("invalid_key"));
     let (code, refused) = post(port, "/api/sessions/turn", r#"{"session_id": "x"}"#);
     assert_eq!(code, 400, "missing role: {refused}");
     std::fs::remove_dir_all(&home).unwrap();

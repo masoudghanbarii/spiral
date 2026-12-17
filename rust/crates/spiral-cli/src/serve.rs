@@ -64,7 +64,7 @@ use spiral_exec::github::GhCli;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_PORT: i64 = 8321;
@@ -945,6 +945,22 @@ pub struct AgentDashboard {
     pub retry_guard: Arc<RetryGuard>,
 }
 
+/// The runner image registry's startup check (issue #282): read
+/// `<home>/runner_images.json` when it exists, refuse a malformed or
+/// incomplete manifest (the OSError-parity startup refusal), and
+/// return the model-catalog discovery warnings — one per provider the
+/// pinned CLI version falls below the catalog minimum for. An absent
+/// manifest is an empty registry: no warnings, no refusal.
+pub fn runner_image_startup(home: &Path) -> Result<Vec<String>, String> {
+    let path = home.join("runner_images.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(Vec::new()); // absent registry: nothing pinned yet
+    };
+    let manifest = spiral_core::version_registry::parse_manifest(&text)
+        .map_err(|error| format!("runner_images.json: {error}"))?;
+    Ok(spiral_core::version_registry::catalog_warnings(&manifest))
+}
+
 impl AgentDashboard {
     /// Binds (bind, port) after refusing foreign binds (exit 2).
     pub fn new(bind: &str, port: i64, options: Options) -> Result<AgentDashboard, StartError> {
@@ -958,6 +974,14 @@ impl AgentDashboard {
         }
         let mut bound_opts = options.clone(); // Python: self.options = dict(options)
         bound_opts.bind = bind.clone();
+        // The runner image registry's startup check (issue #282): a
+        // malformed manifest refuses the start, discovery warnings are
+        // printed once at startup.
+        let warnings =
+            runner_image_startup(&resolve_home(&bound_opts)).map_err(StartError::OSError)?;
+        for warning in &warnings {
+            eprintln!("{warning}");
+        }
         let listener = TcpListener::bind((bind.as_str(), port as u16))
             .map_err(|e| StartError::OSError(format!("{}", e)))?;
         Ok(AgentDashboard {
@@ -1076,6 +1100,22 @@ fn send_extra(code: u16, body: &[u8], ctype: &str, extra_headers: &str) -> Vec<u
     let mut out = head.into_bytes();
     out.extend_from_slice(body);
     out
+}
+
+/// The classified answer for a refused resource reference (issue #282):
+/// the API error classification layer maps a malformed or unknown
+/// reference to the not-found status — never a 500 and no longer a
+/// plain 400 — with the stable `error` code the dashboards aggregate
+/// on (`invalid_key`, `not_found`, `internal`).
+fn classified_error_response(error: &spiral_core::api_error::ApiError) -> Vec<u8> {
+    let status = spiral_core::api_error::classify(error);
+    send(
+        status.status,
+        serde_json::json!({"error": status.code, "message": status.message})
+            .to_string()
+            .as_bytes(),
+        "application/json; charset=utf-8",
+    )
 }
 
 fn payload_error(now: f64, err: &str) -> Value {
@@ -2161,8 +2201,17 @@ fn stage_body_item(fields: &serde_json::Map<String, Value>) -> Result<ItemRef, V
             ))
         }
     };
-    ItemRef::parse(text)
-        .map_err(|_| json(400, "bad_item", format!("unknown item spelling {text:?}")))
+    match ItemRef::parse(text) {
+        Ok(item) => Ok(item),
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
+        Err(e) => {
+            let status = spiral_core::api_error::classify(
+                &spiral_core::api_error::from_parse_error(text, &e),
+            );
+            Err(json(status.status, status.code, status.message))
+        }
+    }
 }
 
 /// The body's `to`/`from` field, parsed against the catalog's stage
@@ -3009,11 +3058,12 @@ fn api_run_logs(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
     };
     let item = match ItemRef::parse(item_text) {
         Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
         Err(e) => {
-            return json(
-                400,
-                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
-            )
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
         }
     };
     let home = resolve_home(options);
@@ -3075,11 +3125,12 @@ fn api_item_trace(options: &Options, item_text: &str) -> Vec<u8> {
     };
     let item = match ItemRef::parse(item_text) {
         Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
         Err(e) => {
-            return json(
-                400,
-                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
-            )
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
         }
     };
     let home = resolve_home(options);
@@ -3163,11 +3214,12 @@ fn api_item_failure_log(options: &Options, item_text: &str, query: &str) -> Vec<
     };
     let item = match ItemRef::parse(item_text) {
         Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
         Err(e) => {
-            return json(
-                400,
-                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
-            )
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
         }
     };
     let home = resolve_home(options);
@@ -3782,11 +3834,12 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
     // to one store item, whatever the request spelled).
     let item = match ItemRef::parse(item_text) {
         Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
         Err(e) => {
-            return json(
-                400,
-                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
-            )
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
         }
     };
     let key = item.to_string();
@@ -3963,11 +4016,12 @@ fn api_force_start(
     // to one store item, whatever the request spelled).
     let item = match ItemRef::parse(item_text) {
         Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
         Err(e) => {
-            return json(
-                400,
-                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
-            )
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
         }
     };
     let key = item.to_string();
@@ -4117,11 +4171,12 @@ fn api_archive(
     // The item ref in canonical spelling governs.
     let item = match ItemRef::parse(item_text) {
         Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
         Err(e) => {
-            return json(
-                400,
-                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
-            )
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
         }
     };
     let key = item.to_string();
@@ -4239,11 +4294,12 @@ fn api_restore(
     });
     let item = match ItemRef::parse(item_text) {
         Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
         Err(e) => {
-            return json(
-                400,
-                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
-            )
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
         }
     };
     let key = item.to_string();
@@ -4903,11 +4959,12 @@ fn api_review_decision(options: &Options, request: &Request) -> Vec<u8> {
     };
     let item = match ItemRef::parse(&item_text) {
         Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
         Err(e) => {
-            return json(
-                400,
-                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
-            )
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                &item_text, &e,
+            ))
         }
     };
     let reviewer = match reviewer {
@@ -5334,7 +5391,14 @@ fn api_session_open(options: &Options, request: &Request) -> Vec<u8> {
     };
     let item = match ItemRef::parse(&item_text) {
         Ok(item) => item,
-        Err(e) => return session_refused(400, "bad_item", format!("{item_text}: {e}")),
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
+        Err(e) => {
+            let status = spiral_core::api_error::classify(
+                &spiral_core::api_error::from_parse_error(&item_text, &e),
+            );
+            return session_refused(status.status, status.code, status.message);
+        }
     };
     let parent_run = match body.get("parent_run").and_then(Value::as_u64) {
         Some(run) => run,
@@ -5967,11 +6031,12 @@ fn api_task_chat_get(options: &Options, item_text: &str) -> Vec<u8> {
     };
     let item = match ItemRef::parse(item_text) {
         Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
         Err(e) => {
-            return json(
-                400,
-                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
-            )
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
         }
     };
     let api = match TaskChatApi::open(options, &item) {
@@ -6082,11 +6147,12 @@ fn api_task_chat_post(options: &Options, item_text: &str, request: &Request) -> 
     };
     let item = match ItemRef::parse(item_text) {
         Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
         Err(e) => {
-            return json(
-                400,
-                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
-            )
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
         }
     };
     let item_key = item.to_string();
@@ -7657,6 +7723,19 @@ fn api_stream(
     let item = query_param(&params, "item")
         .filter(|item| !item.is_empty())
         .map(|item| percent_decode(&item));
+    // The handshake classifies the query *before* the 101 upgrade is
+    // written (issue #282): a malformed `item` reference is answered
+    // as a classified not-found JSON body, never swallowed into an
+    // open stream the client cannot read protocol data from.
+    if let Some(item_text) = &item {
+        if let Err(e) = ItemRef::parse(item_text) {
+            let api = spiral_core::api_error::from_parse_error(item_text, &e);
+            let resp = classified_error_response(&api);
+            let _ = stream.write_all(&resp);
+            let _ = stream.flush();
+            return Err(());
+        }
+    }
     if !request.websocket_upgrade() {
         let resp = send(
             400,

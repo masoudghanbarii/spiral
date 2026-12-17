@@ -421,36 +421,48 @@ fn the_stage_body_contract_refuses_before_anything_touches() {
     assert_eq!(status, 400, "{payload}");
     assert_eq!(payload["error"], serde_json::json!("bad_body"));
     // The field contracts, each refused with its typed error.
-    for (body, expected) in [
-        (serde_json::json!({"to": "verifying", "run": 1}), "bad_body"), // no item
+    for (body, expected_status, expected) in [
+        (
+            serde_json::json!({"to": "verifying", "run": 1}),
+            400,
+            "bad_body",
+        ), // no item
         (
             serde_json::json!({"item": "not an item", "to": "verifying", "run": 1}),
-            "bad_item",
+            // issue #282: a malformed item reference is the classified
+            // not-found, never a plain 400.
+            404,
+            "invalid_key",
         ),
         (
             serde_json::json!({"item": it.to_string(), "run": 1}),
+            400,
             "bad_body",
         ), // no `to`
         (
             serde_json::json!({"item": it.to_string(), "to": "raw_merge", "run": 1}),
+            400,
             "unknown_stage",
         ),
         (
             serde_json::json!({"item": it.to_string(), "to": "verifying"}),
+            400,
             "bad_body",
         ), // no run
         (
             serde_json::json!({"item": it.to_string(), "to": "verifying", "run": "one"}),
+            400,
             "bad_body",
         ),
         (
             serde_json::json!({"item": it.to_string(), "to": "verifying", "run": 1,
                                "reason": 5}),
+            400,
             "bad_body",
         ),
     ] {
         let (status, payload) = server.post("/api/stage_action", body, &[]);
-        assert_eq!(status, 400, "refused: {payload}");
+        assert_eq!(status, expected_status, "refused: {payload}");
         assert_eq!(payload["ok"], serde_json::json!(false));
         assert_eq!(payload["error"], serde_json::json!(expected));
     }

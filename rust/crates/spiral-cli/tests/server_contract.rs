@@ -2197,23 +2197,145 @@ fn test_retry_refuses_when_root_event_missing() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A misspelled item ref (400 `bad_item`) and a body that is neither
-/// empty nor a JSON object (400 `bad_body`) never reach the store.
+/// A misspelled item ref (404 `invalid_key` — the classification
+/// layer, issue #282) and a body that is neither empty nor a JSON
+/// object (400 `bad_body`) never reach the store.
 #[test]
 fn test_retry_refuses_bad_item_and_bad_body() {
     let home = tmp_path("retry-bad");
     let (port, _) = retry_dashboard(home.clone());
-    // No '#' in the item text.
+    // No '#' in the item text: a malformed reference — classified to
+    // the not-found status, never a 500 (issue #282).
     let (status, body, _) = post(port, "/api/runs/masoudghanbarii%2Fspiral/retry", b"{}");
-    assert_eq!(status, 400);
+    assert_eq!(status, 404);
     let payload: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(payload["error"], serde_json::json!("bad_item"));
+    assert_eq!(payload["error"], serde_json::json!("invalid_key"));
+    assert!(payload["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("masoudghanbarii/spiral"));
     // A body of the wrong shape.
     let (status, body, _) = post(port, RETRY_PATH, b"not json");
     assert_eq!(status, 400);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["error"], serde_json::json!("bad_body"));
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The classification layer across the read routes (issue #282): a
+/// malformed item reference on the logs, trace, failure-log and chat
+/// routes answers the classified not-found with the stable
+/// `invalid_key` code — and the unknown path keeps its plain
+/// `not_found`: only item-reference classification moved.
+#[test]
+fn test_malformed_item_references_answer_the_classified_not_found() {
+    let home = tmp_path("classified-not-found");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.local_port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The malformed spellings on every read route that parses an item
+    // ref (the write routes are asserted in their own contracts).
+    for path in [
+        "/api/runs/not-an-item/logs",
+        "/api/runs/masoudghanbarii%2Fspiral%23abc/logs",
+        "/api/items/no-hash/trace",
+        "/api/items/no-hash/failure-log",
+        "/api/items/no-hash/chat",
+    ] {
+        let (status, body, _) = get(port, path);
+        assert_eq!(status, 404, "{path}: {status}");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["error"], serde_json::json!("invalid_key"), "{path}");
+        assert!(
+            !payload["message"].as_str().unwrap_or("").is_empty(),
+            "{path} names its message"
+        );
+    }
+    // The unknown route keeps its plain `not_found` — only item
+    // reference classification moved.
+    let (status, body, _) = get(port, "/api/definitely-not-a-route");
+    assert_eq!(status, 404);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("not_found"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The WebSocket handshake classifies `?item=` *before* the 101
+/// upgrade is written (issue #282): a malformed reference is answered
+/// as classified JSON (404 `invalid_key`), never swallowed into an
+/// open stream; a well-formed reference still reaches the upgrade.
+#[test]
+fn test_stream_classifies_a_malformed_item_before_the_upgrade() {
+    let home = tmp_path("stream-classified");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.local_port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/stream?item=not%20an%20item");
+    assert_eq!(status, 404, "refused before any upgrade: {status}");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("invalid_key"));
+
+    // A well-formed item passes the gate and proceeds to the
+    // non-websocket answer (the `get` helper sends no upgrade headers)
+    // — the classification refused nothing on the reference itself.
+    let (status, body, _) = get(port, "/api/stream?item=masoudghanbarii%2Fspiral%23141");
+    assert_eq!(status, 400, "plain GET reaches the upgrade check: {status}");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("non_websocket"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The runner image registry's startup edge (issue #282): a malformed
+/// manifest refuses the start, a manifest whose pinned CLI version
+/// falls below a provider's catalog minimum yields the warning (and
+/// starts), and an absent manifest is an empty registry.
+#[test]
+fn test_runner_image_startup_check() {
+    // The malformed manifest refuses the start.
+    let home = tmp_path("runner-images-bad");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        format!("{home}/runner_images.json"),
+        r#"{"cli_version":"0.12","images":[]}"#,
+    )
+    .unwrap();
+    let errors = server::runner_image_startup(std::path::Path::new(&home));
+    assert!(errors.is_err(), "the malformed manifest is refused");
+    assert!(errors.unwrap_err().contains("runner_images.json"));
+
+    // `AgentDashboard::new` maps the refusal to the OSError exit path.
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    assert!(AgentDashboard::new("127.0.0.1", 0, options).is_err());
+
+    // A valid manifest whose pin falls below a provider's minimum
+    // yields the discovery warning and the server starts.
+    let home = tmp_path("runner-images-warn");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        format!("{home}/runner_images.json"),
+        r#"{"cli_version":"0.11.2","images":[{"id":"linux-agent","target":"container",
+            "image":"registry/runner:1","cli_version":"0.11.2"}],
+            "provider_minimums":{"openai":"0.12.0"}}"#,
+    )
+    .unwrap();
+    let warnings = server::runner_image_startup(std::path::Path::new(&home)).unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("openai") && warnings[0].contains("catalog"));
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    assert!(AgentDashboard::new("127.0.0.1", 0, options).is_ok());
+
+    // An absent manifest is an empty registry.
+    let home = tmp_path("runner-images-absent");
+    let warnings = server::runner_image_startup(std::path::Path::new(&home)).unwrap();
+    assert!(warnings.is_empty());
 }
 
 /// An oversized body is refused unread with 413 — the retry endpoint
@@ -2622,11 +2744,12 @@ fn test_force_start_contract_shapes() {
     assert_eq!(status, 400);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["error"], serde_json::json!("bad_body"));
-    // A non-item path segment is a bad item.
+    // A non-item path segment is a malformed reference: classified to
+    // the not-found status (issue #282), never a 500.
     let (status, body, _) = post(port, "/api/runs/not-an-item/force-start", b"{}");
-    assert_eq!(status, 400);
+    assert_eq!(status, 404);
     let payload: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(payload["error"], serde_json::json!("bad_item"));
+    assert_eq!(payload["error"], serde_json::json!("invalid_key"));
     // The issue's `/api/v1/runs/{item}/force-start` spelling: accepted
     // and guarded like the canonical path.
     let (status, body, _) = post(

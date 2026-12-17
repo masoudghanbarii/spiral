@@ -11,13 +11,13 @@
 
 use serde_json::json;
 use spiral_exec::credproxy::{HttpTransport, ProxyService};
-use spiral_store::credentials::{CredentialStore, KeySource, LeaseGate};
+use spiral_store::credentials::{CredentialKind, CredentialStore, KeySource, LeaseGate};
 use spiral_store::trace::spiral_home;
 use std::io::{Read, Take, Write};
 use std::sync::{Arc, Mutex};
 
 /// The `spiral credproxy` usage, printed on a bare or mistyped verb.
-const CREDPROXY_USAGE: &str = "usage: spiral credproxy add-token <member> <provider> <token> [--key-file <path>]\n       spiral credproxy status\n       spiral credproxy bump <credential-id> <new-token> [--key-file <path>]\n       spiral credproxy revoke <credential-id>\n       spiral credproxy rotate-owner <credential-id> <new-member>\n       spiral credproxy serve <credential-id> [--port <port>] [--key-file <path>]\n\nthe subscription credential proxy (issue #102): add or rotate a\nmember's subscription token in the sealed credential store, revoke it\n(open leases are reclaimed), rotate the credential's owner (open leases\nmove to revalidating), print the store's status as one JSON line, or\nserve the loopback proxy the leased agent runs send their provider\ntraffic through (bound to 127.0.0.1 only; the lease id arrives in the\nX-Spiral-Lease header). The master key comes from\nSPIRAL_CREDPROXY_KEY or --key-file <path>; it is never printed or\nstored. exits 0 on success, 1 on I/O or store failures, 2 on usage\n";
+const CREDPROXY_USAGE: &str = "usage: spiral credproxy add-token <member> <provider> <token> [--kind <api_key|oauth_token|subscription_token>] [--key-file <path>]\n       spiral credproxy status\n       spiral credproxy bump <credential-id> <new-token> [--key-file <path>]\n       spiral credproxy revoke <credential-id>\n       spiral credproxy rotate-owner <credential-id> <new-member>\n       spiral credproxy serve <credential-id> [--port <port>] [--key-file <path>]\n\nthe subscription credential proxy (issue #102): add or rotate a\nmember's subscription token in the sealed credential store, revoke it\n(open leases are reclaimed), rotate the credential's owner (open leases\nmove to revalidating), print the store's status as one JSON line, or\nserve the loopback proxy the leased agent runs send their provider\ntraffic through (bound to 127.0.0.1 only; the lease id arrives in the\nX-Spiral-Lease header). The master key comes from\nSPIRAL_CREDPROXY_KEY or --key-file <path>; it is never printed or\nstored. add-token records the auth kind (issue #282:\napi_key, oauth_token or subscription_token — default subscription_token)\nso each kind answers with its own auth header and env variables.\nexits 0 on success, 1 on I/O or store failures, 2 on usage\n";
 
 /// The dispatch: `spiral credproxy <verb> ...`.
 pub fn run(argv: &[String]) -> i32 {
@@ -92,6 +92,22 @@ fn add_token_cmd(argv: &[String]) -> i32 {
         Ok(k) => k,
         Err(code) => return code,
     };
+    // The auth kind (issue #282): `--kind <api_key|oauth_token|
+    // subscription_token>`; absent, the store's original subscription
+    // kind. An unknown kind is a usage error, never a silent default.
+    let kind = match take_flag(argv, "--kind") {
+        Some(kind_text) => match CredentialKind::parse(&kind_text) {
+            Some(kind) => kind,
+            None => {
+                eprintln!(
+                    "spiral credproxy: unknown credential kind `{kind_text}` — \
+                     api_key, oauth_token or subscription_token"
+                );
+                return 2;
+            }
+        },
+        None => CredentialKind::SubscriptionToken,
+    };
     let args = positional(argv);
     if args.len() != 3 {
         eprint!("{CREDPROXY_USAGE}");
@@ -101,11 +117,11 @@ fn add_token_cmd(argv: &[String]) -> i32 {
         Ok(s) => s,
         Err(code) => return code,
     };
-    match store.add_credential(&args[0], &args[1], &args[2], &key, now_s()) {
+    match store.add_credential_kind(&args[0], &args[1], kind, &args[2], None, &key, now_s()) {
         Ok(id) => {
             println!(
                 "{}",
-                json!({"added": id, "member": args[0], "provider": args[1]})
+                json!({"added": id, "member": args[0], "provider": args[1], "kind": kind.as_str()})
             );
             0
         }

@@ -35,9 +35,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// The document's schema version (issue #102): the lease/credential
-/// shape. `migrate_down` reverts exactly to this from the current one.
-pub const SCHEMA_VERSION: u64 = 1;
+/// The document's schema version (issue #102, extended by issue
+/// #282: the per-(member, provider) login-generation table).
+/// `migrate_down` reverts exactly to one step below this.
+pub const SCHEMA_VERSION: u64 = 2;
 
 // ------------------------------------------------------------- errors
 
@@ -51,6 +52,15 @@ pub enum CredError {
     /// The credential is revoked — new leases are refused and open
     /// leases were reclaimed at the revoke.
     Revoked,
+    /// A login attempt raced on the generation identifier and lost:
+    /// the store's current generation for the (member, provider) key
+    /// is newer than the one the attempt read. Carries the current
+    /// generation so the retry re-reads it (issue #282).
+    StaleGeneration(u64),
+    /// The call's credential kind is not the one the record holds
+    /// (for example an OAuth token handed where an API key is
+    /// required — issue #282).
+    WrongKind(&'static str),
     /// The credential's owner rotated and the lease is awaiting
     /// revalidation; it cannot be used until it passes or drains.
     Revalidating,
@@ -71,6 +81,14 @@ impl std::fmt::Display for CredError {
         match self {
             CredError::NotFound(what) => write!(f, "no such {what} in the credential store"),
             CredError::Revoked => write!(f, "the credential is revoked"),
+            CredError::StaleGeneration(current) => write!(
+                f,
+                "the login attempt raced on a stale generation identifier — the store's \
+                 current generation is {current}"
+            ),
+            CredError::WrongKind(what) => {
+                write!(f, "the credential is not a {what}")
+            }
             CredError::Revalidating => {
                 write!(f, "the lease awaits revalidation after an owner rotation")
             }
@@ -321,6 +339,7 @@ fn empty_doc(version: u64) -> Value {
         "revocation_pending": [],
         "expiry_index": {},
         "active_by_credential": {},
+        "logins": [],
     })
 }
 
@@ -347,6 +366,7 @@ pub fn migrate_up(doc: &mut Value) {
         ("revocation_pending", json!([])),
         ("expiry_index", json!({})),
         ("active_by_credential", json!({})),
+        ("logins", json!([])),
     ] {
         obj.entry(key).or_insert(empty);
     }
@@ -384,6 +404,7 @@ pub fn migrate_down(doc: &mut Value) -> Result<(), CredError> {
         "revocation_pending",
         "expiry_index",
         "active_by_credential",
+        "logins",
     ] {
         let empty = if key == "expiry_index" || key == "active_by_credential" {
             json!({})
@@ -1290,5 +1311,374 @@ impl LeaseGate {
                     .collect()
             })
             .unwrap_or_default()
+    }
+}
+
+// ------------------------------------------------------------
+// The credential lifecycle (issue #282): kinds, renewal before
+// expiry, generation-based login concurrency, and the credential-
+// scoped environment one agent run receives. The record fields ride
+// the same schema (an absent `kind` reads as the store's original
+// subscription token, so pre-#282 records round-trip unchanged).
+
+/// The credential's auth kind (issue #282): the unified interface the
+/// agent runs and the proxy edges address the store through. One
+/// store, several auth methods — never a wrong-auth-header mistake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialKind {
+    /// A provider API key: sent as the provider's key header.
+    ApiKey,
+    /// An OAuth token: sent as `Authorization: Bearer …`, never as an
+    /// API key (issue #282's wrong-header pitfall).
+    OAuthToken,
+    /// A subscription token: leased and proxied (the store's original
+    /// kind, issues #102/#110).
+    SubscriptionToken,
+}
+
+impl CredentialKind {
+    /// The kind's name as the record stores it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CredentialKind::ApiKey => "api_key",
+            CredentialKind::OAuthToken => "oauth_token",
+            CredentialKind::SubscriptionToken => "subscription_token",
+        }
+    }
+
+    /// Parse a record's `kind` value; `None` for a value the store
+    /// does not know.
+    pub fn parse(text: &str) -> Option<CredentialKind> {
+        match text {
+            "api_key" => Some(CredentialKind::ApiKey),
+            "oauth_token" => Some(CredentialKind::OAuthToken),
+            "subscription_token" => Some(CredentialKind::SubscriptionToken),
+            _ => None,
+        }
+    }
+}
+
+/// The auth header a lease's token travels under, per credential kind
+/// (issue #282: an OAuth token is never passed as an API key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthHeader {
+    /// `Authorization: Bearer <token>` — the OAuth flow's header.
+    Bearer,
+    /// The provider's `x-api-key` header — the API key's header.
+    XApiKey,
+    /// The subscription proxy's headers: `X-Spiral-Lease` names the
+    /// lease and the token never leaves the proxy.
+    SubscriptionLease,
+}
+
+/// The header scheme a credential kind resolves to.
+pub fn auth_header_for(kind: CredentialKind) -> AuthHeader {
+    match kind {
+        CredentialKind::ApiKey => AuthHeader::XApiKey,
+        CredentialKind::OAuthToken => AuthHeader::Bearer,
+        CredentialKind::SubscriptionToken => AuthHeader::SubscriptionLease,
+    }
+}
+
+/// The environment variables one agent run receives for its
+/// credential (issue #282: secrets are accessible to shell-based
+/// agent invocations, and each kind lands in its own variable — never
+/// an OAuth token in an API-key variable). `lease_id` rides only the
+/// subscription scheme (the proxy's lease header is environment
+/// visible, the token itself is not).
+///
+/// `provider` is uppercased and non-alphanumerics become `_` (`openai`
+/// → `OPENAI`), the variable-name rule the agent edges already use.
+pub fn credential_env_pairs(
+    kind: CredentialKind,
+    provider: &str,
+    token: &str,
+    lease_id: Option<&str>,
+) -> Vec<(String, String)> {
+    let stem = env_stem(provider);
+    let pairs = match kind {
+        CredentialKind::ApiKey => vec![(format!("{stem}_API_KEY"), token.to_string())],
+        CredentialKind::OAuthToken => vec![(format!("{stem}_OAUTH_TOKEN"), token.to_string())],
+        CredentialKind::SubscriptionToken => {
+            let mut pairs = vec![
+                (format!("{stem}_SUBSCRIPTION_TOKEN"), token.to_string()),
+                (format!("{stem}_PROXY"), "127.0.0.1".to_string()),
+            ];
+            if let Some(lease) = lease_id {
+                pairs.push(("X_SPIRAL_LEASE".to_string(), lease.to_string()));
+            }
+            pairs
+        }
+    };
+    pairs
+}
+
+/// The env variable stem for a provider name.
+fn env_stem(provider: &str) -> String {
+    let mut stem: String = provider
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if stem.is_empty() {
+        stem = "PROVIDER".to_string();
+    }
+    stem
+}
+
+/// One agent run's credential-scoped environment (issue #282): the
+/// variable names the run *owns* and their values.
+/// [`ScopedEnv::transition`] applies one run's scope after another's:
+/// the previous run's owned variables are unset first, so conflicting
+/// variables cannot leak between agent runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ScopedEnv {
+    /// The variable names this scope owns.
+    pub owned: Vec<String>,
+    /// The values this scope sets, in order.
+    pub values: Vec<(String, String)>,
+}
+
+impl ScopedEnv {
+    /// A scope from the credential's env pairs — the scope owns every
+    /// name it sets.
+    pub fn from_pairs(pairs: &[(String, String)]) -> ScopedEnv {
+        ScopedEnv {
+            owned: pairs.iter().map(|(name, _)| name.clone()).collect(),
+            values: pairs.to_vec(),
+        }
+    }
+
+    /// The transition from one run's scope to the next: the owned
+    /// variables of `from` that `to` does not set again are unset
+    /// first, then `to`'s pairs are set. Returns `(unset, set)` —
+    /// the environment operations, in order.
+    pub fn transition(from: &ScopedEnv, to: &ScopedEnv) -> (Vec<String>, Vec<(String, String)>) {
+        let mut unset: Vec<String> = Vec::new();
+        for name in &from.owned {
+            if !to.values.iter().any(|(set, _)| set == name) {
+                unset.push(name.clone());
+            }
+        }
+        (unset, to.values.clone())
+    }
+}
+
+/// The credential's nominal lifetime (issue #282: the 365-day
+/// subscription-token lifetime).
+pub const CREDENTIAL_LIFETIME_S: f64 = 365.0 * 24.0 * 3600.0;
+
+/// How long before expiry the automatic renewal becomes due (issue
+/// #282: renewed before expiry, never expired silently).
+pub const RENEW_WITHIN_S: f64 = 7.0 * 24.0 * 3600.0;
+
+impl CredentialStore {
+    /// Add a credential of `kind` (issue #282): the same sealed-record
+    /// discipline as [`CredentialStore::add_credential`], with the
+    /// auth kind on the record and the optional expiry/lease fields.
+    /// Returns the credential id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_credential_kind(
+        &mut self,
+        member: &str,
+        provider: &str,
+        kind: CredentialKind,
+        token: &str,
+        expires_at: Option<f64>,
+        key: &KeySource,
+        now: f64,
+    ) -> Result<String, CredError> {
+        if token.is_empty() {
+            return Err(CredError::Sealed("the token is empty"));
+        }
+        let master = key.key()?;
+        let id = next_id("cred");
+        let nonce = derive_nonce(&master, &id, now);
+        let (ciphertext, tag) = seal(&master, nonce, token.as_bytes());
+        let mut record = json!({
+            "id": id,
+            "member": member,
+            "provider": provider,
+            "kind": kind.as_str(),
+            "status": CRED_ACTIVE,
+            "created": now,
+            "updated": now,
+            "versions": [{
+                "version": 1,
+                "sealed": hex(&ciphertext),
+                "nonce": hex(&nonce),
+                "tag": hex(&tag),
+            }],
+        });
+        if let Some(expires_at) = expires_at {
+            record["expires_at"] = json!(expires_at);
+            record["renew_within_s"] = json!(RENEW_WITHIN_S);
+        }
+        self.doc["credentials"].as_array_mut().unwrap().push(record);
+        self.persist()?;
+        Ok(id)
+    }
+
+    /// The credential's auth kind; pre-#282 records (no `kind` field)
+    /// read as the store's original subscription token.
+    pub fn credential_kind(&self, credential_id: &str) -> Result<CredentialKind, CredError> {
+        let cred = self.credential(credential_id)?;
+        let kind = cred["kind"]
+            .as_str()
+            .and_then(CredentialKind::parse)
+            .unwrap_or(CredentialKind::SubscriptionToken);
+        Ok(kind)
+    }
+
+    /// The credential's provider name.
+    pub fn credential_provider(&self, credential_id: &str) -> Result<String, CredError> {
+        let cred = self.credential(credential_id)?;
+        Ok(cred["provider"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// Whether the credential's expiry is set and the automatic
+    /// renewal is due: `renew_within_s` or less remains before
+    /// `expires_at` (issue #282: renewed before expiry). A record
+    /// without an expiry is never due.
+    pub fn renewal_due(&self, credential_id: &str, now: f64) -> Result<bool, CredError> {
+        let cred = self.credential(credential_id)?;
+        let Some(expires_at) = cred["expires_at"].as_f64() else {
+            return Ok(false);
+        };
+        let within = cred["renew_within_s"].as_f64().unwrap_or(RENEW_WITHIN_S);
+        Ok(now >= expires_at - within)
+    }
+
+    /// Whether the credential's expiry has already passed.
+    pub fn credential_expired(&self, credential_id: &str, now: f64) -> Result<bool, CredError> {
+        let cred = self.credential(credential_id)?;
+        Ok(cred["expires_at"]
+            .as_f64()
+            .is_some_and(|expires_at| now > expires_at))
+    }
+
+    /// The automatic renewal (issue #282): when the record has no
+    /// expiry, nothing is due and the store is untouched. When the
+    /// renewal is due (and the credential has not already expired),
+    /// the new token is sealed as the next version and the expiry is
+    /// pushed out by the full lifetime — the run that reconnects picks
+    /// up the new version (the version tracking on reconnect).
+    /// Returns the version the renewal produced, or `None` when
+    /// nothing was due.
+    pub fn renew_credential_if_due(
+        &mut self,
+        credential_id: &str,
+        new_token: &str,
+        key: &KeySource,
+        now: f64,
+    ) -> Result<Option<u64>, CredError> {
+        if self.credential_expired(credential_id, now)? {
+            return Err(CredError::Expired);
+        }
+        if !self.renewal_due(credential_id, now)? {
+            return Ok(None);
+        }
+        let version = self.bump_version(credential_id, new_token, key, now)?;
+        {
+            let cred = self.credential_mut(credential_id)?;
+            cred["expires_at"] = json!(now + CREDENTIAL_LIFETIME_S);
+            cred["renew_within_s"] = json!(RENEW_WITHIN_S);
+            cred["updated"] = json!(now);
+        }
+        self.persist()?;
+        Ok(Some(version))
+    }
+
+    /// The (member, provider) login generation the store has reached.
+    pub fn login_generation(&self, member: &str, provider: &str) -> u64 {
+        self.doc["logins"]
+            .as_array()
+            .and_then(|list| {
+                list.iter().find(|l| {
+                    l["member"].as_str() == Some(member) && l["provider"].as_str() == Some(provider)
+                })
+            })
+            .and_then(|l| l["generation"].as_u64())
+            .unwrap_or(0)
+    }
+
+    /// Begin a login attempt with generation-based concurrency control
+    /// (issue #282): the attempt carries the generation identifier it
+    /// read (`seen`); the store's counter is moved to `seen + 1` only
+    /// when the store is still on `seen` — a concurrent attempt that
+    /// already moved the counter is refused with
+    /// [`CredError::StaleGeneration`] carrying the current generation,
+    /// so no stale generation identifier can ever drive a login.
+    pub fn begin_login(
+        &mut self,
+        member: &str,
+        provider: &str,
+        seen: u64,
+    ) -> Result<u64, CredError> {
+        if self.doc["logins"].as_array().is_none() {
+            self.doc["logins"] = json!([]);
+        }
+        let logins = self.doc["logins"]
+            .as_array_mut()
+            .ok_or_else(|| CredError::Io("the store document has no logins table".into()))?;
+        let entry = logins.iter_mut().find(|l| {
+            l["member"].as_str() == Some(member) && l["provider"].as_str() == Some(provider)
+        });
+        match entry {
+            Some(entry) => {
+                let current = entry["generation"].as_u64().unwrap_or(0);
+                if current != seen {
+                    return Err(CredError::StaleGeneration(current));
+                }
+                let next = current + 1;
+                entry["generation"] = json!(next);
+                self.persist()?;
+                Ok(next)
+            }
+            None => {
+                if seen != 0 {
+                    return Err(CredError::StaleGeneration(0));
+                }
+                logins.push(json!({"member": member, "provider": provider, "generation": 1}));
+                self.persist()?;
+                Ok(1)
+            }
+        }
+    }
+
+    /// Reconnect with the credential (issue #282: the version tracking
+    /// on reconnect): the credential's current version — a reconnect
+    /// that pinned an old version is detected by comparing. Returns
+    /// `(version, kind)`.
+    pub fn reconnect_credential(
+        &self,
+        credential_id: &str,
+        pinned_version: u64,
+    ) -> Result<(u64, CredentialKind), CredError> {
+        let current = self.credential_version(credential_id)?;
+        let kind = self.credential_kind(credential_id)?;
+        if pinned_version != current {
+            return Err(CredError::StaleGeneration(current));
+        }
+        Ok((current, kind))
+    }
+
+    /// The lease's credential kind (the proxy edges classify their
+    /// auth through this before a frame leaves for the provider).
+    pub fn lease_credential_kind(
+        &self,
+        lease_id: &str,
+    ) -> Result<(CredentialKind, String), CredError> {
+        let credential_id = self.lease(lease_id)?["credential"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let kind = self.credential_kind(&credential_id)?;
+        Ok((kind, credential_id))
     }
 }
