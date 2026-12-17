@@ -98,6 +98,7 @@ pub mod sync_plan;
 pub mod task_chat;
 pub mod transcript;
 pub mod trigger_engine;
+pub mod usage;
 pub mod verify;
 pub mod version_registry;
 pub mod watch;

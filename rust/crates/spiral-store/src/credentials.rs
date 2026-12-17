@@ -319,7 +319,8 @@ fn keystream(key: &[u8; 32], nonce: [u8; NONCE_LEN], len: usize) -> Vec<u8> {
 ///                  "versions":[{"version","sealed","nonce","tag"}]}],
 ///  "leases":[{"id","credential","run","version","state","reserved",
 ///             "expires","released","receipt"}],
-///  "usage":[{"lease","run","credential","request_bytes","status","at"}],
+///  "usage":[{"lease","run","credential","request_bytes","status","at",
+///             "provider","tokens"}],
 ///  "revocation_pending":["<lease id>"],
 ///  "expiry_index":{"<expires>":["<lease id>"]},
 ///  "active_by_credential":{"<credential id>":["<lease id>"]}}
@@ -981,6 +982,18 @@ impl CredentialStore {
 
     // ---- usage
 
+    /// The provider the lease's credential speaks — the token
+    /// accounting's normalization key (issue #283). `None` for a stray
+    /// lease id.
+    pub fn lease_provider(&self, lease_id: &str) -> Option<String> {
+        let credential_id = self.lease_credential(lease_id)?;
+        self.doc["credentials"].as_array().and_then(|list| {
+            list.iter()
+                .find(|c| c["id"].as_str() == Some(credential_id.as_str()))
+                .and_then(|c| c["provider"].as_str().map(str::to_string))
+        })
+    }
+
     /// One usage record per completed proxied request — the cost and
     /// usage tracking's per-run attribution row. Rejected requests
     /// record too, with their rejection kind as the status, so the
@@ -992,8 +1005,29 @@ impl CredentialStore {
         status: &str,
         now: f64,
     ) -> Result<(), CredError> {
+        self.record_usage_tokens(lease_id, request_bytes, status, now, None, None)
+    }
+
+    /// One usage record with the token accounting (issue #283): the
+    /// adapter boundary hands over the lease's provider spelling and
+    /// the usage figure it normalized — the four disjoint buckets of
+    /// [`spiral_core::usage::TokenBuckets`] — and the store records
+    /// both verbatim (`"provider"`, `"tokens"`); the boundary is where
+    /// the double-counting pitfall is fixed, the store never
+    /// renormalizes. A lease whose credential names no provider (or an
+    /// unknown spelling) still records: the buckets land as the caller
+    /// normalized them — zeros stay the visible zeros, never guesses.
+    pub fn record_usage_tokens(
+        &mut self,
+        lease_id: &str,
+        request_bytes: usize,
+        status: &str,
+        now: f64,
+        provider: Option<String>,
+        tokens: Option<spiral_core::usage::TokenBuckets>,
+    ) -> Result<(), CredError> {
         let lease = self.lease(lease_id)?;
-        let row = json!({
+        let mut row = json!({
             "lease": lease_id,
             "run": lease["run"].clone(),
             "credential": lease["credential"].clone(),
@@ -1001,8 +1035,49 @@ impl CredentialStore {
             "status": status,
             "at": now,
         });
+        if let Some(provider) = provider {
+            row["provider"] = json!(provider);
+        }
+        if let Some(tokens) = tokens {
+            row["tokens"] = serde_json::to_value(tokens)
+                .map_err(|_| CredError::Sealed("the token buckets failed to serialise"))?;
+        }
         self.doc["usage"].as_array_mut().unwrap().push(row);
         self.persist()
+    }
+
+    /// The token buckets of one run, folded across its usage rows
+    /// (issue #283): the recorded buckets are disjoint by
+    /// normalization, so the fold is exact — the sum is the run's
+    /// token spend, never a double count. Rows without token buckets
+    /// (the pre-accounting spelling, or a rejected request) fold as
+    /// nothing.
+    pub fn usage_buckets_for_run(&self, run_id: u64) -> spiral_core::usage::TokenBuckets {
+        let mut fold = spiral_core::usage::TokenBuckets::default();
+        for row in self.usage_for_run(run_id) {
+            if let Some(tokens) = row.get("tokens").cloned() {
+                if let Ok(buckets) = serde_json::from_value(tokens) {
+                    fold.fold(&buckets);
+                }
+            }
+        }
+        fold
+    }
+
+    /// The token buckets of the whole store, folded across every usage
+    /// row — the `credproxy status` totals (issue #283).
+    pub fn usage_buckets(&self) -> spiral_core::usage::TokenBuckets {
+        let mut fold = spiral_core::usage::TokenBuckets::default();
+        if let Some(rows) = self.doc["usage"].as_array() {
+            for row in rows {
+                if let Some(tokens) = row.get("tokens").cloned() {
+                    if let Ok(buckets) = serde_json::from_value(tokens) {
+                        fold.fold(&buckets);
+                    }
+                }
+            }
+        }
+        fold
     }
 
     /// The usage rows of one run.

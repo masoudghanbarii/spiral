@@ -725,25 +725,32 @@ reviewers = []
 # the sibling record and span builders share: the pause decision's,
 # the park helper's and the `RetryCheckpoint::open` record's
 # `too_many_arguments` allows. Every other limit is untouched.
-
+# issue #283: the ratchet moves for the token accounting — the pure
+# `spiral-core::usage` normalization regressions, the store's
+# bucket-record/fold suites and the proxy's boundary e2e lines (the
+# openai extraction, the anthropic disjoint caches, the unknown
+# provider's visible zeros, the bucket-free rejection rows) add 11
+# panicking calls (test verdicts only; the production paths normalize
+# with saturating arithmetic and record Option, never a panic). Every
+# other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 62
-since = "2026-12-17T04:59:48Z"
+since = "2026-12-17T06:25:36Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4932
-since = "2026-12-17T04:59:48Z"
+limit = 4943
+since = "2026-12-17T06:25:36Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-17T04:59:48Z"
+since = "2026-12-17T06:25:36Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-17T04:59:48Z"
+since = "2026-12-17T06:25:36Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

@@ -654,6 +654,185 @@ fn usage_rows_record_every_terminal_outcome() {
     assert_eq!(inner.credential_version(&id).expect("exists"), 1);
 }
 
+// ------------------------------------------ token accounting (#283)
+
+/// The proxy's own in-memory store with one credential of `provider` —
+/// the token accounting tests' fixture (the shared fixture spells
+/// "opencode", the unknown family).
+fn provider_store(provider: &str) -> (Arc<Mutex<CredentialStore>>, String) {
+    let store = Arc::new(Mutex::new(CredentialStore::open_memory()));
+    let id = {
+        let mut inner = store.lock().unwrap_or_else(|p| p.into_inner());
+        inner
+            .add_credential("member-a", provider, TOKEN_A, &KEY, 10.0)
+            .expect("the credential adds")
+    };
+    (store, id)
+}
+
+/// #283 regression: a delivered OpenAI-family answer normalizes AT THE
+/// ADAPTER BOUNDARY — the usage row carries the provider and the four
+/// disjoint buckets with the detail figures extracted from the totals,
+/// so the folded total is the true spend (never the ~2x naive sum).
+#[test]
+fn delivered_openai_answer_normalizes_buckets_at_the_boundary() {
+    let (store, _id) = provider_store("openai");
+    let lease = reserve(&store, "run-21", 600, 10.0);
+    activate(&store, &lease, 10.5);
+
+    let body = serde_json::json!({
+        "ok": true,
+        "usage": {
+            "prompt_tokens": 1_500,
+            "prompt_tokens_details": {"cached_tokens": 500},
+            "completion_tokens": 1_200,
+            "completion_tokens_details": {"reasoning_tokens": 700},
+        },
+    })
+    .to_string();
+    let transport = FakeTransport::ok(200, &body, &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    let outcome = proxy.handle(&lease, &mut reader, 11.0);
+    assert!(matches!(outcome, ProxyOutcome::Delivered { .. }));
+
+    let inner = store.lock().unwrap_or_else(|p| p.into_inner());
+    let rows = inner.usage_for_run(21);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["provider"], serde_json::json!("openai"));
+    assert_eq!(
+        rows[0]["tokens"],
+        serde_json::json!({"input": 1000, "cached_input": 500, "output": 500, "reasoning": 700}),
+    );
+    let folded = inner.usage_buckets_for_run(21);
+    assert_eq!(folded.total(), 2_700, "never the 3_900 naive sum");
+}
+
+/// #283 regression: a delivered Anthropic-family answer keeps its
+/// disjoint cache spelling folded apart from the input key.
+#[test]
+fn delivered_anthropic_answer_keeps_caches_disjoint() {
+    let (store, _id) = provider_store("anthropic");
+    let lease = reserve(&store, "run-22", 600, 10.0);
+    activate(&store, &lease, 10.5);
+
+    let body = serde_json::json!({
+        "ok": true,
+        "usage": {
+            "input_tokens": 2_000,
+            "cache_read_input_tokens": 3_000,
+            "cache_creation_input_tokens": 400,
+            "output_tokens": 900,
+        },
+    })
+    .to_string();
+    let transport = FakeTransport::ok(200, &body, &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    let outcome = proxy.handle(&lease, &mut reader, 11.0);
+    assert!(matches!(outcome, ProxyOutcome::Delivered { .. }));
+
+    let inner = store.lock().unwrap_or_else(|p| p.into_inner());
+    let folded = inner.usage_buckets_for_run(22);
+    assert_eq!(folded.input, 2_000);
+    assert_eq!(folded.cached_input, 3_400);
+    assert_eq!(folded.output, 900);
+    assert_eq!(folded.total(), 6_300);
+}
+
+/// #283 pitfall (the subscription blind spot): an unspelled provider's
+/// usage figures stay the visible zero buckets — the row names the
+/// provider so the blind spot can be seen, and no figure is guessed.
+#[test]
+fn delivered_unknown_provider_records_visible_zeros() {
+    let (store, _id) = provider_store("opencode");
+    let lease = reserve(&store, "run-23", 600, 10.0);
+    activate(&store, &lease, 10.5);
+
+    let body = serde_json::json!({
+        "ok": true,
+        "usage": {"prompt_tokens": 100, "output_tokens": 10},
+    })
+    .to_string();
+    let transport = FakeTransport::ok(200, &body, &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    let outcome = proxy.handle(&lease, &mut reader, 11.0);
+    assert!(matches!(outcome, ProxyOutcome::Delivered { .. }));
+
+    let inner = store.lock().unwrap_or_else(|p| p.into_inner());
+    let rows = inner.usage_for_run(23);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["provider"], serde_json::json!("opencode"));
+    assert_eq!(
+        rows[0]["tokens"],
+        serde_json::json!({"input": 0, "cached_input": 0, "output": 0, "reasoning": 0}),
+    );
+    assert!(inner.usage_buckets_for_run(23).is_zero());
+}
+
+/// The rows without a usable usage answer keep the old bucket-free
+/// shape: a non-usage body, a redirect refusal and an upstream error
+/// all record, none of them invents buckets.
+#[test]
+fn rows_without_usage_answer_keep_the_bucket_free_shape() {
+    let (store, _id) = provider_store("openai");
+    let lease = reserve(&store, "run-24", 600, 10.0);
+    activate(&store, &lease, 10.5);
+
+    // 1. A delivered answer with no usage object.
+    let transport = FakeTransport::ok(200, "{\"ok\":true}", &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    assert!(matches!(
+        proxy.handle(&lease, &mut reader, 11.0),
+        ProxyOutcome::Delivered { .. }
+    ));
+
+    // 2. The redirect refusal.
+    let transport = FakeTransport::ok(301, "", &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    assert!(matches!(
+        proxy.handle(&lease, &mut reader, 12.0),
+        ProxyOutcome::Rejected { .. }
+    ));
+
+    // 3. The upstream error.
+    let transport = FakeTransport::err("the relay unreachable");
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    assert!(matches!(
+        proxy.handle(&lease, &mut reader, 13.0),
+        ProxyOutcome::Rejected { .. }
+    ));
+
+    let inner = store.lock().unwrap_or_else(|p| p.into_inner());
+    let rows = inner.usage_for_run(24);
+    assert_eq!(rows.len(), 3, "every terminal outcome still recorded");
+    assert!(
+        rows.iter().all(|row| row.get("tokens").is_none()),
+        "no row invents buckets without a usage answer"
+    );
+    assert!(inner.usage_buckets_for_run(24).is_zero());
+
+    // The delivered row still names the credential's provider.
+    assert!(
+        rows.iter()
+            .find(|row| row["status"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("status:200")))
+            .is_some_and(|row| row["provider"] == serde_json::json!("openai")),
+        "the delivered row keeps the provider spelling"
+    );
+}
+
 // ------------------------------------------------- the runner wiring
 
 // ---- the loop-test harness, narrowed for the proxy regressions

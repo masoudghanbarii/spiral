@@ -208,9 +208,10 @@ fn rotate_owner_cmd(argv: &[String]) -> i32 {
     }
 }
 
-/// The store's status as one JSON line: counts, the pending
-/// revalidations, and per-credential facts (id, member, provider,
-/// status, current version — no token material, sealed or plain).
+/// The store's status as one JSON line: counts, the folded token
+/// bucket totals (issue #283), the pending revalidations, and
+/// per-credential facts (id, member, provider, status, current
+/// version — no token material, sealed or plain).
 fn status_cmd() -> i32 {
     let store = match open_store() {
         Ok(s) => s,
@@ -235,6 +236,7 @@ fn status_cmd() -> i32 {
         json!({
             "store": store.path().display().to_string(),
             "counts": {"credentials": credentials, "leases": leases, "usage": usage},
+            "tokens": store.usage_buckets(),
             "pending_revalidations": store.pending_revalidations(),
             "credentials": list,
         })
