@@ -2930,3 +2930,124 @@ fn an_awaiting_input_item_names_no_failure_and_reads_snake_case() {
     };
     assert!(line.contains(r#""state":"awaiting_input""#), "{line}");
 }
+
+// ------------------------------------------------- the quota wait rows
+// ------------------------------------------------------- (issue #158)
+
+/// The quota wait's four rows, the checkpoint set's mirror: each kind
+/// is a one-gate move the fold flips only from the state it names —
+///
+///   - `quota_wait` (the wait) moves `Building` → `AwaitingInput`.
+///   - `quota_resumed` moves `AwaitingInput` → `Building`.
+///   - `quota_cancelled` and `quota_expired` move
+///     `AwaitingInput` → `Failed`.
+#[test]
+fn table_row_quota_wait_resume_cancel_and_expiry() {
+    // The wait: a building run stops on a provider quota.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "quota_wait",
+            Some(11),
+            json!({"token": "qr-tok", "wait_seconds": 900, "attempt": 1}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
+
+    // The resume: the window passed, the requeued run builds again.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "quota_wait", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:16:00Z",
+            "quota_resumed",
+            Some(12),
+            json!({"token": "qr-tok", "attempt": 1}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+
+    // The cancel: the operator ends the wait, the item fails in
+    // place — a cancelled wait does not resume.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "quota_wait", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "quota_cancelled",
+            Some(12),
+            json!({"token": "qr-tok"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+
+    // The expiry: the deadline passed, the wait fails the same way.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "quota_wait", Some(11), json!({})),
+        sp(
+            "2026-12-10T22:00:00Z",
+            "quota_expired",
+            Some(12),
+            json!({"token": "qr-tok"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// The quota kinds are one-gate moves: a wait on an item that is not
+/// building moves nothing, a resume on a failed item moves nothing —
+/// the checkpoint set's discipline held again.
+#[test]
+fn the_quota_kinds_flip_only_from_their_named_states() {
+    // A wait with no building state: no move.
+    let view = fold(&[sp(
+        "2026-12-10T21:01:00Z",
+        "quota_wait",
+        Some(11),
+        json!({}),
+    )]);
+    assert_eq!(state_of(&view), None);
+    // A wait on a failed item: failed stays failed.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "failed"}),
+        ),
+        sp("2026-12-10T21:01:00Z", "quota_wait", Some(11), json!({})),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+    // A resume with nothing waiting: no move, not failed.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "quota_resumed",
+            Some(12),
+            json!({"token": "qr-tok"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+    // A cancel over an already-resumed item: the resume stands.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "quota_wait", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:02:00Z",
+            "quota_resumed",
+            Some(12),
+            json!({"token": "qr-tok"}),
+        ),
+        sp(
+            "2026-12-10T21:03:00Z",
+            "quota_cancelled",
+            Some(12),
+            json!({"token": "qr-tok"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+}

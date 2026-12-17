@@ -18,7 +18,8 @@ use spiral_exec::agent::{AgentError, AgentExit, AgentRunner, FakeAgentRunner, St
 use spiral_exec::github::{FakeGitHub, Issue};
 use spiral_exec::runner::{
     queue_ack_message, queued_ack_comment, reconcile_manual_runs, reconcile_retries, run_one,
-    serve, sweep_expired_checkpoints, Current, JobQueue, RunOutcome, RunnerConfig,
+    serve, sweep_expired_checkpoints, sweep_quota_retries, Current, JobQueue, RunOutcome,
+    RunnerConfig,
 };
 use spiral_store::trace::TraceStore;
 use spiral_test_timing::{check_headroom, Readiness, ReadinessGate};
@@ -155,6 +156,9 @@ fn config(chain: &[&str]) -> RunnerConfig {
         home: home(),
         chain: chain.iter().map(|m| m.to_string()).collect(),
         run_minutes: 40,
+        // The quota pause's budget (issue #158): the tests' factory
+        // count, one pause over it fails clean.
+        quota_retries: 3,
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
@@ -5816,5 +5820,899 @@ fn a_paused_run_resumes_and_completes_end_to_end() {
         .comments()
         .iter()
         .any(|comment| comment.body.contains("· done**")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --------------------------------------------------------------------------
+//      the quota-aware retry (issue #158): pause, resume, cancel, sweep
+// --------------------------------------------------------------------------
+
+/// The record shape the runs under test speak: one open (or closed)
+/// retry checkpoint with the caller's window halves and status, the
+/// core record the store keeps.
+/// The window halves ride as the caller's `(reset, deadline)` epochs
+/// — the record's own pairs, only the epochs the comparisons read.
+fn quota_record(
+    item: &ItemRef,
+    run: u64,
+    token: &str,
+    attempt: u64,
+    wait: u64,
+    windows: (f64, f64),
+    status: spiral_core::quota::RetryStatus,
+) -> spiral_core::quota::RetryCheckpoint {
+    let (reset_epoch, deadline_epoch) = windows;
+    let signal = spiral_core::quota::QuotaExhausted {
+        model: "alpha".into(),
+        provider: "alpha".into(),
+        marker: "insufficient_quota",
+        reset_hint_seconds: None,
+    };
+    let mut record = spiral_core::quota::RetryCheckpoint::open(
+        item,
+        run,
+        token.to_string(),
+        attempt,
+        &signal,
+        &["alpha (exit 1)".to_string()],
+        Some("issue-41-parked".to_string()),
+        None,
+        wait,
+        (iso(Some(reset_epoch)).unwrap_or_default(), reset_epoch),
+        (
+            iso(Some(deadline_epoch)).unwrap_or_default(),
+            deadline_epoch,
+        ),
+        &iso(Some(reset_epoch - wait as f64)).unwrap_or_default(),
+    );
+    record.status = status;
+    record
+}
+
+/// The quota pause (test 1 of issue #158): a chain that ended with
+/// nothing started and the attempts' own words naming a provider
+/// quota pauses the walk — the `quota_wait` span and the `qr-`
+/// record are on the trail, the public finish is the checkpoint
+/// pause's status, the slot the run held is released, the pause
+/// comment names the provider, the window and the token, and the
+/// paused item keeps its label and assignee.
+#[test]
+fn a_quota_exhaustion_pauses_the_walk_on_a_durable_record() {
+    use spiral_core::state::{fold, ItemState};
+    use spiral_store::retry_store::RetryStore;
+
+    let ts = iso(Some(0.0)).expect("the stamp");
+    // The attempts' transcript home: the fake appends the model's own
+    // text under the runs dir, the exact file shape the probe reads.
+    let dir = temp_dir("quota-pause-attempts");
+    std::fs::create_dir_all(&dir).expect("the transcripts dir");
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 1)
+        .with_attempt_transcript(
+            "alpha",
+            "the step failed: insufficient_quota — you have exceeded \
+             your current quota, please try again in 30s",
+        )
+        .with_runs_dir(&dir);
+    let store = store("quota-pause");
+    let cfg = config(&["alpha"]);
+    let gh = FakeGitHub::new();
+    let queue = JobQueue::new();
+    let mut queued = job(1.0);
+    queued.payload = Some(json!({ "item": ITEM, "correlation": "keep-me" }));
+    let (run, _) = queue.push(queued.clone());
+    queued_onto(&store, &queued, &ts);
+    // A constant clock: the pause's windows are exact sums of the
+    // record's pieces (the walk's end, the parsed window, the grace).
+    let mut now = clock(&[]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        Some(&queue),
+        None,
+        &queued,
+        run,
+        None,
+        &mut now,
+    );
+
+    let (token, wait, attempt) = match &outcome {
+        RunOutcome::QuotaPaused {
+            token,
+            wait_seconds,
+            attempt,
+            ..
+        } => (token.clone(), *wait_seconds, *attempt),
+        other => panic!("expected a quota pause, got {other:?}"),
+    };
+    assert!(token.starts_with("qr-"), "{token}");
+    assert_eq!(wait, 30, "the transcript's own hint");
+    assert_eq!(attempt, 1);
+    // The slot the walk held is released: the queue's next job runs
+    // while this one waits.
+    assert!(queue.current().is_none(), "the pause released the slot");
+
+    // The trail: the failed attempt's evidence, then the pause's own
+    // span — the token, the marker, the window and the worktree it
+    // names, never the raw transcript's words.
+    let spans = store.read_item(&item()).spans;
+    let kinds: Vec<&str> = spans.iter().map(|span| span.kind.as_str()).collect();
+    assert!(
+        kinds.contains(&"run_started") && kinds.contains(&"model_retry"),
+        "{kinds:?}"
+    );
+    let wait_span = spans
+        .iter()
+        .find(|span| span.kind == "quota_wait")
+        .expect("the pause span");
+    assert_eq!(wait_span.run, Some(run));
+    assert_eq!(attr(wait_span, "token"), &json!(token));
+    assert_eq!(attr(wait_span, "marker"), &json!("insufficient_quota"));
+    assert_eq!(attr(wait_span, "model"), &json!("alpha"));
+    assert_eq!(attr(wait_span, "provider"), &json!("alpha"));
+    assert_eq!(attr(wait_span, "attempt"), &json!(1));
+    assert_eq!(attr(wait_span, "wait_seconds"), &json!(30));
+    assert!(!attr(wait_span, "tried")
+        .as_array()
+        .expect("the face")
+        .is_empty());
+
+    // The public finish is the checkpoint pause's status — every
+    // #160 surface reads the paused run the same way.
+    let finish = store
+        .fleet_spans()
+        .into_iter()
+        .find(|span| span.kind == "run_finished" && span.run == Some(run))
+        .expect("the fleet finish");
+    assert_eq!(attr(&finish, "status"), &json!("checkpoint"));
+
+    // The durable record: open, the resume's and the cancel's key,
+    // with the job's queued payload riding it verbatim (the restart's
+    // requeue reads it) and the window halves exactly the walk's end
+    // plus the hint and the grace.
+    let read = RetryStore::open(store.home())
+        .expect("the retry store")
+        .load(&token)
+        .expect("the load reads")
+        .expect("the record exists");
+    assert_eq!(read.status, spiral_core::quota::RetryStatus::Open);
+    assert_eq!(read.item, ITEM);
+    assert_eq!(read.run, run);
+    assert_eq!(read.model, "alpha");
+    assert_eq!(read.provider, "alpha");
+    assert_eq!(read.marker, "insufficient_quota");
+    assert_eq!(read.attempt, 1);
+    assert_eq!(read.wait_seconds, 30);
+    assert_eq!(
+        read.tried,
+        vec!["alpha (exit 1)".to_string()],
+        "the safe face only, never the transcript's words"
+    );
+    assert_eq!(
+        read.payload, queued.payload,
+        "the queued payload's snapshot rides the pause"
+    );
+    assert_eq!(read.reset_at_epoch, 30.0);
+    assert_eq!(read.deadline_epoch, 30.0 + 1_800.0);
+    assert_eq!(read.reset_at, iso(Some(30.0)).unwrap_or_default());
+    assert_eq!(read.created_at, ts);
+    let wt = read.worktree.clone().expect("the pause's worktree");
+
+    // The pause's comment (its notification): the provider, the
+    // window, the token and the worktree's promise, plainly.
+    let comments = gh.comments();
+    let comment = comments
+        .iter()
+        .find(|comment| comment.body.contains("paused on a provider quota"))
+        .expect("the pause comment");
+    assert!(
+        comment.body.contains(&format!("`{token}`")),
+        "{}",
+        comment.body
+    );
+    assert!(comment.body.contains("insufficient_quota"));
+    assert!(comment.body.contains("`30s`"));
+    assert!(comment.body.contains(&wt));
+    assert!(comment.body.contains("attempt 1"));
+    assert!(
+        !gh.comments()
+            .iter()
+            .any(|comment| comment.body.contains("· done**")),
+        "the pausing run is never done"
+    );
+
+    // The claim stands: the pause removed neither the label nor the
+    // assignee — the work waits its window out, still claimed.
+    assert!(
+        !gh.labels()
+            .iter()
+            .any(|call| call.issue == 41 && !call.added),
+        "the paused item keeps its label: {:?}",
+        gh.labels()
+    );
+    assert!(
+        !gh.assignees()
+            .iter()
+            .any(|call| call.issue == 41 && !call.added),
+        "the paused item keeps its assignee"
+    );
+
+    // The fold: the paused item is `AwaitingInput` — not failed, not
+    // closed — the finish rides beside the pause span as the one-gate
+    // move records.
+    let mut trail = spans.to_vec();
+    trail.extend(
+        store
+            .fleet_spans()
+            .into_iter()
+            .filter(|span| span.kind == "run_finished" && span.run == Some(run)),
+    );
+    assert_eq!(fold(&trail).state, Some(ItemState::AwaitingInput));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The resume (test 2 of issue #158): a job whose payload names an
+/// open record's token resumes the wait from the recorded position —
+/// the same worktree, the prompt carrying the window's story, the
+/// record closed `resumed` (a second resume is refused), and the
+/// item building again.
+#[test]
+fn a_resume_job_continues_the_quota_walk_from_its_position() {
+    use spiral_core::quota::RetryStatus;
+    use spiral_core::state::{fold, ItemState};
+    use spiral_store::retry_store::RetryStore;
+
+    let store = store("quota-resume");
+    let cfg = config(&["alpha"]);
+    // The record the pause wrote: an open wait, its own worktree and
+    // lineage number.
+    let token = "qr-resume-me";
+    let mut open = quota_record(
+        &item(),
+        29,
+        token,
+        1,
+        900,
+        (1_600.0, 1_600.0 + 1_800.0),
+        RetryStatus::Open,
+    );
+    open.payload = Some(json!({ "item": ITEM }));
+    RetryStore::open(store.home())
+        .expect("the retry store")
+        .save(&open)
+        .expect("the record saves");
+    // The resumed run finishes its walk clean — the fresh exit.
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1);
+    let gh = FakeGitHub::new();
+    let mut resume = job(998.0);
+    resume.payload = Some(json!({ "quota_resume": { "token": token } }));
+    // A rising ramp (the trail-order precedent): every span of the
+    // resume run stamps a distinct second.
+    let ramp: Vec<f64> = (0..40).map(|i| 1000.0 + f64::from(i)).collect();
+    let mut now = clock(&ramp);
+
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &resume, 12, None, &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 12,
+            status: "success".into()
+        }
+    );
+    // The prompt: the resume's tail above the run's own material —
+    // the token, the provider's refusal, the waited seconds.
+    let call = &agent.builder_calls()[0];
+    assert!(
+        call.prompt
+            .contains(&format!("Resumed after quota wait `{token}`")),
+        "{}",
+        call.prompt
+    );
+    assert!(call.prompt.contains("temporary provider quota refusal"));
+    assert!(call.prompt.contains("`insufficient_quota`"));
+    assert!(call.prompt.contains("Attempt: 1"));
+    assert!(call.prompt.contains("Waited: 900s"));
+    // The position the resume stands at: the record's own worktree.
+    assert_eq!(call.worktree, "issue-41-parked");
+    // The trail: the run's start stamps the window's opening, the
+    // resume's span joins beside it — ahead of the run's own steps.
+    {
+        let kinds = item_kinds(&store);
+        let resumed_position = kinds
+            .iter()
+            .position(|kind| kind == "quota_resumed")
+            .expect("the resume span");
+        let started_position = kinds
+            .iter()
+            .position(|kind| kind == "run_started")
+            .expect("the started span");
+        let planned_position = kinds
+            .iter()
+            .position(|kind| kind == "skill_decision")
+            .expect("the run's plan");
+        assert!(started_position < resumed_position, "{kinds:?}");
+        assert!(resumed_position < planned_position, "{kinds:?}");
+    }
+    let mut trail = store.read_item(&item()).spans.to_vec();
+    trail.extend(
+        store
+            .fleet_spans()
+            .into_iter()
+            .filter(|span| span.kind == "run_finished" && span.run == Some(12)),
+    );
+    assert_eq!(fold(&trail).state, Some(ItemState::Answered));
+
+    // The record: closed `resumed`, the closing stamp carried.
+    let read = RetryStore::open(store.home())
+        .expect("the retry store")
+        .load(token)
+        .expect("the load reads")
+        .expect("the record exists");
+    assert_eq!(read.status, RetryStatus::Resumed);
+    assert!(read.ended_at.is_some());
+
+    // A second answer to the same token is refused (the doubled
+    // answer's guard): the denial, no run, the record unmoved.
+    let mut again = job(997.0);
+    again.payload = Some(json!({ "quota_resume": { "token": token } }));
+    let mut now = clock(&[2_000.0, 2_005.0, 2_010.0]);
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &again, 13, None, &mut now,
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: "quota_resumed".into()
+        }
+    );
+    assert_eq!(agent.build_calls(), 1, "the refused resume never ran");
+    let read = RetryStore::open(store.home())
+        .expect("the retry store")
+        .load(token)
+        .expect("the load reads")
+        .expect("the record exists");
+    assert!(read.ended_at.is_some(), "the closing stamp stands");
+}
+
+/// The cancel (test 3 of issue #158): a payload naming the token ends
+/// the wait — the record closes `cancelled`, the item fails in place,
+/// and the token's next resume is refused. A cancel naming no open
+/// pause is refused without a second move.
+#[test]
+fn a_cancelled_quota_wait_never_resumes() {
+    use spiral_core::quota::RetryStatus;
+    use spiral_store::retry_store::RetryStore;
+
+    // The cancel: an open record, closed by the payload's token.
+    let cancel_store = store("quota-cancel");
+    let cfg = config(&["alpha"]);
+    let token = "qr-cancel-me";
+    let open = quota_record(
+        &item(),
+        29,
+        token,
+        1,
+        900,
+        (1_600.0, 2_600.0),
+        RetryStatus::Open,
+    );
+    RetryStore::open(cancel_store.home())
+        .expect("the retry store")
+        .save(&open)
+        .expect("the record saves");
+    // The pause's own trail: the paused run started, then its
+    // `quota_wait` — the fold the cancel's ending joins reads
+    // `AwaitingInput`.
+    cancel_store
+        .append(&span_at(
+            "run_started",
+            "29",
+            iso(Some(800.0)).as_deref(),
+            json!({}),
+        ))
+        .expect("the paused run's start appends");
+    cancel_store
+        .append(&span_at(
+            "quota_wait",
+            "29",
+            iso(Some(801.0)).as_deref(),
+            json!({ "token": token }),
+        ))
+        .expect("the pause span appends");
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let gh = FakeGitHub::new();
+    let mut cancel = job(998.0);
+    cancel.payload = Some(json!({ "cancel_quota": token }));
+    let mut now = clock(&[1_000.0, 1_005.0, 1_010.0, 1_015.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &cancel_store,
+        &cfg,
+        None,
+        None,
+        &cancel,
+        30,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(agent.build_calls(), 0, "a cancel never runs");
+    assert!(matches!(
+        outcome,
+        RunOutcome::Denied { repo, .. } if repo == REPO
+    ));
+    // The record: closed `cancelled`, the fold's ending beside it.
+    let read = RetryStore::open(cancel_store.home())
+        .expect("the retry store")
+        .load(token)
+        .expect("the load reads")
+        .expect("the record exists");
+    assert_eq!(read.status, RetryStatus::Cancelled);
+    assert!(read.ended_at.is_some());
+    // The trail: the cancellation's span names the paused run.
+    let kinds = item_kinds(&cancel_store);
+    assert!(
+        kinds.iter().any(|kind| kind == "quota_cancelled"),
+        "{kinds:?}"
+    );
+    // The comment: the cancel's notification names the token.
+    assert!(gh.comments().iter().any(|comment| comment
+        .body
+        .contains("The quota wait was cancelled")
+        && comment.body.contains("Reopening the issue")));
+
+    // The cancelled wait's resume is refused: the end named itself,
+    // no run, no second move.
+    let mut resume = job(997.0);
+    resume.payload = Some(json!({ "quota_resume": { "token": token } }));
+    let mut now = clock(&[1_100.0, 1_105.0]);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &cancel_store,
+        &cfg,
+        None,
+        None,
+        &resume,
+        31,
+        None,
+        &mut now,
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: "quota_cancelled".into()
+        }
+    );
+    assert_eq!(agent.build_calls(), 0, "the refused resume never ran");
+    let spans = cancel_store.read_item(&item()).spans;
+    assert!(
+        spans
+            .iter()
+            .any(|span| span.kind == "run_denied"
+                && attr(span, "reason") == &json!("quota_cancelled")),
+        "{kinds:?}"
+    );
+
+    // A cancel naming no open pause: refused too (a token the store
+    // never heard of ends without a second move).
+    let mut ghost = job(996.0);
+    ghost.payload = Some(json!({ "cancel_quota": "qr-unknown" }));
+    let mut now = clock(&[1_200.0, 1_205.0]);
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &cancel_store,
+        &cfg,
+        None,
+        None,
+        &ghost,
+        32,
+        None,
+        &mut now,
+    );
+    assert!(matches!(outcome, RunOutcome::Denied { .. }), "{outcome:?}");
+    let spans = cancel_store.read_item(&item()).spans;
+    assert!(
+        spans.iter().any(|span| span.kind == "run_denied"
+            && attr(span, "reason") == &json!("quota_cancel_refused")),
+        "the ghost cancel's denial signed: {:?}",
+        spans.iter().map(|span| &span.kind).collect::<Vec<_>>()
+    );
+}
+
+/// The budget and the horizon (tests 4 and 5 of issue #158): a pause
+/// the `[budgets]` maximum refuses (the lineage over the cap) and a
+/// window the horizon refuses (a hint of zero names no wait) both
+/// fail the walk clean — no pause span, no record, the plain failure
+/// the pre-#158 walk always returned.
+#[test]
+fn a_zero_hint_or_spent_budget_fails_the_walk_clean() {
+    use spiral_store::retry_store::RetryStore;
+
+    // The window's horizon: a zero hint parses but names no wait —
+    // the pause is refused, the run fails clean.
+    let horizon_store = store("quota-horizon");
+    let cfg = config(&["alpha"]);
+    let dir = temp_dir("quota-horizon-attempts");
+    std::fs::create_dir_all(&dir).expect("the transcripts dir");
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 1)
+        .with_attempt_transcript("alpha", "insufficient_quota: please try again in 0s")
+        .with_runs_dir(&dir);
+    let gh = FakeGitHub::new();
+    let queued = job(1.0);
+    let run = run_one(
+        &gh,
+        &agent,
+        &horizon_store,
+        &cfg,
+        None,
+        None,
+        &queued,
+        5,
+        None,
+        &mut clock(&[]),
+    );
+    assert_eq!(
+        run,
+        RunOutcome::Finished {
+            run: 5,
+            status: "failed".into()
+        }
+    );
+    let kinds = item_kinds(&horizon_store);
+    assert!(
+        !kinds.iter().any(|kind| kind == "quota_wait"),
+        "no pause span on a refused window: {kinds:?}"
+    );
+    assert!(
+        RetryStore::open(horizon_store.home())
+            .ok()
+            .and_then(|retries| retries.list().ok())
+            .is_some_and(|records| records.is_empty()),
+        "no record on a refused window"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // The budget: the same live signal, the cap at zero — the first
+    // wait is already over the line, the walk fails clean.
+    let budget_store = store("quota-budget");
+    let mut cfg = config(&["alpha"]);
+    cfg.quota_retries = 0;
+    let dir = temp_dir("quota-budget-attempts");
+    std::fs::create_dir_all(&dir).expect("the transcripts dir");
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 1)
+        .with_attempt_transcript("alpha", "insufficient_quota: please try again in 30s")
+        .with_runs_dir(&dir);
+    let gh = FakeGitHub::new();
+    let queued = job(1.0);
+    let run = run_one(
+        &gh,
+        &agent,
+        &budget_store,
+        &cfg,
+        None,
+        None,
+        &queued,
+        7,
+        None,
+        &mut clock(&[]),
+    );
+    assert_eq!(
+        run,
+        RunOutcome::Finished {
+            run: 7,
+            status: "failed".into()
+        }
+    );
+    let kinds = item_kinds(&budget_store);
+    assert!(
+        !kinds.iter().any(|kind| kind == "quota_wait"),
+        "no pause span over the budget: {kinds:?}"
+    );
+    assert!(
+        RetryStore::open(budget_store.home())
+            .ok()
+            .and_then(|retries| retries.list().ok())
+            .is_some_and(|records| records.is_empty()),
+        "no record over the budget"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The sweep (test 6 of issue #158): an open wait past its deadline
+/// expires (the record closes, the item fails in place, the comment
+/// names the deadline); an open wait past its reset with nobody
+/// holding it requeues from its own payload; a still-fresh wait is
+/// nobody's move.
+#[test]
+fn the_quota_sweep_expires_a_stale_wait_and_requeues_a_due_one() {
+    use spiral_core::quota::RetryStatus;
+    use spiral_store::retry_store::RetryStore;
+
+    let store = store("quota-sweep");
+    let cfg = config(&["alpha"]);
+    let gh = FakeGitHub::new();
+    let now = 2_000.0;
+    let expired_item = "masoudghanbarii/spiral#41"
+        .parse::<ItemRef>()
+        .expect("the item");
+    let due_item = "masoudghanbarii/spiral#42"
+        .parse::<ItemRef>()
+        .expect("the item");
+    let fresh_item = "masoudghanbarii/spiral#43"
+        .parse::<ItemRef>()
+        .expect("the item");
+    let expired_record = quota_record(
+        &expired_item,
+        5,
+        "qr-expired",
+        1,
+        100,
+        (1_200.0, 1_400.0),
+        RetryStatus::Open,
+    );
+    let mut due_record = quota_record(
+        &due_item,
+        6,
+        "qr-due",
+        2,
+        100,
+        (1_500.0, 3_400.0),
+        RetryStatus::Open,
+    );
+    // The restart's snapshot: the pause carried the queued payload,
+    // the requeue reads it (the issue's material rides again).
+    due_record.payload = Some(json!({ "item": "masoudghanbarii/spiral#42", "keep": true }));
+    let fresh_record = quota_record(
+        &fresh_item,
+        7,
+        "qr-fresh",
+        1,
+        9_000,
+        (3_500.0, 5_400.0),
+        RetryStatus::Open,
+    );
+    let retries = RetryStore::open(store.home()).expect("the retry store");
+    for record in [&expired_record, &due_record, &fresh_record] {
+        retries.save(record).expect("the record saves");
+    }
+
+    let queue = JobQueue::new();
+    let moved = sweep_quota_retries(&queue, &gh, &store, &cfg, now);
+
+    assert_eq!(moved, 2, "the expiry and the requeue, counted");
+    // The stale wait: expired — the record closed, the span and the
+    // comment on the item the wait belonged to.
+    let read = retries
+        .load("qr-expired")
+        .expect("the load reads")
+        .expect("the record exists");
+    assert_eq!(read.status, RetryStatus::Expired);
+    let expired_trail = store.read_item(&expired_item);
+    assert!(
+        expired_trail
+            .spans
+            .iter()
+            .any(|span| span.kind == "quota_expired" && span.attrs["token"] == json!("qr-expired")),
+        "{:?}",
+        expired_trail
+            .spans
+            .iter()
+            .map(|span| &span.kind)
+            .collect::<Vec<_>>()
+    );
+    assert!(gh
+        .comments()
+        .iter()
+        .any(|comment| comment.body.contains("The quota wait expired")
+            && comment.body.contains(read.deadline.as_str())));
+    // The due wait: requeued from the record's own payload, the
+    // resume request stamped on it.
+    let read = retries
+        .load("qr-due")
+        .expect("the load reads")
+        .expect("the record exists");
+    assert_eq!(read.status, RetryStatus::Open, "a requeue never closes");
+    let (job, _) = queue.try_pop().expect("the requeued job");
+    assert_eq!(job.item, due_item);
+    assert_eq!(job.event, "retry");
+    assert_eq!(job.action, "requeue");
+    assert_eq!(job.delivery, "qr-due");
+    assert_eq!(
+        job.payload,
+        Some(json!({
+            "item": "masoudghanbarii/spiral#42",
+            "keep": true,
+            "quota_resume": {"token": "qr-due"},
+        }))
+    );
+    assert!(queue.try_pop().is_none(), "the fresh wait requeued nothing");
+    // The fresh wait: untouched, still open.
+    assert_eq!(
+        retries
+            .load("qr-fresh")
+            .expect("the load reads")
+            .expect("the record exists")
+            .status,
+        RetryStatus::Open
+    );
+}
+
+/// The serve loop's quota side line (test 7 of issue #158): the first
+/// run's walk ends on a live provider quota with nothing started — the
+/// pause is recorded (the `quota_wait` span, the record, the
+/// checkpoint status) and the job parks until the window passes; the
+/// loop then requeues it as a fresh run carrying the resume request —
+/// the same worktree, the resume's prompt — whose walk ends on the
+/// quota again and is counted as attempt 2, paused on its own record.
+#[test]
+fn the_serve_loop_parks_a_quota_wait_and_requeues_the_run_for_its_window() {
+    use spiral_core::quota::RetryStatus;
+    use spiral_core::state::{fold, ItemState};
+    use spiral_store::retry_store::RetryStore;
+
+    let ts = iso(Some(0.0)).expect("the stamp");
+    let dir = temp_dir("quota-serve-attempts");
+    std::fs::create_dir_all(&dir).expect("the transcripts dir");
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 1)
+        .with_attempt_transcript(
+            "alpha",
+            "the step failed: insufficient_quota — quota_exceeded, \
+             please try again in 30s",
+        )
+        .with_runs_dir(&dir);
+    let store = store("quota-serve");
+    let cfg = config(&["alpha"]);
+    // The serving line: one item whose walk keeps hitting the quota.
+    let queue = JobQueue::new();
+    let pause_job = job_for(41, 1.0);
+    let (pause_run, _) = queue.push(pause_job.clone());
+    queued_onto(&store, &pause_job, &ts);
+    let gh = FakeGitHub::new();
+    // A rising ramp, 10s a call: the runs' several clock reads, the
+    // idle iterations' two, the windows the wait and the park cross.
+    let ramp: Vec<f64> = (0..600).map(|i| 1000.0 + 10.0 * f64::from(i)).collect();
+    let mut now = clock(&ramp);
+    // The stop: both waits' records on the store — the first run's
+    // pause and the requeued run's own pause — with a hard iteration
+    // ceiling the ramp and the assertions ride well inside.
+    let mut stop = {
+        let store = &store;
+        let mut iterations = 0u64;
+        move || {
+            iterations += 1;
+            if iterations > 400 {
+                return true;
+            }
+            RetryStore::open(store.home())
+                .ok()
+                .and_then(|retries| retries.list().ok())
+                .is_some_and(|records| records.len() >= 2)
+        }
+    };
+
+    let served = serve(
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+    );
+
+    // A pause parks (the park arm's continue skips the served count,
+    // the #160 park's precedent): both walks paused — the loop served
+    // nothing to completion, and the two walks are the builder calls.
+    assert_eq!(served, 0, "a pause parks, it is never a completion");
+    assert_eq!(agent.build_calls(), 2, "both walks built once");
+    assert!(
+        queue.current().is_none(),
+        "the second pause released the slot too"
+    );
+
+    // The store: two records — the first wait resumed by the
+    // requeued run, the second wait open, its lineage counted.
+    let records = RetryStore::open(store.home())
+        .expect("the retry store")
+        .list()
+        .expect("the listing");
+    assert_eq!(records.len(), 2);
+    let resumed_record = records
+        .iter()
+        .find(|record| record.status == RetryStatus::Resumed)
+        .expect("the resumed record");
+    assert_eq!(resumed_record.attempt, 1, "the first pause");
+    assert_eq!(resumed_record.run, pause_run, "the paused run's record");
+    let open_record = records
+        .iter()
+        .find(|record| record.status == RetryStatus::Open)
+        .expect("the open record");
+    assert_eq!(
+        open_record.attempt, 2,
+        "the lineage carried through the resume: {}",
+        open_record.token
+    );
+    assert_ne!(open_record.run, pause_run, "a fresh run id");
+    assert_eq!(
+        resumed_record.worktree, open_record.worktree,
+        "the same worktree"
+    );
+
+    // The requeued walk's evidence: the resume request rode its
+    // payload — the prompt tail names the token, and both runs
+    // built inside the pause's worktree.
+    let calls = agent.builder_calls();
+    assert!(
+        calls[1].prompt.contains(&format!(
+            "Resumed after quota wait `{}`",
+            resumed_record.token
+        )),
+        "the requeued walk resumed: {}",
+        calls[1].prompt
+    );
+    assert_eq!(calls[1].worktree, calls[0].worktree);
+
+    // The trail: two quotas' waits, the second's attempt the carried
+    // 2; the fold ends waiting (the second pause holds the item).
+    let spans = store.read_item(&item()).spans;
+    let waits: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == "quota_wait")
+        .collect();
+    assert_eq!(waits.len(), 2, "{:?}", agent.builder_calls().len());
+    assert_eq!(attr(waits[0], "attempt"), &json!(1));
+    assert_eq!(attr(waits[1], "attempt"), &json!(2));
+    assert_eq!(
+        attr(waits[1], "token"),
+        &json!(open_record.token),
+        "the second pause mints its own token"
+    );
+    assert_eq!(fold(&spans).state, Some(ItemState::AwaitingInput));
+
+    // The fleet records both walks' checkpoint faces.
+    let finishes: Vec<_> = store
+        .fleet_spans()
+        .into_iter()
+        .filter(|span| span.kind == "run_finished" && attr(span, "status") == &json!("checkpoint"))
+        .collect();
+    assert_eq!(finishes.len(), 2);
+
+    // The two pauses' comments: each names its own token, the second
+    // its carried attempt.
+    let all_comments = gh.comments();
+    let pause_comments: Vec<_> = all_comments
+        .iter()
+        .filter(|comment| comment.body.contains("paused on a provider quota"))
+        .collect();
+    assert_eq!(pause_comments.len(), 2, "{:?}", gh.comments().len());
+    for (comment, record) in pause_comments
+        .iter()
+        .zip([resumed_record, open_record].iter())
+    {
+        assert!(
+            comment.body.contains(&format!("`{}`", record.token)),
+            "{}",
+            comment.body
+        );
+        assert!(
+            comment.body.contains(&format!(
+                "attempt {} of this task's quota waits",
+                record.attempt
+            )),
+            "{}",
+            comment.body
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

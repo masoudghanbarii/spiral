@@ -873,6 +873,33 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Failed);
                 }
             }
+            // The quota wait record's own spans (issue #158), the
+            // mirror of the checkpoint set: the wait's span is the
+            // fold's one-gate move beside the finish's own checkpoint
+            // status, and the resume, cancel and expiry are the same
+            // one-gate moves the record's statuses follow (flip only
+            // from the state they name), so a replayed or stale record
+            // never drags a delivered or mid-flight item.
+            "quota_wait" => {
+                if state == Some(ItemState::Building) {
+                    state = Some(ItemState::AwaitingInput);
+                }
+            }
+            "quota_resumed" => {
+                if state == Some(ItemState::AwaitingInput) {
+                    state = Some(ItemState::Building);
+                }
+            }
+            "quota_cancelled" => {
+                if state == Some(ItemState::AwaitingInput) {
+                    state = Some(ItemState::Failed);
+                }
+            }
+            "quota_expired" => {
+                if state == Some(ItemState::AwaitingInput) {
+                    state = Some(ItemState::Failed);
+                }
+            }
             // The empty-run gate (issue #177): a run that produced no
             // commits fails. Only a `Building` item flips — an item
             // already verifying carries a pull request with real

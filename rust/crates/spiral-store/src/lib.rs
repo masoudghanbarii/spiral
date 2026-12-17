@@ -21,6 +21,7 @@ pub mod owner_directory;
 pub mod pipeline_store;
 pub mod provenance;
 pub mod regressions;
+pub mod retry_store;
 pub mod run_logs;
 pub mod setup_store;
 pub mod stage_actions;

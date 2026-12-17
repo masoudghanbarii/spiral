@@ -186,6 +186,13 @@ pub struct RunnerConfig {
     /// nothing — exactly the pre-#208 behavior: an owner the intake
     /// resolved rides the job un-validated at the dequeue.
     pub owner_directory: Option<PathBuf>,
+    /// The quota pause's retry budget (issue #158): the factory's
+    /// `[budgets] retries_per_item`, the hard maximum of quota waits
+    /// one work item's lineage may take — a lineage past it fails
+    /// clean (the `quota_budget_exhausted` refusal), never looping.
+    /// The pre-#158 intake wiring sets it from the factory's own
+    /// budget; tests before the feature carry the count they name.
+    pub quota_retries: u64,
     /// The factory half of the runner resolution (issue #208): the
     /// targets' explicit selections, their owners and the declared
     /// fleets — what `reconcile_manual_runs` (the manual-run enqueue
@@ -331,6 +338,28 @@ pub enum RunOutcome {
         /// The escalation rung the window opened at (0 the first).
         attempt: u32,
     },
+    /// The quota-aware retry's pause (issue #158): the run walked its
+    /// chain's end with nothing started and the attempts' own words
+    /// named a provider quota — the run paused on a durable record
+    /// (the `quota_wait` span and `qr-` token are on the trail, the
+    /// public finish status is the checkpoint pause's), the slot
+    /// released exactly as a human-input pause's does, and the serve
+    /// loop parks the job until the retry-at instant, requeueing it
+    /// then with the resume payload, the record's worktree reused.
+    QuotaPaused {
+        /// The repo full name the run was for.
+        repo: String,
+        /// The run that paused.
+        run: u64,
+        /// The retry checkpoint's token — the record key the resume
+        /// and the cancel speak.
+        token: String,
+        /// The seconds the pause waits out.
+        wait_seconds: u64,
+        /// The pause's lineage number — the `[budgets]` cap reads it
+        /// at the next pause.
+        attempt: u64,
+    },
     /// The worker delivery's bound refused the run (issue #175): the
     /// context envelope the attempt would hand the agent serialized
     /// over `[delivery_limits]`'s ceiling — the delivery happened not
@@ -372,6 +401,12 @@ impl RunOutcome {
             // span and the failed `run_finished`) — the never-started
             // line would lie twice.
             RunOutcome::DeliveryRefused { .. } => None,
+            // The quota pause (issue #158): the run's own record
+            // exists (the `run_finished` its checkpoint status, the
+            // `quota_wait` span, the record in the store) — the
+            // never-started line would lie twice, exactly as a
+            // delivery refusal's does.
+            RunOutcome::QuotaPaused { .. } => None,
             RunOutcome::NoCheckout { repo } => Some(format!(
                 "{repo}: no checkout under [repos], the run never started"
             )),
@@ -1272,6 +1307,154 @@ pub fn run_one(
         }
     }
 
+    // The quota wait's cancel (issue #158): a job whose payload names
+    // a retry token (`{"cancel_quota": "qr-…"}`) ends the quota pause
+    // instead — the mirror of the checkpoint cancel above: the record
+    // closes `cancelled` (no resume ever speaks that token again),
+    // one `quota_cancelled` span fails the item in place, one comment
+    // says so. A token with no record, or a pause no longer open, is a
+    // denial without a second move.
+    if let Some(token) = spiral_core::quota::cancel_request(job.payload.as_ref()) {
+        let opened = spiral_store::retry_store::RetryStore::open(store.home());
+        let record = match &opened {
+            Ok(retries) => retries.load(token).ok().flatten(),
+            Err(_) => None,
+        };
+        let ts = iso(Some(now())).unwrap_or_default();
+        match record {
+            Some(record) if record.status == spiral_core::quota::RetryStatus::Open => {
+                if let Ok(retries) = opened {
+                    let item_ref = item.clone();
+                    append(
+                        store,
+                        &spiral_core::quota::cancelled_span(
+                            &item_ref,
+                            record.run,
+                            token,
+                            &ts,
+                            &config.factory_version,
+                        ),
+                    );
+                    let mut ended = record.clone();
+                    ended.close(spiral_core::quota::RetryStatus::Cancelled, &ts);
+                    let _ = retries.save(&ended);
+                    let _ = github.comment(
+                        &repo_full,
+                        item.issue,
+                        &report_comment(
+                            Phase::Fail,
+                            run,
+                            "none",
+                            &format!(
+                                "The quota wait was cancelled (issue #158): \
+                                 the pause `{token}` ended with no retry — \
+                                 the run failed. Reopening the issue queues \
+                                 it fresh."
+                            ),
+                            &config.home.marker,
+                        ),
+                    );
+                }
+                return RunOutcome::Denied {
+                    repo: repo_full,
+                    reason: format!("quota_cancelled:{token}"),
+                };
+            }
+            _ => {
+                append(
+                    store,
+                    &run_denied_span(
+                        item,
+                        run,
+                        &ts,
+                        &config.factory_version,
+                        "quota_cancel_refused",
+                        job.owner.as_deref(),
+                        &format!("the cancel of quota wait `{token}` named no open pause"),
+                    ),
+                );
+                return RunOutcome::Denied {
+                    repo: repo_full,
+                    reason: format!("quota_cancel_refused:{token}"),
+                };
+            }
+        }
+    }
+
+    // The quota wait's resume (issue #158): a job whose payload
+    // carries the requeue's request (`{"quota_resume": {"token"}}`)
+    // resumes the recorded quota pause — the record loads off the
+    // store's home, and every refusal is decided BEFORE anything
+    // runs: no lease, no span beyond the denial's own, no labels, no
+    // comment needed — a machine contract, never a human's answer. An
+    // open, fresh record carries: the resume's spans, worktree and
+    // prompt read it below.
+    let mut quota_resume: Option<spiral_core::quota::RetryCheckpoint> = None;
+    if let Some(token) = spiral_core::quota::resume_request(job.payload.as_ref()) {
+        let reader = spiral_store::retry_store::RetryStore::open(store.home());
+        let record = match &reader {
+            Ok(retries) => retries.load(token).ok().flatten(),
+            Err(_) => None,
+        };
+        let t_now = now();
+        match spiral_core::quota::resume_refusal(record.as_ref(), t_now) {
+            Some(refusal) => {
+                // The deadline's expiry also closes the record and
+                // fails the item — the wait past its deadline is the
+                // anti-forever-wait contract's failure shape, recorded
+                // here (the sweep's own move, on the retry's evidence).
+                if refusal == spiral_core::quota::Refusal::Expired {
+                    if let (Some(record), Ok(retries)) = (record.as_ref(), &reader) {
+                        let ts = iso(Some(t_now)).unwrap_or_default();
+                        let item_ref = item.clone();
+                        append(
+                            store,
+                            &spiral_core::quota::expired_span(
+                                &item_ref,
+                                record.run,
+                                &record.token,
+                                &ts,
+                                &config.factory_version,
+                            ),
+                        );
+                        let mut ended = record.clone();
+                        ended.close(spiral_core::quota::RetryStatus::Expired, &ts);
+                        let _ = retries.save(&ended);
+                    }
+                }
+                let ts = iso(Some(t_now)).unwrap_or_default();
+                append(
+                    store,
+                    &run_denied_span(
+                        item,
+                        run,
+                        &ts,
+                        &config.factory_version,
+                        refusal.as_str(),
+                        job.owner.as_deref(),
+                        &format!(
+                            "the resume of quota wait `{token}` was refused ({})",
+                            refusal.as_str()
+                        ),
+                    ),
+                );
+                eprintln!(
+                    "spiral runner: run {run}'s quota resume refused: {} ({token})",
+                    refusal.as_str()
+                );
+                return RunOutcome::Denied {
+                    repo: repo_full,
+                    reason: refusal.as_str().to_string(),
+                };
+            }
+            None => {
+                if let Some(record) = record {
+                    quota_resume = Some(record);
+                }
+            }
+        }
+    }
+
     // The credential lease (issue #102): each agent run requests a
     // lease before starting. A refused lease never starts the run —
     // no span, no label, no comment, and nothing orphaned (the
@@ -1300,14 +1483,21 @@ pub fn run_one(
     let t0 = now();
     let ts0 = iso(Some(t0)).unwrap_or_default();
     let log_name = run_log_name(item, run, &ts0);
-    // The resume's worktree (issue #160): the paused record's own
-    // worktree, not a fresh name — the run resumes standing where it
-    // paused, the committed work still in the tree. Absent or unset
-    // (or never a record), the fresh worktree name as always.
+    // The resume's worktree (issue #160; the quota wait's, issue
+    // #158): the paused record's own worktree, not a fresh name — the
+    // run resumes standing where it paused, the committed work still
+    // in the tree. Absent or unset (or never a record), the fresh
+    // worktree name as always.
     let wt = resume
         .as_ref()
         .and_then(|(record, _)| record.worktree.as_deref().filter(|wt| !wt.is_empty()))
         .map(str::to_string)
+        .or_else(|| {
+            quota_resume
+                .as_ref()
+                .and_then(|record| record.worktree.as_deref().filter(|wt| !wt.is_empty()))
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| worktree_name(item, &ts0));
     // The Rust runner's transcript path, in the comment and the span.
     let transcript = format!("spiral/runs/{log_name}");
@@ -1457,6 +1647,32 @@ pub fn run_one(
             let _ = reader.save(&ended);
         }
     }
+    // The quota resume's own trail (issue #158), the mirror of the
+    // checkpoint resume's: one `quota_resumed` span (the fold's
+    // one-gate move, `AwaitingInput` → `Building`, this span alone)
+    // and the record's rewrite `resumed` — from here on a second
+    // resume of the same token is refused (the store ahead of the
+    // trail), and the record's lineage number rides on: a pause the
+    // retried run asks for is this one's +1.
+    if let Some(record) = &quota_resume {
+        let resume_ts = iso(Some(now())).unwrap_or_default();
+        append(
+            store,
+            &spiral_core::quota::resumed_span(
+                item,
+                run,
+                &record.token,
+                record.attempt,
+                &resume_ts,
+                &config.factory_version,
+            ),
+        );
+        if let Ok(retries) = spiral_store::retry_store::RetryStore::open(store.home()) {
+            let mut ended = record.clone();
+            ended.close(spiral_core::quota::RetryStatus::Resumed, &resume_ts);
+            let _ = retries.save(&ended);
+        }
+    }
     // The steering's own trace record (issue #174): a rerun that
     // carries a follow-up names it on the `run_started` span, so the
     // timeline shows what context the attempt received — read the same
@@ -1569,6 +1785,30 @@ pub fn run_one(
             position = record.position_spelling(),
             question = record.question_spelling(),
             answer = request.answer,
+        ),
+        None => prompt,
+    };
+    // The quota resume's prompt (issue #158): the wait the agent rode
+    // out names itself — the provider that refused the quota, the
+    // window that passed and the attempt this run is — so the agent
+    // resumes standing where its chain stopped, the committed work
+    // still in the worktree, the earlier attempts' retries already on
+    // its trail.
+    let prompt = match &quota_resume {
+        Some(record) => format!(
+            "{prompt}\n\n---\n\n# Resumed after quota wait `{token}`\n\nYour \
+             earlier run was interrupted by a temporary provider quota \
+             refusal (`{model}`, `{marker}`); the quota window has \
+             passed. Resume exactly where that run stopped — the \
+             committed work is still in the worktree, the walk's \
+             completed steps ride the trail below.\n\n- Attempt: \
+             {attempt} of this task's quota pauses\n- Waited: \
+             {wait_seconds}s\n",
+            token = record.token,
+            model = record.model,
+            marker = record.marker,
+            attempt = record.attempt,
+            wait_seconds = record.wait_seconds,
         ),
         None => prompt,
     };
@@ -1915,6 +2155,15 @@ pub fn run_one(
     // the same lines. Erased at every attempt's start: only the
     // newest failure's instructions are live.
     let mut startup_failure: Option<(String, String)> = None;
+    // The quota probe (issue #158): the latest failed attempt's own
+    // words, probed for a provider-quota refusal — every non-zero
+    // attempt's transcript tail is read (a bounded tail, the head
+    // never stored), the newest matching signal kept. A signal names
+    // nothing by itself: the pause decision reads it at the walk's
+    // end, only when nothing started, and the raw transcript text
+    // never enters a span or a comment — the taxonomy's marker word,
+    // the parsed window and the chain entry are all that ride.
+    let mut quota_signal: Option<spiral_core::quota::QuotaExhausted> = None;
     while let Some(model) = next_model(&config.chain, attempts) {
         attempts += 1;
         // The renewal checkpoint (issue #114): the token is renewed at
@@ -2228,7 +2477,7 @@ pub fn run_one(
                 advisor: advisor_text,
             },
         );
-        let (code, terminating_signal, terminator, session, duration_s, startup_error) =
+        let (code, terminating_signal, terminator, session, duration_s, startup_error, attempt_log) =
             match result {
                 Ok(exit) => (
                     exit.code,
@@ -2237,13 +2486,16 @@ pub fn run_one(
                     exit.session,
                     exit.duration_s,
                     None,
+                    // The attempt's transcript full path (issue #158): the
+                    // quota probe reads its bounded tail on a failure.
+                    Some(exit.log),
                 ),
                 // A spawn failure is an attempt that never came back: the
                 // core's recorded exit code for one (the daemon's rc for a
                 // missing model was its chain moving on — same shape). The
                 // error itself (issue #169) survives the match: the
                 // startup-failure span names it and its recovery.
-                Err(error) => (-1, None, None, None, 0.0, Some(error.to_string())),
+                Err(error) => (-1, None, None, None, 0.0, Some(error.to_string()), None),
             };
         // The execution-time enforcement's warning (issue #105), the
         // safety net's comment: a fallback whose verdict changed or
@@ -2358,6 +2610,22 @@ pub fn run_one(
             store,
             &model_retry_span(item, run, attempts - 1, &display, code, &ts, version),
         );
+        // The quota probe (issue #158): the failed attempt's own words
+        // decide whether a provider quota refusal is walking the chain
+        // — read off the transcript's bounded tail, fail-open (an
+        // unreadable transcript probes nothing; a quota pause is never
+        // invented from a file the reader cannot see). The newest
+        // signal stays the live one: a later attempt's window or
+        // marker replaces the earlier's.
+        if code != 0 {
+            if let Some(signal) = attempt_log
+                .as_deref()
+                .and_then(attempt_transcript_tail)
+                .and_then(|tail| spiral_core::quota::probe(&tail, model))
+            {
+                quota_signal = Some(signal);
+            }
+        }
         if attempts < config.chain.len() {
             let next =
                 display_model(next_model(&config.chain, attempts).unwrap_or_default()).to_string();
@@ -2378,6 +2646,28 @@ pub fn run_one(
     }
 
     let t_end = now();
+    // The quota pause's decision (issue #158): a line's-end-of-walk
+    // move — only a chain that ended with nothing started and a live
+    // quota signal may pause. The lineage numbers through the resume
+    // chain (a resumed wait's next attempt is its record's +1), the
+    // budget reads it against the configured maximum, and the horizon
+    // validates the window — a refusal (budget or horizon) is the
+    // clean failure the pre-#158 walk always returned, a daemon-log
+    // line naming why, never a silent loop.
+    let quota_pause = quota_pause_decision(
+        quota_signal.as_ref(),
+        quota_resume
+            .as_ref()
+            .map(|record| record.attempt + 1)
+            .unwrap_or(1),
+        config.quota_retries,
+        Some(wt.clone()),
+        job.payload.clone(),
+        &tried,
+        item,
+        run,
+        t_end,
+    );
     // The empty-run gate (issue #177): a run whose agent exited zero
     // but produced no commits has done nothing — it is a failure, not
     // an empty success an empty branch would push into the pipeline.
@@ -2570,8 +2860,19 @@ pub fn run_one(
             // (issue #217), never a plain failure. (The legacy
             // `timeout` spelling stays readable at every consumer; the
             // new status is what the runner writes from here on.)
+            // The quota pause (issue #158) outranks both: a chain's
+            // walk that ended on a live provider quota refused its
+            // signal — the run paused on the record, its slot
+            // released, the retry scheduled. The public status is the
+            // checkpoint pause's, so every #160 surface reads it.
             (
-                if was_killed { "interrupted" } else { "failed" },
+                if quota_pause.is_some() {
+                    "checkpoint"
+                } else if was_killed {
+                    "interrupted"
+                } else {
+                    "failed"
+                },
                 None,
                 None,
             )
@@ -2594,7 +2895,8 @@ pub fn run_one(
     // The clock is the run's own end stamp — no second tick, the
     // durations below stay the run's.
     let ts_pause = iso(Some(t_end)).unwrap_or_default();
-    let checkpoint_token = if status == "checkpoint" {
+    let checkpoint_pause = status == "checkpoint" && quota_pause.is_none();
+    let checkpoint_token = if checkpoint_pause {
         Some(spiral_core::checkpoint::CheckpointRecord::mint_token(
             item, run, &ts_pause,
         ))
@@ -2604,7 +2906,7 @@ pub fn run_one(
     // The deadline pair: the human spelling for the record and the
     // comment, the epoch for the record's pure compare (now + the
     // request's window).
-    let checkpoint_deadline = if status == "checkpoint" {
+    let checkpoint_deadline = if checkpoint_pause {
         checkpoint_request.timeout_s.map(|seconds| {
             (
                 iso(Some(t_end + seconds as f64)).unwrap_or_default(),
@@ -2858,6 +3160,44 @@ pub fn run_one(
                 ),
             );
         }
+        (None, _, _) if status == "checkpoint" && quota_pause.is_some() => {
+            // The quota pause's public comment (issue #158): the
+            // provider that named the quota, the window the pause
+            // honours and the token the cancel speaks — the mirror of
+            // the checkpoint pause's words. Never the done note and
+            // never a failure face: the run is waiting its window
+            // out, its slot released either way.
+            let record = quota_pause.as_ref().expect("the pause record");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Checkpoint,
+                    run,
+                    "none",
+                    &format!(
+                        "The run paused on a provider quota (issue #158): \
+                         the model `{model}` hit `{marker}` with every chain \
+                         step tried — the run waits `{wait_seconds}s`, then \
+                         requeues. Cancel it with the token.\n\n- Token: \
+                         `{token}`\n- Provider: `{provider}` (attempt \
+                         {attempt} of this task's quota waits)\n- Resumes: \
+                         {reset}\n- Walked: {tried}\n- Worktree: `{wt}` \
+                         (the partial work stays in it)",
+                        token = record.token,
+                        model = record.model,
+                        marker = record.marker,
+                        provider = record.provider,
+                        attempt = record.attempt,
+                        wait_seconds = record.wait_seconds,
+                        reset = record.reset_at,
+                        tried = record.tried.to_vec().join(", "),
+                        wt = record.worktree.as_deref().unwrap_or("(fresh)"),
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
         (None, _, _) => {
             let attempts_text = tried
                 .iter()
@@ -3085,7 +3425,7 @@ pub fn run_one(
     // speaks. The trail carries the pause even if the write fails
     // (fail-open, like the marks); the failure only goes to the daemon
     // log.
-    if status == "checkpoint" {
+    if checkpoint_pause {
         if let Some(record) = checkpoint_record.as_ref() {
             append(
                 store,
@@ -3115,6 +3455,35 @@ pub fn run_one(
                          not open ({error})"
                     );
                 }
+            }
+        }
+    }
+    // The quota pause's own trail (issue #158), the mirror of the
+    // checkpoint pause's: one `quota_wait` span — the fold's one-gate
+    // move, `Building` → `AwaitingInput`, beside the finish's own
+    // checkpoint status — then the durable record under the store
+    // home, the document the retry and the cancel speak. The trail
+    // carries the pause even if the write fails (fail-open, like the
+    // marks); the failure only goes to the daemon log.
+    if let Some(record) = quota_pause.as_ref() {
+        append(
+            store,
+            &spiral_core::quota::wait_span(item, run, record, &ts, version),
+        );
+        match spiral_store::retry_store::RetryStore::open(store.home()) {
+            Ok(retries) => {
+                if let Err(error) = retries.save(record) {
+                    eprintln!(
+                        "spiral runner: run {run} quota pause: the record \
+                         kept itself out of the store ({error})"
+                    );
+                }
+            }
+            Err(error) => {
+                eprintln!(
+                    "spiral runner: run {run} quota pause: the store did \
+                     not open ({error})"
+                );
             }
         }
     }
@@ -3158,10 +3527,104 @@ pub fn run_one(
         ticket.finish();
     }
 
+    // The quota pause's outcome (issue #158): the serve loop parks the
+    // job until the retry-at instant and requeues it with the resume
+    // payload — the in-loop path that never touches the trail again.
+    if let Some(record) = quota_pause {
+        return RunOutcome::QuotaPaused {
+            repo: repo_full,
+            run,
+            token: record.token,
+            wait_seconds: record.wait_seconds,
+            attempt: record.attempt,
+        };
+    }
+
     RunOutcome::Finished {
         run,
         status: status.to_string(),
     }
+}
+
+/// The attempt transcript's bounded tail (issue #158): the last ~32 KiB
+/// of the attempt's own log file, read fail-open — a missing or
+/// unreadable file probes nothing (a quota pause is never invented from
+/// a transcript the reader cannot see). Only the tail is held, in
+/// memory; the head never is, and no raw transcript text leaves the
+/// process — the probe reads it and the marker taxonomy answers.
+fn attempt_transcript_tail(path: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL_BYTES: u64 = 32 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let start = length.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = Vec::with_capacity(TAIL_BYTES as usize);
+    file.read_to_end(&mut tail).ok()?;
+    Some(String::from_utf8_lossy(&tail).into_owned())
+}
+
+/// The quota pause's decision (issue #158), factored off `run_one`:
+/// a live signal, a lineage number inside the budget and a window
+/// inside the horizon become the pause's record; anything else is
+/// `None` — the clean failure the walk always returned, with a
+/// daemon-log line naming why. The record carries the run's worktree
+/// and the job's queued payload (the snapshot the restart's sweep
+/// requeue reads), the tried steps' face and both window halves.
+#[allow(clippy::too_many_arguments)]
+fn quota_pause_decision(
+    signal: Option<&spiral_core::quota::QuotaExhausted>,
+    lineage: u64,
+    max_retries: u64,
+    worktree: Option<String>,
+    payload: Option<serde_json::Value>,
+    tried: &[(String, i64)],
+    item: &ItemRef,
+    run: u64,
+    t_end: f64,
+) -> Option<spiral_core::quota::RetryCheckpoint> {
+    let signal = signal?;
+    if let Some(refusal) = spiral_core::quota::budget_refusal(lineage, max_retries) {
+        eprintln!(
+            "spiral runner: run {run}'s quota pause refused ({}, attempt \
+             {lineage} over the {max_retries} budget) — failing clean",
+            refusal.as_str()
+        );
+        return None;
+    }
+    let wait = match spiral_core::quota::plan(signal) {
+        Ok(wait) => wait,
+        Err(refusal) => {
+            eprintln!(
+                "spiral runner: run {run}'s quota pause refused ({}) — \
+                 failing clean",
+                refusal.as_str()
+            );
+            return None;
+        }
+    };
+    let ts = iso(Some(t_end)).unwrap_or_default();
+    let token = spiral_core::quota::RetryCheckpoint::mint_token(item, run, &ts);
+    let reset = t_end + wait as f64;
+    let deadline = reset + spiral_core::quota::WAIT_GRACE_SECONDS as f64;
+    let tried_face: Vec<String> = tried
+        .iter()
+        .map(|(model, code)| format!("{model} (exit {code})"))
+        .collect();
+    Some(spiral_core::quota::RetryCheckpoint::open(
+        item,
+        run,
+        token,
+        lineage,
+        signal,
+        &tried_face,
+        worktree,
+        payload,
+        wait,
+        (iso(Some(reset)).unwrap_or_default(), reset),
+        (iso(Some(deadline)).unwrap_or_default(), deadline),
+        &ts,
+    ))
 }
 
 /// The item's churn history, oldest first (issue #180): the classes
@@ -3818,6 +4281,120 @@ pub fn sweep_expired_checkpoints(
     expired
 }
 
+/// The quota wait's sweep (issue #158), the mirror of the checkpoint
+/// deadline's: every open record that outlived its move leaves the
+/// anti-forever-wait contract — a record past its deadline is one
+/// `quota_expired` span (the fold's one-gate move, `AwaitingInput` →
+/// `Failed`), one fail comment naming the expiry, the record rewritten
+/// `expired`; a record whose window passed while it was unheld (a
+/// restart dropped the side line, a busy line missed its turn) is
+/// requeued — the record's own payload rides, the resume token
+/// stamped, a fresh run id carries the line on. A record still inside
+/// its window and not due is nobody's move. An unopenable store, a
+/// record the reader refuses (unknown schema, fail-closed), an
+/// unparseable item or a job the queue already holds is a skip, not a
+/// crash: the sweep repeats next empty window. Returns the count of
+/// records it moved (expired or requeued).
+pub fn sweep_quota_retries(
+    queue: &JobQueue,
+    github: &dyn GitHub,
+    store: &TraceStore,
+    config: &RunnerConfig,
+    now: f64,
+) -> usize {
+    let retries = match spiral_store::retry_store::RetryStore::open(store.home()) {
+        Ok(retries) => retries,
+        Err(error) => {
+            eprintln!("spiral runner: quota sweep: the store did not open ({error})");
+            return 0;
+        }
+    };
+    let records = match retries.list() {
+        Ok(records) => records,
+        Err(error) => {
+            eprintln!("spiral runner: quota sweep: the listing failed ({error})");
+            return 0;
+        }
+    };
+    let version = &config.factory_version;
+    let ts = iso(Some(now)).unwrap_or_default();
+    let mut moved = 0usize;
+    for record in records {
+        if record.status != spiral_core::quota::RetryStatus::Open {
+            continue;
+        }
+        let item = match record.item.parse::<ItemRef>() {
+            Ok(item) => item,
+            Err(_) => continue,
+        };
+        if record.past_deadline(now) {
+            // The deadline's expiry (issue #158): the wait outlived its
+            // contract — the record closes `expired` and the item
+            // fails in place, the fold's one-gate move beside it.
+            let repo_full = format!("{}/{}", item.owner, item.repo);
+            append(
+                store,
+                &spiral_core::quota::expired_span(&item, record.run, &record.token, &ts, version),
+            );
+            let mut ended = record.clone();
+            ended.close(spiral_core::quota::RetryStatus::Expired, &ts);
+            let _ = retries.save(&ended);
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    record.run,
+                    "none",
+                    &format!(
+                        "The quota wait expired (issue #158): the pause deadline \
+                         `{}` passed with no window to resume in — the run \
+                         failed and the slot it held is free. Reopening the \
+                         issue queues it fresh.",
+                        record.deadline,
+                    ),
+                    &config.home.marker,
+                ),
+            );
+            moved += 1;
+            continue;
+        }
+        // The requeue half: a record whose window passed (the pause is
+        // due but its side line is gone — a restart between the park
+        // and the resume) requeues from the record's own payload. A
+        // record still waiting its window out is nobody's move; one
+        // the queue or a run already holds is being served.
+        if record.reset_at_epoch > now || !due_to_requeue(queue, &item) {
+            continue;
+        }
+        if let Some(job) = spiral_core::quota::requeue_job(&record, now) {
+            let (run, position) = queue.push(job);
+            eprintln!(
+                "spiral runner: quota sweep requeued wait `{}` for {item} \
+                 (run {run}, position {position})",
+                record.token,
+            );
+            moved += 1;
+        }
+    }
+    if moved > 0 {
+        eprintln!("spiral runner: quota sweep moved {moved} wait(s)");
+    }
+    moved
+}
+
+/// The line's availability, the retry reconcile's shape (issue #174):
+/// an item already queued is being served, an item in flight waits
+/// for the queue to free — a sweep never double-queues a resume.
+fn due_to_requeue(queue: &JobQueue, item: &ItemRef) -> bool {
+    if queue.contains_item(item) {
+        return false;
+    }
+    !queue.current().is_some_and(|current| {
+        current.repo == format!("{}/{}", item.owner, item.repo) && current.issue == item.issue
+    })
+}
+
 pub fn reconcile_retries(
     queue: &JobQueue,
     github: &dyn GitHub,
@@ -3940,6 +4517,14 @@ pub fn serve(
     // window it named has passed, then the loop-top resume requeues it
     // at the head — the line's order restored by due time.
     let mut pull_parked: BTreeMap<u64, Vec<(IntakeJob, u64)>> = BTreeMap::new();
+    // The quota side line (issue #158): jobs a quota wait parked —
+    // keyed by the epoch each resumes at, the entry carrying the run
+    // id the pause wore and the token the record speaks, the payload
+    // stamped with the resume request. The pause released the slot and
+    // recorded the durable record already; the side line is only the
+    // in-loop timer. A restart drops it — the sweep's requeue half
+    // requeues from the record, the durability the store carries.
+    let mut retry_parked: BTreeMap<u64, Vec<(IntakeJob, u64, String)>> = BTreeMap::new();
     // The burst being waited out (issue #205): when it opened (the
     // first park's clock), the reason it opened with, and how many
     // parks it has taken — the one resume summary span reads it.
@@ -4027,6 +4612,55 @@ pub fn serve(
                 }
             }
         }
+        // The quota side line's resume (issue #158): entries whose wait
+        // is out requeue at the head — a fresh run id (the pause's run
+        // finished recording; a re-served id would dedup its spans into
+        // a lie) and only while the record is still open: a wait a
+        // cancel or an expiry closed during the pause drops out here,
+        // its verdict already on the trail.
+        if !retry_parked.is_empty() {
+            let tick = now();
+            let mut due: Vec<(IntakeJob, u64, String)> = Vec::new();
+            let due_keys: Vec<u64> = retry_parked
+                .keys()
+                .copied()
+                .take_while(|key| *key <= tick as u64)
+                .collect();
+            for key in due_keys {
+                if let Some(entries) = retry_parked.remove(&key) {
+                    due.extend(entries);
+                }
+            }
+            if !due.is_empty() {
+                let reader = spiral_store::retry_store::RetryStore::open(store.home());
+                // The latest due requeues first, the earliest last — the
+                // line's order restored by due time (push_elevated
+                // inserts at the front, so the earliest due takes the
+                // head).
+                for (job, run, token) in due.into_iter().rev() {
+                    let still_open = reader
+                        .as_ref()
+                        .ok()
+                        .and_then(|retries| retries.load(&token).ok().flatten())
+                        .is_some_and(|record| {
+                            record.status == spiral_core::quota::RetryStatus::Open
+                        });
+                    // Open is only half the gate (issue #158): the other
+                    // requeue path — the restart sweep — may already
+                    // hold this wait's job. Both paths read the record
+                    // open in the same gap; a line with two copies of
+                    // the same wait serves a denial as its second run.
+                    // The sweep's own shape answers here too: served.
+                    if still_open && due_to_requeue(queue, &job.item) {
+                        let fresh = queue.push_elevated(job).0;
+                        eprintln!(
+                            "spiral runner: run {run}'s quota wait ended — \
+                             requeued as run {fresh}"
+                        );
+                    }
+                }
+            }
+        }
         // The scheduling pass (issue #242): before the pop, when the
         // configuration arms it. A push re-plans at once; the interval
         // re-plans so resolved blockers and spent group caps reach the
@@ -4068,6 +4702,11 @@ pub fn serve(
                 // deadline passed leaves the line even when nothing
                 // else wakes it.
                 sweep_expired_checkpoints(github, store, config, tick);
+                // The quota wait's sweep (issue #158): the same idle
+                // window — a wait the deadline passed expires, a wait
+                // whose window passed unheld requeues, even when
+                // nothing else wakes the line.
+                sweep_quota_retries(queue, github, store, config, tick);
             }
             if park_idle {
                 if scheduling_on && !queue.is_empty() {
@@ -4196,6 +4835,30 @@ pub fn serve(
                 *parked_run,
                 &wait,
                 tick,
+            );
+            continue;
+        }
+        // The quota pause (issue #158): the run's walk ended on a live
+        // provider quota with nothing started — the pause itself is
+        // recorded (the `quota_wait` span, the record, the checkpoint
+        // status, the slot released through the pause's own finish) and
+        // the side line takes over: the job parks until the window
+        // passes, its payload stamped with the resume request the
+        // requeued run speaks.
+        if let RunOutcome::QuotaPaused {
+            run: paused_run,
+            token,
+            wait_seconds,
+            ..
+        } = &outcome
+        {
+            park_quota_pause(
+                &job,
+                *paused_run,
+                token,
+                *wait_seconds,
+                &mut retry_parked,
+                now(),
             );
             continue;
         }
@@ -4350,6 +5013,51 @@ fn reinject_pull_parked(queue: &JobQueue, pull_parked: &mut BTreeMap<u64, Vec<(I
     for (job, run) in all.into_iter().rev() {
         queue.requeue_front(job, run);
     }
+}
+
+/// The quota pause's park (issue #158): the paused job joins the quota
+/// side line, keyed by the epoch its window ends at (the same ceiling
+/// arithmetic the throttled pull's uses), the entry carrying the run
+/// id the pause wore, its token, and the payload stamped with the
+/// resume request the requeued run speaks. No span and no comment
+/// here: the pause's own trail (the `quota_wait` span, the record, the
+/// checkpoint status) recorded inside the run already. A stop or a
+/// drain drops the side line deliberately — unlike the throttled
+/// pull's seconds-long windows, a quota window does not survive a
+/// restart; the sweep's requeue half requeues the record when its
+/// window has passed, the store is the durability.
+#[allow(clippy::too_many_arguments)]
+fn park_quota_pause(
+    job: &IntakeJob,
+    run: u64,
+    token: &str,
+    wait_seconds: u64,
+    retry_parked: &mut BTreeMap<u64, Vec<(IntakeJob, u64, String)>>,
+    tick: f64,
+) {
+    let mut parked = job.clone();
+    let mut payload = parked
+        .payload
+        .clone()
+        .unwrap_or_else(|| json!({ "item": job.item.to_string() }));
+    if !payload.is_object() {
+        payload = serde_json::Value::Object(serde_json::Map::new());
+    }
+    if let Some(object) = payload.as_object_mut() {
+        object.insert(
+            spiral_core::quota::RESUME_KEY.into(),
+            json!({ "token": token }),
+        );
+    }
+    parked.payload = Some(payload);
+    // The due epoch: the ceiling of the tick plus the window, so the
+    // resume never lands a fraction of a second inside the window the
+    // wait honours.
+    let due = tick.ceil() as u64 + wait_seconds.max(1);
+    retry_parked
+        .entry(due)
+        .or_default()
+        .push((parked, run, token.to_string()));
 }
 
 /// The throttled pull's parked span (issue #205): the fold's `parked`

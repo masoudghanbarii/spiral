@@ -1429,6 +1429,17 @@ pub struct FakeAgentRunner {
     /// is consulted first; a name it does not carry falls through to
     /// [`Self::worktree_dir`].
     worktree_dirs: std::collections::BTreeMap<String, std::path::PathBuf>,
+    /// The per-model attempt transcripts (issue #158): text the
+    /// `run_build` appends to the attempt's transcript file (under
+    /// [`Self::runs_dir`], the name the context carries) and answers
+    /// with as the exit's `log` path — the file the runner's quota
+    /// probe reads its bounded tail from. Unconfigured models (and
+    /// every test before the feature) keep the inert `"fake-run.log"`
+    /// path the probe fails open on.
+    attempt_logs: std::collections::BTreeMap<String, String>,
+    /// The directory the attempt transcripts land in (issue #158);
+    /// `None` keeps the fake's inert log path.
+    runs_dir: Option<std::path::PathBuf>,
 }
 
 impl FakeAgentRunner {
@@ -1549,6 +1560,23 @@ impl FakeAgentRunner {
         self.worktree_authors = Some(authors);
         self
     }
+    /// Configure the per-attempt transcript of one model (issue #158):
+    /// the text `run_build` appends to the attempt's transcript and
+    /// answers with as the exit's `log` path — a model whose exit is
+    /// non-zero and whose transcript names a quota makes the runner's
+    /// probe see it, exactly the production shape.
+    pub fn with_attempt_transcript(mut self, model: &str, text: &str) -> Self {
+        self.attempt_logs.insert(model.into(), text.into());
+        self
+    }
+
+    /// Configure the directory the attempt transcripts land in (issue
+    /// #158). Unset, the transcripts with [`Self::with_attempt_transcript`]
+    /// have nowhere to land and the exit keeps the inert log path.
+    pub fn with_runs_dir(mut self, path: &std::path::Path) -> Self {
+        self.runs_dir = Some(path.to_path_buf());
+        self
+    }
 }
 
 impl AgentRunner for FakeAgentRunner {
@@ -1582,6 +1610,7 @@ impl AgentRunner for FakeAgentRunner {
         let StepTuning { effort, advisor } = tuning;
         self.build_calls.set(self.build_calls.get() + 1);
         let context = self.pending_context.borrow_mut().take().unwrap_or_default();
+        let context_log = context.log.clone();
         self.builder_calls.borrow_mut().push(BuilderCall {
             context,
             model: model.into(),
@@ -1597,13 +1626,41 @@ impl AgentRunner for FakeAgentRunner {
         if let Some(error) = self.build_errors.get(model) {
             return Err(error.clone());
         }
+        // The attempt transcript (issue #158): a model configured with
+        // one appends its text to the transcript file under the
+        // configured runs dir — the same shape the production agent
+        // writes (`<home>/runs/<log>`, attempts appended) — and the
+        // exit's `log` carries the file's path, what the runner's
+        // quota probe reads its bounded tail from. A write that
+        // cannot land (or a model with nothing configured) keeps the
+        // inert path: fail-open, the probe reads nothing.
+        let mut log: String = "fake-run.log".into();
+        if let (Some(dir), Some(text)) = (self.runs_dir.as_ref(), self.attempt_logs.get(model)) {
+            let name = if context_log.is_empty() {
+                format!("fake-{model}.log")
+            } else {
+                context_log
+            };
+            let path = dir.join(name);
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let written = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
+            if written.is_ok() {
+                log = path.to_string_lossy().into_owned();
+            }
+        }
         let code = self.build_exits.get(model).copied().unwrap_or(0);
         let (terminating_signal, terminator) =
             self.build_kills.get(model).cloned().unwrap_or((None, None));
         Ok(AgentExit {
             code,
             session: (code == 0).then(|| format!("ses_fake-{model}")),
-            log: "fake-run.log".into(),
+            log,
             duration_s: 0.0,
             terminating_signal,
             terminator,

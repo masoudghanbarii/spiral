@@ -84,6 +84,9 @@ fn config_with_merge(table: Option<&str>) -> RunnerConfig {
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
+        // The quota pause's budget (issue #158): the tests' factory
+        // count, one pause over it fails clean.
+        quota_retries: 3,
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,

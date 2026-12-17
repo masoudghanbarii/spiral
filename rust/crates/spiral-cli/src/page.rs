@@ -92,6 +92,9 @@ if(r.seen_iso)parts.push('seen '+shortIso(r.seen_iso));
 if(r.queued_iso)parts.push('queued'+(r.queue_position!=null?' #'+esc(r.queue_position):'')+' '+shortIso(r.queued_iso));
 if(r.started_iso)parts.push('<b>started</b> '+shortIso(r.started_iso));
 (r.model_retries||[]).forEach(m=>parts.push('retry '+esc(m.model||'?')+' exit '+esc(m.exit_code)));
+// The quota wait's own pill (issue #158): the pause the walk ended on,
+// named by its token and its window — visibly apart from a model retry.
+(r.quota_retries||[]).forEach(w=>parts.push('quota '+esc(w.token||'?')+' waited '+esc(w.wait_seconds!=null?w.wait_seconds+'s':'?')));
 (r.exits||[]).forEach(x=>parts.push('agent_exit '+shortIso(x.ts)+' code '+esc(x.exit_code)
  +(x.effort?' effort '+esc(x.effort):'')+(x.advisor?' advisor '+esc(x.advisor):'')));
 if(r.finished_iso)parts.push('<b>finished</b> '+shortIso(r.finished_iso)+' '+fmtS(r.duration_s)

@@ -506,6 +506,11 @@ fn build_runner_wiring<'a>(
         home: runner_home,
         chain,
         run_minutes: factory.budgets.run_minutes,
+        // The quota pause's retry budget (issue #158): the factory's
+        // `[budgets] retries_per_item` — the same line the delivery
+        // retry budget reads — the hard maximum of quota waits one
+        // work item's lineage may take.
+        quota_retries: factory.budgets.retries_per_item,
         template,
         factory_version: version.to_string(),
         proxy: None,

@@ -122,6 +122,20 @@ const BILLING_MARKERS: [&str; 5] = [
     "suspended",
 ];
 
+/// The quota/credit marker an agent attempt's (bounded) output names,
+/// or `None` (issue #158): the first marker the taxonomy recognises,
+/// matched case-insensitively over the text the caller brings — the
+/// probe the runner's chain walk reads on every failed attempt, the
+/// quota-aware retry's class decision taken from the provider's own
+/// words. Pure text in, pure text out.
+pub fn quota_marker_in(text: &str) -> Option<&'static str> {
+    let lowered = text.to_lowercase();
+    QUOTA_MARKERS
+        .iter()
+        .copied()
+        .find(|marker| lowered.contains(marker))
+}
+
 /// How much of the body the provider detail preserves (issue #256): a
 /// bounded prefix keeps the original provider error readable for
 /// root-cause work without ever storing the whole response.

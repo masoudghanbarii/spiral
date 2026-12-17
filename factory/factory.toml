@@ -713,23 +713,36 @@ reviewers = []
 # `too_many_arguments` allow, the run-span shape the other builders
 # share. Every other limit is untouched.
 
+# issue #158: the ratchet moves for the quota-aware step retry —
+# the pure `spiral-core::quota` module's regression suite (the probe
+# markers, the reset-hint grammar, the plan/horizon refusals, the
+# record's open/close and token mint), the state fold's quota rows,
+# the retry store's round-trip and fail-closed suites and the runner
+# loop's pause/resume/cancel/sweep/serve-park e2e regressions add 97
+# panicking calls (test verdicts and fixture writes only; the
+# production paths answer refusals, records and Option, never a
+# panic). Plus three lint suppressions, the many-arg builder shape
+# the sibling record and span builders share: the pause decision's,
+# the park helper's and the `RetryCheckpoint::open` record's
+# `too_many_arguments` allows. Every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 58
-since = "2026-12-17T01:23:37Z"
+limit = 61
+since = "2026-12-17T03:16:43Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4774
-since = "2026-12-17T01:23:37Z"
+limit = 4871
+since = "2026-12-17T03:16:43Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-16T23:21:02Z"
+since = "2026-12-17T03:16:43Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-16T23:21:02Z"
+since = "2026-12-17T03:16:43Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

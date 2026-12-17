@@ -612,6 +612,7 @@ fn new_run(entry: &Value) -> Value {
     );
     r.insert("exits".into(), Value::Array(vec![]));
     r.insert("model_retries".into(), Value::Array(vec![]));
+    r.insert("quota_retries".into(), Value::Array(vec![]));
     r.insert("session".into(), nul.clone());
     r.insert("exit_code".into(), nul.clone());
     r.insert("exit_ts".into(), nul.clone());
@@ -770,6 +771,7 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
     r.insert("models".into(), Value::Array(vec![]));
     r.insert("models_tried".into(), Value::Array(vec![]));
     r.insert("model_retries".into(), Value::Array(vec![]));
+    r.insert("quota_retries".into(), Value::Array(vec![]));
     r.insert("exits".into(), Value::Array(vec![]));
     r.insert("queued_ts".into(), nul.clone());
     r.insert("queued_iso".into(), nul.clone());
@@ -993,6 +995,29 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                     .push(serde_json::json!({
                         "model": entry.get("model").cloned().unwrap_or(Value::Null),
                         "exit_code": entry.get("exit_code").cloned().unwrap_or(Value::Null),
+                        "ts": entry.get("ts").cloned().unwrap_or(Value::Null),
+                    }));
+            }
+        } else if kind == Some("quota_wait") {
+            // The quota pause's own line (issue #158): the wait rides
+            // the paused run's row — the walk's exit evidence is
+            // `run_finished`'s checkpoint status, this span names the
+            // token, the window and the lineage number. An orphan
+            // finish (a never-started walk) opened the row above; the
+            // span pairs to it by run id exactly as the retries of a
+            // started chain do.
+            if let Some(ri) =
+                find_open_idx(&runs, ts, |r| veq(r.get("run_id"), entry.get("run_id")))
+            {
+                let o = runs[ri].as_object_mut().unwrap();
+                o.entry("quota_retries".to_string())
+                    .or_insert_with(|| Value::Array(vec![]))
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::json!({
+                        "token": entry.get("token").cloned().unwrap_or(Value::Null),
+                        "attempt": entry.get("attempt").cloned().unwrap_or(Value::Null),
+                        "wait_seconds": entry.get("wait_seconds").cloned().unwrap_or(Value::Null),
                         "ts": entry.get("ts").cloned().unwrap_or(Value::Null),
                     }));
             }
@@ -1347,6 +1372,7 @@ fn ledger_only_run(row: &Value) -> Value {
     r.insert("models".into(), Value::Array(vec![]));
     r.insert("models_tried".into(), Value::Array(models_tried));
     r.insert("model_retries".into(), Value::Array(vec![]));
+    r.insert("quota_retries".into(), Value::Array(vec![]));
     r.insert("exits".into(), Value::Array(vec![]));
     r.insert("queued_ts".into(), nul.clone());
     r.insert("queued_iso".into(), nul.clone());

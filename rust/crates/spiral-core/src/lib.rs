@@ -62,6 +62,7 @@ pub mod pipeline;
 pub mod pr_import;
 pub mod provenance;
 pub mod quality;
+pub mod quota;
 pub mod reconcile;
 pub mod refresh;
 pub mod release;
