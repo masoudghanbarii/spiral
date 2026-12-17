@@ -502,6 +502,14 @@ fn build_runner_wiring<'a>(
     // The runner resolution's factory half (issue #208): built once,
     // the runner config and the wiring's selector both share it.
     let selection = spiral_core::runner_resolve::RunnerSelection::from_factory(factory);
+    // The agent backend (issue #284): the factory's `[backend]` table
+    // built on process-shared handles (the gate and the ledger live the
+    // wiring's whole life, every run and every serve loop iteration
+    // dispatch through the same budget). The table absent is the plain
+    // single backend — `None` here, no gate, no spans; a misconfigured
+    // name (validate already refused it, this is the belt) unwires
+    // fail-soft with a stderr note to the same shape.
+    let backend = spiral_exec::backend::BackendOptions::from_factory(&factory.backend);
     let config = builder_runner::RunnerConfig {
         home: runner_home,
         chain,
@@ -639,6 +647,10 @@ fn build_runner_wiring<'a>(
         // admission gate judged the payload against, re-read here for
         // the runner's context delivery and the refusal threshold.
         delivery: spiral_core::delivery_limits::DeliveryLimits::from_factory(factory),
+        // The agent backend (issue #284): the factory's `[backend]`
+        // selection on the shared handles built above — the table
+        // absent is `None`, the plain single backend.
+        backend,
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

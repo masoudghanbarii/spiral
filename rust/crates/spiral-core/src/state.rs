@@ -80,6 +80,59 @@ pub enum ItemState {
 }
 
 impl ItemState {
+    /// The state's serialised name — the snake_case spelling every
+    /// surface keeps. (Also the exact text the tracker's state map
+    /// validates against, issue #284.)
+    pub fn as_name(&self) -> &'static str {
+        match self {
+            ItemState::Seen => "seen",
+            ItemState::Queued => "queued",
+            ItemState::Building => "building",
+            ItemState::Verifying => "verifying",
+            ItemState::ReviewPending => "review_pending",
+            ItemState::Merged => "merged",
+            ItemState::Released => "released",
+            ItemState::Live => "live",
+            ItemState::Closed => "closed",
+            ItemState::Answered => "answered",
+            ItemState::Failed => "failed",
+            ItemState::Parked => "parked",
+            ItemState::RolledBack => "rolled_back",
+            ItemState::Interrupted => "interrupted",
+            ItemState::Partial => "partial",
+            ItemState::AwaitingInput => "awaiting_input",
+            ItemState::Archived => "archived",
+        }
+    }
+
+    /// The state a name names — the inverse of [`ItemState::as_name`].
+    /// (The external tracker's state mapping reads it, issue #284.)
+    pub fn parse_name(name: &str) -> Option<ItemState> {
+        let state = match name {
+            "seen" => ItemState::Seen,
+            "queued" => ItemState::Queued,
+            "building" => ItemState::Building,
+            "verifying" => ItemState::Verifying,
+            "review_pending" => ItemState::ReviewPending,
+            "merged" => ItemState::Merged,
+            "released" => ItemState::Released,
+            "live" => ItemState::Live,
+            "closed" => ItemState::Closed,
+            "answered" => ItemState::Answered,
+            "failed" => ItemState::Failed,
+            "parked" => ItemState::Parked,
+            "rolled_back" => ItemState::RolledBack,
+            "interrupted" => ItemState::Interrupted,
+            "partial" => ItemState::Partial,
+            "awaiting_input" => ItemState::AwaitingInput,
+            "archived" => ItemState::Archived,
+            _ => return None,
+        };
+        Some(state)
+    }
+}
+
+impl ItemState {
     /// The snake_case event word (issue #209) — the name the outbound
     /// observability events, the destination filters and the filter
     /// parsing all speak. Identical to the serde serialisation (`rename
@@ -1048,6 +1101,21 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 }
             }
             "issue_closed" => state = Some(ItemState::Closed),
+            // The external tracker's fact (issue #284): a `tracker_event`
+            // span whose mapped `internal_state` names a state moves the
+            // fold there; an unmapped one (no attribute, or gibberish)
+            // is inert. While archived the clamp below re-raises the
+            // item, so a tracker cannot pull an archived item back out.
+            "tracker_event" => {
+                let internal = span
+                    .attrs
+                    .get("internal_state")
+                    .and_then(Value::as_str)
+                    .and_then(crate::state::ItemState::parse_name);
+                if let Some(next) = internal {
+                    state = Some(next);
+                }
+            }
             "issue_reopened" => {
                 view.reopened = true;
                 state = Some(ItemState::Seen);

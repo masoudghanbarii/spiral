@@ -101,6 +101,7 @@ fn config_with_manifest(manifest_toml: &str) -> RunnerConfig {
         runner_selection: None,
         commit_attribution: None,
         delivery: Default::default(),
+        backend: None,
     }
 }
 

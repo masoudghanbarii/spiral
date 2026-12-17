@@ -229,6 +229,33 @@ decode_failure_threshold = 3
 retry_limit = 3
 priorities = { urgent = 10 }
 
+# issue #284: the agent backend's selection and its dispatch-level
+# budget. `name` is `single` (the wrapped one-shot path today) or
+# `resumable` (the session ledger: sessions kept in the item's spans,
+# resumable after a lost process, per-item token usage accumulated as
+# deltas). Absent the table the runs dispatch exactly the plain single
+# shape; `max_parallel_sessions` caps in-flight dispatches (0 is off)
+# and `max_item_tokens` parks an item whose recorded usage met the
+# ceiling (resumable only — the single backend keeps no accumulator;
+# `factory check` refuses the pairing). Uncomment when arming:
+# max_parallel_sessions = 2
+# max_item_tokens = 50000
+[backend]
+name = "single"
+
+# issue #284: the external work tracker. `system` is the external
+# system's name (the span source, and the built-in state map's key);
+# `states` maps external item states to Spiral's internal ones (the
+# factory's word wins over the built-in map; every value must be an
+# internal state — `factory check` validates). Absent the table the
+# daemon is the only source of truth, as before.
+[tracker]
+system = "linear"
+[tracker.states]
+"In Progress" = "building"
+"In Review" = "verifying"
+"Done" = "merged"
+
 [[target]]
 repo = "masoudghanbarii/spiral"
 default_branch = "master"
@@ -733,24 +760,33 @@ reviewers = []
 # panicking calls (test verdicts only; the production paths normalize
 # with saturating arithmetic and record Option, never a panic). Every
 # other limit is untouched.
+#
+# issue #284: the backend/tracker layer's trap suite — the exec
+# backend's five regression traps (orphaned sessions, token
+# double-count, duplicate tracker events, a swap that never touches a
+# foreign session, a budget that refuses instead of deadlocking) plus
+# the factory `[backend]`/`[tracker]` table suites add 67 panicking
+# calls (test verdicts only; the backend production paths answer
+# Result and never panic). Every other limit is untouched.
+
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 62
-since = "2026-12-17T06:25:36Z"
+since = "2026-12-17T08:22:18Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 4943
-since = "2026-12-17T06:25:36Z"
+limit = 5010
+since = "2026-12-17T08:22:18Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-17T06:25:36Z"
+since = "2026-12-17T08:22:18Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-17T06:25:36Z"
+since = "2026-12-17T08:22:18Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

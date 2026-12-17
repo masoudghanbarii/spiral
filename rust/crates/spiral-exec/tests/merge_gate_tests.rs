@@ -109,6 +109,7 @@ fn config_with_merge(table: Option<&str>) -> RunnerConfig {
         runner_selection: None,
         commit_attribution: None,
         delivery: Default::default(),
+        backend: None,
     }
 }
 

@@ -20,7 +20,7 @@
 //! (`now`), so the whole loop is deterministic under tests — no test
 //! spawns a process or touches the network.
 
-use crate::agent::{AgentRunner, StepTuning};
+use crate::agent::AgentRunner;
 use crate::github::GitHub;
 use serde_json::{json, Value};
 use spiral_core::assignment::Assignment;
@@ -216,6 +216,12 @@ pub struct RunnerConfig {
     /// failures a run's item parks behind. The default (1 MiB, 3
     /// failures) arms every run with exactly the default posture.
     pub delivery: spiral_core::delivery_limits::DeliveryLimits,
+    /// The agent backend (issue #284): the factory's `[backend]` table
+    /// wired — the selection and the dispatch gate's shared handles.
+    /// `None` (the table absent) is the plain single backend: every
+    /// dispatch is exactly the pre-#284 one-shot invocation, no gate,
+    /// no session spans, no behavior change.
+    pub backend: Option<crate::backend::BackendOptions>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -379,6 +385,21 @@ pub enum RunOutcome {
         /// The bound it crossed.
         limit: u64,
     },
+    /// The dispatch budget refused the run's dispatch (issue #284): the
+    /// backend's slot cap was met or the item's usage ceiling was —
+    /// nothing ran, and the item parks (the `parked` span on the trail,
+    /// the one Warn comment) rather than waiting on the budget to free —
+    /// park, not deadlock. The budget's words name the re-arm: raise
+    /// `[backend]`'s numbers, or requeue the item when the moment clears.
+    BudgetRefused {
+        /// The repo full name the run was for.
+        repo: String,
+        /// The run's id — spent; a requeue mints fresh.
+        run: u64,
+        /// The first line of the human diagnostic (the full one is on
+        /// the item's trail).
+        reason: String,
+    },
 }
 
 impl RunOutcome {
@@ -389,7 +410,9 @@ impl RunOutcome {
     /// refused lease or a missing checkout was invisible everywhere
     /// but a running terminal. `Finished`, `PermissionDenied` and
     /// `MergePermissionDenied` already recorded their chain in the
-    /// store (`None` here). The runner loop logs the line on stderr so
+    /// store (`None` here); the budget refusal (issue #284) carries
+    /// its own `parked` span but still owes the loop the line. The
+    /// runner loop logs the line on stderr so
     /// the daemon log names every never-started run.
     pub fn never_started(&self) -> Option<String> {
         match self {
@@ -407,6 +430,15 @@ impl RunOutcome {
             // never-started line would lie twice, exactly as a
             // delivery refusal's does.
             RunOutcome::QuotaPaused { .. } => None,
+            // The dispatch budget's refusal (issue #284): the park's
+            // own `parked` span is the trail's record — the run is
+            // loud already; the line would read a lie into it (the
+            // budget never ran anything, but the trail says exactly
+            // that).
+            RunOutcome::BudgetRefused { repo, run, reason } => Some(format!(
+                "{repo}: run {run}'s dispatch was budget-refused ({reason}), \
+                 the item is parked"
+            )),
             RunOutcome::NoCheckout { repo } => Some(format!(
                 "{repo}: no checkout under [repos], the run never started"
             )),
@@ -2132,6 +2164,22 @@ pub fn run_one(
         );
     }
 
+    // The run's backend (issue #284): the factory's `[backend]` table
+    // selects the backend the chain dispatches through. The plain
+    // single shape (`None`, the table absent) wraps the same agent
+    // path with no behavior change; a resumable selection rides the
+    // item's spans: the session, its usage and the dispatch budget all
+    // live there, so a crashed process resumes instead of orphaning.
+    // The session opens (or resumes) once per run, before the walk;
+    // a single backend keeps no session and ticks no clock.
+    let backend = crate::backend::open_backend(agent, store, version, config.backend.as_ref());
+    let backend_session = if backend.name() == spiral_core::backend::BACKEND_SINGLE {
+        None
+    } else {
+        let session_ts = iso(Some(now())).unwrap_or_default();
+        crate::backend::ensure_session(backend.as_ref(), item, run, &session_ts)
+    };
+
     // The chain walk. `attempts` counts what was tried; `tried` keeps
     // each attempt's display name and exit code, the fail comment's
     // list; `started` is the successful attempt. `was_killed` is the
@@ -2139,6 +2187,12 @@ pub fn run_one(
     // ended (its own limit, rc 124) or one killed to a signal / by an
     // outside terminator — a run the agent never got to finish.
     let mut attempts = 0usize;
+    // The dispatch budget's refusal (issue #284): a dispatch the
+    // backend refused (a met slot cap, a met usage ceiling) ends the
+    // walk — the park's own `parked` span rides the trail and the
+    // outcome is the refusal's, never a fake finish (the attempt is
+    // counted, but nothing ran and no exit exists to record).
+    let mut budget_refused: Option<String> = None;
     let mut tried: Vec<(String, i64)> = Vec::new();
     let mut started: Option<(String, Option<String>)> = None;
     let mut started_effort: Option<EffortLevel> = None;
@@ -2466,17 +2520,33 @@ pub fn run_one(
             a = advisor_text.unwrap_or("none")
         );
         let attempt_start = now();
-        let result = agent.run_build(
-            std::path::Path::new(repo_dir),
-            &wt,
-            model,
-            &prompt,
+        let result = match backend.dispatch_attempt(&crate::backend::Attempt {
+            item: item.clone(),
+            run,
+            repo_dir: repo_dir.clone(),
+            worktree: wt.clone(),
+            model: model.to_string(),
+            prompt: prompt.clone(),
             timeout_s,
-            StepTuning {
-                effort: effort_text,
-                advisor: advisor_text,
-            },
-        );
+            effort: effort_text.map(str::to_string),
+            advisor: advisor_text.map(str::to_string),
+        }) {
+            crate::backend::DispatchResult::Ran(result) => result,
+            crate::backend::DispatchResult::BudgetRefused { reason } => {
+                // The budget said no and nothing ran (issue #284): the
+                // park's own span is the trail's record and the walk
+                // ends — park, not deadlock (no attempt waits on the
+                // budget to free; the item is parked until the
+                // budget's own word re-arms it).
+                let ts = iso(Some(now())).unwrap_or_default();
+                append(
+                    store,
+                    &spiral_core::backend::budget_parked_span(item, run, &reason, &ts, version),
+                );
+                budget_refused = Some(reason);
+                break;
+            }
+        };
         let (code, terminating_signal, terminator, session, duration_s, startup_error, attempt_log) =
             match result {
                 Ok(exit) => (
@@ -2868,6 +2938,14 @@ pub fn run_one(
             (
                 if quota_pause.is_some() {
                     "checkpoint"
+                } else if budget_refused.is_some() {
+                    // The dispatch budget's refusal (issue #284): the
+                    // agent never ran, nothing failed — the run stops
+                    // without a failure, the park's own span and the
+                    // one Warn comment are its record. (`interrupted`
+                    // is the honest finish spelling: a stop that was
+                    // not the agent's failure.)
+                    "interrupted"
                 } else if was_killed {
                     "interrupted"
                 } else {
@@ -2932,6 +3010,31 @@ pub fn run_one(
     });
 
     match (&started, empty_run, rejection.as_ref()) {
+        _ if budget_refused.is_some() => {
+            // The dispatch budget's refusal (issue #284): the park's
+            // own span and the finish's `interrupted` spelling are the
+            // trail's record; one Warn comment names the budget and
+            // the re-arm to the human — never a success face and
+            // never the failure face (nothing ran, nothing failed).
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Warn,
+                    run,
+                    "none",
+                    &format!(
+                        "The dispatch budget refused this run (issue #284): \
+                         {reason} — the item is parked, it never waits on the \
+                         budget to free (park, not deadlock). Re-arm it by \
+                         raising `[backend]`'s budget, or by requeueing the \
+                         item when the budget has room.",
+                        reason = budget_refused.as_deref().unwrap_or("unknown"),
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
         (Some(_), _, None) if status == "checkpoint" => {
             // The mid-step human input checkpoint (issue #160): the
             // pause's public comment — the question and the token the
@@ -3387,21 +3490,28 @@ pub fn run_one(
             );
         }
     }
-    append(
-        store,
-        &run_finished_for(
-            &material.labels,
-            run,
-            &status,
-            model.as_deref(),
-            session.as_deref(),
-            started_effort.map(EffortLevel::as_str),
-            started_advisor.as_deref(),
-            t_end - job.queued_epoch,
-            &ts,
-            version,
-        ),
-    );
+    // The run's finish (the run's own record): a refused run (issue
+    // #284) never records one — nothing ran to finish, and the
+    // trail's `interrupted` finish would feed the metrics a stop the
+    // agent never touched (the park's span and the comment are the
+    // refusal's record, and the item's fold keeps the park).
+    if budget_refused.is_none() {
+        append(
+            store,
+            &run_finished_for(
+                &material.labels,
+                run,
+                &status,
+                model.as_deref(),
+                session.as_deref(),
+                started_effort.map(EffortLevel::as_str),
+                started_advisor.as_deref(),
+                t_end - job.queued_epoch,
+                &ts,
+                version,
+            ),
+        );
+    }
 
     // The reviewer state's background refresh (issue #204): the run is
     // over; the task-level reviewer decision re-reads the pull
@@ -3539,6 +3649,30 @@ pub fn run_one(
             attempt: record.attempt,
         };
     }
+
+    // The budget refusal's outcome (issue #284): the serve loop logs
+    // the never-started line and leaves the item parked (its span and
+    // comment on the trail) — a requeue is the re-arm, and nothing
+    // waits on the budget to free.
+    if let Some(reason) = budget_refused {
+        return RunOutcome::BudgetRefused {
+            repo: repo_full,
+            run,
+            reason,
+        };
+    }
+
+    // The run's session end (issue #284): a success run closes its
+    // session (the agent's work landed); every other ending — failed,
+    // interrupted, split, paused — leaves it open for the next run to
+    // resume (the spans' truth: the open session is what survived).
+    crate::backend::close_run_session(
+        backend.as_ref(),
+        item,
+        backend_session.as_ref(),
+        &status,
+        &ts,
+    );
 
     RunOutcome::Finished {
         run,

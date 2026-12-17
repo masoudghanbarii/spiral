@@ -804,6 +804,81 @@ pub struct IntakeRouting {
     pub comment_patterns: Vec<String>,
 }
 
+/// The `[tracker]` table of `factory.toml` (issue #284): the external
+/// work tracker the integration layer maps from. `system` names the
+/// external system (the span source the facts carry, an open set);
+/// `states` is the explicit map `external = internal` (the external
+/// state's display name → the internal state's name, validated at load
+/// time). Absent (or empty) is no tracker: the layer only records what
+/// is configured for, and a pre-#284 factory needs no edit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tracker {
+    /// The external system's name (`linear`, `jira`, …) — the span
+    /// source and the built-in state map's key ([`crate::tracker
+    /// ::default_state_map`]). `None` names no tracker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    /// The explicit state map `external = internal`; the factory's word
+    /// wins over the built-in map ([`crate::tracker::map_external_state`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub states: BTreeMap<String, String>,
+}
+
+impl Tracker {
+    /// Whether the section narrows anything: `true` when no system and
+    /// no state is named, so the definition has no tracker.
+    pub fn is_absent(&self) -> bool {
+        self.system.is_none() && self.states.is_empty()
+    }
+}
+
+/// The `[backend]` table of `factory.toml` (issue #284): the agent
+/// backend's selection and its dispatch-level budget. `name` selects
+/// the backend (`single`, the wrapped one-shot path, or `resumable`,
+/// the session ledger); the two budget fields are the dispatch gate's
+/// word — `0`/absent is off. Absent (or every field unset) is the full
+/// pre-#284 shape: the single backend, no gate — zero configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backend {
+    /// The selected backend: [`crate::backend::BACKEND_SINGLE`] (the
+    /// default the field's absence names) or
+    /// [`crate::backend::BACKEND_RESUMABLE`]. Anything else is a
+    /// validate-time error, never a silent fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The dispatch gate's slot cap: at most this many dispatches in
+    /// flight at once. `0` (the default) is off — unlimited.
+    #[serde(default, skip_serializing_if = "Backend::is_zero")]
+    pub max_parallel_sessions: u64,
+    /// The per-work-item usage ceiling, tokens: a dispatch on an item
+    /// whose recorded usage already meets or passes the ceiling is
+    /// refused (the item parks, never a deadlock's wait). `None` is
+    /// off — the pre-#284 shape. The ceiling is the resumable
+    /// backend's word: it reads the usage ledger the item's
+    /// `session_usage` spans build; the single backend keeps no
+    /// accumulator, so the factory validate refuses a ceiling on it
+    /// rather than leaving one silently inert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_item_tokens: Option<u64>,
+}
+
+impl Backend {
+    /// Whether the section narrows anything: `true` when nothing is
+    /// named, so the definition is the plain single backend with no
+    /// dispatch gate.
+    pub fn is_absent(&self) -> bool {
+        self.name.is_none() && self.max_parallel_sessions == 0 && self.max_item_tokens.is_none()
+    }
+
+    /// The `skip_serializing_if` of the slot cap: `0` never serialises,
+    /// so the round-trip stays byte-stable.
+    fn is_zero(cap: &u64) -> bool {
+        *cap == 0
+    }
+}
+
 impl IntakeRouting {
     /// Whether the section narrows anything: `true` when every list is
     /// empty, so the definition is the wildcard routing.
@@ -1275,6 +1350,15 @@ pub struct Factory {
     /// valid.
     #[serde(default)]
     pub quality_budget: Option<crate::quality::QualityBudget>,
+    /// The `[backend]` table (issue #284): the agent backend's selection
+    /// and its dispatch-level budget. Absent is the plain single
+    /// backend with no gate — the pre-#284 shape.
+    #[serde(default, skip_serializing_if = "Backend::is_absent")]
+    pub backend: Backend,
+    /// The `[tracker]` table (issue #284): the external work tracker
+    /// whose facts map onto the internal states. Absent is no tracker.
+    #[serde(default, skip_serializing_if = "Tracker::is_absent")]
+    pub tracker: Tracker,
     /// The `[permissions]` table (issue #157): the capability-keyed
     /// operator manifest of the elevated capabilities runs may ask for —
     /// the scopes each demands and the operator's explicit `opt_in`.
@@ -1972,6 +2056,43 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // capture's load would raise.
     if let Some(budget) = &factory.quality_budget {
         errors.extend(crate::quality::quality_budget_errors(budget));
+    }
+
+    // The agent backend (issue #284): the selection is one of the two
+    // backends the layer ships, and the budget fields are either off or
+    // meaningful — a zero token ceiling is a configuration error, not a
+    // silent unlimited (an explicit 0 would refuse every dispatch, and
+    // a misspelling would silently fall back to `single`).
+    if let Some(name) = &factory.backend.name {
+        if crate::backend::parse_backend_name(name).is_none() {
+            errors.push(format!(
+                "factory.toml: backend.name {name:?} is not single or resumable"
+            ));
+        }
+    }
+    if factory.backend.max_item_tokens == Some(0) {
+        errors.push(
+            "factory.toml: backend.max_item_tokens must be greater than 0 (or left unset)".into(),
+        );
+    }
+    if factory.backend.max_item_tokens.is_some()
+        && factory.backend.name.as_deref().unwrap_or("single") != "resumable"
+    {
+        // The usage ceiling needs a usage accumulator: the single
+        // backend keeps none, so a ceiling on it would sit silently
+        // inert — a configuration error, not a silently dead row.
+        errors.push(
+            "factory.toml: backend.max_item_tokens needs backend.name = \"resumable\" \
+             (the single backend keeps no usage accumulator)"
+                .into(),
+        );
+    }
+
+    // The external tracker (issue #284): every explicit state map value
+    // must name an internal state — a mapping the fold cannot apply is
+    // a configuration error, not a silently inert row.
+    if let Some(problem) = crate::tracker::state_map_problem(&factory.tracker.states) {
+        errors.push(format!("factory.toml: {problem}"));
     }
 
     // The [runbook] table (issue #231): the delivery playbook needs at

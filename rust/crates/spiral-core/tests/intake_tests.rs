@@ -118,6 +118,8 @@ fn test_factory() -> Factory {
         scheduling: Default::default(),
         max_simultaneous_runs: None,
         review_thresholds: None,
+        backend: Default::default(),
+        tracker: Default::default(),
     }
 }
 

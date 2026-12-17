@@ -853,6 +853,7 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         runner_selection: None,
         commit_attribution: None,
         delivery: Default::default(),
+        backend: None,
     }
 }
 

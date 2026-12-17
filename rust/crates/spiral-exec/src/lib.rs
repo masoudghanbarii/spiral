@@ -10,6 +10,7 @@
 
 pub mod agent;
 pub mod audit;
+pub mod backend;
 pub mod checkrun;
 pub mod credential_lifecycle;
 pub mod credproxy;
@@ -32,4 +33,5 @@ pub mod sandbox_provider;
 pub mod sandbox_pull;
 pub mod stream;
 pub mod sync_reconcile;
+pub mod tracker;
 pub mod workspace;

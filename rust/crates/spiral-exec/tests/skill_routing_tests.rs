@@ -131,6 +131,7 @@ fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerCon
         runner_selection: None,
         commit_attribution: None,
         delivery: Default::default(),
+        backend: None,
     }
 }
 

@@ -256,6 +256,8 @@ fn factory() -> Factory {
         commit_attribution: None,
         target: Vec::new(),
         quality_budget: None,
+        backend: Default::default(),
+        tracker: Default::default(),
         permissions: spiral_core::permissions::Permissions::default(),
         merge: None,
         diff_guard: Default::default(),

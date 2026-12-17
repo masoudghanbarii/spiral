@@ -537,6 +537,8 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         runner_fleets: Vec::new(),
         max_simultaneous_runs: None,
         review_thresholds: None,
+        backend: Default::default(),
+        tracker: Default::default(),
     }
 }
 

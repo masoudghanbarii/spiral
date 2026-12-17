@@ -1631,3 +1631,171 @@ fn the_review_thresholds_table_validates() {
         "{errors:?}"
     );
 }
+
+// ------------------------------------------- the [backend] table (#284)
+
+/// The `[backend]` table parses: the selection and the two budget
+/// fields as written; a table absent (or every field unset) is the
+/// plain single backend, the pre-#284 shape exactly.
+#[test]
+fn the_backend_table_parses_and_defaults_to_the_plain_shape() {
+    let base = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET);
+    let absent = Factory::parse(&base).expect("parses");
+    assert!(
+        absent.backend.is_absent(),
+        "no [backend] is the plain shape"
+    );
+    assert_eq!(absent.backend.name, None);
+    assert_eq!(absent.backend.max_parallel_sessions, 0);
+    assert_eq!(absent.backend.max_item_tokens, None);
+
+    let text = format!(
+        "{base}\n[backend]\nname = \"resumable\"\nmax_parallel_sessions = 2\nmax_item_tokens = 50000\n"
+    );
+    let factory = Factory::parse(&text).expect("the [backend] table parses");
+    assert_eq!(factory.backend.name.as_deref(), Some("resumable"));
+    assert_eq!(factory.backend.max_parallel_sessions, 2);
+    assert_eq!(factory.backend.max_item_tokens, Some(50_000));
+
+    // `single` is a valid name too: the wrapped one-shot path.
+    let text = format!("{base}\n[backend]\nname = \"single\"\n");
+    let factory = Factory::parse(&text).expect("the single selection parses");
+    assert_eq!(factory.backend.name.as_deref(), Some("single"));
+    assert!(validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap()).is_ok());
+}
+
+/// The backend selection validates strictly: an unknown name is a
+/// startup error (never a silent fallback), a zero token ceiling is a
+/// configuration error, and a ceiling on the single backend — which
+/// keeps no usage accumulator — is an error, not a silently inert row.
+#[test]
+fn the_backend_table_validates_strictly() {
+    let base = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET);
+
+    let text = format!("{base}\n[backend]\nname = \"swarm\"\n");
+    let factory = Factory::parse(&text).expect("parses at the surface");
+    let errors =
+        validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap()).expect_err("unknown");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("backend.name") && e.contains("swarm")),
+        "{errors:?}"
+    );
+
+    let text = format!("{base}\n[backend]\nname = \"resumable\"\nmax_item_tokens = 0\n");
+    let factory = Factory::parse(&text).expect("0 parses at the surface");
+    let errors = validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap()).expect_err("0");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("max_item_tokens must be greater than 0")),
+        "{errors:?}"
+    );
+
+    let text = format!("{base}\n[backend]\nname = \"single\"\nmax_item_tokens = 500\n");
+    let factory = Factory::parse(&text).expect("the ceiling parses");
+    let errors = validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap())
+        .expect_err("a ceiling on the single backend is inert");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("needs backend.name = \"resumable\"")),
+        "{errors:?}"
+    );
+
+    // A ceiling on the resumable backend is the valid shape.
+    let text = format!("{base}\n[backend]\nname = \"resumable\"\nmax_item_tokens = 500\n");
+    let factory = Factory::parse(&text).expect("the valid ceiling parses");
+    assert!(validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap()).is_ok());
+}
+
+/// The `[backend]` table's names and unknown keys are read strictly:
+/// `deny_unknown_fields` holds (a typo'd field is never a silent off),
+/// and the round-trip carries the configured fields.
+#[test]
+fn the_backend_table_round_trips_and_reads_unknown_keys_strictly() {
+    let base = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET);
+    let text = format!(
+        "{base}\n[backend]\nname = \"resumable\"\nmax_parallel_sessions = 3\nmax_item_tokens = 9000\n"
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    let exported = factory.to_toml().expect("the definition serialises");
+    let reparsed = Factory::parse(&exported).expect("the export parses");
+    assert_eq!(reparsed, factory, "the round-trip is lossless");
+    assert!(exported.contains("name = \"resumable\""), "{exported:?}");
+    assert!(
+        exported.contains("max_parallel_sessions = 3"),
+        "{exported:?}"
+    );
+    assert!(exported.contains("max_item_tokens = 9000"), "{exported:?}");
+
+    let text = format!("{base}\n[backend]\nmax_paralell = 3\n");
+    let error = Factory::parse(&text).expect_err("the typo'd key is an unknown field");
+    assert!(error.to_string().contains("unknown field"), "{error}");
+}
+
+// ------------------------------------------- the [tracker] table (#284)
+
+/// The `[tracker]` table parses: the system's name and the explicit
+/// state map; absent (or empty) is no tracker.
+#[test]
+fn the_tracker_table_parses_and_defaults_to_no_tracker() {
+    let base = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET);
+    let absent = Factory::parse(&base).expect("parses");
+    assert!(absent.tracker.is_absent(), "no [tracker] is no tracker");
+
+    let text = format!(
+        "{base}\n[tracker]\nsystem = \"linear\"\n\n[tracker.states]\n\"In Review\" = \"verifying\"\n"
+    );
+    let factory = Factory::parse(&text).expect("the [tracker] table parses");
+    assert_eq!(factory.tracker.system.as_deref(), Some("linear"));
+    assert_eq!(
+        factory.tracker.states.get("In Review").map(String::as_str),
+        Some("verifying")
+    );
+    assert!(validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap()).is_ok());
+}
+
+/// The tracker's state map validates: every explicit value must name an
+/// internal state the fold can apply — an unmappable custom word is a
+/// configuration error at startup, never a silently dead mapping.
+#[test]
+fn the_tracker_state_map_validates_against_the_internal_states() {
+    let base = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET);
+    let text = format!(
+        "{base}\n[tracker]\nsystem = \"linear\"\n\n[tracker.states]\n\"Blocked\" = \"banished\"\n"
+    );
+    let factory = Factory::parse(&text).expect("parses at the surface");
+    let errors =
+        validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap()).expect_err("unmappable");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("tracker") && e.contains("banished")),
+        "{errors:?}"
+    );
+}
+
+/// The tracker table round-trips losslessly, and the export omits the
+/// default (absent) tables entirely — a factory without the section
+/// stays byte-free of noise.
+#[test]
+fn the_tracker_table_round_trips_and_the_absent_one_exports_nothing() {
+    let base = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET);
+    let text = format!(
+        "{base}\n[tracker]\nsystem = \"linear\"\n\n[tracker.states]\n\"Done\" = \"merged\"\n"
+    );
+    let factory = Factory::parse(&text).expect("parses");
+    let exported = factory.to_toml().expect("the definition serialises");
+    let reparsed = Factory::parse(&exported).expect("the export parses");
+    assert_eq!(reparsed, factory, "the round-trip is lossless");
+    assert!(exported.contains("system = \"linear\""), "{exported:?}");
+
+    let plain = Factory::parse(&base).expect("parses");
+    let exported = plain.to_toml().expect("the definition serialises");
+    assert!(
+        !exported.contains("[backend]") && !exported.contains("[tracker]"),
+        "the absent tables stay out of the export: {exported:?}"
+    );
+}

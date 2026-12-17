@@ -118,6 +118,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         runner_selection: None,
         commit_attribution: None,
         delivery: Default::default(),
+        backend: None,
     }
 }
 
