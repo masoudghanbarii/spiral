@@ -11,6 +11,7 @@ pub mod checkpoint_store;
 pub mod credentials;
 pub mod credentials_secure;
 pub mod factory_files;
+pub mod factory_specs;
 pub mod health;
 pub mod hooks;
 pub mod ingest;

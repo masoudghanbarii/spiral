@@ -35,6 +35,12 @@ pub fn run(args: &[String]) -> i32 {
         Some("diff") => diff(&args[1..]),
         Some("merge") => merge(&args[1..]),
         Some("sync") => sync(&args[1..]),
+        // The spec lifecycle verbs (issue #299): the JSON API's ops, the
+        // same dispatcher the server routes run.
+        Some("spec") => crate::factory_spec::cli(&args[1..]),
+        // The hidden QA-only interface (issue #299): one verb, absent
+        // from USAGE, running the whole lifecycle in an isolated store.
+        Some("qa-spec") => crate::factory_spec::qa_cli(&args[1..]),
         Some(other) => {
             eprintln!(
                 "spiral: unrecognized subcommand: factory {other}\n\n{}",
@@ -67,7 +73,7 @@ fn check(flags: &[String]) -> i32 {
         Ok(loaded) => {
             let LoadedFactory {
                 factory,
-                invariants: _,
+                invariants,
                 version,
                 hints,
             } = loaded;
@@ -76,6 +82,14 @@ fn check(flags: &[String]) -> i32 {
                 Ok(None) => Vec::new(),
                 Err(e) => vec![e],
             };
+            // The spec lifecycle's preflight (issue #299): the check
+            // verb and the lifecycle API validate through the one
+            // `spiral_core::factory_lifecycle` entry point, so a rule
+            // added to the preflight governs both forever.
+            errors.extend(spiral_core::factory_lifecycle::preflight_install(
+                &factory,
+                &invariants,
+            ));
             // The skill and principle registries (issue #153): validated
             // with the definition they ship beside. Both directories are
             // optional; any parse, schema or registry problem fails the

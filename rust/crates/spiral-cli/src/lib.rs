@@ -18,6 +18,7 @@ pub mod credproxy;
 pub mod dora;
 pub mod experiment;
 pub mod factory;
+pub mod factory_spec;
 pub mod gate;
 pub mod governance;
 pub mod help;
