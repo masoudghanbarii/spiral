@@ -2521,3 +2521,31 @@ fn a_named_log_whose_read_is_out_says_reading() {
     harness
         .get_by_label_contains("Reading the failure log (20261201T093000Z-run11-spiral-i24.log)");
 }
+
+// -- The notifications opt-in (issue #298) -------------------------------
+
+/// The top bar's Notifications checkbox forwards the fold message: the
+/// click flips the pure state — which is what owns the settings write and
+/// the issue #297 write-through — exactly like the Follow toggle does.
+#[test]
+fn the_notifications_toggle_moves_the_core_state() {
+    let mut harness = harness(AppState::default());
+
+    assert!(
+        !harness.state().settings.notifications_enabled,
+        "off is the default"
+    );
+    harness.get_by_label("Notifications").click();
+    harness.run();
+    assert!(
+        harness.state().settings.notifications_enabled,
+        "the click opts in"
+    );
+
+    harness.get_by_label("Notifications").click();
+    harness.run();
+    assert!(
+        !harness.state().settings.notifications_enabled,
+        "the click opts back out"
+    );
+}

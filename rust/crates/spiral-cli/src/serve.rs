@@ -4,7 +4,8 @@
 //! with exit 2), source discovery + tail reads, the GET routes
 //! (`/`, `/favicon.png`, `/api/lifecycle`, `/api/workitems`,
 //! `/api/scorecards`, `/api/metrics`, `/api/experiments`,
-//! `/api/stage_history`, `/api/hooks`, `/api/dora`,
+//! `/api/stage_history`, `/api/hooks`, `/api/notifications`,
+//! `/api/dora`,
 //! `/api/integrations`, `/metrics`), and the write routes of
 //! issues #115 and #141: `POST /api/runs/{item}/retry` (the
 //! `/api/v1/runs/{item}/retry` spelling of the issue is an alias) —
@@ -2176,6 +2177,53 @@ pub fn hooks_payload(home: &str, fresh_s: f64) -> Value {
     let ledger = store.read();
     let projection = spiral_core::hooks::readiness(&ledger, system_now_f64(), fresh_s);
     serde_json::json!({ "hooks": projection })
+}
+
+/// GET /api/notifications (issue #298) — the attention-event log's
+/// tail, the fallback channel the watcher writes and the record the
+/// operator reads: `{"notifications": {"schema": 1, "events": [...]}}`,
+/// newest first. The optional `?limit=<n>` names the tail's length
+/// (default [`crate::notify::LOG_LIMIT`], capped); anything unreadable
+/// is the default. A missing log is an empty list.
+fn api_notifications(options: &Options, query: &str) -> Vec<u8> {
+    let home = options.home.clone();
+    let limit = parse_query(query)
+        .iter()
+        .find(|(name, _)| name == "limit")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+        .unwrap_or(crate::notify::LOG_LIMIT)
+        .clamp(1, 500);
+    let payload = match std::panic::catch_unwind(|| notifications_payload(&home, limit)) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({
+            "notifications": {"schema": 0, "events": []},
+            "error": "RuntimeError: notifications build panicked",
+        }),
+    };
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The attention-event log's tail (issue #298): the same JSONL the
+/// watcher appends, newest first — the events as
+/// `spiral_core::notifications::AttentionEvent` serialised them.
+pub fn notifications_payload(home: &str, limit: usize) -> Value {
+    let home = if home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(home)
+    };
+    let events = spiral_store::notifications::read_events(&home, limit);
+    serde_json::json!({
+        "notifications": {
+            "schema": spiral_core::notifications::SCHEMA_VERSION,
+            "count": events.len(),
+            "events": events,
+        }
+    })
 }
 
 /// GET /api/actions (issue #207) — the shared runner action catalog's
@@ -7675,7 +7723,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 34] = [
+pub const DASHBOARD_SCOPES: [&str; 35] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -7740,6 +7788,9 @@ pub const DASHBOARD_SCOPES: [&str; 34] = [
     // reads and writes its persisted key-value preferences.
     "read:user_state",
     "write:user_state",
+    // The attention-event log (issue #298): the notifications record
+    // the watcher writes and the operator reads.
+    "read:notifications",
     // The API contract's console (issue #292): the dashboard reads the
     // capability manifest and drives the schema handshake.
     "read:manifest",
@@ -7818,6 +7869,9 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         // map, read whole (an `?ns=` filter narrows the answer, never
         // the credential).
         ("GET", "/api/user_state") => resource_route("user_state"), // issue #297
+        // The attention-event log (issue #298): the watcher's record,
+        // newest first (?limit= names the tail's length).
+        ("GET", "/api/notifications") => resource_route("notifications"), // issue #298
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
         ("GET", "/api/stream") => {
@@ -9107,6 +9161,8 @@ fn handle_conn(
         api_stage_history(options, &query)
     } else if path == "/api/hooks" {
         api_hooks(options, &query)
+    } else if path == "/api/notifications" {
+        api_notifications(options, &query) // issue #298
     } else if path == "/api/actions" {
         api_actions(options) // issue #207
     } else if path == "/api/reviews" {

@@ -133,14 +133,15 @@ pub struct UserStateSync {
 
 /// The settings as the sync's wire view: (key, compact JSON text) per
 /// synced field, canonical order — the onboarding and preference flags
-/// (issue #297) plus `model_efforts` (issue #105; the runner
+/// (issue #297), the notifications opt-in (issue #298) plus
+/// `model_efforts` (issue #105; the runner
 /// cross-checks the same file, so one map, one spelling). The
 /// machine-local git identity rides no namespace: it is the machine's
 /// config, not a user preference. Text, not `Value`s: the merge diffs
 /// and stores exact bytes.
 #[must_use]
 pub fn settings_entries(settings: &Settings) -> Vec<(String, String)> {
-    let values: [(&'static str, Value); 8] = [
+    let values: [(&'static str, Value); 9] = [
         (
             "onboarding_done",
             serde_json::to_value(settings.onboarding_done).unwrap_or(Value::Null),
@@ -172,6 +173,10 @@ pub fn settings_entries(settings: &Settings) -> Vec<(String, String)> {
         (
             "model_efforts",
             serde_json::to_value(settings.model_efforts.clone()).unwrap_or(Value::Null),
+        ),
+        (
+            "notifications_enabled",
+            serde_json::to_value(settings.notifications_enabled).unwrap_or(Value::Null),
         ),
     ];
     let mut out = Vec::with_capacity(values.len());
@@ -250,6 +255,13 @@ fn apply_remote(settings: &mut Settings, key: &str, value_text: &str) -> RemoteA
         "shell_integration" => match serde_json::from_value::<bool>(value) {
             Ok(v) => {
                 settings.shell_integration = v;
+                RemoteApply::Applied
+            }
+            Err(_) => RemoteApply::Mismatch,
+        },
+        "notifications_enabled" => match serde_json::from_value::<bool>(value) {
+            Ok(v) => {
+                settings.notifications_enabled = v;
                 RemoteApply::Applied
             }
             Err(_) => RemoteApply::Mismatch,
@@ -1105,5 +1117,41 @@ mod tests {
             "the backend's moment is recorded"
         );
         assert_eq!(effects, vec![Effect::SaveSettings(state.settings.clone())]);
+    }
+
+    // -- The notifications opt-in rides the sync (issue #298) -------------
+
+    /// The opt-in is the sync's vocabulary: the default map carries
+    /// the key (so a fresh device's first fetch repairs nothing), and
+    /// the remote value folds into the settings.
+    #[test]
+    fn the_notifications_opt_in_is_synced_vocabulary() {
+        let defaults = default_entries();
+        assert_eq!(
+            defaults.get("notifications_enabled").map(String::as_str),
+            Some("false"),
+            "off is the default, and the map carries it"
+        );
+
+        // The backend's `true` folds in; a non-boolean value repairs.
+        let mut settings = Settings::default();
+        assert_eq!(
+            apply_remote(
+                &mut settings,
+                "notifications_enabled",
+                &serde_json::to_string(&true).expect("a bool serialises"),
+            ),
+            RemoteApply::Applied
+        );
+        assert!(settings.notifications_enabled);
+        assert_eq!(
+            apply_remote(&mut settings, "notifications_enabled", "\"kind of\""),
+            RemoteApply::Mismatch,
+            "the value must type-check"
+        );
+        assert_eq!(
+            apply_remote(&mut settings, "unknown_key", "true"),
+            RemoteApply::Unknown
+        );
     }
 }

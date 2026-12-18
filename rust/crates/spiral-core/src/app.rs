@@ -1840,6 +1840,11 @@ pub enum Msg {
     /// The operator clicked the Follow toggle ([A4]): follow the run's
     /// end, or let it run ahead.
     ToggleFollow,
+    /// The operator clicked the top bar's notifications toggle (issue
+    /// #298): the desktop notifications opt-in flips, the settings file
+    /// is asked to write it, and — only when the value moved — the
+    /// write-through ships the issue #297 sync's upsert.
+    ToggleNotifications,
     /// The operator clicked a block's "Show more"/"Show less" toggle
     /// ([A4]): fold or unfold the long body's remaining lines. `u64` is
     /// the block's `RunView::run_block_id`.
@@ -2390,6 +2395,15 @@ pub struct Settings {
     /// case; the field is absent from the file then.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offline_queue: Vec<crate::user_state::QueuedWrite>,
+    /// The desktop-notification opt-in (issue #298): when true, the
+    /// serve watcher sends the attention events as real desktop
+    /// notifications (the native backend's popups); false — the
+    /// default, and the value any unreadable store reads as — leaves
+    /// the events in the log channel only. The toggle lives in the top
+    /// bar and rides the issue #297 sync, so the preference follows the
+    /// operator across sessions and machines.
+    #[serde(default)]
+    pub notifications_enabled: bool,
 }
 
 /// The Ready screen's checklist (issue #50): the choices made, one line
@@ -2683,6 +2697,26 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::ToggleFollow => {
             state.run.follow = !state.run.follow;
             Vec::new()
+        }
+        Msg::ToggleNotifications => {
+            // The opt-in flips and is asked to persist (issue #298);
+            // the write-through (issue #297) rides exactly as
+            // onboarding's does: only the key that moved, each a
+            // compare-and-swap-tokened upsert, so the watcher reads
+            // the store and the next session inherits the choice.
+            let before = state.settings.clone();
+            state.settings.notifications_enabled = !state.settings.notifications_enabled;
+            let upserts = crate::user_state::write_through(
+                &before,
+                &state.settings,
+                &state.user_state.last_synced,
+                state.now.saturating_mul(1000),
+            );
+            let mut effects = vec![Effect::SaveSettings(state.settings.clone())];
+            if !upserts.is_empty() {
+                effects.push(Effect::SaveUserState(upserts));
+            }
+            effects
         }
         Msg::ToggleRunBlockExpanded(id) => {
             if !state.run.expanded.remove(&id) {
@@ -6803,6 +6837,7 @@ mod tests {
                         model_efforts: BTreeMap::new(),
                         identity: None,
                         offline_queue: Vec::new(),
+                        notifications_enabled: false,
                     }),
                     Effect::SaveUserState(vec![
                         crate::user_state::Upsert {
@@ -7239,6 +7274,76 @@ mod tests {
         assert!(
             effects.contains(&Effect::LoadPipelines),
             "the refresh asks for the pipelines read"
+        );
+    }
+
+    // -- The notifications opt-in (issue #298) ----------------------------
+
+    /// The toggle folds the setting and ships the write-through:
+    /// exactly one SaveSettings plus the one upsert the moved key
+    /// deserves, addressed under the issue #297 spelling.
+    #[test]
+    fn the_notifications_toggle_flips_and_persists() {
+        assert!(
+            !Settings::default().notifications_enabled,
+            "off is the default"
+        );
+        let mut state = AppState::default();
+        let effects = update(&mut state, Msg::ToggleNotifications);
+        assert!(state.settings.notifications_enabled, "the flip lands");
+        assert_eq!(effects.len(), 2, "the write, then the write-through");
+        assert_eq!(
+            effects[0],
+            Effect::SaveSettings(state.settings.clone()),
+            "the settings write carries the flipped value"
+        );
+        match &effects[1] {
+            Effect::SaveUserState(upserts) => {
+                assert_eq!(upserts.len(), 1, "only the moved key ships");
+                let upsert = &upserts[0];
+                assert_eq!(upsert.key, "notifications_enabled");
+                assert_eq!(upsert.value, "true");
+                assert_eq!(upsert.ts, 0, "the fold's now is zero here");
+                assert_eq!(upsert.cas, None, "no backend moment seen yet");
+            }
+            other => panic!("the write-through is a SaveUserState, got {other:?}"),
+        }
+
+        // The second toggle flips back and ships `false`.
+        let effects = update(&mut state, Msg::ToggleNotifications);
+        assert!(!state.settings.notifications_enabled);
+        match &effects[1] {
+            Effect::SaveUserState(upserts) => {
+                assert_eq!(upserts.len(), 1);
+                assert_eq!(upserts[0].key, "notifications_enabled");
+                assert_eq!(upserts[0].value, "false");
+            }
+            other => panic!("the write-through is a SaveUserState, got {other:?}"),
+        }
+    }
+
+    /// The remote merge folds the opt-in back in (issue #298): a
+    /// backend `true` lands in the settings and in the sync's
+    /// bookkeeping, and stays for a later toggle to move out of.
+    #[test]
+    fn the_notifications_opt_in_folds_back_from_the_backend() {
+        let mut state = AppState::default();
+        let entries = vec![crate::user_state::RemoteEntry {
+            namespace: crate::user_state::APP_NAMESPACE.into(),
+            key: "notifications_enabled".into(),
+            value: "true".into(),
+            ts: 40,
+        }];
+        let effects = update(&mut state, Msg::UserStateLoaded(entries));
+        assert!(state.settings.notifications_enabled);
+        assert!(state.user_state.fetched, "the fetch is acknowledged");
+        // The merged value differs from the local default, so the
+        // dirty-bit asks for the settings write.
+        assert!(
+            effects.iter().any(
+                |effect| matches!(effect, Effect::SaveSettings(settings) if settings.notifications_enabled)
+            ),
+            "the persisted write carries the backend's true: {effects:?}"
         );
     }
 }

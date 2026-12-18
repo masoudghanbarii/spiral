@@ -167,5 +167,15 @@ fn serve_cmd(flags: &[String]) {
     );
     // SIGINT terminates the process (Python caught KeyboardInterrupt to close
     // the socket politely); the ephemeral listener needs no cleanup here.
+    // The attention-event watcher (issue #298) rides beside the serve
+    // loop: one thread that poll-walks the trace store, keeps the
+    // notifications log warm and, opt-in only, sends the desktop
+    // popups. Its errors answer as empty ticks; the loop never stops
+    // the server.
+    let watcher_home = home.clone();
+    std::thread::Builder::new()
+        .name("notifications".into())
+        .spawn(move || spiral_cli::notify::watch(watcher_home))
+        .expect("the notifications watcher thread spawns");
     httpd.serve_forever();
 }

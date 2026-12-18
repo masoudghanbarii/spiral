@@ -54,7 +54,9 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     // window hands over reads from the shared context input.
     msgs.extend(keyboard_msgs(state, ui));
 
-    Panel::top("top_bar").show(ui, |ui| top_bar(state, ui));
+    Panel::top("top_bar").show(ui, |ui| {
+        msgs.extend(top_bar(state, ui));
+    });
     Panel::left("fleet_sidebar").show(ui, |ui| {
         msgs.extend(fleet_sidebar(state, ui));
     });
@@ -157,7 +159,8 @@ fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
 /// (ADR-0001 A1), plus the last human action's toast while one is up
 /// ([A5], issue #31) — ✓ or ✗ by how the action leaned, with the
 /// outcome or error text exactly as the worker reported it.
-fn top_bar(state: &AppState, ui: &mut Ui) {
+fn top_bar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    let mut msgs = Vec::new();
     ui.horizontal(|ui| {
         ui.label(format!("Stream: {}", state.health.stream.word()));
         ui.label(format!(
@@ -168,7 +171,18 @@ fn top_bar(state: &AppState, ui: &mut Ui) {
             let mark = if toast.ok { "✓" } else { "✗" };
             ui.label(format!("{mark} {}", toast.text));
         }
+        // The notifications opt-in (issue #298): the checkbox mirrors
+        // the fold's setting, a click forwards the fold message — the
+        // Follow toggle's idiom — and the fold owns the persistence
+        // and the write-through.
+        let mut enabled = state.settings.notifications_enabled;
+        if ui.checkbox(&mut enabled, "Notifications").changed()
+            && enabled != state.settings.notifications_enabled
+        {
+            msgs.push(Msg::ToggleNotifications);
+        }
     });
+    msgs
 }
 
 /// The command palette (ADR-0001 A5, issue #31): an overlay area with one

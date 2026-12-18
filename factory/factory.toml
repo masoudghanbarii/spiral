@@ -866,25 +866,31 @@ reviewers = []
 # 5251 -> 5301 (the HTTP round-trip tests' unwraps and the pure
 # merger's expectation handlers); every other limit is untouched.
 
+# issue #298: the attention-event channel — the pure detector's tests,
+# the event log's round trips, the watcher's tick contract tests and
+# the /api/notifications endpoint's HTTP round-trips raise the
+# panicking_calls limit 5301 -> 5355; every other limit is untouched.
+
+
 
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 62
-since = "2026-12-18T03:09:32Z"
+since = "2026-12-18T06:38:50Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5301
-since = "2026-12-18T04:55:29Z"
+limit = 5355
+since = "2026-12-18T06:38:50Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-18T03:09:32Z"
+since = "2026-12-18T06:38:50Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-18T03:09:32Z"
+since = "2026-12-18T06:38:50Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
