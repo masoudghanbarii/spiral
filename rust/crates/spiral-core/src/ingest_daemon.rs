@@ -158,6 +158,12 @@ pub fn daemon_line_to_span(
 /// one place — daemon log records and ledger rows arrive here.
 fn attributed(mut span: Span, attribution: &Attribution) -> Span {
     attribution.apply_to(&mut span);
+    // Issue #304: the last stop before either conversion returns. The
+    // attribution labels exist (so they are scrubbed too) and both ids
+    // were committed above from the raw records, so the free-form
+    // fields can now be redacted without moving a span's identity;
+    // running it again (as the store does) is a no-op.
+    crate::redact::redact_span_in_place(&mut span);
     span
 }
 
@@ -428,6 +434,46 @@ mod tests {
     use super::*;
 
     use serde_json::json;
+
+    /// Issue #304: free-form prose in the record's attrs carries a
+    /// secret-shaped token — the returned span ships it as the
+    /// placeholder, the id (computed from the raw line before
+    /// redaction) stays byte-identical and clean attribution labels
+    /// pass through.
+    #[test]
+    fn a_record_with_a_secret_ships_it_redacted() {
+        use crate::redact::REDACTED;
+
+        let line = json!({
+            "ts": "2026-12-12T21:06:24+00:00",
+            "kind": "run_failed",
+            "repo": "masoudghanbarii/NyxProtocol",
+            "issue": 50,
+            "log_excerpt": "auth refused for sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6",
+            "sender": {"login": "ci-bot", "id": 42, "type": "Bot"},
+        })
+        .to_string();
+        let span = match daemon_line_to_span(&line, "test") {
+            Ok(Some(span)) => span,
+            _ => panic!("the record must become a span"),
+        };
+        let excerpt = span
+            .attrs
+            .get("log_excerpt")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        assert!(excerpt.contains(REDACTED), "the excerpt: {excerpt:?}");
+        assert!(
+            !excerpt.contains("Q1w2E3r4T5y6"),
+            "the excerpt: {excerpt:?}"
+        );
+        assert_eq!(
+            span.source_label.as_deref(),
+            Some("ci-bot"),
+            "clean labels pass through"
+        );
+        assert_eq!(span.id, span_id(DAEMON_SOURCE, &line), "the id is stable");
+    }
 
     /// A `notify_only` close line becomes an `issue_closed` span (issue
     /// #90): kind folded, item routed, id distinct from the unsuffixed

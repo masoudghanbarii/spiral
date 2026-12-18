@@ -832,7 +832,14 @@ fn tail_run_log(home: &Path, item: &ItemRef, run: u64, offset: u64) -> RunTail {
     answer.found = true;
     match tail_lines(&log, offset, TAIL_MAX_BYTES) {
         Ok((lines, offset)) => {
-            answer.lines = lines;
+            // Issue #304: the run logs are the daemon's raw transcript
+            // and their tail goes straight to the UI, so it is the one
+            // free-form surface the app renders — scrub it here, at the
+            // same line it leaves the store.
+            answer.lines = lines
+                .into_iter()
+                .map(|line| spiral_core::redact::redact(&line))
+                .collect();
             answer.offset = offset;
         }
         Err(_) => {
@@ -1189,6 +1196,40 @@ mod tests {
             serve_base()
         };
         assert_eq!(url, SERVE_URL);
+    }
+
+    /// Issue #304: the lines the Run tab renders are scrubbed — a run
+    /// log line that carries a secret-shaped token reaches the UI as
+    /// the placeholder, and its neighbours pass through.
+    #[test]
+    fn a_run_log_tail_renders_redacted() {
+        use spiral_core::redact::REDACTED;
+
+        let home = std::env::temp_dir().join(format!("spiral-tail-redact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let dir = home.join("logs/runs");
+        let fixture = std::fs::create_dir_all(&dir).is_ok()
+            && std::fs::write(
+                dir.join("2026-12-18T10:00:00Z-run7-widget-fix-i304.log"),
+                "stepping up\nauth refused for sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6\ndone\n",
+            )
+            .is_ok();
+        assert!(fixture, "the fixture log writes");
+        let item = match ItemRef::parse("octo/widget#304") {
+            Ok(item) => item,
+            Err(e) => panic!("the item parses: {e}"),
+        };
+        let tail = tail_run_log(&home, &item, 7, 0);
+        assert!(tail.found, "the fixture log is found");
+        assert_eq!(tail.lines.len(), 3, "{:?}", tail.lines);
+        assert_eq!(
+            tail.lines[1],
+            format!("auth refused for {REDACTED}"),
+            "the secret line is scrubbed, not dropped"
+        );
+        assert_eq!(tail.lines[0], "stepping up", "the clean neighbour passes");
+        assert!(!tail.lines.iter().any(|line| line.contains("Q1w2E3r4T5y6")));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// One gate span for the read tests (`<owner>__<repo>` item file or

@@ -177,6 +177,14 @@ impl TraceStore {
     /// same span or racing two `Appended` writes cannot interleave partial
     /// lines in the JSONL file.
     pub fn append(&self, span: &Span) -> io::Result<AppendStatus> {
+        // Issue #304: every span producer passes through this one write,
+        // so the free-form fields are redacted here, before validation
+        // and dedup — nothing the store writes can carry a
+        // secret-shaped token. The span's `id` was committed by its
+        // producer (it hashes source + raw) and the redaction leaves it
+        // byte-identical, so dedup and the ingest's idempotence are
+        // untouched; redacting an already-redacted span is a no-op.
+        let span = &spiral_core::redact::redact_span(span);
         // Nothing malformed may reach a file: a later read would count the
         // line as an error, so reject it here instead.
         span.validate()
@@ -666,5 +674,73 @@ pub(crate) fn load_cursors(path: &Path) -> io::Result<Map<String, Value>> {
     match serde_json::from_str::<Value>(&text) {
         Ok(value) => Ok(value.as_object().cloned().unwrap_or_default()),
         Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use spiral_core::redact::REDACTED;
+    use spiral_core::span::{span_id, Stage};
+
+    /// Issue #304: the write path is the store's redaction point — a
+    /// span whose free-form fields carry a secret-shaped token reaches
+    /// the file as the placeholder (`[REDACTED]`), while its id and
+    /// identity fields stay byte-identical, so dedup and validation are
+    /// untouched.
+    #[test]
+    fn an_appended_span_stores_redacted() {
+        let dir = std::env::temp_dir().join(format!(
+            "spiral-trace-redact-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|span| span.subsec_nanos())
+                .unwrap_or(0),
+        ));
+        let store = match TraceStore::open(&dir) {
+            Ok(store) => store,
+            Err(e) => panic!("the store opens: {e}"),
+        };
+        let item = match ItemRef::parse("octo/widget#304") {
+            Ok(item) => item,
+            Err(e) => panic!("the item parses: {e}"),
+        };
+        let mut attrs = serde_json::Map::new();
+        attrs.insert(
+            String::from("error"),
+            Value::String(String::from(
+                "401 for key sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6",
+            )),
+        );
+        let span = Span {
+            source_label: Some(String::from("ghp_AbCd3f5G7h9Jk1Lm3No5Pq7Rs9Tv1Wx")),
+            ..Span::new(
+                span_id("spiral", "fixture"),
+                String::from("2026-12-18T10:11:12Z"),
+                Some(item.clone()),
+                Some(7),
+                Stage::Run,
+                String::from("run_failed"),
+                String::from("spiral"),
+                String::from("1e2f3a4b5c6d"),
+                attrs,
+            )
+        };
+        if let Err(e) = store.append(&span) {
+            panic!("the span appends: {e}");
+        }
+        let read = store.read_item(&item);
+        let Some(stored) = read.spans.first() else {
+            panic!("the appended span reads back");
+        };
+        let label = stored.source_label.clone().unwrap_or_default();
+        assert!(label.contains(REDACTED) && !label.contains("AbCd3f5"));
+        let error_text = stored.attrs["error"].as_str().unwrap_or("");
+        assert!(error_text.contains(REDACTED) && !error_text.contains("Q1w2E3r4T5y6"));
+        assert_eq!(stored.id, span.id, "the id is untouched by redaction");
+        assert!(stored.validate().is_ok(), "the stored span still validates");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

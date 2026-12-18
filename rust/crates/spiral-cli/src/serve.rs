@@ -1461,6 +1461,24 @@ impl AgentDashboard {
     }
 }
 
+/// Issue #304: the response-boundary redaction — free-form text bodies
+/// (`application/json`, `text/plain`) that decode as UTF-8 are scanned
+/// for secret-shaped tokens; everything else (binary, encoded, other
+/// charsets) passes through byte-identical. The token charsets exclude
+/// `"` and `\`, so redacting already-serialised JSON text cannot break
+/// the document.
+fn redact_body(body: &[u8], ctype: &str) -> Vec<u8> {
+    let is_json = ctype.starts_with("application/json");
+    let is_text = ctype.starts_with("text/plain");
+    if !(is_json || is_text) {
+        return body.to_vec();
+    }
+    match std::str::from_utf8(body) {
+        Ok(text) => spiral_core::redact::redact(text).into_bytes(),
+        Err(_) => body.to_vec(),
+    }
+}
+
 fn http_date(epoch: f64) -> String {
     // RFC 7231 IMF-fixdate, e.g. Thu, 10 Dec 2026 21:56:00 GMT
     // 1970-01-01 fell on a Thursday; weekday derived from days-since-epoch.
@@ -1501,6 +1519,15 @@ fn send(code: u16, body: &[u8], ctype: &str) -> Vec<u8> {
 }
 
 fn send_extra(code: u16, body: &[u8], ctype: &str, extra_headers: &str) -> Vec<u8> {
+    // Issue #304: the response-boundary redaction — free-form text
+    // bodies (`application/json`, `text/plain`) that decode as UTF-8
+    // are scanned for secret-shaped tokens before anything else reads
+    // the body; everything else (binary, encoded, other charsets)
+    // passes through byte-identical. The token charsets exclude `"` and
+    // `\`, so redacting an already-serialised JSON document cannot
+    // break it — the sealed envelope below (issue #292) then parses the
+    // redacted document exactly as a client would.
+    let body = redact_body(body, ctype);
     // The response envelope (issue #292): every JSON body this server
     // answers carries its schema version — sealed here, at the one
     // funnel every route shares, so a client can always read what it is
@@ -1510,15 +1537,15 @@ fn send_extra(code: u16, body: &[u8], ctype: &str, extra_headers: &str) -> Vec<u
     // untouched (fail-soft: the envelope never invents a parse failure
     // the route did not make, and non-object bodies keep their shape).
     let body: std::borrow::Cow<[u8]> = if ctype.starts_with("application/json") {
-        match serde_json::from_slice::<Value>(body) {
+        match serde_json::from_slice::<Value>(&body) {
             Ok(value) => match serde_json::to_vec(&spiral_core::contract::seal(value)) {
                 Ok(sealed) => std::borrow::Cow::Owned(sealed),
-                Err(_) => std::borrow::Cow::Borrowed(body),
+                Err(_) => std::borrow::Cow::Borrowed(&body),
             },
-            Err(_) => std::borrow::Cow::Borrowed(body),
+            Err(_) => std::borrow::Cow::Borrowed(&body),
         }
     } else {
-        std::borrow::Cow::Borrowed(body)
+        std::borrow::Cow::Borrowed(&body)
     };
     let reason = match code {
         200 => "OK",
@@ -9354,4 +9381,99 @@ fn handle_conn(
     };
     let _ = stream.write_all(&resp);
     let _ = stream.flush();
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::*;
+
+    /// The secret the fixture bodies carry (the openai token shape).
+    const SECRET: &str = "sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6";
+
+    /// Issue #304: a JSON response body that serialises a secret is
+    /// scrubbed at the boundary and the document itself survives —
+    /// quotes, escapes and neighbouring values are not in any token
+    /// charset.
+    #[test]
+    fn a_json_body_redacts_its_secret_and_stays_json() {
+        let body = format!(r#"{{"error":"401 for key {SECRET}","ok":false}}"#);
+        let redacted = redact_body(body.as_bytes(), "application/json; charset=utf-8");
+        let redacted = String::from_utf8(redacted).unwrap_or_default();
+        assert!(
+            redacted.contains(spiral_core::redact::REDACTED),
+            "the body: {redacted:?}"
+        );
+        assert!(!redacted.contains("Q1w2E3r4T5y6"), "the body: {redacted:?}");
+        assert_eq!(redacted, r#"{"error":"401 for key [REDACTED]","ok":false}"#);
+    }
+
+    /// The same pass over the `text/plain` spelling (the run-log
+    /// route's content type): the log line scrubs, its neighbours stay.
+    #[test]
+    fn a_plain_text_body_redacts_secrets() {
+        let body = format!("auth refused for {SECRET}\nplain line\n");
+        let redacted = redact_body(body.as_bytes(), "text/plain; charset=utf-8");
+        assert_eq!(
+            String::from_utf8(redacted).unwrap_or_default(),
+            "auth refused for [REDACTED]\nplain line\n"
+        );
+    }
+
+    /// Responses outside the free-form types pass through
+    /// byte-identical: the ndjson trace download (its spans are already
+    /// redacted at the write), an HTML console asset, and an
+    /// undecodable byte stream (not free-form text).
+    #[test]
+    fn other_content_types_pass_through_byte_identical() {
+        let body = format!("item#0\t\"error\":\"401 for {SECRET}\"\n");
+        for ctype in [
+            "application/x-ndjson; charset=utf-8",
+            "text/html; charset=utf-8",
+        ] {
+            assert_eq!(
+                redact_body(body.as_bytes(), ctype),
+                body.as_bytes(),
+                "{ctype} passes through"
+            );
+        }
+        // An undecodable body under a JSON content type passes through
+        // whole: it is not free-form text, and a byte-wise scan is
+        // exactly what would corrupt it.
+        let mut binary = format!("401 for {SECRET}").into_bytes();
+        binary.push(0xFF);
+        binary.push(0xFE);
+        assert_eq!(
+            redact_body(&binary, "application/json; charset=utf-8"),
+            binary,
+            "undecodable body passes through"
+        );
+    }
+
+    /// The full response shape: `send_extra` writes the scrubbed body
+    /// with the declared length matching the body it actually wrote —
+    /// redaction happens before the length is computed, and the
+    /// declared count matches the redacted bytes (whatever the #292
+    /// envelope added).
+    #[test]
+    fn a_sent_json_response_carries_the_redacted_length() {
+        let body = format!(r#"{{"error":"401 for {SECRET}"}}"#);
+        let sent = send(500, body.as_bytes(), "application/json; charset=utf-8");
+        let text = String::from_utf8(sent.clone()).unwrap_or_default();
+        let mut parts = text.splitn(2, "\r\n\r\n");
+        let head = parts.next().unwrap_or("");
+        let body_text = parts.next().unwrap_or("");
+        let header_length = head
+            .split("\r\n")
+            .find(|line| line.starts_with("Content-Length: "))
+            .and_then(|line| {
+                line.trim_start_matches("Content-Length: ")
+                    .parse::<usize>()
+                    .ok()
+            })
+            .unwrap_or(0);
+        let wrote = sent.len() - head.len() - 4;
+        assert!(text.contains("[REDACTED]") && !text.contains("Q1w2E3r4T5y6"));
+        assert_eq!(header_length, wrote, "the header: {head:?}");
+        assert_eq!(header_length, body_text.len(), "the body: {body_text:?}");
+    }
 }

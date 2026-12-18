@@ -81,6 +81,8 @@ pub mod provenance;
 pub mod quality;
 pub mod quota;
 pub mod reconcile;
+pub mod redact;
+pub mod redact_patterns;
 pub mod refresh;
 pub mod release;
 pub mod repair_intake;
