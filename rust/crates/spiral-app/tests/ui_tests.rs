@@ -119,6 +119,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
     AppState {
         onboarding: None,
         settings: AppState::default().settings,
+        user_state: AppState::default().user_state,
         items,
         selected,
         filter: Filter::default(),

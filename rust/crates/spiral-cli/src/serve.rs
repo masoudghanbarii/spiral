@@ -63,6 +63,7 @@ use spiral_store::stage_history as stage_store;
 use spiral_store::sync_plan::new_sync_attempt_id;
 use spiral_store::trace::{spiral_home, TraceStore, TraceStoreReader};
 use spiral_store::trigger_state;
+use spiral_store::user_state::{UpsertOutcome, UserStateError, UserStateStore};
 
 use crate::batch;
 use crate::pr;
@@ -1529,6 +1530,9 @@ fn send_extra(code: u16, body: &[u8], ctype: &str, extra_headers: &str) -> Vec<u
         422 => "Unprocessable Entity",
         500 => "Internal Server Error",
         501 => "Not Implemented",
+        // The user-state store's busy (issue #297): a lock held by
+        // another writer is a retryable service state, not an error.
+        503 => "Service Unavailable",
         _ => "OK",
     };
     let head = format!(
@@ -5126,6 +5130,187 @@ fn api_manifest_handshake(request: &Request) -> Vec<u8> {
     )
 }
 
+// -------------------------------------------------------- user-state API (#297)
+
+/// One store error's HTTP answer (issue #297): the retryable busy is
+/// the 503 the client's bounded replay tolerates, the refused
+/// mutation is the 422 that names what was wrong with it, the
+/// unreadable home and the fail-closed foreign schema are the 500s
+/// they are.
+fn user_state_error_response(error: &UserStateError) -> Vec<u8> {
+    let (code, name): (u16, &str) = match error {
+        UserStateError::Busy(_) => (503, "store_busy"),
+        UserStateError::Refused(_) => (422, "refused"),
+        UserStateError::Schema(_) => (500, "schema_mismatch"),
+        UserStateError::Io(_) => (500, "store_unavailable"),
+    };
+    send(
+        code,
+        serde_json::json!({"ok": false, "error": name, "message": error.to_string()})
+            .to_string()
+            .as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// `GET /api/user_state` (issue #297): the caller's own key-value map
+/// — every namespaced entry sorted, or one namespace's entries when a
+/// non-empty `?ns=` filters. An identity with no document reads as
+/// the empty map of the first run; the store's lock-free read makes
+/// no writer wait.
+fn api_user_state_get(options: &Options, user: &str, query: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    // The `?ns=` filter (issue #297): a non-empty value narrows the
+    // answer to one namespace; the absent (or empty) filter reads
+    // whole — the client's merge wants everything.
+    let namespace = parse_query(query)
+        .into_iter()
+        .find(|(name, _)| name == "ns")
+        .map(|(_, value)| percent_decode(&value))
+        .unwrap_or_default();
+    let store = match UserStateStore::open(&resolve_home(options)) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                json!({"ok": false, "error": "store_unavailable",
+                    "message": e.to_string()}),
+            )
+        }
+    };
+    let read = if namespace.is_empty() {
+        store.read(user)
+    } else {
+        store.read_namespace(user, &namespace)
+    };
+    match read {
+        Ok(entries) => json(200, json!({"ok": true, "user": user, "entries": entries})),
+        Err(e) => user_state_error_response(&e),
+    }
+}
+
+/// `POST /api/user_state` (issue #297): one namespaced key's upsert on
+/// the caller's own map. The body carries `namespace`, `key`, `value`
+/// and the optional compare-and-swap token `cas` — the store
+/// `ts` the caller last saw — so a stale caller conflicts instead of
+/// silently overwriting; the `ts` field is the caller's own stamp and
+/// rides only the acknowledgment's echo, the store stamps the
+/// authoritative moment (backend-authoritative). A conflict answers
+/// 409 with the current entry: the moment and the value.
+fn api_user_state_upsert(options: &Options, user: &str, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return send(
+            413,
+            b"{\"error\": \"body_too_large\", \"message\": \"the request body is over the \
+             user-state endpoint's size cap\"}",
+            "application/json; charset=utf-8",
+        );
+    }
+    let fields = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                json!({"ok": false, "error": "bad_body",
+                    "message": "the user-state body must be one JSON object"}),
+            )
+        }
+    };
+    // The versioned-body gate (issue #292): the envelope check, the
+    // named fields, and the opaque extensions in one classification,
+    // before any effect.
+    let classified = match contract_gate("/api/user_state", fields) {
+        Ok(classified) => classified,
+        Err(refusal) => {
+            return json(
+                refusal.code,
+                json!({"ok": false, "error": refusal.error, "message": refusal.message}),
+            )
+        }
+    };
+    let fields = classified.fields;
+    let Some(namespace) = fields.get("namespace").and_then(Value::as_str) else {
+        return json(
+            400,
+            json!({"ok": false, "error": "bad_body", "message": "namespace is required"}),
+        );
+    };
+    let Some(key) = fields.get("key").and_then(Value::as_str) else {
+        return json(
+            400,
+            json!({"ok": false, "error": "bad_body", "message": "key is required"}),
+        );
+    };
+    let Some(value) = fields.get("value") else {
+        return json(
+            400,
+            json!({"ok": false, "error": "bad_body", "message": "value is required"}),
+        );
+    };
+    // The compare-and-swap token (issue #297): absent or null means
+    // "no belief" — the write takes; a number must be a `u64` moment;
+    // anything else is the body's lie, refused before the store.
+    let cas = match fields.get("cas") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => match number.as_u64() {
+            Some(token) => Some(token),
+            None => {
+                return json(
+                    400,
+                    json!({"ok": false, "error": "bad_body",
+                        "message": "cas must be a non-negative integer timestamp"}),
+                )
+            }
+        },
+        Some(_) => {
+            return json(
+                400,
+                json!({"ok": false, "error": "bad_body",
+                    "message": "cas must be a non-negative integer timestamp"}),
+            )
+        }
+    };
+    let store = match UserStateStore::open(&resolve_home(options)) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                json!({"ok": false, "error": "store_unavailable",
+                    "message": e.to_string()}),
+            )
+        }
+    };
+    // The moment is the server's (backend-authoritative, issue #297):
+    // the wall clock the serve process owns, in the same unix
+    // milliseconds the store stores.
+    let now = (system_now_f64() * 1000.0) as u64;
+    match store.upsert(user, namespace, key, value.clone(), cas, now) {
+        Ok(UpsertOutcome::Written { ts }) => json(
+            200,
+            json!({"ok": true, "namespace": namespace, "key": key, "ts": ts}),
+        ),
+        Ok(UpsertOutcome::Conflict { ts, value }) => json(
+            409,
+            json!({"ok": false, "error": "conflict", "namespace": namespace,
+                "key": key, "ts": ts, "value": value}),
+        ),
+        Err(e) => user_state_error_response(&e),
+    }
+}
+
 /// GET /api/reviews (issue #129): the review rounds and decisions read
 /// back from every trace the store holds — the ledger's API view. One
 /// row per item that ever opened a round; the merge verdict of the
@@ -7490,7 +7675,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 32] = [
+pub const DASHBOARD_SCOPES: [&str; 34] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -7551,6 +7736,10 @@ pub const DASHBOARD_SCOPES: [&str; 32] = [
     // The stage-action console (issue #188): the dashboard's stage
     // verbs move items through the catalog's guarded move and merge.
     "write:stage",
+    // The user-state console (issue #297): the dashboard's identity
+    // reads and writes its persisted key-value preferences.
+    "read:user_state",
+    "write:user_state",
     // The API contract's console (issue #292): the dashboard reads the
     // capability manifest and drives the schema handshake.
     "read:manifest",
@@ -7625,6 +7814,10 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/sessions") => resource_route("sessions"),     // issue #149
         ("GET", "/api/batch") => resource_route("batch"),           // issue #264
         ("GET", "/api/pipelines") => resource_route("pipelines"),   // issue #206
+        // The user-state store (issue #297): one identity's persisted
+        // map, read whole (an `?ns=` filter narrows the answer, never
+        // the credential).
+        ("GET", "/api/user_state") => resource_route("user_state"), // issue #297
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
         ("GET", "/api/stream") => {
@@ -7651,6 +7844,18 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     return Some(RoutePermission {
                         action: "read",
                         resource: "manifest",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // The user-state upsert (issue #297): one write
+                // resource, item-less (the body names the namespace
+                // and key).
+                if path == "/api/user_state" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "user_state",
                         item: None,
                         stream: false,
                         field_scope: false,
@@ -8820,6 +9025,23 @@ fn handle_conn(
         else if path == "/api/manifest" {
             api_manifest_handshake(&request)
         }
+        // The user-state upsert (issue #297): one key's
+        // compare-and-swap write inside the caller's own namespace —
+        // the identity names the user, the body names the key, value
+        // and the CAS token.
+        else if path == "/api/user_state" {
+            match credential {
+                Some(ref credential) => api_user_state_upsert(options, &credential.id, &request),
+                None => send(
+                    500,
+                    serde_json::json!({"error": "authorization_state",
+                        "message": "the user-state route reached dispatch without its credential"})
+                    .to_string()
+                    .as_bytes(),
+                    "application/json; charset=utf-8",
+                ),
+            }
+        }
         // The model-source switch's writes (issue #199): the confirm
         // (the atomic transaction) and the rollback (the saved
         // snapshot's restore), beside the preview POST — it plans and
@@ -8942,6 +9164,20 @@ fn handle_conn(
         api_batch_list(options) // issue #264
     } else if path == "/api/pipelines" {
         api_pipelines_list(options) // issue #206
+    } else if path == "/api/user_state" {
+        // The caller's own key-value map (issue #297): the identity
+        // names the user, `?ns=` narrows the answer's namespaces.
+        match credential {
+            Some(ref credential) => api_user_state_get(options, &credential.id, &query),
+            None => send(
+                500,
+                serde_json::json!({"error": "authorization_state",
+                    "message": "the user-state route reached dispatch without its credential"})
+                .to_string()
+                .as_bytes(),
+                "application/json; charset=utf-8",
+            ),
+        }
     } else if let Some((name, status_wanted)) = pipeline_read_route(&path) {
         // The pipeline control-plane reads (issue #206): one
         // definition or its live loop fold — the `/status` suffix

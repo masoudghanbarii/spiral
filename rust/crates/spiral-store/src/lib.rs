@@ -41,4 +41,5 @@ pub mod trace;
 pub mod trace_batch;
 pub mod trace_index;
 pub mod trigger_state;
+pub mod user_state;
 pub mod workspace_files;

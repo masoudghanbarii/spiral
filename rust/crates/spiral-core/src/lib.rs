@@ -117,6 +117,7 @@ pub mod tracker;
 pub mod transcript;
 pub mod trigger_engine;
 pub mod usage;
+pub mod user_state;
 pub mod verify;
 pub mod version_registry;
 pub mod watch;

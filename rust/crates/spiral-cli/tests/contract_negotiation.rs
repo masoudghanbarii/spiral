@@ -222,9 +222,14 @@ fn get_manifest_serves_this_builds_contract() {
         Some(routes) => routes,
         None => panic!("the manifest names no routes: {manifest}"),
     };
-    assert_eq!(routes.len(), 6, "every registered route publishes");
+    assert_eq!(routes.len(), 7, "every registered route publishes");
     assert_eq!(routes["/api/triggers"], Some(8), "the v1 trigger fields");
     assert_eq!(routes["/api/runs/retry"], Some(2));
+    assert_eq!(
+        routes["/api/user_state"],
+        Some(5),
+        "the user-state upsert's five fields (issue #297)"
+    );
 }
 
 /// `POST /api/manifest`: the handshake — the negotiated version (the

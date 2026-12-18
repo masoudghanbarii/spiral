@@ -208,6 +208,11 @@ const REGISTRY: &[RouteSchema] = &[
         version: 1,
         fields: &["note", "operator"],
     },
+    RouteSchema {
+        route: "/api/user_state",
+        version: 1,
+        fields: &["namespace", "key", "value", "ts", "cas"],
+    },
 ];
 
 /// The registry's entry for a route at a negotiated schema version: the

@@ -1783,6 +1783,11 @@ pub struct AppState {
     /// `Msg::SettingsLoaded` brings the values in, [`Effect::SaveSettings`]
     /// sends them out.
     pub settings: Settings,
+    /// The user-state sync's bookkeeping (issue #297): the backend
+    /// moment each synced key last rested at, the last replay attempt
+    /// and the conflicts seen. Every decision of the sync is
+    /// [`crate::user_state`]'s; the fold only files what it decides.
+    pub user_state: crate::user_state::UserStateSync,
 }
 
 /// One message from the world to the app (ADR-0001 A1, A2). The window
@@ -1995,6 +2000,14 @@ pub enum Msg {
     /// this window starts from. A first launch folds into the onboarding
     /// flow; any later launch clears it.
     SettingsLoaded(Settings),
+    /// `Effect::LoadUserState` finished (issue #297): the backend's
+    /// user-state map for this identity, merged remote-first into the
+    /// settings, the offline queue replayed on top.
+    UserStateLoaded(Vec<crate::user_state::RemoteEntry>),
+    /// `Effect::SaveUserState` finished (issue #297): the store's answer
+    /// per upsert, reconciled — moments acknowledged, conflicts resolved
+    /// last-write-wins, unanswered writes parked for the replay.
+    UserStateSaved(Vec<crate::user_state::WriteOutcome>),
     /// Time passed: `now` is unix seconds. Tick carries the only time the
     /// app ever sees (ADR-0001 D2).
     Tick(u64),
@@ -2137,6 +2150,17 @@ pub enum Effect {
     /// the window thread), not the reader thread: the trace store stays
     /// read-only (ADR-0001 D15).
     SaveSettings(Settings),
+    // -- Persistent user state (issue #297) --------------------------------
+    /// Fetch the backend's user-state map for this identity (issue
+    /// #297), answered with `Msg::UserStateLoaded`; the fold merges it
+    /// remote-first and replays the offline queue.
+    LoadUserState,
+    /// Upsert namespaced user-state entries (issue #297), answered with
+    /// `Msg::UserStateSaved`: the write-through of changed settings,
+    /// the offline queue's replay, or a conflict's last-write-wins
+    /// override. The reader thread carries it (a curl POST to
+    /// `spiral serve`), the window never.
+    SaveUserState(Vec<crate::user_state::Upsert>),
 }
 
 // -- First-run onboarding (design system D6, issue #50) ----------------------
@@ -2359,6 +2383,13 @@ pub struct Settings {
     /// the only spelling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<crate::git_identity::GitIdentity>,
+    /// The writes the backend did not answer yet (issue #297): the
+    /// offline queue the app replays when `spiral serve` comes back.
+    /// The settings file persists it across restarts, so a write made
+    /// offline reaches the store later. Empty is the everyday online
+    /// case; the field is absent from the file then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offline_queue: Vec<crate::user_state::QueuedWrite>,
 }
 
 /// The Ready screen's checklist (issue #50): the choices made, one line
@@ -2450,7 +2481,8 @@ fn onboarding_leave(state: &mut AppState, choices: bool) -> Vec<Effect> {
     let Some(onboarding) = state.onboarding.take() else {
         return Vec::new();
     };
-    let mut settings = state.settings.clone();
+    let before = state.settings.clone();
+    let mut settings = before.clone();
     if choices {
         settings.shell = onboarding.shell.path.clone();
         settings.shell_custom = onboarding.shell.custom;
@@ -2462,7 +2494,22 @@ fn onboarding_leave(state: &mut AppState, choices: bool) -> Vec<Effect> {
     settings.onboarding_done = true;
     state.onboarding = None;
     state.settings = settings;
-    vec![Effect::SaveSettings(state.settings.clone())]
+    // The write-through (issue #297): the flow's choices ship to the
+    // backend's user-state store as upserts — only the keys the fold
+    // just changed, each stamped now and carrying the compare-and-swap
+    // token it knows — so the consent flag and the made choices
+    // survive the next session and machine.
+    let upserts = crate::user_state::write_through(
+        &before,
+        &state.settings,
+        &state.user_state.last_synced,
+        state.now.saturating_mul(1000),
+    );
+    let mut effects = vec![Effect::SaveSettings(state.settings.clone())];
+    if !upserts.is_empty() {
+        effects.push(Effect::SaveUserState(upserts));
+    }
+    effects
 }
 
 /// Fold one message into the app state (ADR-0001 A1, A2, A3, A4, A5) and
@@ -3138,17 +3185,79 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // the only pass that needs it.
             let first_launch = needs_onboarding(&settings);
             state.settings = settings;
+            // The user-state ask (issue #297): every launch fetches the
+            // backend's map for this identity — the merge folds behind
+            // `Msg::UserStateLoaded`, remote values winning and the
+            // offline queue replaying on top. The ask rides the boot's
+            // released effects the way `LoadShells` does.
             if first_launch && state.onboarding.is_none() {
                 state.onboarding = Some(OnboardingState {
                     scanning: false,
                     ..OnboardingState::default()
                 });
-                return vec![Effect::LoadShells];
+                return vec![Effect::LoadShells, Effect::LoadUserState];
             }
             if !first_launch {
                 state.onboarding = None;
             }
-            Vec::new()
+            vec![Effect::LoadUserState]
+        }
+        Msg::UserStateLoaded(entries) => {
+            // The merge is remote-first (issue #297): the backend's
+            // values win over the local cache, the offline queue
+            // replays on top through compare-and-swap, and the local
+            // choices the backend has never seen upload. Decided in
+            // `crate::user_state`; the fold only files the outcome.
+            let now = state.now.saturating_mul(1000);
+            let outcome = crate::user_state::fetch_outcome(
+                &state.settings,
+                &state.settings.offline_queue,
+                &entries,
+                now,
+            );
+            let persisted =
+                outcome.settings != state.settings || outcome.queue != state.settings.offline_queue;
+            state.settings = outcome.settings;
+            state.settings.offline_queue = outcome.queue;
+            state.user_state.last_synced = outcome.last_synced;
+            state.user_state.conflicts += outcome.conflicts;
+            state.user_state.fetched = true;
+            let mut effects = Vec::new();
+            if !outcome.upserts.is_empty() {
+                effects.push(Effect::SaveUserState(outcome.upserts));
+            }
+            // Persist only when something actually changed (the
+            // dirty-bit avoidance (issue #297)): a merge that arrived
+            // at the same settings asks for no settings write.
+            if persisted {
+                effects.push(Effect::SaveSettings(state.settings.clone()));
+            }
+            effects
+        }
+        Msg::UserStateSaved(outcomes) => {
+            // The reconciliation (issue #297): moments acknowledged,
+            // conflicts resolved last-write-wins (the backend's value
+            // folding back, the client's shipping as an unconditional
+            // override), unanswered writes parked for the replay.
+            let outcome = crate::user_state::saved_outcome(
+                &state.settings,
+                &state.settings.offline_queue,
+                &state.user_state.last_synced,
+                &outcomes,
+            );
+            let persisted = outcome.settings != state.settings || outcome.queue_changed;
+            state.settings = outcome.settings;
+            state.settings.offline_queue = outcome.queue;
+            state.user_state.last_synced = outcome.last_synced;
+            state.user_state.conflicts += outcome.conflicts;
+            let mut effects = Vec::new();
+            if !outcome.overrides.is_empty() {
+                effects.push(Effect::SaveUserState(outcome.overrides));
+            }
+            if persisted {
+                effects.push(Effect::SaveSettings(state.settings.clone()));
+            }
+            effects
         }
         Msg::Tick(now) => {
             state.now = now;
@@ -3192,6 +3301,26 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 .is_some_and(|(_, since)| now >= since + FORCE_START_ACK_SECONDS)
             {
                 state.force_start_sent = None;
+            }
+            // The user-state sync's re-ask (issue #297): a backend that
+            // has not answered yet is fetched again, and an offline
+            // queue replays — both on the bounded
+            // `REPLAY_INTERVAL_SECONDS` cadence, never a busy loop.
+            if now >= state.user_state.last_attempt + crate::user_state::REPLAY_INTERVAL_SECONDS {
+                let mut sync = Vec::new();
+                if !state.user_state.fetched {
+                    sync.push(Effect::LoadUserState);
+                }
+                if !state.settings.offline_queue.is_empty() {
+                    sync.push(Effect::SaveUserState(crate::user_state::replay_upserts(
+                        &state.settings.offline_queue,
+                        &state.user_state.last_synced,
+                    )));
+                }
+                if !sync.is_empty() {
+                    state.user_state.last_attempt = now;
+                    effects.extend(sync);
+                }
             }
             // Tailing the run (ADR-0001 A4): once a second, while the
             // Run tab is open and the item builds or verifies.
@@ -3817,12 +3946,35 @@ mod tests {
         assert_eq!(state.now, 0);
         // A fresh state has `last_load = 0`, so any real-world tick (years
         // after the epoch, at least 2 seconds in) loads on first contact —
-        // and records `now`.
+        // and records `now`. The user-state fetch (issue #297) rides the
+        // first tick too: the backend has not answered yet.
         assert_eq!(
             update(&mut state, Msg::Tick(1_800_000_000)),
-            vec![Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
+            vec![
+                Effect::LoadItems,
+                Effect::LoadHealth,
+                Effect::LoadTriggers,
+                Effect::LoadUserState,
+            ]
         );
         assert_eq!(state.now, 1_800_000_000);
+        // And not again until the cadence passes (issue #297): the re-ask
+        // is bounded, never a busy loop.
+        assert_eq!(
+            update(&mut state, Msg::Tick(1_800_000_001)),
+            Vec::<Effect>::new()
+        );
+        // At the cadence's edge it re-asks (and the 2-second load cycle
+        // reloads with it, its own cadence being long past).
+        assert_eq!(
+            update(&mut state, Msg::Tick(1_800_000_000 + 31)),
+            vec![
+                Effect::LoadItems,
+                Effect::LoadHealth,
+                Effect::LoadTriggers,
+                Effect::LoadUserState,
+            ]
+        );
     }
 
     #[test]
@@ -5226,13 +5378,20 @@ mod tests {
             [Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
         ));
 
-        // No known run (a trace without runs): nothing to tail.
+        // No known run (a trace without runs): nothing to tail. The
+        // user-state fetch rides the tick though (issue #297): the
+        // backend has not answered this session yet.
         state.items[0].state = Some(ItemState::Verifying);
         state.run.run = None;
         let effects = update(&mut state, Msg::Tick(30));
         assert!(matches!(
             effects.as_slice(),
-            [Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
+            [
+                Effect::LoadItems,
+                Effect::LoadHealth,
+                Effect::LoadTriggers,
+                Effect::LoadUserState
+            ]
         ));
     }
 
@@ -6378,11 +6537,12 @@ mod tests {
 
         // A first launch: the flow shows and only the shells read is
         // asked for at once — the project scan stays behind the Project
-        // screen, for a fresh install must open without a prompt.
+        // screen, for a fresh install must open without a prompt. The
+        // user-state fetch rides both launches (issue #297).
         let effects = update(&mut state, Msg::SettingsLoaded(Settings::default()));
         assert_eq!(
             effects,
-            vec![Effect::LoadShells],
+            vec![Effect::LoadShells, Effect::LoadUserState],
             "the Shell read is asked for at once; the scan is not"
         );
         assert_eq!(
@@ -6395,7 +6555,8 @@ mod tests {
             "no scan runs before the Project screen shows"
         );
 
-        // A later launch: no flow, nothing to read on its behalf.
+        // A later launch: no flow, but the user-state fetch still rides
+        // (issue #297) — the backend's map folds behind the answer.
         let mut state = AppState::default();
         let settings = Settings {
             onboarding_done: true,
@@ -6403,7 +6564,7 @@ mod tests {
         };
         assert!(!needs_onboarding(&settings));
         let effects = update(&mut state, Msg::SettingsLoaded(settings));
-        assert_eq!(effects, Vec::<Effect>::new());
+        assert_eq!(effects, vec![Effect::LoadUserState]);
         assert_eq!(state.onboarding, None, "an old hand lands on the fleet");
         assert!(state.settings.onboarding_done);
     }
@@ -6623,20 +6784,67 @@ mod tests {
 
         // "Open Spiral": the window lands on the fleet, the settings
         // carry the choices, and the app is asked to write them — the
-        // one write onboarding ever does.
+        // one write onboarding ever does. The write-through (issue
+        // #297) rides beside it: the diff of exactly the keys the flow
+        // shipped to the user-state store, each an upsert with no
+        // compare-and-swap token yet (the backend has never answered).
+        let expected = update(&mut state, Msg::OnboardingFinished);
         assert!(
-            update(&mut state, Msg::OnboardingFinished)
-                == vec![Effect::SaveSettings(Settings {
-                    onboarding_done: true,
-                    shell: "/bin/bash".into(),
-                    shell_custom: false,
-                    cursor: CursorStyle::Underline,
-                    import_profiles: true,
-                    project: Some(std::path::PathBuf::from("~/spiral")),
-                    shell_integration: true,
-                    model_efforts: BTreeMap::new(),
-                    identity: None,
-                })]
+            expected
+                == vec![
+                    Effect::SaveSettings(Settings {
+                        onboarding_done: true,
+                        shell: "/bin/bash".into(),
+                        shell_custom: false,
+                        cursor: CursorStyle::Underline,
+                        import_profiles: true,
+                        project: Some(std::path::PathBuf::from("~/spiral")),
+                        shell_integration: true,
+                        model_efforts: BTreeMap::new(),
+                        identity: None,
+                        offline_queue: Vec::new(),
+                    }),
+                    Effect::SaveUserState(vec![
+                        crate::user_state::Upsert {
+                            key: "cursor".into(),
+                            value: serde_json::to_string(&CursorStyle::Underline)
+                                .expect("the cursor serialises"),
+                            ts: 0,
+                            cas: None,
+                        },
+                        crate::user_state::Upsert {
+                            key: "import_profiles".into(),
+                            value: "true".into(),
+                            ts: 0,
+                            cas: None,
+                        },
+                        crate::user_state::Upsert {
+                            key: "onboarding_done".into(),
+                            value: "true".into(),
+                            ts: 0,
+                            cas: None,
+                        },
+                        crate::user_state::Upsert {
+                            key: "project".into(),
+                            value: "\"~/spiral\"".into(),
+                            ts: 0,
+                            cas: None,
+                        },
+                        crate::user_state::Upsert {
+                            key: "shell".into(),
+                            value: "\"/bin/bash\"".into(),
+                            ts: 0,
+                            cas: None,
+                        },
+                        crate::user_state::Upsert {
+                            key: "shell_integration".into(),
+                            value: "true".into(),
+                            ts: 0,
+                            cas: None,
+                        },
+                    ]),
+                ],
+            "the settings write carries the user-state write-through beside it"
         );
         assert_eq!(state.onboarding, None, "the flow is closed");
         assert_eq!(state.screen, Screen::WorkItems);
@@ -6668,11 +6876,21 @@ mod tests {
 
         assert_eq!(
             update(&mut state, Msg::OnboardingSkip),
-            vec![Effect::SaveSettings(Settings {
-                onboarding_done: true,
-                ..Settings::default()
-            })],
-            "skip keeps the defaults and only records that onboarding is done"
+            vec![
+                Effect::SaveSettings(Settings {
+                    onboarding_done: true,
+                    ..Settings::default()
+                }),
+                // The consent flag ships too (issue #297): a skip is a
+                // choice, so the backend records the flag.
+                Effect::SaveUserState(vec![crate::user_state::Upsert {
+                    key: "onboarding_done".into(),
+                    value: "true".into(),
+                    ts: 0,
+                    cas: None,
+                }]),
+            ],
+            "skip keeps the defaults and records only that onboarding is done"
         );
         assert_eq!(state.onboarding, None);
         assert_eq!(state.screen, Screen::WorkItems);

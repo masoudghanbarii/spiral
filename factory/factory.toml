@@ -861,6 +861,12 @@ reviewers = []
 # 69 panicking calls, the tests' verdicts and the edges' expectation
 # handlers together; every other limit is untouched.
 
+# issue #297: the persistent user-state store's contract tests and the
+# core protocol's fold verdicts raise the panicking_calls limit
+# 5251 -> 5301 (the HTTP round-trip tests' unwraps and the pure
+# merger's expectation handlers); every other limit is untouched.
+
+
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -869,8 +875,8 @@ limit = 62
 since = "2026-12-18T03:09:32Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5251
-since = "2026-12-18T03:09:32Z"
+limit = 5301
+since = "2026-12-18T04:55:29Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

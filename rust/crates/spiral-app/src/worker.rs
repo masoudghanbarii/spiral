@@ -35,6 +35,7 @@ use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ts_key, ItemRef, Span};
 use spiral_core::state::fold;
 use spiral_core::trigger_engine::TriggerRule;
+use spiral_core::user_state::{self, RemoteEntry, Upsert, UpsertAnswer, WriteOutcome};
 use spiral_exec::github::{GhCli, GhError, GitHub};
 use spiral_store::factory_files::load_factory;
 use spiral_store::run_logs::{
@@ -170,6 +171,23 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     .unwrap_or_default();
                 let _ = out.send(Msg::ProjectsFound(projects));
             }
+            // The user-state store (issue #297): the backend-
+            // authoritative preferences. The fetch answers the merge;
+            // the upserts answer the reconciliation. Both travel the
+            // manual-run road (a curl POST/GET against `spiral serve`),
+            // a server that is not up is simply no answer — the fold
+            // re-asks on its bounded cadence and parks its writes.
+            Effect::LoadUserState => {
+                if let Some(entries) = fetch_user_state(serve_base().as_str()) {
+                    let _ = out.send(Msg::UserStateLoaded(entries));
+                }
+            }
+            Effect::SaveUserState(upserts) => {
+                let outcomes = save_user_state(serve_base().as_str(), &upserts);
+                if !outcomes.is_empty() {
+                    let _ = out.send(Msg::UserStateSaved(outcomes));
+                }
+            }
             // The settings file is written on the window thread (the
             // shell's own carry of the fold's effect, issue #50): the
             // reader thread only ever reads, so this arm is a stop.
@@ -274,6 +292,158 @@ fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
             "spiral serve on {base} did not answer: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         )),
+    }
+}
+
+// -- The user-state store's client (issue #297) ----------------------------
+
+/// The user-state map for this identity (issue #297): the
+/// read-all GET of `GET /api/user_state?ns=app`, answered as the
+/// `Msg::UserStateLoaded` input. An unreachable `spiral serve` (or any
+/// non-2xx) is no answer at all — `None`, the fold re-asks on its
+/// bounded cadence — never an invented empty map.
+fn fetch_user_state(base: &str) -> Option<Vec<RemoteEntry>> {
+    let url = format!("{}/api/user_state?ns=app", base.trim_end_matches('/'));
+    let output = std::process::Command::new("curl")
+        .args(["-sS", "--max-time", "10", "-w", "\n%{http_code}", &url])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (body, code) = text.rsplit_once('\n')?;
+    user_state_answer(code.trim().parse::<u16>().ok()?, body)
+}
+
+/// The GET's (status, body) pair as the merge's input (issue #297).
+/// Pure, so the tests cover the shapes without a server. Only a
+/// well-formed 200 answers entries; anything else is no answer.
+fn user_state_answer(status: u16, body: &str) -> Option<Vec<RemoteEntry>> {
+    if status != 200 {
+        return None;
+    }
+    let value: spiral_core::serde_json::Value = spiral_core::serde_json::from_str(body).ok()?;
+    let entries = value.get("entries")?.as_array()?;
+    Some(
+        entries
+            .iter()
+            .map(|entry| RemoteEntry {
+                namespace: entry
+                    .get("namespace")
+                    .and_then(spiral_core::serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                key: entry
+                    .get("key")
+                    .and_then(spiral_core::serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                value: entry
+                    .get("value")
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "null".into()),
+                ts: entry
+                    .get("ts")
+                    .and_then(spiral_core::serde_json::Value::as_u64)
+                    .unwrap_or_default(),
+            })
+            .collect(),
+    )
+}
+
+/// The upserts' answers (issue #297): one POST per upsert against
+/// `POST /api/user_state`, each answered per the reconciliation. A
+/// `spiral serve` that is not up (or has no `curl` on PATH) is
+/// `UpsertAnswer::Busy` — the honest "no answer, retry" the queue is
+/// for.
+fn save_user_state(base: &str, upserts: &[Upsert]) -> Vec<WriteOutcome> {
+    upserts
+        .iter()
+        .map(|upsert| WriteOutcome {
+            write: upsert.clone(),
+            answer: save_one_user_state(base, upsert),
+        })
+        .collect()
+}
+
+/// One upsert's POST and its answer (issue #297).
+fn save_one_user_state(base: &str, upsert: &Upsert) -> UpsertAnswer {
+    let url = format!("{}/api/user_state", base.trim_end_matches('/'));
+    let value: spiral_core::serde_json::Value = spiral_core::serde_json::from_str(&upsert.value)
+        .unwrap_or(spiral_core::serde_json::Value::Null);
+    let mut body = spiral_core::serde_json::json!({
+        "namespace": user_state::APP_NAMESPACE,
+        "key": upsert.key,
+        "value": value,
+        "ts": upsert.ts,
+    });
+    if let Some(cas) = upsert.cas {
+        body["cas"] = spiral_core::serde_json::json!(cas);
+    }
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            &body.to_string(),
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        // No answer leaves the fold: a `Busy` parks the write in the
+        // offline queue for the bounded replay.
+        Err(_) => return UpsertAnswer::Busy,
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (response, code) = match text.rsplit_once('\n') {
+        Some((response, status)) => (response, status.trim().parse::<u16>().ok()),
+        None => (text.as_ref(), None),
+    };
+    user_state_upsert_answer(code, response)
+}
+
+/// The POST's (status, body) pair as the reconciliation's answer
+/// (issue #297). Pure, so the tests cover the shapes without a server.
+#[must_use]
+pub fn user_state_upsert_answer(code: Option<u16>, body: &str) -> UpsertAnswer {
+    if code.is_none() {
+        return UpsertAnswer::Busy;
+    }
+    let value: spiral_core::serde_json::Value =
+        spiral_core::serde_json::from_str(body).unwrap_or(spiral_core::serde_json::Value::Null);
+    let ts = || {
+        value
+            .get("ts")
+            .and_then(spiral_core::serde_json::Value::as_u64)
+    };
+    match code {
+        Some(200..=299) => UpsertAnswer::Written {
+            ts: ts().unwrap_or(0),
+        },
+        Some(409) => UpsertAnswer::Conflict {
+            ts: ts().unwrap_or(0),
+            value: value
+                .get("value")
+                .map(|value| {
+                    spiral_core::serde_json::to_string(value).unwrap_or_else(|_| "null".into())
+                })
+                .unwrap_or_else(|| "null".into()),
+        },
+        Some(503) => UpsertAnswer::Busy,
+        Some(_) => UpsertAnswer::Refused(
+            value
+                .get("error")
+                .and_then(spiral_core::serde_json::Value::as_str)
+                .unwrap_or("error")
+                .to_string(),
+        ),
+        None => UpsertAnswer::Busy,
     }
 }
 
@@ -879,6 +1049,83 @@ mod tests {
             "{words:?}"
         );
         assert!(!words.contains("xxxx"), "the fill stays out: {words:?}");
+    }
+
+    // -- The user-state client's answer shapes (issue #297) ------------
+
+    /// A 200 map answers its entries as the merge's input (issue #297):
+    /// every row's value kept as the exact JSON text the store stored.
+    #[test]
+    fn a_user_state_map_answers_its_entries() {
+        let entries = user_state_answer(
+            200,
+            r#"{"user":"dashboard","entries":[{"namespace":"app","key":"shell","value":"/bin/zsh","ts":42},
+                {"namespace":"dashboard","key":"other","value":true,"ts":7}]}"#,
+        )
+        .expect("a well-formed map answers");
+        assert_eq!(
+            entries,
+            vec![
+                RemoteEntry {
+                    namespace: "app".into(),
+                    key: "shell".into(),
+                    value: "\"/bin/zsh\"".into(),
+                    ts: 42,
+                },
+                RemoteEntry {
+                    namespace: "dashboard".into(),
+                    key: "other".into(),
+                    value: "true".into(),
+                    ts: 7,
+                },
+            ],
+            "values arrive as the exact JSON text, namespaces included"
+        );
+    }
+
+    /// Anything but a well-formed 200 is no answer (issue #297): an
+    /// unreachable serve or a busy store says nothing, so the fold
+    /// stays unfetched and re-asks on its cadence, never an invented
+    /// empty map overwriting the local cache.
+    #[test]
+    fn anything_but_a_well_formed_200_is_no_answer() {
+        assert!(user_state_answer(503, r#"{"error":"store_busy"}"#).is_none());
+        assert!(user_state_answer(500, "boom").is_none());
+        assert!(user_state_answer(200, "not json").is_none());
+        assert!(user_state_answer(200, r#"{"entries":5}"#).is_none());
+    }
+
+    /// The upsert's answer (issue #297): a written write carries the
+    /// backend's moment, a conflict its current entry, a busy store
+    /// and an unreachable one park, a refusal names the error.
+    #[test]
+    fn an_upsert_answer_kinds_itself() {
+        assert_eq!(
+            user_state_upsert_answer(Some(200), r#"{"ok":true,"ts":900}"#),
+            UpsertAnswer::Written { ts: 900 },
+        );
+        assert_eq!(
+            user_state_upsert_answer(
+                Some(409),
+                r#"{"ok":false,"error":"conflict","ts":800,"value":"older","message":"stale"}"#
+            ),
+            UpsertAnswer::Conflict {
+                ts: 800,
+                value: "\"older\"".into(),
+            },
+            "the conflict's stored value arrives as the exact JSON text"
+        );
+        assert_eq!(
+            user_state_upsert_answer(Some(503), r#"{"error":"store_busy"}"#),
+            UpsertAnswer::Busy,
+        );
+        // No status (curl's own failure, or a body that never carried
+        // the code): no answer.
+        assert_eq!(user_state_upsert_answer(None, ""), UpsertAnswer::Busy,);
+        assert!(matches!(
+            user_state_upsert_answer(Some(422), r#"{"error":"bad_key"}"#),
+            UpsertAnswer::Refused(reason) if reason == "bad_key"
+        ));
     }
 
     /// The store reads (issue #192): a missing `traces/` directory is
