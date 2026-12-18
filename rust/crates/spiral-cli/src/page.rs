@@ -44,6 +44,10 @@ timeline{font-size:11px}
 <h1>issue-agent — lifecycle</h1>
 <div class="sub">local · loopback 127.0.0.1 only · 5s while runs are active, backoff while idle · <span id="refreshed" aria-live="polite">—</span></div>
 <div id="warnbar"></div>
+<div class="sub" id="nav" style="margin-bottom:10px">
+<a href='#/runs' id="navRuns"><b>runs</b></a> · <a href='#/credentials' id="navCredentials"><b>credentials</b></a>
+</div>
+<div id="pageRuns">
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
 <h2>Work items</h2><div class="panel" id="workitems"></div>
@@ -73,6 +77,20 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
 <h2>Stream health</h2><div class="panel" id="stream"></div>
 <h2>Daemon</h2><div class="panel" id="daemon"></div>
+</div>
+<div id="pageCredentials" style="display:none">
+<h2>Provider credentials</h2><div class="panel" id="credRows"></div>
+<h2>Add credential</h2>
+<div class="panel" id="credAdd">
+<input id="credMember" placeholder="member (the account the key belongs to)">
+<input id="credProvider" placeholder="provider (openai, anthropic, …)">
+<input id="credSecret" type="password" placeholder="API key — sent once, sealed at rest, never shown again">
+<button class="rbtn" id="credAddBtn" type="button">add credential</button>
+<span class="dim" id="credMsg"></span>
+</div>
+<div class="dim" style="padding:4px 0">rotate seals a new version (old leases keep working);
+delete removes the at-rest record. every op is audited as a credential.* span in the trace store.</div>
+</div>
 <div class="sub" id="sources" style="margin-top:16px"></div>
 <script>
 const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;}[c]));
@@ -619,5 +637,64 @@ initArchiveEvents();
 pollScorecards();setInterval(pollScorecards,5000);
 pollMetrics();setInterval(pollMetrics,5000);
 pollPipelines();setInterval(pollPipelines,5000);
+// The credential-management console (issue #294): the list, the create
+// form, and the per-row rotate and delete. The route is the document
+// hash (#/runs default, #/credentials for this page) — both nav links
+// stay live whatever the current hash, so a redirect can never strand
+// the page: every path back is one click or one hash edit.
+function credRow(c){const cls=c.status==='active'?'ok':(c.status==='revoked'?'bad':'warn');
+return '<tr><td><code>'+esc(c.id)+'</code></td><td>'+esc(c.provider||'—')+'</td>'+
+'<td class="dim">'+esc(c.member||'—')+'</td><td>'+pill(cls,esc(c.status||'?'))+
+'</td><td>'+esc(c.version==null?'—':c.version)+'</td><td>'+shortIso(c.updated||c.created)+'</td>'+
+'<td><button class="rbtn" data-rotate="'+esc(c.id)+'" type="button" title="seal a new version">rotate</button>'+
+' <button class="rbtn" data-delete="'+esc(c.id)+'" type="button" title="remove the at-rest record">delete</button></td></tr>';}
+async function pollCreds(){try{const res=await fetch('/api/credentials',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);const d=await res.json();const el=document.getElementById('credRows');
+document.getElementById('credRows').innerHTML=(d.credentials||[]).length?'<table><tr><th>id</th><th>provider</th><th>member</th><th>status</th><th>version</th><th>updated</th><th>ops</th></tr>'+
+(d.credentials||[]).map(credRow).join('')+'</table>':'<span class="dim">no provider credentials yet — add one below or via `spiral credproxy add-token`</span>';}catch(e){
+document.getElementById('credRows').innerHTML='<span class="dim">credentials fetch failed: '+esc(String(e))+'</span>';}}
+function credMsg(text){document.getElementById('credMsg').textContent=text;}
+async function createCred(){const member=document.getElementById('credMember').value.trim();
+const provider=document.getElementById('credProvider').value.trim();
+const secret=document.getElementById('credSecret').value;
+if(!member||!provider||!secret){credMsg('member, provider and key are all required.');return;}
+document.getElementById('credSecret').value='';credMsg('sealing…');
+try{const res=await fetch('/api/credentials',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({member:member,provider:provider,secret:secret})});
+const data=await res.json().catch(function(){return null;});
+if(!res.ok){credMsg('refused ('+res.status+'): '+((data&&(data.message||data.error))||'HTTP '+res.status));}
+else{credMsg('credential '+((data||{}).credential||{}).id+' created — the key is sealed, never shown again.');
+document.getElementById('credMember').value='';document.getElementById('credProvider').value='';}
+}catch(e){credMsg('create failed: '+e);}
+pollCreds();}
+async function rotateCred(id){const secret=prompt('the new API key for '+id+' (the old version keeps serving pinned leases):');
+if(!secret)return;
+try{const res=await fetch('/api/credentials/'+encodeURIComponent(id)+'/rotate',
+{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({secret:secret})});
+const data=await res.json().catch(function(){return null;});
+if(!res.ok){alert('rotate refused ('+res.status+'): '+((data&&(data.message||data.error))||'HTTP '+res.status));}
+}catch(e){alert('rotate failed: '+e);}
+pollCreds();}
+async function deleteCred(id){if(!confirm('delete credential '+id+'? The at-rest record is removed — pinned runs lose their proxy.'))return;
+try{const res=await fetch('/api/credentials/'+encodeURIComponent(id)+'/delete',
+{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+const data=await res.json().catch(function(){return null;});
+if(!res.ok){alert('delete refused ('+res.status+'): '+((data&&(data.message||data.error))||'HTTP '+res.status));}
+}catch(e){alert('delete failed: '+e);}
+pollCreds();}
+function initCredEvents(){document.getElementById('credAddBtn').addEventListener('click',function(){createCred();});
+document.getElementById('credRows').addEventListener('click',function(e){const t=e.target;
+if(!t||!t.getAttribute)return;const rot=t.getAttribute('data-rotate');const del=t.getAttribute('data-delete');
+if(rot)rotateCred(rot);if(del)deleteCred(del);});}
+function applyRoute(){const hash=location.hash||'#/runs';
+const cred=hash==='#/credentials';
+document.getElementById('pageRuns').style.display=cred?'none':'';
+document.getElementById('pageCredentials').style.display=cred?'':'none';
+document.getElementById('navRuns').style.opacity=cred?'.55':'1';
+document.getElementById('navCredentials').style.opacity=cred?'1':'.55';
+if(cred)pollCreds();}
+window.addEventListener('hashchange',applyRoute);
+applyRoute();
+initCredEvents();
 </script></body></html>
 """#;

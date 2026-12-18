@@ -14,6 +14,7 @@ pub mod automation;
 pub mod batch;
 pub mod ci;
 pub mod connection_lifecycle;
+pub mod credential_api;
 pub mod credproxy;
 pub mod dora;
 pub mod experiment;

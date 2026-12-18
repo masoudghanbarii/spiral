@@ -22,10 +22,11 @@ use spiral_core::transcript::parse_transcript_line;
 use spiral_core::trigger_engine::{EventKind, HandoffPointer, TriggerAction, TriggerRule};
 use spiral_core::{
     app::{
-        detail, factory_view, glyph, update, AppState, Effect, FactoryView, Filter, InspectorTab,
-        MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PaletteState, PipelinesView,
-        ReactorHealth, RunTail, RunView, Screen, StateGroup, StreamHealth, Toast, TriggerDraft,
-        TriggersCounts, TriggersView,
+        detail, factory_view, glyph, update, AppState, CredentialDraft, CredentialRow,
+        CredentialsView, Effect, FactoryView, Filter, InspectorTab, MergeGateOutcome,
+        MergeGateRuleView, MergeGateView, Msg, PaletteState, PipelinesView, ReactorHealth, RunTail,
+        RunView, Screen, StateGroup, StreamHealth, Toast, TriggerDraft, TriggersCounts,
+        TriggersView,
     },
     dora::{DoraReport, DoraRow},
     factory::Factory,
@@ -144,6 +145,10 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         dora: None,
         integrations: None,
         trigger_draft: TriggerDraft::default(),
+        credentials: None,
+        credential_draft: CredentialDraft::default(),
+        credential_rotate_for: None,
+        credential_delete_for: None,
         toast: None,
         force_start_sent: None,
     }
@@ -2516,4 +2521,543 @@ fn a_named_log_whose_read_is_out_says_reading() {
     let harness = harness(state);
     harness
         .get_by_label_contains("Reading the failure log (20261201T093000Z-run11-spiral-i24.log)");
+}
+
+// ------------------------------------------ the credentials console (#294)
+
+/// One metadata row, as the worker's `read_credentials` would deliver
+/// it: no plaintext field exists to fill — the struct itself is the
+/// no-echo contract.
+fn credential_row(id: &str, provider: &str, member: &str, version: u64) -> CredentialRow {
+    CredentialRow {
+        id: id.into(),
+        provider: provider.into(),
+        member: member.into(),
+        status: "active".into(),
+        version,
+        updated: 1_700_000_000.0,
+    }
+}
+
+/// The credentials screen under one loaded row (the store present).
+fn credentials_state() -> AppState {
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Credentials;
+    state.credentials = Some(CredentialsView {
+        present: true,
+        rows: vec![credential_row("cred1", "openai", "member-a", 2)],
+    });
+    state
+}
+
+/// The credentials create form's three text inputs (member, provider,
+/// secret) — the screen's only text fields while no dialog shows, so
+/// the triggers suite's one-macro-many-indexes shape works here too.
+macro_rules! cred_input {
+    ($harness:expr, $index:expr) => {
+        $harness
+            .query_all(By::new().role(Role::TextInput))
+            .nth($index)
+            .unwrap_or_else(|| panic!("no {}th credential input", $index))
+    };
+}
+
+#[test]
+fn the_credentials_screen_lists_the_rows_and_the_add_form() {
+    let view = sized_harness(credentials_state(), egui::vec2(1024.0, 2400.0));
+
+    view.get_by_label("Provider credentials");
+    // The one row, metadata only: id, provider, member, status,
+    // version — and the per-row ops.
+    view.get_by_label("cred1");
+    view.get_by_label("openai");
+    view.get_by_label("member-a");
+    view.get_by_label("active");
+    view.get_by_label("rotate");
+    view.get_by_label("delete");
+    // The add form: its three fields and the submit.
+    view.get_by_label("Add credential");
+    view.get_by_label("add credential");
+    // No dialog is staged yet.
+    assert!(view.state().credential_rotate_for.is_none());
+    assert!(view.state().credential_delete_for.is_none());
+}
+
+#[test]
+fn the_credentials_screen_hints_before_the_read_and_when_empty() {
+    // The worker has not answered a first load: the screen says so.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Credentials;
+    let view = harness(state);
+    view.get_by_label("The credential store has not been read yet.");
+
+    // A read answered with no rows: the add-your-first hint, the
+    // credproxy CLI's road named beside the form.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Credentials;
+    state.credentials = Some(CredentialsView::default());
+    let view = harness(state);
+    view.get_by_label_contains("No provider credentials yet");
+    view.get_by_label_contains("spiral credproxy add-token");
+}
+
+#[test]
+fn clicking_credentials_in_the_sidebar_switches_the_screen() {
+    let mut view = harness(state_with(three_items(), None));
+
+    // The sidebar entry switches the central panel to the credentials.
+    view.get_by_label("Credentials").click();
+    view.run();
+
+    assert_eq!(view.state().screen, Screen::Credentials);
+    // The view arrives with the worker's load; until then the screen
+    // says so — the load itself is the screen's effect.
+    view.get_by_label("The credential store has not been read yet.");
+
+    // And with a view answered, the rows show (the flow the trigger
+    // screen's test walks too).
+    let mut state = state_with(three_items(), None);
+    update(&mut state, Msg::ShowScreen(Screen::Credentials));
+    update(
+        &mut state,
+        Msg::CredentialsLoaded(Ok(CredentialsView {
+            present: true,
+            rows: vec![credential_row("cred1", "openai", "member-a", 1)],
+        })),
+    );
+    let view = harness(state);
+    view.get_by_label("Provider credentials");
+    view.get_by_label("cred1");
+}
+
+#[test]
+fn the_credentials_flow_adds_rotates_and_deletes_through_the_fold() {
+    let mut state = credentials_state();
+
+    // The create: a full draft goes out as one CreateCredential
+    // effect, and the draft — the secret with it — empties with the
+    // submit. Nothing folds the secret back.
+    update(
+        &mut state,
+        Msg::SetCredentialDraft(CredentialDraft {
+            member: "member-b".into(),
+            provider: "anthropic".into(),
+            secret: "sk-live-CREATE-SECRET".into(),
+        }),
+    );
+    let effects = update(&mut state, Msg::SubmitCredentialDraft);
+    assert_eq!(
+        effects,
+        vec![Effect::CreateCredential {
+            member: "member-b".into(),
+            provider: "anthropic".into(),
+            secret: "sk-live-CREATE-SECRET".into(),
+        }]
+    );
+    assert!(
+        state.credential_draft.secret.is_empty(),
+        "the draft empties with the submit"
+    );
+    assert_eq!(
+        state.credentials.as_ref().unwrap().rows[0].version,
+        2,
+        "the view only moves with a loaded answer"
+    );
+
+    // An incomplete draft refuses on the form with the missing
+    // field's name — one toast, no effect.
+    update(
+        &mut state,
+        Msg::SetCredentialDraft(CredentialDraft {
+            member: "".into(),
+            provider: "openai".into(),
+            secret: "".into(),
+        }),
+    );
+    let effects = update(&mut state, Msg::SubmitCredentialDraft);
+    assert!(effects.is_empty());
+    assert_eq!(
+        state.toast.as_ref().expect("the refusal toast").text,
+        "the credential needs a member"
+    );
+
+    // The rotate: the row's button stages the dialog for its id; the
+    // submitted new key rides out and clears the staged dialog and the
+    // draft's secret.
+    let effects = update(&mut state, Msg::RotateCredential("cred1".into()));
+    assert!(effects.is_empty());
+    assert_eq!(state.credential_rotate_for.as_deref(), Some("cred1"));
+    update(
+        &mut state,
+        Msg::SetCredentialDraft(CredentialDraft {
+            member: "".into(),
+            provider: "".into(),
+            secret: "sk-live-ROTATED-SECRET".into(),
+        }),
+    );
+    let effects = update(&mut state, Msg::SubmitCredentialRotate);
+    assert_eq!(
+        effects,
+        vec![Effect::RotateCredential {
+            id: "cred1".into(),
+            secret: "sk-live-ROTATED-SECRET".into(),
+        }]
+    );
+    assert!(state.credential_rotate_for.is_none());
+    assert!(state.credential_draft.secret.is_empty());
+
+    // An empty new key refuses on the dialog and keeps it staged.
+    update(&mut state, Msg::RotateCredential("cred1".into()));
+    let effects = update(&mut state, Msg::SubmitCredentialRotate);
+    assert!(effects.is_empty());
+    assert_eq!(
+        state.toast.as_ref().expect("the refusal toast").text,
+        "a rotation needs the new key"
+    );
+    assert_eq!(state.credential_rotate_for.as_deref(), Some("cred1"));
+
+    // Cancel takes the dialog away; the delete stages its own
+    // confirmation (and moves any rotate dialog out of the way).
+    update(&mut state, Msg::CancelCredentialDialog);
+    assert!(state.credential_rotate_for.is_none());
+    assert!(state.credential_delete_for.is_none());
+    update(&mut state, Msg::DeleteCredential("cred1".into()));
+    assert_eq!(state.credential_delete_for.as_deref(), Some("cred1"));
+
+    // The confirmation sends the delete; the op's answer toasts and
+    // reloads the view — the one answer a failed op does not reload.
+    let effects = update(&mut state, Msg::ConfirmCredentialDelete);
+    assert_eq!(
+        effects,
+        vec![Effect::DeleteCredential { id: "cred1".into() }]
+    );
+    let effects = update(
+        &mut state,
+        Msg::CredentialOpFinished(Ok("Credential cred1 deleted.".into())),
+    );
+    assert_eq!(effects, vec![Effect::LoadCredentials]);
+    assert_eq!(
+        state.toast.as_ref().expect("the success toast").text,
+        "Credential cred1 deleted."
+    );
+    assert!(state.credential_delete_for.is_none());
+
+    // A failed op carries the endpoint's words as an error toast and
+    // rides no reload: the screen keeps the view it showed.
+    let effects = update(
+        &mut state,
+        Msg::CredentialOpFinished(Err("insufficient_scope".into())),
+    );
+    assert!(effects.is_empty());
+    let toast = state.toast.as_ref().expect("the failure toast");
+    assert!(!toast.ok && toast.text == "insufficient_scope");
+}
+
+#[test]
+fn the_credentials_form_types_and_submits_in_the_tree() {
+    use egui::accesskit::Role;
+    let mut harness = harness(credentials_state());
+
+    // The three fields take the strokes: member and provider as plain
+    // inputs, the secret as the screen's one password input — the
+    // accessibility tree shows the field, not the key.
+    cred_input!(&harness, 0).focus();
+    harness.run();
+    cred_input!(&harness, 0).type_text("member-b");
+    harness.run();
+    cred_input!(&harness, 1).focus();
+    harness.run();
+    cred_input!(&harness, 1).type_text("anthropic");
+    harness.run();
+    let secret = harness
+        .query_all(By::new().role(Role::PasswordInput))
+        .next()
+        .expect("the secret paints as a password input");
+    secret.focus();
+    harness.run();
+    let secret = harness
+        .query_all(By::new().role(Role::PasswordInput))
+        .next()
+        .expect("the secret paints as a password input");
+    secret.type_text("sk-live-FORM-SECRET");
+    harness.run();
+
+    // The submit folds to the create — the draft (the secret with it)
+    // is already gone from the state the next paint reads.
+    harness.get_by_label("add credential").click();
+    harness.run();
+    assert!(
+        harness.state().credential_draft.secret.is_empty(),
+        "the submitted secret empties from the draft"
+    );
+}
+
+#[test]
+fn the_row_buttons_stage_their_dialogs_in_the_tree() {
+    // Rotate: the row's small button opens the staged window; the
+    // cancel takes it away again.
+    let mut view = harness(credentials_state());
+    view.get_by_label("rotate").click();
+    view.run();
+    assert_eq!(view.state().credential_rotate_for.as_deref(), Some("cred1"));
+    view.get_by_label("Rotate credential cred1");
+    view.get_by_label("seal new version");
+    view.get_by_label("cancel").click();
+    view.run();
+    assert!(view.state().credential_rotate_for.is_none());
+
+    // Delete: its own window, worded as the confirmation it is.
+    let mut view = harness(credentials_state());
+    view.get_by_label("delete").click();
+    view.run();
+    assert_eq!(view.state().credential_delete_for.as_deref(), Some("cred1"));
+    view.get_by_label("Delete credential cred1");
+    view.get_by_label("delete credential");
+    view.get_by_label_contains("pinned runs lose their proxy");
+}
+
+#[test]
+fn the_palette_reaches_the_credentials_console() {
+    // A loaded view so the rotate command has a row to stage for.
+    let mut first = harness(credentials_state());
+
+    // Cmd+K, then "rotate": the one rotate command narrows alone.
+    first.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    first.run();
+    palette_field(&first).type_text("rotate");
+    first.run();
+    assert_eq!(
+        first
+            .query_all(By::new().label_contains("Rotate credential: seal a new provider key"))
+            .count(),
+        1,
+        "the rotate command matches the query"
+    );
+
+    // Running it opens the credentials screen and stages the first
+    // row's rotate dialog — the operator's road needs no click on a
+    // row button first.
+    first.key_press(egui::Key::Enter);
+    first.run();
+    assert_eq!(first.state().screen, Screen::Credentials);
+    assert_eq!(
+        first.state().credential_rotate_for.as_deref(),
+        Some("cred1")
+    );
+    first.get_by_label("Rotate credential cred1");
+
+    // The management command lists too — the "keys" word in its title.
+    let mut second = harness(credentials_state());
+    second.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    second.run();
+    palette_field(&second).type_text("keys");
+    second.run();
+    assert_eq!(
+        second
+            .query_all(By::new().label_contains("Manage credentials (provider keys)"))
+            .count(),
+        1,
+        "the manage command matches the keys word"
+    );
+    second.key_press(egui::Key::Enter);
+    second.run();
+    assert_eq!(second.state().screen, Screen::Credentials);
+    assert!(
+        second.state().credential_rotate_for.is_none(),
+        "the manage command stages nothing"
+    );
+}
+
+// --------------------------------------------------- the worker's reads
+
+/// A temporary home the credential store writes into, removed on drop.
+struct TempHome(std::path::PathBuf);
+
+impl TempHome {
+    fn new(tag: &str) -> TempHome {
+        let base = std::env::temp_dir().join(format!(
+            "spiral-ui-credentials-{}-{tag}",
+            std::process::id() as u64 + ui_home_suffix()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        TempHome(base)
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A per-construction suffix so parallel tests never share a home.
+fn ui_home_suffix() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0)
+}
+
+/// `read_credentials` (issue #294): a home with no store yet answers
+/// the empty view; a store answers its metadata rows in store order —
+/// and the read neither echoes the plaintext nor touches it: the
+/// struct's fields are the contract, and the file's bytes prove the
+/// tokens were only ever sealed.
+#[test]
+fn read_credentials_answers_metadata_rows_for_the_store_and_empty_without_one() {
+    use spiral_store::credentials::{CredentialStore, KeySource};
+
+    let home = TempHome::new("read");
+    // No store file yet: the empty view, `present: false`.
+    let view = worker::read_credentials(&home.0).expect("the empty view");
+    assert!(!view.present);
+    assert!(view.rows.is_empty());
+
+    // Two credentials sealed into the store.
+    const TOKEN_A: &str = "sk-live-READ-SECRET-ONE";
+    const TOKEN_B: &str = "sk-live-READ-SECRET-TWO";
+    let key = KeySource::Key([7u8; 32]);
+    let store_file = spiral_store::credentials::store_path(&home.0);
+    let mut store = CredentialStore::open(&store_file).expect("the store opens");
+    let id_a = store
+        .add_credential("member-a", "openai", TOKEN_A, &key, 100.0)
+        .expect("the first credential seals");
+    let id_b = store
+        .add_credential("member-b", "anthropic", TOKEN_B, &key, 200.0)
+        .expect("the second credential seals");
+
+    // The read: present, both rows in store order, metadata only.
+    let view = worker::read_credentials(&home.0).expect("the read");
+    assert!(view.present);
+    assert_eq!(view.rows.len(), 2);
+    let first = &view.rows[0];
+    assert_eq!(first.id, id_a);
+    assert_eq!(first.provider, "openai");
+    assert_eq!(first.member, "member-a");
+    assert_eq!(first.status, "active");
+    assert_eq!(first.version, 1);
+    assert_eq!(view.rows[1].id, id_b);
+    assert_eq!(view.rows[1].provider, "anthropic");
+
+    // The rows never carry the tokens — the debug dump is the widest
+    // surface the view has, and it shows neither.
+    let dumped = format!("{view:?}");
+    assert!(
+        !dumped.contains(TOKEN_A) && !dumped.contains(TOKEN_B),
+        "the view leaks a token: {dumped}"
+    );
+    // And the store file on disk carries neither in plaintext.
+    let bytes = std::fs::read(&store_file).expect("the store file");
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    assert!(!text.contains(TOKEN_A) && !text.contains(TOKEN_B));
+}
+
+#[test]
+fn read_credentials_answers_an_unreadable_store_as_its_error() {
+    let home = TempHome::new("broken");
+    // A directory where the store file belongs: the open fails, the
+    // read answers Err with its words — the fold keeps the last view.
+    let path = spiral_store::credentials::store_path(&home.0);
+    std::fs::create_dir_all(&path).expect("a directory in the store file's place");
+    let answer = worker::read_credentials(&home.0);
+    assert!(answer.is_err(), "a directory is not a store: {answer:?}");
+}
+
+#[test]
+fn the_credential_ops_answer_the_toasts_words_both_ways() {
+    // The create's success names the credential; a body without an id
+    // falls back to "the new".
+    assert_eq!(
+        worker::credential_created_answer(201, r#"{"ok":true,"credential":{"id":"cred7"}}"#)
+            .expect("201 answers Ok"),
+        "Credential cred7 created — the key is sealed, never shown again."
+    );
+    assert_eq!(
+        worker::credential_created_answer(201, "{}").expect("201 answers Ok"),
+        "Credential the new created — the key is sealed, never shown again."
+    );
+
+    // Every other status carries the endpoint's own `message`, a body
+    // without one falls back to the bare status.
+    assert_eq!(
+        worker::credential_created_answer(
+            500,
+            r#"{"error":"master_key","message":"no master key is configured"}"#
+        )
+        .expect_err("a non-201 is a refusal"),
+        "no master key is configured"
+    );
+    assert_eq!(
+        worker::credential_created_answer(403, "{}").expect_err("a bare body still refuses"),
+        "the serve process refused the credential op (403)"
+    );
+
+    // The rotate's success names the credential and its sealed version;
+    // the delete's names the removed one.
+    assert_eq!(
+        worker::credential_rotated_answer(200, r#"{"credential":{"version":3}}"#, "cred7")
+            .expect("200 answers Ok"),
+        "Credential cred7 rotated — version 3 sealed."
+    );
+    assert_eq!(
+        worker::credential_rotated_answer(404, r#"{"message":"not_found"}"#, "cred7")
+            .expect_err("a non-200 is a refusal"),
+        "not_found"
+    );
+    assert_eq!(
+        worker::credential_deleted_answer(200, r#"{"deleted":"cred7"}"#, "cred7")
+            .expect("200 answers Ok"),
+        "Credential cred7 deleted."
+    );
+
+    // The bodies' escapes: the secret rides once, properly quoted.
+    assert_eq!(worker::json_string("sk-\"tok\""), r#""sk-\"tok\"""#);
+    assert_eq!(worker::url_encode("cred 7/x"), "cred%207%2Fx");
+    assert_eq!(worker::url_encode("cred7~_-.9"), "cred7~_-.9");
+}
+
+/// The credentials add form's field roles (issue #294): the member and
+/// provider are plain text inputs, the secret is the screen's one
+/// password input, and the strokes fold into the draft. The secret's
+/// only durable residence is the draft — the `CredentialsView` the
+/// loads answer is metadata-only by construction (no field to hold a
+/// secret), so once submitted, nowhere but the operator's own paste
+/// buffer remembers it.
+#[test]
+fn the_credentials_form_fields_paint_their_roles() {
+    use egui::accesskit::Role;
+    let mut view = harness(credentials_state());
+
+    // Exactly one password input (the secret) against two plain ones
+    // (member, provider) — the shape a screen reader walks.
+    let password = view
+        .query_all(By::new().role(Role::PasswordInput))
+        .next()
+        .expect("the secret paints as a password input");
+    assert_eq!(
+        view.query_all(By::new().role(Role::TextInput)).count(),
+        2,
+        "member and provider are the plain inputs"
+    );
+    password.focus();
+    view.run();
+    view.query_all(By::new().role(Role::PasswordInput))
+        .next()
+        .expect("the secret paints as a password input")
+        .type_text("sk-live-ROLE-SECRET");
+    view.run();
+    assert_eq!(
+        view.state().credential_draft.secret,
+        "sk-live-ROLE-SECRET",
+        "the strokes fold into the draft"
+    );
+
+    // The loaded view the tree reads beside the form is metadata —
+    // its debug dump (the widest surface it has) carries no secret.
+    let dumped = format!("{:?}", view.state().credentials);
+    assert!(
+        !dumped.contains("sk-live-ROLE-SECRET"),
+        "the view carries a secret: {dumped}"
+    );
 }

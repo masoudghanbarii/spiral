@@ -479,6 +479,13 @@ reviewers = []
 # runner's deny/allow/unverified/inert verdicts add 34 panicking calls
 # (test verdicts only; the production paths answer words, enums and
 # Result, never a panic). Every other limit is untouched.
+# issue #294: the ratchet moves for the provider-credential management
+# UI — the credential store's delete metadata regressions add 8
+# panicking calls (test verdicts and the one `as_array_mut().unwrap()`
+# delete splice in the store write, never on a read), and the
+# credentials' contract suites (server round trips, the authz matrix,
+# the console's UI and worker tests) add 43 more — fixtures and
+# verdicts only; every other limit is untouched.
 
 
 
@@ -853,8 +860,8 @@ limit = 62
 since = "2026-12-17T21:51:52Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5155
-since = "2026-12-17T21:51:52Z"
+limit = 5206
+since = "2026-12-18T00:00:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

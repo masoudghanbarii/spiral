@@ -1150,6 +1150,76 @@ impl CredentialStore {
         )
     }
 
+    /// The metadata rows of every credential, document order — the
+    /// management UI's list (issue #294). Each row carries only the
+    /// plaintext-safe surface (id, member, provider, status, the
+    /// timestamps and the version count): the sealed bytes, the nonce
+    /// and the tag are never copied here, so a caller that serialises
+    /// the rows cannot leak key material it cannot open.
+    pub fn list_credentials(&self) -> Vec<Value> {
+        self.doc["credentials"]
+            .as_array()
+            .map(|creds| {
+                creds
+                    .iter()
+                    .map(|cred| {
+                        json!({
+                            "id": cred["id"],
+                            "member": cred["member"],
+                            "provider": cred["provider"],
+                            "status": cred["status"],
+                            "created": cred["created"],
+                            "updated": cred["updated"],
+                            "version": cred["versions"]
+                                .as_array()
+                                .and_then(|v| v.last())
+                                .and_then(|last| last["version"].as_u64())
+                                .unwrap_or(0),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// One credential's metadata row (`None` for an unknown id) — the
+    /// same plaintext-safe shape [`list_credentials`] returns.
+    pub fn credential_meta(&self, credential_id: &str) -> Option<Value> {
+        self.list_credentials()
+            .into_iter()
+            .find(|cred| cred["id"].as_str() == Some(credential_id))
+    }
+
+    /// Delete a credential: the at-rest record goes away whole — the
+    /// sealed versions included, unlike a revoke which keeps them —
+    /// and every still-open lease is reclaimed first (the same drain
+    /// the revoke runs). `NotFound` for an unknown id.
+    pub fn delete_credential(
+        &mut self,
+        credential_id: &str,
+        now: f64,
+    ) -> Result<DrainReport, CredError> {
+        // Fail before any effect when the id is unknown: the metadata
+        // read is the existence check (no master key needed for it).
+        if self.credential(credential_id).is_err() {
+            return Err(CredError::NotFound("credential"));
+        }
+        let drain = self.revoke_credential(credential_id, now)?;
+        self.doc["credentials"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|cred| cred["id"].as_str() != Some(credential_id));
+        // The revoke's statuses ride the record only; with the record
+        // gone, its index entries are stale — drop them too.
+        if let Some(index) = self.doc.get_mut("active_by_credential") {
+            if let Some(obj) = index.as_object_mut() {
+                obj.remove(credential_id);
+            }
+        }
+        self.persist()?;
+        Ok(drain)
+    }
+
     /// The in-memory document (the tests read the encrypted bytes off
     /// disk for the plaintext regressions, not this).
     pub fn document(&self) -> &Value {

@@ -4156,3 +4156,275 @@ fn the_plugin_denial_detail_reaches_the_board_json_untruncated() {
     assert!(text.contains("END-#293"), "the tag survived the fold");
     let _ = std::fs::remove_dir_all(std::path::Path::new(&home));
 }
+
+// ------------------------------------------------- credential routes (#294)
+
+/// The credential routes' env setup locks the master-key environment
+/// for the whole test body (the variables are process-global; the
+/// contract tests run in parallel threads).
+static KEY_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// One master key file under `path`, removed on drop — the env var
+/// names the file, the store derives from hashing it like the
+/// credproxy CLI does.
+struct KeyFile(std::path::PathBuf);
+
+impl KeyFile {
+    fn at(base: &str, seed: &str) -> KeyFile {
+        let path = std::path::PathBuf::from(base).join(format!("master-key-{seed}"));
+        std::fs::write(&path, format!("spiral-test-master-{seed}\n")).unwrap();
+        KeyFile(path)
+    }
+}
+
+impl Drop for KeyFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The credential routes' payloads with the response envelope (issue
+/// #292) taken off — the envelope is the transport's; the credential
+/// assertions care about the records, not the stamp.
+fn unsealed(payload: Value) -> Value {
+    let mut exposed = payload;
+    if let Value::Object(fields) = &mut exposed {
+        fields.remove("schema_version");
+    }
+    exposed
+}
+
+/// The provider-credential routes' full round trip (issue #294): the
+/// create seals the secret (the plaintext never leaves the request —
+/// not in any response, not in the store file), the list and the read
+/// answer metadata only, the rotate bumps the version, the delete
+/// removes the record (the on-disk check: the record is gone whole,
+/// unlike the revoke which keeps the sealed versions), and every
+/// lifecycle op appends its `credential.*` span to the same home's
+/// trace store.
+#[test]
+fn test_credential_api_round_trip_seals_and_audits() {
+    let _env = KEY_ENV_LOCK.lock().unwrap();
+    let base = tmp_path("credential-api");
+    std::fs::create_dir_all(&base).unwrap();
+    let home = format!("{base}/spiral-home");
+    let key = KeyFile::at(&base, "roundtrip");
+    std::env::set_var("SPIRAL_CREDPROXY_KEY_FILE", &key.0);
+
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The empty store lists as a 200 with no rows.
+    let (status, body, headers) = get(port, "/api/credentials");
+    assert_eq!(status, 200, "list: {}", String::from_utf8_lossy(&body));
+    assert!(headers["content-type"].starts_with("application/json"));
+    assert_eq!(
+        unsealed(serde_json::from_slice::<Value>(&body).unwrap()),
+        serde_json::json!({"ok": true, "credentials": []})
+    );
+
+    // The create: 201, metadata only, the plaintext appears nowhere.
+    const SECRET_A: &str = "sk-live-ROUNDTRIP-SECRET-ONE";
+    let (status, body, _) = post(
+        port,
+        "/api/credentials",
+        format!(r#"{{"member":"member-a","provider":"openai","secret":"{SECRET_A}"}}"#).as_bytes(),
+    );
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&body));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    let credential_id = payload["credential"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        payload["credential"]["provider"],
+        serde_json::json!("openai")
+    );
+    assert_eq!(
+        payload["credential"]["member"],
+        serde_json::json!("member-a")
+    );
+    assert_eq!(payload["credential"]["status"], serde_json::json!("active"));
+    assert_eq!(payload["credential"]["version"], serde_json::json!(1));
+    assert!(
+        !String::from_utf8_lossy(&body).contains(SECRET_A),
+        "the create response carries the plaintext: {body:?}"
+    );
+
+    // The get-by-id: the same metadata; an unknown id is a named 404.
+    let (status, body, _) = get(port, &format!("/api/credentials/{credential_id}"));
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        payload["credential"]["id"],
+        serde_json::json!(credential_id)
+    );
+    let (status, body, _) = get(port, "/api/credentials/cred-unknown");
+    assert_eq!(status, 404);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["error"],
+        serde_json::json!("not_found")
+    );
+
+    // The rotate: the version bumps to 2, the new secret stays sealed.
+    const SECRET_B: &str = "sk-live-ROUNDTRIP-SECRET-TWO";
+    let (status, body, _) = post(
+        port,
+        &format!("/api/credentials/{credential_id}/rotate"),
+        format!(r#"{{"secret":"{SECRET_B}"}}"#).as_bytes(),
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["credential"]["version"], serde_json::json!(2));
+    let dumped = String::from_utf8_lossy(&body).to_string();
+    assert!(!dumped.contains(SECRET_A) && !dumped.contains(SECRET_B));
+    let (status, body, _) = post(
+        port,
+        "/api/credentials/cred-unknown/rotate",
+        br#"{"secret":"x"}"#.to_vec().as_slice(),
+    );
+    assert_eq!(status, 404, "{}", String::from_utf8_lossy(&body));
+
+    // The delete: the record leaves the store whole — the on-disk file
+    // carries no sealed bytes of it either way (both secrets were
+    // sealed under this master key, so a plaintext scan over the file
+    // must find nothing of either token).
+    let (status, body, _) = post(
+        port,
+        &format!("/api/credentials/{credential_id}/delete"),
+        b"{}".to_vec().as_slice(),
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        unsealed(serde_json::from_slice::<Value>(&body).unwrap()),
+        serde_json::json!({"ok": true, "deleted": credential_id})
+    );
+    let (status, _, _) = get(port, &format!("/api/credentials/{credential_id}"));
+    assert_eq!(status, 404, "the deleted credential still reads");
+    let (status, body, _) = get(port, "/api/credentials");
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["credentials"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+
+    // The store file itself: no plaintext, the credentials table gone.
+    let store_bytes = std::fs::read(format!("{home}/credproxy/credentials.json"))
+        .expect("the store file the opens wrote");
+    let store_text = String::from_utf8_lossy(&store_bytes).to_string();
+    assert!(!store_text.contains(SECRET_A) && !store_text.contains(SECRET_B));
+    assert!(
+        !store_text.contains(&credential_id),
+        "the deleted record rides the file: {store_text}"
+    );
+
+    // The audit trail (issue #294): the trace store of the same home
+    // holds one span per op — created, rotated, deleted — each
+    // attributing the credential id, the provider and the member, and
+    // never the plaintext.
+    let trace_store = spiral_store::trace::TraceStore::open(&home).unwrap();
+    let spans = trace_store.fleet_spans();
+    let kinds: Vec<&str> = spans.iter().map(|s| s.kind.as_str()).collect();
+    for kind in [
+        "credential.created",
+        "credential.rotated",
+        "credential.deleted",
+    ] {
+        assert!(kinds.contains(&kind), "no {kind} span: {kinds:?}");
+    }
+    let created = spans
+        .iter()
+        .find(|s| s.kind == "credential.created")
+        .expect("the created span");
+    assert_eq!(
+        created.attrs["credential_id"],
+        serde_json::json!(credential_id)
+    );
+    assert_eq!(created.attrs["provider"], serde_json::json!("openai"));
+    assert_eq!(created.attrs["member"], serde_json::json!("member-a"));
+    assert_eq!(created.stage, spiral_core::span::Stage::Run);
+    let dropped = spans
+        .iter()
+        .map(|s| s.attrs.clone())
+        .collect::<Vec<_>>()
+        .iter()
+        .any(|a| {
+            serde_json::to_string(a)
+                .unwrap()
+                .contains("sk-live-ROUNDTRIP")
+        });
+    assert!(!dropped, "a span attribute carries a plaintext token");
+
+    std::env::remove_var("SPIRAL_CREDPROXY_KEY_FILE");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The writes refuse with a named error when no master key is set —
+/// the reads never need one (issue #294).
+#[test]
+fn test_credential_writes_refuse_without_a_master_key() {
+    let _env = KEY_ENV_LOCK.lock().unwrap();
+    let base = tmp_path("credential-nokey");
+    std::fs::create_dir_all(&base).unwrap();
+    let home = format!("{base}/spiral-home");
+    std::env::remove_var("SPIRAL_CREDPROXY_KEY_FILE");
+    std::env::remove_var("SPIRAL_CREDPROXY_KEY");
+
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = post(
+        port,
+        "/api/credentials",
+        br#"{"member":"m","provider":"openai","secret":"sk-x"}"#,
+    );
+    assert_eq!(status, 500, "{}", String::from_utf8_lossy(&body));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("master_key"));
+    // The reads still answer: no master key is needed to list.
+    let (status, body, _) = get(port, "/api/credentials");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        unsealed(serde_json::from_slice::<Value>(&body).unwrap()),
+        serde_json::json!({"ok": true, "credentials": []})
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The dashboard's single-file page ships the credentials console
+/// (issue #294): the nav link, the section, the create form and the
+/// per-row ops are all in the served HTML — and the page still holds
+/// no raw-string killer (a `"` immediately before `#` would close the
+/// `r#"""` literal at compile time, so the marker checks also guard
+/// the one lexer rule the file lives by).
+#[test]
+fn test_dashboard_page_ships_the_credentials_console() {
+    let page = spiral_cli::page::PAGE;
+    for marker in [
+        "href='#/credentials'",
+        "id=\"navCredentials\"",
+        "id=\"pageCredentials\"",
+        "id=\"credRows\"",
+        "id=\"credMember\"",
+        "id=\"credProvider\"",
+        "id=\"credSecret\"",
+        "id=\"credAddBtn\"",
+        "pollCreds()",
+        "/api/credentials",
+    ] {
+        assert!(page.contains(marker), "the page misses {marker}");
+    }
+    // The secret input never echoes: the page's own create path sends
+    // the key once and blanks the field.
+    assert!(page.contains("credSecret')\n.value=''") || page.contains("type=\"password\""));
+    // The runs page and the credentials page share the one dashboard:
+    // the hash router shows one and hides the other.
+    assert!(page.contains("applyRoute()"));
+}

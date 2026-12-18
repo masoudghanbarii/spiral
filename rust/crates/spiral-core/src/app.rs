@@ -1393,6 +1393,35 @@ pub fn commands() -> Vec<Command> {
             needs_item: false,
             needs_text: false,
         },
+        // The credentials console (issue #294): management reachable
+        // from the palette as well as the sidebar — the titles carry
+        // the words ("credential", "rotate", "key", "provider") the
+        // palette search finds, so a leaked key is one "rotate"
+        // away from being replaced without the raw API.
+        Command {
+            id: "show_credentials",
+            title: "Manage credentials (provider keys)",
+            needs_item: false,
+            needs_text: false,
+        },
+        Command {
+            id: "add_credential",
+            title: "Add credential: connect a provider key",
+            needs_item: false,
+            needs_text: false,
+        },
+        Command {
+            id: "rotate_credential",
+            title: "Rotate credential: seal a new provider key",
+            needs_item: false,
+            needs_text: false,
+        },
+        Command {
+            id: "delete_credential",
+            title: "Delete credential: revoke a provider key",
+            needs_item: false,
+            needs_text: false,
+        },
     ]
 }
 
@@ -1514,6 +1543,11 @@ pub enum Screen {
     /// iterative pipeline definitions, the live loop folds the trace
     /// holds, and the JSON form the operator stores a definition with.
     Pipelines,
+    /// The provider-credential management view (issue #294): the
+    /// credentials table (provider, status, version, last update), the
+    /// add-credential form, and the per-row rotate and delete — the
+    /// lifecycle ops audited as `credential.*` spans.
+    Credentials,
 }
 
 /// The merge-gate screen's rule row (issue #235): core's copy of the
@@ -1642,6 +1676,55 @@ pub struct PipelinesView {
     pub loops: Vec<LiveLoop>,
 }
 
+/// One credential row of the credentials screen (issue #294): the
+/// metadata only, exactly what the JSON API answers — never the
+/// secret, never the sealed bytes (the screen cannot show what it is
+/// never handed).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CredentialRow {
+    /// The credential id (`cred1`, …), the store's own.
+    pub id: String,
+    /// The member the key belongs to (the account).
+    pub member: String,
+    /// The provider (`openai`, `anthropic`, …).
+    pub provider: String,
+    /// `active` or `revoked` — the store status.
+    pub status: String,
+    /// The current version (a rotation bumps it).
+    pub version: u64,
+    /// The last update (`created` or `updated`), unix seconds.
+    pub updated: f64,
+}
+
+/// The credentials screen's data (issue #294): what a
+/// `Msg::CredentialsLoaded` delivered — the metadata rows in store
+/// order and the artifact's presence. Core's own shape, so the paint
+/// never sees the store's file types.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CredentialsView {
+    /// Whether the store home holds the credential store file (the
+    /// first add writes it). A home without it shows the setup hint.
+    pub present: bool,
+    /// The metadata rows in store order.
+    pub rows: Vec<CredentialRow>,
+}
+
+/// The add-credential draft (issue #294): the member, the provider and
+/// the secret the operator typed. Validation happens exactly once, in
+/// the fold's submit — every field present and non-empty — and a
+/// failure comes back as a toast, never as a cleared form.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CredentialDraft {
+    /// The member the key belongs to (the account).
+    pub member: String,
+    /// The provider the key serves (`openai`, …).
+    pub provider: String,
+    /// The key itself. Sent once to the store's seal; the draft is
+    /// emptied on submit and on success the screen's view carries only
+    /// metadata.
+    pub secret: String,
+}
+
 /// Everything the app window shows (ADR-0001 A1 → A2). The pure fold of
 /// all messages this session received; the fold [`update`] owns.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1725,6 +1808,25 @@ pub struct AppState {
     /// The integrations view (issue #209), once `Msg::IntegrationsLoaded`
     /// delivered it; `None` until the first load — the screen says so.
     pub integrations: Option<IntegrationsView>,
+    /// The credentials view (issue #294), once `Msg::CredentialsLoaded`
+    /// delivered it; `None` until the first load — the screen says so.
+    pub credentials: Option<CredentialsView>,
+    /// The credentials screen's add-credential draft (issue #294): what
+    /// the operator has typed so far. The secret lives here only while
+    /// the form holds it — a submit that validates sends it out as
+    /// `Effect::CreateCredential` and empties the draft, and the
+    /// fold's answer never puts it back.
+    pub credential_draft: CredentialDraft,
+    /// The row a rotate dialog is staged for (issue #294): the
+    /// credential id. `None` while no dialog shows; the dialog's new
+    /// secret rides the credential draft's `secret` field.
+    pub credential_rotate_for: Option<String>,
+    /// The row a delete confirmation is staged for (issue #294): the
+    /// fold arms it on the row's delete button and the operator's
+    /// confirmation sends `Effect::DeleteCredential`; `None` while no
+    /// confirmation shows.
+    pub credential_delete_for: Option<String>,
+
     /// The selected item's manual-run press (issue #141), still in its
     /// brief confirmation window: the item pressed and the tick it was
     /// pressed at. The button pulses for [`FORCE_START_ACK_SECONDS`]
@@ -1903,6 +2005,41 @@ pub enum Msg {
     /// `Effect::StorePipeline`/`Effect::DeletePipeline` finished: the
     /// toast's words both ways, then a fresh `Effect::LoadPipelines`.
     PipelinesWritten(Result<String, String>),
+    // -- Provider credentials (issue #294) --------------------------------
+    /// `Effect::LoadCredentials` finished: the credentials view, or the
+    /// read error the screen shows.
+    CredentialsLoaded(Result<CredentialsView, String>),
+    /// The operator typed into the credentials screen's add form: the
+    /// whole draft, replaced.
+    SetCredentialDraft(CredentialDraft),
+    /// The operator submitted the add form: the fold validates that
+    /// member, provider and secret are all present; an invalid draft
+    /// stays on the form as a toast, a valid one goes out as
+    /// `Effect::CreateCredential` and the form empties.
+    SubmitCredentialDraft,
+    /// The operator clicked a row's rotate (issue #294): the rotate
+    /// dialog stages for that id — its new secret goes out as
+    /// `Effect::RotateCredential` once submitted.
+    RotateCredential(String),
+    /// The operator confirmed the rotate dialog: the fold requires a
+    /// non-empty secret, then `Effect::RotateCredential` goes out and
+    /// the dialog closes.
+    SubmitCredentialRotate,
+    /// The operator clicked a row's delete (issue #294): the delete
+    /// confirmation stages for that id; the folded confirm sends
+    /// `Effect::DeleteCredential`.
+    DeleteCredential(String),
+    /// The operator confirmed the delete dialog: `Effect::DeleteCredential`
+    /// goes out and the confirmation closes.
+    ConfirmCredentialDelete,
+    /// The operator dismissed the staged rotate or delete dialog
+    /// without acting.
+    CancelCredentialDialog,
+    /// `Effect::CreateCredential`/`Effect::RotateCredential`/
+    /// `Effect::DeleteCredential` finished: the toast's words both
+    /// ways, then a fresh `Effect::LoadCredentials`.
+    CredentialOpFinished(Result<String, String>),
+
     /// The operator pressed the manual-run button (issue #141): the
     /// fold checks the same `force_start::status` the button renders
     /// from and lets only an allowed press out, as
@@ -2019,6 +2156,30 @@ pub enum Effect {
     /// Delete one pipeline definition by name (issue #206), answered
     /// with `Msg::PipelinesWritten`.
     DeletePipeline(String),
+    // -- Provider credentials (issue #294). The reads go straight to
+    // -- the credential store artifact (configuration, like the
+    // -- trigger rules); the writes go the manual-run road (issue
+    // -- #141): a `curl` POST against the serve process's JSON API, so
+    // -- the app itself never writes a store file (ADR-0001 D15) while
+    // -- every lifecycle op still gains its `credential.*` audit span.
+    /// Read the credential store's metadata (issue #294), answered
+    /// with `Msg::CredentialsLoaded`.
+    LoadCredentials,
+    /// Create one credential through the JSON API (issue #294): the
+    /// secret travels one way, into the request; the metadata answer
+    /// comes back as `Msg::CredentialOpFinished`.
+    CreateCredential {
+        member: String,
+        provider: String,
+        secret: String,
+    },
+    /// Rotate one credential (seal a new version) through the JSON API
+    /// (issue #294), answered with `Msg::CredentialOpFinished`.
+    RotateCredential { id: String, secret: String },
+    /// Delete one credential (remove the at-rest record) through the
+    /// JSON API (issue #294), answered with `Msg::CredentialOpFinished`.
+    DeleteCredential { id: String },
+
     /// Force-start one work item through the serve process's JSON API
     /// (issue #141): the app performs the manual run the way it
     /// performs every other human action — through a subprocess edge,
@@ -2966,6 +3127,110 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 Vec::new()
             }
         },
+        // The provider-credential screen's fold (issue #294): the
+        // loaded view replaces everything; the add form validates once
+        // here; the rotate and delete dialogs stage per row and send
+        // one effect each on confirmation; every op answer toasts and
+        // re-reads. The secret never comes back: the fold puts nothing
+        // into the draft, and the loaded view is metadata only.
+        Msg::CredentialsLoaded(Ok(view)) => {
+            state.credentials = Some(view);
+            Vec::new()
+        }
+        Msg::CredentialsLoaded(Err(_)) => {
+            // The store does not read: the screen shows the hint (no
+            // credentials yet) — keep the last good view so a transient
+            // read failure does not blank the screen.
+            Vec::new()
+        }
+        Msg::SetCredentialDraft(draft) => {
+            state.credential_draft = draft;
+            Vec::new()
+        }
+        Msg::SubmitCredentialDraft => {
+            let draft = state.credential_draft.clone();
+            let missing = [
+                ("member", draft.member.trim()),
+                ("provider", draft.provider.trim()),
+                ("secret", draft.secret.trim()),
+            ]
+            .into_iter()
+            .find(|(_, value)| value.is_empty());
+            match missing {
+                Some((field, _)) => {
+                    state.toast = Some(Toast {
+                        ok: false,
+                        text: format!("the credential needs a {field}"),
+                        since: state.now,
+                    });
+                    Vec::new()
+                }
+                None => {
+                    state.credential_draft = CredentialDraft::default();
+                    vec![Effect::CreateCredential {
+                        member: draft.member.trim().to_string(),
+                        provider: draft.provider.trim().to_string(),
+                        secret: draft.secret.trim().to_string(),
+                    }]
+                }
+            }
+        }
+        Msg::RotateCredential(id) => {
+            state.credential_rotate_for = Some(id);
+            state.credential_delete_for = None;
+            Vec::new()
+        }
+        Msg::SubmitCredentialRotate => {
+            let Some(id) = state.credential_rotate_for.clone() else {
+                return Vec::new();
+            };
+            let secret = state.credential_draft.secret.trim().to_string();
+            if secret.is_empty() {
+                state.toast = Some(Toast {
+                    ok: false,
+                    text: "a rotation needs the new key".to_string(),
+                    since: state.now,
+                });
+                return Vec::new();
+            }
+            state.credential_rotate_for = None;
+            state.credential_draft.secret = String::new();
+            vec![Effect::RotateCredential { id, secret }]
+        }
+        Msg::DeleteCredential(id) => {
+            state.credential_delete_for = Some(id);
+            state.credential_rotate_for = None;
+            Vec::new()
+        }
+        Msg::ConfirmCredentialDelete => {
+            let Some(id) = state.credential_delete_for.take() else {
+                return Vec::new();
+            };
+            vec![Effect::DeleteCredential { id }]
+        }
+        Msg::CancelCredentialDialog => {
+            state.credential_rotate_for = None;
+            state.credential_delete_for = None;
+            Vec::new()
+        }
+        Msg::CredentialOpFinished(result) => match result {
+            Ok(text) => {
+                state.toast = Some(Toast {
+                    ok: true,
+                    text,
+                    since: state.now,
+                });
+                vec![Effect::LoadCredentials]
+            }
+            Err(text) => {
+                state.toast = Some(Toast {
+                    ok: false,
+                    text,
+                    since: state.now,
+                });
+                Vec::new()
+            }
+        },
         // The manual-run button (issue #141): the press folds through
         // the very `force_start::status` read the JSON API answers
         // with, over the very spans the detail holds — trigger rules
@@ -3279,6 +3544,38 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
             "show_pipelines" => show_screen(state, Screen::Pipelines),
             "show_work_items" => show_screen(state, Screen::WorkItems),
             "show_integrations" => show_screen(state, Screen::Integrations),
+            // The credentials console (issue #294): "Manage credentials"
+            // opens the screen; "Add credential" opens it with the add
+            // form as it is; "Rotate credential"/"Delete credential"
+            // open it and, when the rows are already loaded, stage the
+            // dialog for the first row — the same dialog the rows'
+            // buttons stage. The actions never require an API call from
+            // the operator: everything routes through this screen.
+            "show_credentials" => show_screen(state, Screen::Credentials),
+            "add_credential" => show_screen(state, Screen::Credentials),
+            "rotate_credential" => {
+                let effects = show_screen(state, Screen::Credentials);
+                if let Some(row) = state
+                    .credentials
+                    .as_ref()
+                    .and_then(|view| view.rows.first())
+                {
+                    state.credential_rotate_for = Some(row.id.clone());
+                }
+                effects
+            }
+            "delete_credential" => {
+                let effects = show_screen(state, Screen::Credentials);
+                if let Some(row) = state
+                    .credentials
+                    .as_ref()
+                    .and_then(|view| view.rows.first())
+                {
+                    state.credential_delete_for = Some(row.id.clone());
+                }
+                effects
+            }
+
             _ => Vec::new(),
         }
     }
@@ -3312,6 +3609,8 @@ fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
         vec![Effect::LoadIntegrations]
     } else if screen == Screen::Pipelines {
         vec![Effect::LoadPipelines]
+    } else if screen == Screen::Credentials {
+        vec![Effect::LoadCredentials]
     } else {
         Vec::new()
     }
@@ -5493,6 +5792,11 @@ mod tests {
                 "show_triggers",
                 "show_pipelines",
                 "show_work_items",
+                // The credentials console (issue #294).
+                "show_credentials",
+                "add_credential",
+                "rotate_credential",
+                "delete_credential",
             ]
         );
         // Without one, only the view and upkeep commands show.
@@ -5506,7 +5810,11 @@ mod tests {
                 "show_factory",
                 "show_triggers",
                 "show_pipelines",
-                "show_work_items"
+                "show_work_items",
+                "show_credentials",
+                "add_credential",
+                "rotate_credential",
+                "delete_credential"
             ]
         );
     }
@@ -5532,13 +5840,19 @@ mod tests {
         // A command needing an item hides while nothing is selected, even
         // when its title matches. With `re`: the three titles that match
         // tightly first (span 1, command order), then the wider ones —
-        // the three `show` screens between the tight and the wide few.
+        // the credential commands rank right behind (their `credential`
+        // carries the `re` at the same span) and the three `show`
+        // screens between the tight and the wide few.
         assert_eq!(
             matched_ids("re", true),
             vec![
                 "release_hold",
                 "retrigger",
                 "refresh",
+                "add_credential",
+                "show_credentials",
+                "rotate_credential",
+                "delete_credential",
                 "show_triggers",
                 "show_work_items",
                 "show_factory",
@@ -5548,11 +5862,16 @@ mod tests {
             ]
         );
         // Without a selection the item commands drop out, ranks kept —
-        // the three `show` screens' wider matches trail the tight `refresh`.
+        // the credential commands rank right behind the tight `refresh`,
+        // the three `show` screens' wider matches trail.
         assert_eq!(
             matched_ids("re", false),
             vec![
                 "refresh",
+                "add_credential",
+                "show_credentials",
+                "rotate_credential",
+                "delete_credential",
                 "show_triggers",
                 "show_work_items",
                 "show_factory",

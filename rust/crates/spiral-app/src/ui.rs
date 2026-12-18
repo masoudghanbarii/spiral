@@ -18,8 +18,8 @@ use egui::{Align, Area, Button, CentralPanel, Id, OpenUrl, Order, Panel, ScrollA
 use spiral_core::app::{
     block_body_view, block_header, commands, criterion_line, fleet, format_rate, github_url, glyph,
     group_header, omitted_lines_note, palette_matches, relative_time, row_line, run_heading,
-    scorecard_line, verdict_line, visible, AppState, FleetRow, InspectorTab, ItemDetail,
-    MergeGateOutcome, MergeGateRuleView, Msg, Screen, StateGroup, TriggerDraft,
+    scorecard_line, verdict_line, visible, AppState, CredentialDraft, FleetRow, InspectorTab,
+    ItemDetail, MergeGateOutcome, MergeGateRuleView, Msg, Screen, StateGroup, TriggerDraft,
 };
 use spiral_core::experiment::ExperimentStatus;
 use spiral_core::run_summary::SnapshotStatus;
@@ -76,6 +76,7 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             Screen::Dora => dora_screen(state, ui),
             Screen::Integrations => integrations_screen(state, ui),
             Screen::Pipelines => pipelines_screen(state, ui),
+            Screen::Credentials => credentials_screen(state, ui),
         });
     });
 
@@ -268,10 +269,11 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         ui.label("No repos loaded yet.");
     }
 
-    // The screens ([A6], issue #39): the Factory and Triggers entries
-    // sit at the bottom of the Fleet sidebar and switch the central
-    // panel; the lit one names the panel that shows. Returning to the
-    // work items is the palette's `show_work_items` command.
+    // The screens ([A6], issue #39): the Factory, Triggers and
+    // Credentials entries sit at the bottom of the Fleet sidebar and
+    // switch the central panel; the lit one names the panel that shows.
+    // Returning to the work items is the palette's `show_work_items`
+    // command.
     ui.add_space(8.0);
     if ui
         .selectable_label(state.screen == Screen::Factory, "Factory")
@@ -319,6 +321,15 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         .clicked()
     {
         msgs.push(Msg::ShowScreen(Screen::Pipelines));
+    }
+    // The credentials console (issue #294): management is one sidebar
+    // click away as well as one palette search away.
+    ui.add_space(2.0);
+    if ui
+        .selectable_label(state.screen == Screen::Credentials, "Credentials")
+        .clicked()
+    {
+        msgs.push(Msg::ShowScreen(Screen::Credentials));
     }
 
     msgs
@@ -1571,6 +1582,164 @@ fn integrations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     });
 
     msgs
+}
+
+/// One draft field as its editable text — the key names the field.
+/// The provider-credential management screen (issue #294): the metadata
+/// table, the add form, and the per-row rotate and delete — every write
+/// answers as a toast and a fresh load, and nothing here can ever show
+/// a secret (the API answers metadata only, and the form's secret is a
+/// password field).
+fn credentials_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    let mut msgs = Vec::new();
+    ui.heading("Provider credentials");
+    let Some(view) = &state.credentials else {
+        ui.label("The credential store has not been read yet.");
+        return msgs;
+    };
+    if view.rows.is_empty() {
+        ui.label(
+            "No provider credentials yet — add one below or with \
+             `spiral credproxy add-token`.",
+        );
+    } else {
+        egui::Grid::new("credentials_table")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("credential");
+                ui.strong("provider");
+                ui.strong("member");
+                ui.strong("status");
+                ui.strong("version");
+                ui.strong("updated");
+                ui.strong("");
+                ui.end_row();
+                for row in &view.rows {
+                    ui.monospace(&row.id);
+                    ui.label(&row.provider);
+                    ui.label(egui::RichText::new(&row.member).weak());
+                    ui.label(&row.status);
+                    ui.label(row.version.to_string());
+                    ui.label(spiral_core::lifecycle::iso(Some(row.updated)).unwrap_or_default());
+                    if ui.small_button("rotate").clicked() {
+                        msgs.push(Msg::RotateCredential(row.id.clone()));
+                    }
+                    if ui.small_button("delete").clicked() {
+                        msgs.push(Msg::DeleteCredential(row.id.clone()));
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+
+    // The add form: the member, the provider and the secret (a
+    // password field — the app keeps it only in the draft, and the
+    // fold empties it on submit). One clone-and-edit pass like the
+    // trigger draft: every stroke sends the whole draft back.
+    ui.add_space(8.0);
+    ui.heading("Add credential");
+    egui::Grid::new("credential_draft").show(ui, |ui| {
+        let mut draft = state.credential_draft.clone();
+        let mut changed = false;
+        for (key, hint, secret) in [
+            ("member", "member — the account the key belongs to", false),
+            ("provider", "provider — openai, anthropic, …", false),
+            (
+                "secret",
+                "API key — sealed at rest, never shown again",
+                true,
+            ),
+        ] {
+            ui.label(key);
+            let field = credential_field(&mut draft, key);
+            if ui
+                .add(
+                    egui::TextEdit::singleline(field)
+                        .password(secret)
+                        .hint_text(hint),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            ui.end_row();
+        }
+        if changed {
+            msgs.push(Msg::SetCredentialDraft(draft));
+        }
+    });
+    if ui.button("add credential").clicked() {
+        msgs.push(Msg::SubmitCredentialDraft);
+    }
+    ui.label(egui::RichText::new(
+        "Rotate seals a new version (old leases keep working); delete \
+         removes the at-rest record. Every op is audited as a \
+         credential.* span in the trace store.",
+    ));
+
+    // The staged rotate dialog (issue #294): one row, one new key.
+    if let Some(id) = state.credential_rotate_for.clone() {
+        egui::Window::new(format!("Rotate credential {id}"))
+            .id(egui::Id::unique("credential_rotate_window"))
+            .resizable(false)
+            .collapsible(false)
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(format!(
+                    "Seal a new version for {id}. The old version keeps \
+                     serving pinned leases."
+                )));
+                let mut draft = state.credential_draft.clone();
+                let field = credential_field(&mut draft, "secret");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(field)
+                            .password(true)
+                            .hint_text("the new API key"),
+                    )
+                    .changed()
+                {
+                    msgs.push(Msg::SetCredentialDraft(draft));
+                }
+                if ui.button("seal new version").clicked() {
+                    msgs.push(Msg::SubmitCredentialRotate);
+                }
+                if ui.button("cancel").clicked() {
+                    msgs.push(Msg::CancelCredentialDialog);
+                }
+            });
+    }
+
+    // The staged delete confirmation (issue #294): one row, one warn.
+    if let Some(id) = state.credential_delete_for.clone() {
+        egui::Window::new(format!("Delete credential {id}"))
+            .id(egui::Id::unique("credential_delete_window"))
+            .resizable(false)
+            .collapsible(false)
+            .show(ui, |ui| {
+                ui.label(format!(
+                    "Delete credential {id}? The at-rest record is \
+                     removed — pinned runs lose their proxy."
+                ));
+                if ui.button("delete credential").clicked() {
+                    msgs.push(Msg::ConfirmCredentialDelete);
+                }
+                if ui.button("cancel").clicked() {
+                    msgs.push(Msg::CancelCredentialDialog);
+                }
+            });
+    }
+
+    msgs
+}
+
+/// One credential draft field as its editable text — the key names the
+/// field (the same shape the trigger draft's `mutable_field` keeps).
+fn credential_field<'a>(draft: &'a mut CredentialDraft, key: &str) -> &'a mut String {
+    match key {
+        "member" => &mut draft.member,
+        "provider" => &mut draft.provider,
+        _ => &mut draft.secret,
+    }
 }
 
 /// One draft field as its editable text — the key names the field.

@@ -597,3 +597,73 @@ fn sha256_matches_fips_vectors() {
         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
     );
 }
+
+// -------------------------------------------------- management UI (#294)
+
+/// #294 regression: the metadata rows carry only the plaintext-safe
+/// surface — the sealed bytes, the nonces and the tags of every
+/// version, and the plaintext token itself, appear in no row.
+#[test]
+fn list_credentials_metalinks_leak_no_key_material() {
+    let temp = TempStore::new("meta");
+    let mut store = temp.open();
+    let token = "sk-live-METALINK-424242";
+    let id = store
+        .add_credential("member-a", "openai", token, &KEY, 100.0)
+        .expect("adds");
+    store
+        .bump_version(&id, "sk-live-ROTATED-METALINK", &KEY, 200.0)
+        .expect("bumps");
+    let rows = store.list_credentials();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["id"].as_str(), Some(id.as_str()));
+    assert_eq!(row["provider"].as_str(), Some("openai"));
+    assert_eq!(row["status"].as_str(), Some("active"));
+    assert_eq!(row["version"], serde_json::json!(2));
+    let dumped = row.to_string();
+    assert!(!dumped.contains(token), "plaintext token leaked: {dumped}");
+    assert!(
+        !dumped.contains("sealed") && !dumped.contains("nonce") && !dumped.contains("tag"),
+        "sealed fields leaked: {dumped}"
+    );
+}
+
+/// #294: the store's on-disk bytes after a delete hold no record and
+/// no sealed material of the deleted credential — the record goes
+/// away whole, unlike a revoke which keeps the sealed versions.
+#[test]
+fn delete_credential_removes_the_record_whole() {
+    let temp = TempStore::new("delete");
+    let mut store = temp.open();
+    let id = store
+        .add_credential("member-a", "anthropic", "sk-ant-DELETE-ME", &KEY, 100.0)
+        .expect("adds");
+    store.delete_credential(&id, 300.0).expect("deletes");
+    assert!(
+        store.credential_meta(&id).is_none(),
+        "the deleted row still lists"
+    );
+    assert_eq!(store.list_credentials().len(), 0);
+    assert_eq!(store.counts().0, 0);
+    // The unknown id never deletes by accident.
+    assert!(store.delete_credential("cred-unknown", 400.0).is_err());
+}
+
+/// #294: an open lease dies with its credential — the delete first
+/// reclaims the lease, so a late use is refused.
+#[test]
+fn delete_credential_reclaims_open_leases() {
+    let temp = TempStore::new("delete-lease");
+    let mut store = temp.open();
+    let id = store
+        .add_credential("member-a", "openai", "sk-lease-victim", &KEY, 100.0)
+        .expect("adds");
+    let lease = store.reserve_lease(&id, 7, 60, 100.0).expect("reserves");
+    let report = store.delete_credential(&id, 110.0).expect("deletes");
+    assert_eq!(report.drained, vec![lease.clone()]);
+    assert!(store
+        .lease_state(&lease)
+        .map(|s| s == "reclaimed")
+        .unwrap_or(false));
+}

@@ -21,6 +21,7 @@
 //! the port of the original Python dashboard that issue #56 removed
 //! once this server took over.
 
+use crate::credential_api;
 use crate::dora::dora_payload;
 use crate::metrics::metrics_payload;
 use crate::observe;
@@ -1102,7 +1103,7 @@ fn http_date(epoch: f64) -> String {
     )
 }
 
-fn send(code: u16, body: &[u8], ctype: &str) -> Vec<u8> {
+pub(crate) fn send(code: u16, body: &[u8], ctype: &str) -> Vec<u8> {
     send_extra(code, body, ctype, "")
 }
 
@@ -3844,7 +3845,7 @@ fn item_write_segment(path: &str, suffix: &str) -> Option<String> {
 /// Percent-decode a request-target fragment (the dashboard sends the item
 /// ref encoded: `owner%2Frepo%23115`). Invalid escapes keep their text —
 /// the item parser rejects the mess with 400.
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -7098,7 +7099,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 32] = [
+pub const DASHBOARD_SCOPES: [&str; 34] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -7162,8 +7163,12 @@ pub const DASHBOARD_SCOPES: [&str; 32] = [
     // The API contract's console (issue #292): the dashboard reads the
     // capability manifest and drives the schema handshake.
     "read:manifest",
+    // The credential console (issue #294): the dashboard lists the
+    // provider credentials' metadata and seals, rotates and deletes
+    // them through the master-key-gated writes.
+    "read:credentials",
+    "write:credentials",
 ];
-
 /// The credential a request's headers present (issue #124): scope
 /// headers (`X-Spiral-Scopes`, repeatable — all occurrences merged),
 /// an optional registry key (`X-Spiral-Key`) whose stored scopes and
@@ -7233,6 +7238,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/sessions") => resource_route("sessions"),     // issue #149
         ("GET", "/api/batch") => resource_route("batch"),           // issue #264
         ("GET", "/api/pipelines") => resource_route("pipelines"),   // issue #206
+        ("GET", "/api/credentials") => resource_route("credentials"), // issue #294
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
         ("GET", "/api/stream") => {
@@ -7434,6 +7440,24 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The credential-management routes (issue #294): create
+                // is item-less; rotate and delete name the credential
+                // in the path (the allow-list entries are opaque ids,
+                // compared as strings like every other resource).
+                if let Some(route) = credential_api::route(method, path) {
+                    let (item, id): (bool, &str) = match &route {
+                        credential_api::CredentialRoute::Rotate(id) => (true, id),
+                        credential_api::CredentialRoute::Delete(id) => (true, id),
+                        _ => (false, ""),
+                    };
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "credentials",
+                        item: item.then(|| id.to_string()),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 return None;
             }
             if method != "GET" {
@@ -7483,6 +7507,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     action: "read",
                     resource: "pipelines",
                     item: None,
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The credential detail route (issue #294): one
+            // credential's metadata row, read by id.
+            if let Some(id) = item_segment(path, "/api/credentials/", "") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "credentials",
+                    item: Some(id),
                     stream: false,
                     field_scope: false,
                 });
@@ -8394,6 +8429,10 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
             api_switch_rollback(options, &request)
         } else if path == "/api/switch/preview" {
             api_switch_preview(options, &request)
+        // The credential-management writes (issue #294): create, rotate
+        // and delete, each appending its lifecycle span in the store.
+        } else if let Some(route) = credential_api::route(&request.method, &path) {
+            credential_api::dispatch(route, options, &request)
         } else {
             send(
                 501,
@@ -8523,6 +8562,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         } else {
             api_batch_status(options, &batch_id, &query)
         }
+    } else if let Some(route) = credential_api::route(&request.method, &path) {
+        credential_api::dispatch(route, options, &request) // issue #294
     } else {
         send(
             404,

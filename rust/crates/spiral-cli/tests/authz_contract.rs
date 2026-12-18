@@ -474,7 +474,7 @@ fn test_websocket_one_item_subscription_outside_the_key_scope_rejected() {
 // ------------------------------------------------- the route matrix test
 
 /// Every board-wide JSON route: name, path, the scope that governs it.
-const ROUTES: [(&str, &str, &str); 10] = [
+const ROUTES: [(&str, &str, &str); 11] = [
     ("lifecycle", "/api/lifecycle", "read:lifecycle"),
     ("workitems", "/api/workitems", "read:workitems"),
     ("scorecards", "/api/scorecards", "read:scorecards"),
@@ -493,6 +493,7 @@ const ROUTES: [(&str, &str, &str); 10] = [
         "/api/integrations",
         "read:integrations", // issue #209
     ),
+    ("credentials", "/api/credentials", "read:credentials"), // issue #294
 ];
 
 #[test]
@@ -576,6 +577,69 @@ fn test_triggers_writes_need_write_scope_and_absent_artifact_refuses_cleanly() {
         assert_eq!(status, 400, "on {path}");
         assert_eq!(json(&body)["error"], serde_json::json!("triggers_absent"));
     }
+}
+
+/// The credential routes' write scope (issue #294): a read-only
+/// credential cannot create a credential; a write-capable one reaches
+/// the route — and the item-scoped writes answer the store's own
+/// verdict for an id the caller must own.
+#[test]
+fn test_credentials_writes_need_write_scope() {
+    let home = make_store(&tmp_home("credentials-scope"));
+    let port = start_server(&home);
+
+    // A read-only credential is refused before any dispatch.
+    let headers = scopes(&["read:credentials"]);
+    let (status, body, _) = request(
+        port,
+        "POST",
+        "/api/credentials",
+        &headers,
+        Some(br#"{"member": "m", "provider": "openai", "secret": "sk-x"}"#),
+    );
+    assert_eq!(status, 403);
+    assert_eq!(
+        json(&body)["error"],
+        serde_json::json!("insufficient_scope")
+    );
+
+    // The write scope reaches the route: a store with no master key
+    // configured refuses the create with the named master-key error —
+    // which is the dispatch's answer, so the gate passed.
+    let headers = scopes(&["write:credentials"]);
+    let (status, body, _) = request(
+        port,
+        "POST",
+        "/api/credentials",
+        &headers,
+        Some(br#"{"member": "m", "provider": "openai", "secret": "sk-x"}"#),
+    );
+    assert_eq!(status, 500, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        json(&body)["error"],
+        serde_json::json!("master_key"),
+        "the dispatch ran, not the gate: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // The item-scoped write and read: the credential id in the path
+    // rides the resource allow-list — a key scoped to another id is
+    // refused before the dispatch, one scoped to the id reaches (the
+    // read answers the unknown-id 404; the store read needs no key).
+    let mut headers = scopes(&["write:credentials"]);
+    headers.push(("X-Spiral-Resources", "cred-other".into()));
+    let (status, _, _) = request(
+        port,
+        "POST",
+        "/api/credentials/cred9/rotate",
+        &headers,
+        Some(br#"{"secret": "sk-new"}"#),
+    );
+    assert_eq!(status, 403, "the allow-list must cover the credential id");
+    let mut headers = scopes(&["read:credentials"]);
+    headers.push(("X-Spiral-Resources", "cred9".into()));
+    let (status, _, _) = request(port, "GET", "/api/credentials/cred9", &headers, None);
+    assert_eq!(status, 404, "the item-scoped read reaches the store");
 }
 
 #[test]
@@ -804,6 +868,36 @@ fn test_route_permission_table_covers_every_route_class() {
         assert_eq!(
             (p.action, p.resource, p.item.as_deref()),
             ("write", "triggers", None),
+            "{path}"
+        );
+    }
+    // The credential management routes (issue #294): the list is
+    // item-less `read:credentials`, the read is item-scoped (the id in
+    // the path), the create item-less and the rotate/delete item-scoped
+    // writes — the allow-list entries are the credential ids.
+    let p = check("GET", "/api/credentials", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "credentials", None)
+    );
+    let p = check("GET", "/api/credentials/cred7", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "credentials", Some("cred7"))
+    );
+    let p = check("POST", "/api/credentials", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("write", "credentials", None)
+    );
+    for (method, path) in [
+        ("POST", "/api/credentials/cred7/rotate"),
+        ("POST", "/api/credentials/cred7/delete"),
+    ] {
+        let p = check(method, path, "");
+        assert_eq!(
+            (p.action, p.resource, p.item.as_deref()),
+            ("write", "credentials", Some("cred7")),
             "{path}"
         );
     }

@@ -11,10 +11,15 @@
 //! they are configuration, not spans — creating and deleting rules
 //! writes only the `triggers/` artifact's own tables, never the trace
 //! files. The manual run (issue #141) takes a third road that keeps the
-//! letter of D15: a POST against the serve process's JSON API through
-//! `curl` — the endpoint appends the `force_started` span, the intake
+//! letters of D15: a POST against the serve process's JSON API through
+//! `curl` (issue #141) — the endpoint appends the span, the intake
 //! reconcile turns it into the elevated queue entry, and this thread
-//! never writes a store file. Every failure — a missing store, an
+//! never writes a store file. Same road for the provider-credential
+//! lifecycle ops (issue #294): create, rotate and delete all POST the
+//! serve process's credential routes, so each op's `credential.*` audit
+//! span is appended by the server, never by this thread; only the read
+//! opens the credential store, and only for its metadata rows. Every
+//! failure — a missing store, an
 //! unreadable directory, a vanished item file, a failed gh call, a
 //! serve process that is not up or answers a refusal — becomes an
 //! answer the app can show (an empty read, an error toast), never a
@@ -26,9 +31,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 use spiral_core::app::{
-    detail, factory_view, Effect, FailureSlice, ItemDetail, MergeGateOutcome, MergeGateRuleView,
-    MergeGateView, Msg, PipelinesView, ReactorHealth, RunTail, StreamHealth, TriggersCounts,
-    TriggersView, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
+    detail, factory_view, CredentialRow, CredentialsView, Effect, FailureSlice, ItemDetail,
+    MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PipelinesView, ReactorHealth, RunTail,
+    StreamHealth, TriggersCounts, TriggersView, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
 };
 use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::scorecard::{scorecards, Scorecard};
@@ -36,6 +41,7 @@ use spiral_core::span::{ts_key, ItemRef, Span};
 use spiral_core::state::fold;
 use spiral_core::trigger_engine::TriggerRule;
 use spiral_exec::github::{GhCli, GhError, GitHub};
+use spiral_store::credentials::CredentialStore;
 use spiral_store::factory_files::load_factory;
 use spiral_store::run_logs::{
     anchored_tail, find_log_by_name, find_run_log, snapshot_for_run, tail_lines,
@@ -122,6 +128,64 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             }
             Effect::DeletePipeline(name) => {
                 let _ = out.send(Msg::PipelinesWritten(delete_pipeline(&home, &name)));
+            }
+            // The provider credentials (issue #294): the read opens the
+            // store's metadata only; the writes are one POST each
+            // against the serve process's credential routes — the same
+            // subprocess road as the manual run — and every op answer
+            // is the toast's words both ways.
+            Effect::LoadCredentials => {
+                let _ = out.send(Msg::CredentialsLoaded(read_credentials(&home)));
+            }
+            Effect::CreateCredential {
+                member,
+                provider,
+                secret,
+            } => {
+                let base = serve_base();
+                let url = format!("{}/api/credentials", base.trim_end_matches('/'));
+                let body = format!(
+                    "{{\"member\":{member_json},\"provider\":{provider_json},\
+                     \"secret\":{secret_json}}}",
+                    member_json = json_string(&member),
+                    provider_json = json_string(&provider),
+                    secret_json = json_string(&secret),
+                );
+                let _ = out.send(Msg::CredentialOpFinished(credential_post(
+                    &base,
+                    &url,
+                    &body,
+                    credential_created_answer,
+                )));
+            }
+            Effect::RotateCredential { id, secret } => {
+                let base = serve_base();
+                let url = format!(
+                    "{}/api/credentials/{}/rotate",
+                    base.trim_end_matches('/'),
+                    url_encode(&id)
+                );
+                let body = format!("{{\"secret\":{}}}", json_string(&secret));
+                let _ = out.send(Msg::CredentialOpFinished(credential_post(
+                    &base,
+                    &url,
+                    &body,
+                    |status, body| credential_rotated_answer(status, body, &id),
+                )));
+            }
+            Effect::DeleteCredential { id } => {
+                let base = serve_base();
+                let url = format!(
+                    "{}/api/credentials/{}/delete",
+                    base.trim_end_matches('/'),
+                    url_encode(&id)
+                );
+                let _ = out.send(Msg::CredentialOpFinished(credential_post(
+                    &base,
+                    &url,
+                    "{}",
+                    |status, body| credential_deleted_answer(status, body, &id),
+                )));
             }
             Effect::TailRunLog { item, run, offset } => {
                 let _ = out.send(Msg::RunTailLoaded(tail_run_log(&home, &item, run, offset)));
@@ -611,6 +675,180 @@ pub fn delete_pipeline(home: &Path, name: &str) -> Result<String, String> {
         Ok(false) => Err(format!("No pipeline of name {name:?}")),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// The credential store's metadata rows (issue #294): the management
+/// screen's list. Read-only like every other store read — a home with
+/// no store yet answers the empty view (the screen's hint), an
+/// unreadable one its error. The rows carry metadata only: the store's
+/// sealed bytes and the master key never come near this read.
+pub fn read_credentials(home: &Path) -> Result<CredentialsView, String> {
+    let path = spiral_store::credentials::store_path(home);
+    if !path.exists() {
+        return Ok(CredentialsView {
+            present: false,
+            rows: Vec::new(),
+        });
+    }
+    let store = CredentialStore::open(&path).map_err(|e| e.to_string())?;
+    Ok(CredentialsView {
+        present: true,
+        rows: store
+            .list_credentials()
+            .into_iter()
+            .map(|row| CredentialRow {
+                id: row["id"].as_str().unwrap_or_default().to_string(),
+                member: row["member"].as_str().unwrap_or_default().to_string(),
+                provider: row["provider"].as_str().unwrap_or_default().to_string(),
+                status: row["status"].as_str().unwrap_or_default().to_string(),
+                version: row["version"].as_u64().unwrap_or(0),
+                updated: row["updated"]
+                    .as_f64()
+                    .or_else(|| row["created"].as_f64())
+                    .unwrap_or(0.0),
+            })
+            .collect(),
+    })
+}
+
+/// One credential-lifecycle POST (issue #294): the create, rotate and
+/// delete all ride `curl` against the serve process's JSON API — the
+/// same subprocess road as the manual run — so the audit span is
+/// appended by the server, never by this thread. The answer goes to
+/// the toast's words both ways: an unreachable serve says so in plain
+/// text, a refusal carries the API's own `message`, a success is the
+/// shaper's words.
+pub fn credential_post(
+    base: &str,
+    url: &str,
+    body: &str,
+    shape: impl Fn(u16, &str) -> Result<String, String>,
+) -> Result<String, String> {
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            body,
+            url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the credential op: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    // `curl -w` appends the status as the last line; the body is all
+    // before it. No line that parses means the POST never reached HTTP —
+    // the stderr text is the honest words.
+    let (body, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) => shape(status, body),
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// The three credential ops' success words and the shared refusal
+/// words (issue #294): a success names what happened and never quotes
+/// the secret back; every other status carries the endpoint's own
+/// `message` — the bad-body and master-key refusals' words among them
+/// — and a body without one falls back to the bare HTTP status. All
+/// pure, so the tests can cover the words without a server.
+fn answer_message(status: u16, body: &str) -> Result<String, String> {
+    let value: spiral_core::serde_json::Value =
+        spiral_core::serde_json::from_str(body).unwrap_or_default();
+    let message = value
+        .get("message")
+        .and_then(|message| message.as_str())
+        .unwrap_or("");
+    Err(if message.is_empty() {
+        format!("the serve process refused the credential op ({status})")
+    } else {
+        message.to_string()
+    })
+}
+
+/// The create's toast (issue #294): 201 names the credential; the
+/// secret never comes back, so the words cannot echo it.
+pub fn credential_created_answer(status: u16, body: &str) -> Result<String, String> {
+    if status == 201 {
+        let value: spiral_core::serde_json::Value =
+            spiral_core::serde_json::from_str(body).unwrap_or_default();
+        let id = value
+            .pointer("/credential/id")
+            .and_then(|id| id.as_str())
+            .unwrap_or("");
+        return Ok(format!(
+            "Credential {} created — the key is sealed, never shown again.",
+            if id.is_empty() { "the new" } else { id }
+        ));
+    }
+    answer_message(status, body)
+}
+
+/// The rotate's toast (issue #294): 200 names the credential and its
+/// new version.
+pub fn credential_rotated_answer(status: u16, body: &str, id: &str) -> Result<String, String> {
+    if status == 200 {
+        let value: spiral_core::serde_json::Value =
+            spiral_core::serde_json::from_str(body).unwrap_or_default();
+        let version = value
+            .pointer("/credential/version")
+            .and_then(|version| version.as_u64())
+            .unwrap_or(0);
+        return Ok(format!(
+            "Credential {id} rotated — version {version} sealed."
+        ));
+    }
+    answer_message(status, body)
+}
+
+/// The delete's toast (issue #294): 200 names the credential removed.
+pub fn credential_deleted_answer(status: u16, body: &str, id: &str) -> Result<String, String> {
+    if status == 200 {
+        let value: spiral_core::serde_json::Value =
+            spiral_core::serde_json::from_str(body).unwrap_or_default();
+        let deleted = value
+            .get("deleted")
+            .and_then(|deleted| deleted.as_str())
+            .unwrap_or(id);
+        return Ok(format!("Credential {deleted} deleted."));
+    }
+    answer_message(status, body)
+}
+
+/// One string as a JSON string literal — the create and rotate bodies'
+/// escapes. The secret travels once, in the request body; nothing is
+/// logged.
+pub fn json_string(value: &str) -> String {
+    spiral_core::serde_json::json!(value).to_string()
+}
+
+/// One id as a path segment — the rotate and delete URLs' encoding.
+pub fn url_encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
 }
 
 /// The whole fleet's spans, in the store's item order, with the
