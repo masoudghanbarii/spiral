@@ -27,6 +27,7 @@ fn tmp_path(tag: &str) -> String {
 
 fn make_options() -> Options {
     Options {
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),

@@ -322,6 +322,7 @@ fn score_covers_all_items_and_rejects_bad_refs() {
 
 fn make_options(home: &str) -> Options {
     Options {
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),

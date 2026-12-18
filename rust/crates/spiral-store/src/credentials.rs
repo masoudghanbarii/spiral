@@ -191,7 +191,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 }
 
 /// Lowercase hex of a byte slice — the store's textual form of seals.
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         s.push_str(&format!("{b:02x}"));
@@ -255,12 +255,16 @@ impl KeySource {
 
 // -------------------------------------------------------------- seals
 
-const NONCE_LEN: usize = 16;
-const TAG_LEN: usize = 16;
+pub const NONCE_LEN: usize = 16;
+pub const TAG_LEN: usize = 16;
 
 /// Seal a plaintext token under the master key: keystream XOR (counter
 /// mode over SHA-256) plus a tag over the key, the nonce and the
 /// ciphertext. Opens only with the same key.
+///
+/// The nonce and tag widths are public (`NONCE_LEN`, [`public`]
+/// constants below) so the other credential stores in this crate can
+/// build their own seals over the same primitives.
 pub fn seal(key: &[u8; 32], nonce: [u8; NONCE_LEN], plaintext: &[u8]) -> (Vec<u8>, [u8; TAG_LEN]) {
     let mask = keystream(key, nonce, plaintext.len());
     let ciphertext: Vec<u8> = plaintext.iter().zip(mask).map(|(p, m)| p ^ m).collect();
@@ -1210,7 +1214,7 @@ impl CredentialStore {
 /// credential id and the add/rotate time. std gives no randomness, and
 /// the seal differs whenever any input does — the nonce is the seal's
 /// identity, not a secret.
-fn derive_nonce(key: &[u8; 32], id: &str, now: f64) -> [u8; NONCE_LEN] {
+pub(crate) fn derive_nonce(key: &[u8; 32], id: &str, now: f64) -> [u8; NONCE_LEN] {
     let mut input = Vec::with_capacity(32 + id.len() + 8);
     input.extend_from_slice(key);
     input.extend_from_slice(id.as_bytes());
@@ -1223,7 +1227,7 @@ fn derive_nonce(key: &[u8; 32], id: &str, now: f64) -> [u8; NONCE_LEN] {
 
 /// Write a file owner-only (0600) by atomic replace — the trace
 /// store's write discipline.
-fn write_0600_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_0600_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("json.tmp");
     {
         let mut f = fs::OpenOptions::new()
@@ -1240,7 +1244,7 @@ fn write_0600_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Keep a directory owner-only (ADR-0001 D12): created `0700`; an
 /// existing lax directory is tightened back to `0700`.
-fn ensure_dir_0700(dir: &Path) -> io::Result<()> {
+pub(crate) fn ensure_dir_0700(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     use std::os::unix::fs::PermissionsExt;
     let meta = fs::metadata(dir)?;

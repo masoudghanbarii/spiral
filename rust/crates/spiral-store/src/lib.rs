@@ -9,6 +9,7 @@ pub mod catalog_store;
 pub mod chat_store;
 pub mod checkpoint_store;
 pub mod credentials;
+pub mod credentials_secure;
 pub mod factory_files;
 pub mod health;
 pub mod hooks;

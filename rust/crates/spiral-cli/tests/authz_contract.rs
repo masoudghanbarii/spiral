@@ -86,6 +86,7 @@ fn make_store(home: &str) -> String {
 
 fn serve_options(home: &str) -> Options {
     Options {
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),

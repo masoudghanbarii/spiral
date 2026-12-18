@@ -1195,14 +1195,22 @@ pub struct FailureSlice {
 /// longer folded body paints its first [`PREVIEW_LINES`] lines and
 /// "Show more"; a longer unfolded one paints whole and "Show less".
 /// Pure.
+///
+/// The content boundary (issue #296): every body is agent-generated
+/// text, so it passes through
+/// [`crate::credential_session::sanitize_untrusted_text`] on its way to
+/// the renderer — terminal escape sequences (an injected `ESC [ 31 …`)
+/// come out inert, control bytes drop, and the fold's line counts run
+/// over exactly the words that will paint.
 pub fn block_body_view(body: &str, unfolded: bool) -> (String, Option<(&'static str, usize)>) {
-    let lines: Vec<&str> = body.lines().collect();
+    let sanitized = crate::credential_session::sanitize_untrusted_text(body);
+    let lines: Vec<&str> = sanitized.lines().collect();
     let total = lines.len();
     if total <= PREVIEW_LINES {
-        return (body.to_string(), None);
+        return (sanitized, None);
     }
     if unfolded {
-        return (body.to_string(), Some(("Show less", total - PREVIEW_LINES)));
+        return (sanitized, Some(("Show less", total - PREVIEW_LINES)));
     }
     let preview = lines[..PREVIEW_LINES].join("\n");
     (preview, Some(("Show more", total - PREVIEW_LINES)))
@@ -5495,6 +5503,14 @@ mod tests {
             (body.clone(), Some(("Show less", 2)))
         );
         assert_eq!(block_body_view("short", false), ("short".to_string(), None));
+
+        // The content boundary (issue #296): a body that carries a
+        // terminal escape paints inert — the escape sequence is
+        // neutralized before the fold runs, and the line counts are
+        // the sanitized words', not the raw input's.
+        let injected = "safe\x1b[31mred\x1b[0m line one\nline two";
+        let (painted, _) = block_body_view(injected, false);
+        assert_eq!(painted, "safered line one\nline two");
     }
 
     // ------------------------------------------------------------------

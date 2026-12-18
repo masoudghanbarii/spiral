@@ -644,6 +644,7 @@ fn the_mode_off_gate_is_the_live_403() {
 fn a_missing_factory_is_the_live_500() {
     let home = unique("no-factory-home");
     let options = Options {
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),

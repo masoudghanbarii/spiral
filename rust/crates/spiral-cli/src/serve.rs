@@ -31,6 +31,11 @@ use spiral_core::authz::{
     collect_resources, collect_scopes, scopes_allow, strip_provenance, websocket_accept,
     ws_parse_frame, ws_text_frame, Credential, FIELD_SCOPE,
 };
+use spiral_core::credential_session::{
+    format_rfc3339_utc_secs, parse_bearer, parse_rfc3339_utc_secs, seal_digest, session_cookie_set,
+    session_token_eq, BearerForm, CredentialStore, SessionManager, SessionToken, TokenRejection,
+    MAX_TTL_SECONDS,
+};
 use spiral_core::factory::MergeGateMode;
 use spiral_core::lifecycle;
 use spiral_core::merge_gate;
@@ -50,6 +55,8 @@ use spiral_core::task_chat::{
 };
 use spiral_core::trigger_engine::{EventKind, TriggerAction, TriggerRule};
 use spiral_store::chat_store::{AppendStatus, ChatEntry, ChatState, ChatStore, ChatStoreError};
+use spiral_store::credentials::KeySource;
+use spiral_store::credentials_secure::{migrate_legacy_api_credentials, SecureCredentialStore};
 use spiral_store::pipeline_store;
 use spiral_store::run_logs;
 use spiral_store::stage_history as stage_store;
@@ -142,6 +149,14 @@ pub struct Options {
     /// resolution chain (the `SPIRAL_OBSERVABILITY_CATALOG` override,
     /// then the cwd `observability.toml`).
     pub observability: String,
+    /// Opt-in bearer-token gate (issue #296): env
+    /// `AGENT_DASHBOARD_AUTH_TOKEN`. Empty (the default) leaves the
+    /// dashboard unauthenticated so existing contract tests keep
+    /// passing; a non-empty value requires every request to present
+    /// `Authorization: Bearer <token>` matching this value, in
+    /// constant time. Env-only by design: no CLI flag, so the token
+    /// never lands in the process argv.
+    pub auth_token: String,
 }
 
 impl Options {
@@ -157,6 +172,7 @@ impl Options {
             daemon_dir_hint: String::new(),
             home: String::new(),
             observability: String::new(),
+            auth_token: String::new(),
         }
     }
 }
@@ -167,7 +183,9 @@ fn env_get(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
 
 /// CLI flags beat env overrides; missing env falls back to defaults.
 /// Env: AGENT_DASHBOARD_PORT|BIND|LEDGER|LOGS_DIR|DAEMON_LOG|DAEMON_DIR
-/// (also accepts ISSUE_AGENT_DIR for the daemon home).
+/// (also accepts ISSUE_AGENT_DIR for the daemon home), plus
+/// AGENT_DASHBOARD_AUTH_TOKEN for the opt-in bearer-token gate (#296)
+/// and SPIRAL_HOME for the trace-store home.
 pub fn load_options(
     argv: &[String],
     env: &dyn Fn(&str) -> Option<String>,
@@ -191,6 +209,7 @@ pub fn load_options(
         daemon_dir_hint: String::new(),
         home: env_get(env, "SPIRAL_HOME").unwrap_or_default(),
         observability: String::new(),
+        auth_token: env_get(env, "AGENT_DASHBOARD_AUTH_TOKEN").unwrap_or_default(),
     };
     opts.daemon_dir_hint = opts.daemon_dir.clone(); // Python: hint = args.daemon_dir
 
@@ -937,12 +956,375 @@ impl Default for RetryGuard {
     }
 }
 
+// --------------------------------------------------- the session vault (#296)
+
+/// The dashboard's session vault (issue #296): the credential and
+/// session security layer's serve-side state.
+///
+/// It holds the configured master token (from
+/// `AGENT_DASHBOARD_AUTH_TOKEN`, compared to presented bearers in
+/// constant time through [`session_token_eq`]) and the
+/// [`SessionManager`] of the minted session tokens. The session manager
+/// is pure — time arrives as RFC 3339 parameters from the serve edge's
+/// clock; the vault is the I/O-adjacent harness around it.
+///
+/// Master-key derivation for the sealed credential store
+/// ([`SecureCredentialStore`]): no second environment variable is
+/// introduced — the store's master key is a salted hash of the same
+/// bearer token, so one configured secret governs both the wire gate
+/// and the at-rest seal. Documented consequence: rotating the dashboard
+/// token orphans entries sealed under the old one (the store reports
+/// un-openable records, never a leak), and a fresh start of the
+/// migration re-seals from the legacy registry if it is still readable.
+pub struct SessionVault {
+    /// The configured master token; empty when the gate is off.
+    master: String,
+    /// The minted session tokens.
+    manager: std::sync::Mutex<SessionManager>,
+    /// The process-global mint counter — one leg of the new session
+    /// ids' entropy (the `RandomState` legs come from
+    /// [`SessionVault::entropy_hex`]).
+    mint_counter: std::sync::atomic::AtomicU64,
+}
+
+impl SessionVault {
+    /// A vault over the (possibly empty) configured token.
+    pub fn new(auth_token: &str) -> Self {
+        Self {
+            master: auth_token.to_string(),
+            manager: std::sync::Mutex::new(SessionManager::new()),
+            mint_counter: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Whether the bearer gate is armed.
+    pub fn enabled(&self) -> bool {
+        !self.master.is_empty()
+    }
+
+    /// The constant-time compare of a presented master value.
+    pub fn master_matches(&self, presented: &str) -> bool {
+        session_token_eq(presented, &self.master)
+    }
+
+    /// Whether this request carries the master token on the
+    /// `Authorization` header (the mint/revoke endpoints answer only
+    /// the master — a session cannot mint sessions).
+    pub fn presents_master(&self, request: &Request) -> bool {
+        match parse_bearer(request.header("authorization")) {
+            BearerForm::Master(value) => self.master_matches(value),
+            _ => false,
+        }
+    }
+
+    /// The sealed store's master key (the salted hash of the vault's
+    /// token — see the type's documentation for the consequence).
+    pub fn sealed_store_key(&self) -> [u8; 32] {
+        secrure_store_master_key(&self.master)
+    }
+
+    /// Mint one session token: `ttl_seconds` of life from `now` (RFC
+    /// 3339 UTC), sealed store-side as the SHA-256 digest of a fresh
+    /// opaque secret (the caller receives the secret exactly once).
+    /// Returns the token (with seal applied) and the plaintext secret.
+    /// The id and the secret are independent draws — an observer who
+    /// sees the id (the cookie carries it) derives nothing about the
+    /// secret.
+    pub fn mint(&self, ttl_seconds: u64, now: &str) -> (SessionToken, String) {
+        let counter = self
+            .mint_counter
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let id_entropy = self.entropy_hex(counter, 1);
+        let secret_entropy = self.entropy_hex(counter, 2);
+        let mut manager = self.manager.lock().expect("the session manager");
+        let issued = manager
+            .issue_with_id(
+                &format!("sess-{id_entropy}-{counter}"),
+                &seal_digest(&secret_entropy),
+                now,
+                ttl_seconds,
+            )
+            .expect("a mint with a valid now instant and capped ttl");
+        // The manager holds the seal; the caller hands the plaintext
+        // secret to its client exactly once.
+        (issued, secret_entropy)
+    }
+
+    /// Revoke one minted token by id. Returns whether it was found.
+    pub fn revoke(&self, token_id: &str) -> bool {
+        self.manager
+            .lock()
+            .expect("the session manager")
+            .revoke(token_id)
+    }
+
+    /// The session manager's current generation (the vault bumps it
+    /// with credential movements).
+    pub fn generation(&self) -> u64 {
+        self.manager
+            .lock()
+            .expect("the session manager")
+            .generation()
+    }
+
+    /// Validate a presented (id, plaintext secret) pair against `now`
+    /// — the gate's session half: present the digest, compare in
+    /// constant time inside the manager.
+    pub fn session_rejection(
+        &self,
+        token_id: &str,
+        secret: &str,
+        now: &str,
+    ) -> Option<TokenRejection> {
+        let manager = self.manager.lock().expect("the session manager");
+        manager.validate(token_id, &seal_digest(secret), now).err()
+    }
+
+    /// The manager's sealed record set (for introspection in tests).
+    pub fn minted_records(&self) -> Vec<(String, String, String, String, u64, bool)> {
+        self.manager
+            .lock()
+            .expect("the session manager")
+            .sealed_records()
+    }
+
+    /// Two hex strings of combined `RandomState` entropy and the
+    /// sequence counter — the session id and secret's randomness
+    /// without any randomness crate (`RandomState` seeds from the
+    /// thread's address-space state; two draws differ). `domain` keeps
+    /// the id and secret draws independent of each other.
+    fn entropy_hex(&self, counter: u64, domain: u64) -> String {
+        use std::hash::{BuildHasher, Hasher};
+        let state = std::collections::hash_map::RandomState::new();
+        let mut first = state.build_hasher();
+        first.write_u64(
+            counter
+                .rotate_left(17)
+                .wrapping_add(domain.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+        );
+        let a = first.finish();
+        let mut second = state.build_hasher();
+        second.write_u64(counter.wrapping_mul(0x517C_C1B7_2722_0A95) ^ a ^ domain.rotate_left(9));
+        let b = second.finish();
+        format!("{a:016x}{b:016x}")
+    }
+}
+
+/// The bearer gate (issue #296): with the dashboard's auth token
+/// configured, every permitted (routed) request answers `401` unless
+/// the `Authorization` header carries either the master token or a
+/// valid `(sess-…, secret)` session pair. Returns the refusal body, or
+/// `None` when the request is authenticated.
+fn bearer_gate(sessions: &SessionVault, request: &Request) -> Option<Vec<u8>> {
+    if !sessions.enabled() {
+        return None;
+    }
+    let now = format_rfc3339_utc_secs(system_now_f64().floor() as u64);
+    match parse_bearer(request.header("authorization")) {
+        BearerForm::Master(presented) => {
+            if sessions.master_matches(presented) {
+                None
+            } else {
+                Some(unauthorized_401(
+                    "unknown",
+                    "the bearer credential does not match the dashboard's token",
+                ))
+            }
+        }
+        BearerForm::Session { token_id, secret } => sessions
+            .session_rejection(token_id, secret, &now)
+            .map(|rejection| unauthorized_401(rejection.code(), "the bearer session was refused")),
+        BearerForm::Missing => Some(unauthorized_401(
+            "missing",
+            "no Authorization header — the dashboard requires `Authorization: Bearer <token>`",
+        )),
+        BearerForm::Malformed => Some(unauthorized_401(
+            "malformed",
+            "the Authorization header is not a usable `Bearer <token>` value",
+        )),
+    }
+}
+
+/// The bearer gate's refusal body: the API error shape plus a stable
+/// `reason` code for audit trails (missing | malformed | unknown |
+/// expired | revoked | stale_generation).
+fn unauthorized_401(reason: &str, message: &str) -> Vec<u8> {
+    send(
+        401,
+        json!({"error": "unauthorized", "reason": reason, "message": message})
+            .to_string()
+            .as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The master key of the sealed credential store: a salted hash of the
+/// dashboard's bearer token (the derivation
+/// [`SessionVault::sealed_store_key`] exposes).
+fn secrure_store_master_key(auth_token: &str) -> [u8; 32] {
+    let mut input = Vec::with_capacity(25 + auth_token.len());
+    input.extend_from_slice(b"spiral/secure-credentials");
+    input.push(0);
+    input.extend_from_slice(auth_token.as_bytes());
+    spiral_store::credentials::sha256(&input)
+}
+
+/// The startup migration (issue #296): when the gate is armed, the
+/// legacy plaintext registry is sealed into the secure store and the
+/// plaintext file is deleted. Failures are logged, never a refusal to
+/// serve: the registry stays plaintext until the next start re-attempts
+/// (the sealed store's generation only moves when sealing succeeds).
+fn migrate_legacy_credentials_once(options: &Options) {
+    if options.auth_token.is_empty() {
+        return;
+    }
+    let home = resolve_home(options);
+    let key = KeySource::Key(secrure_store_master_key(&options.auth_token));
+    match migrate_legacy_api_credentials(&home, &key) {
+        Ok(report) if report.missing => {}
+        Ok(report) => {
+            eprintln!(
+                "spiral serve: credential migration: sealed {} entr{}, deleted the plaintext registry (generation {})",
+                report.sealed,
+                if report.sealed == 1 { "y" } else { "ies" },
+                report.generation
+            );
+        }
+        Err(e) => {
+            eprintln!("spiral serve: credential migration deferred: {e}");
+        }
+    }
+}
+
+/// The sealed store's answer for one presented `x-spiral-key`: the
+/// post-migration resolution path (issue #296). The legacy registry
+/// file resolves first (the pre-#296 behavior); when it does not hold
+/// the key and the gate is armed, the sealed index answers. An
+/// unusable store (no entries, a wrong key) is a miss — the caller's
+/// existing 401 stands.
+fn sealed_registry_credential(options: &Options, key: &str) -> Option<Credential> {
+    if options.auth_token.is_empty() {
+        return None;
+    }
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let store = SecureCredentialStore::new(
+        &home,
+        KeySource::Key(secrure_store_master_key(&options.auth_token)),
+    );
+    let payload = match store.retrieve(key) {
+        Ok(Some(payload)) => payload,
+        _ => return None,
+    };
+    let document: Value = serde_json::from_str(&payload).ok()?;
+    Credential::parse(&document).ok()
+}
+
+/// POST /api/auth/sessions (issue #296): mint a session token from the
+/// master token. The body may name `{"ttl_seconds": N}` (capped to the
+/// 15-minute ceiling); the answer names the token id, its secret (the
+/// only time the secret is visible), its instants, and hands the same
+/// id out as the session cookie (HttpOnly, SameSite=Strict, capped
+/// Max-Age) — the cookie is a convenience, never an authentication
+/// (the middleware requires the bearer header regardless).
+fn api_auth_session_mint(sessions: &SessionVault, request: &Request) -> Vec<u8> {
+    if !sessions.presents_master(request) {
+        return unauthorized_401(
+            "master_required",
+            "minting a session requires the dashboard's master token",
+        );
+    }
+    let ttl = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(document) => document
+            .get("ttl_seconds")
+            .and_then(Value::as_u64)
+            .unwrap_or(MAX_TTL_SECONDS),
+        Err(_) => {
+            if request.body.is_empty() {
+                MAX_TTL_SECONDS
+            } else {
+                return send(
+                    400,
+                    json!({"ok": false, "error": "invalid_body",
+                        "message": "the session mint body must be JSON"})
+                    .to_string()
+                    .as_bytes(),
+                    "application/json; charset=utf-8",
+                );
+            }
+        }
+    };
+    let now = format_rfc3339_utc_secs(system_now_f64().floor() as u64);
+    let (token, secret) = sessions.mint(ttl, &now);
+    let ttl_effective = parse_rfc3339_utc_secs(&token.expires_at).unwrap_or(0)
+        - parse_rfc3339_utc_secs(&token.issued_at).unwrap_or(0);
+    let body = json!({
+        "token_id": token.token_id,
+        "secret": secret,
+        "issued_at": token.issued_at,
+        "expires_at": token.expires_at,
+        "ttl_seconds": ttl_effective,
+    });
+    send_extra(
+        200,
+        body.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+        &format!(
+            "Set-Cookie: {}\r\n",
+            session_cookie_set(&token.token_id, ttl_effective)
+        ),
+    )
+}
+
+/// POST /api/auth/sessions/revoke (issue #296): revoke one minted
+/// session (the master token only; the body carries
+/// `{"token_id": …}`).
+fn api_auth_session_revoke(sessions: &SessionVault, request: &Request) -> Vec<u8> {
+    if !sessions.presents_master(request) {
+        return unauthorized_401(
+            "master_required",
+            "revoking a session requires the dashboard's master token",
+        );
+    }
+    let token_id = serde_json::from_slice::<Value>(&request.body)
+        .ok()
+        .and_then(|document| {
+            document
+                .get("token_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+    let Some(token_id) = token_id else {
+        return send(
+            400,
+            json!({"ok": false, "error": "invalid_body",
+                "message": "the revoke body must carry a token_id"})
+            .to_string()
+            .as_bytes(),
+            "application/json; charset=utf-8",
+        );
+    };
+    send(
+        200,
+        json!({"ok": true, "revoked": sessions.revoke(&token_id), "token_id": token_id})
+            .to_string()
+            .as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
 pub struct AgentDashboard {
     pub listener: TcpListener,
     pub options: Arc<Options>,
     /// The POST routes' pending-event guard (issue #115): the retry
     /// endpoint's double-submit protection.
     pub retry_guard: Arc<RetryGuard>,
+    /// The bearer/session vault (issue #296): armed when the dashboard
+    /// runs with `AGENT_DASHBOARD_AUTH_TOKEN`, inert otherwise.
+    pub sessions: Arc<SessionVault>,
 }
 
 /// The runner image registry's startup check (issue #282): read
@@ -984,6 +1366,14 @@ impl AgentDashboard {
         }
         let listener = TcpListener::bind((bind.as_str(), port as u16))
             .map_err(|e| StartError::OSError(format!("{}", e)))?;
+        // The credential/session security layer (issue #296): the
+        // vault is built whether or not the gate is armed (it stays
+        // inert until a token is configured), and the legacy plaintext
+        // registry migrates exactly once per start — sealed into the
+        // secure store, the plaintext file deleted — before any
+        // request can read it.
+        let sessions = Arc::new(SessionVault::new(&bound_opts.auth_token));
+        migrate_legacy_credentials_once(&bound_opts);
         // The guarded store initialization (issue #290): where a store
         // home already stands (an explicitly configured one — the
         // deployment exports SPIRAL_HOME; an empty option means the
@@ -1021,6 +1411,7 @@ impl AgentDashboard {
             listener,
             options: Arc::new(bound_opts),
             retry_guard: Arc::new(RetryGuard::new()),
+            sessions,
         })
     }
 
@@ -1059,7 +1450,8 @@ impl AgentDashboard {
                 Ok(s) => {
                     let opts = Arc::clone(&self.options);
                     let guard = Arc::clone(&self.retry_guard);
-                    std::thread::spawn(move || handle_conn(s, &opts, &guard));
+                    let sessions = Arc::clone(&self.sessions);
+                    std::thread::spawn(move || handle_conn(s, &opts, &guard, &sessions));
                 }
                 Err(_) => continue,
             }
@@ -7321,6 +7713,18 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The credential-session mint/revoke (issue #296): the
+                // sessions write resource — the bearer gate runs
+                // first, and the endpoints answer only the master.
+                if path == "/api/auth/sessions" || path == "/api/auth/sessions/revoke" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "sessions",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 // The batch submission write (issue #264): one write
                 // resource, item-less (the body names the batch).
                 if path == "/api/batch" {
@@ -8015,11 +8419,21 @@ fn request_credential(options: &Options, request: &Request) -> Result<RequestCre
         {
             Some(credential) => credential,
             None => {
-                return Err(json(
-                    401,
-                    "invalid_credential",
-                    "unknown X-Spiral-Key — the registry does not hold it",
-                ))
+                // The sealed index (issue #296): after the startup
+                // migration the plaintext registry is gone and the
+                // secure store holds the entries — resolve the key
+                // through its sealed record. A miss answers the same
+                // 401 the plaintext registry answered.
+                match sealed_registry_credential(options, key) {
+                    Some(credential) => credential,
+                    None => {
+                        return Err(json(
+                            401,
+                            "invalid_credential",
+                            "unknown X-Spiral-Key — the registry does not hold it",
+                        ))
+                    }
+                }
             }
         }
     } else {
@@ -8252,7 +8666,12 @@ pub fn gate_provenance(payload: &mut Value, credential: &RequestCredential) {
     strip_provenance(payload);
 }
 
-fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuard) {
+fn handle_conn(
+    mut stream: TcpStream,
+    options: &Options,
+    retry_guard: &RetryGuard,
+    sessions: &SessionVault,
+) {
     // The request phase's deadline (issue #255): bounded per read — a
     // silent or dribbling client errors out of `parse_request` instead
     // of pinning the thread — and the write side too, so a client that
@@ -8280,6 +8699,15 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
     // upgrade. A refusal answers JSON and never reaches the handler.
     let mut credential: Option<RequestCredential> = None;
     if let Some(permission) = route_permission(&request.method, &path, &query) {
+        // The bearer gate (issue #296): with the dashboard's auth
+        // token configured, every routed request answers 401 before
+        // any credential or scope resolution — the master token or a
+        // valid minted session pair is the only way through.
+        if let Some(resp) = bearer_gate(sessions, &request) {
+            let _ = stream.write_all(&resp);
+            let _ = stream.flush();
+            return;
+        }
         let resolved = match request_credential(options, &request) {
             Ok(credential) => credential,
             Err(resp) => {
@@ -8364,6 +8792,14 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         // The batch submission write (issue #264).
         else if path == "/api/batch" {
             api_batch_create(options, &request)
+        }
+        // The credential-session security layer (issue #296): the
+        // session mint and the revoke edge — both answered only to the
+        // master token (a session cannot mint sessions).
+        else if path == "/api/auth/sessions" {
+            api_auth_session_mint(sessions, &request)
+        } else if path == "/api/auth/sessions/revoke" {
+            api_auth_session_revoke(sessions, &request)
         }
         // The pull-request import (issue #196): the open PRs of the
         // factory targets planned (and, without `dry_run`, landed as

@@ -416,6 +416,7 @@ fn get_json(port: u16, path: &str) -> (u16, serde_json::Value) {
 
 fn api_options(home: &Path) -> Options {
     Options {
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),

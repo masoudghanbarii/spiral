@@ -852,24 +852,33 @@ reviewers = []
 # compaction detector), the scorecard's meter fold and the contract
 # regressions' verdicts add 27 panicking calls, mostly in the tests'
 # assertion verdicts; every other limit is untouched.
+#
+# issue #296: the ratchet moves for the credential and session security
+# layer — spiral_core::credential_session (the session manager, the
+# bearer parser, the RFC 3339 pair, the migration and sandbox verdicts),
+# spiral_store::credentials_secure (the sealed store and the legacy
+# registry migration) and the serve edge's bearer gate (issue #296) add
+# 69 panicking calls, the tests' verdicts and the edges' expectation
+# handlers together; every other limit is untouched.
+
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 62
-since = "2026-12-18T01:25:18Z"
+since = "2026-12-18T03:09:32Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5182
-since = "2026-12-18T01:25:18Z"
+limit = 5251
+since = "2026-12-18T03:09:32Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-18T01:25:18Z"
+since = "2026-12-18T03:09:32Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-18T01:25:18Z"
+since = "2026-12-18T03:09:32Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
