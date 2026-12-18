@@ -70,9 +70,9 @@
 		})();
 	</script> </sl-sidebar-state-persist>  <div class="md:sl-hidden"> <div class="mobile-preferences sl-flex astro-wu23bvmt"> <div class="sl-flex social-icons astro-wu23bvmt"> <a href="https://github.com/masoudghanbarii/spiral" rel="me" class="sl-flex astro-wy4te6ga"><span class="sr-only astro-wy4te6ga">GitHub</span><svg aria-hidden="true" class="astro-wy4te6ga astro-c6vsoqas" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg> </a> </div> <starlight-theme-select>  <label style="--sl-select-width: 6.25em" class="astro-4yphtoen"> <span class="sr-only astro-4yphtoen">Select theme</span> <svg aria-hidden="true" class="icon label-icon astro-4yphtoen astro-c6vsoqas" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg>  <select value="auto" autocomplete="off" class="astro-4yphtoen"> <option value="dark" class="astro-4yphtoen">Dark</option><option value="light" class="astro-4yphtoen">Light</option><option value="auto" selected class="astro-4yphtoen">Auto</option> </select> <svg aria-hidden="true" class="icon caret astro-4yphtoen astro-c6vsoqas" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg>  </label>  </starlight-theme-select>  <script>
 	StarlightThemeProvider.updatePickers();
-</script>   </div>  </div> </div> </div> </nav> <div class="main-frame astro-vrdttmbt">  <script type="module">const a=document.getElementById("starlight__sidebar"),n=a?.querySelector("sl-sidebar-state-persist"),o="sl-sidebar-state",i=()=>{let t=[];const e=n?.dataset.hash||"";try{const s=sessionStorage.getItem(o),r=JSON.parse(s||"{}");Array.isArray(r.open)&&r.hash===e&&(t=r.open)}catch{}return{hash:e,open:t,scroll:a?.scrollTop||0}},c=t=>{try{sessionStorage.setItem(o,JSON.stringify(t))}catch{}},d=()=>c(i()),l=(t,e)=>{const s=i();s.open[e]=t,c(s)};n?.addEventListener("click",t=>{if(!(t.target instanceof Element))return;const e=t.target.closest("summary")?.closest("details");if(!e)return;const s=e.querySelector("sl-sidebar-restore"),r=parseInt(s?.dataset.index||"");isNaN(r)||l(!e.open,r)});addEventListener("visibilitychange",()=>{document.visibilityState==="hidden"&&d()});addEventListener("pageHide",d);</script> <div class="lg:sl-flex astro-67yu43on"> <aside class="right-sidebar-container print:hidden astro-67yu43on"> <div class="right-sidebar astro-67yu43on"> <script type="module" src="/spiral/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.C181hMzK.js"></script><script type="module" src="/spiral/_astro/TableOfContents.astro_astro_type_script_index_0_lang.CKWWgpjV.js"></script><div class="lg:sl-hidden astro-pb3aqygn"><mobile-starlight-toc data-min-h="2" data-max-h="3" class="astro-doynk5tl"><nav aria-labelledby="starlight__on-this-page--mobile" class="astro-doynk5tl"><details id="starlight__mobile-toc" class="astro-doynk5tl"><summary id="starlight__on-this-page--mobile" class="sl-flex astro-doynk5tl"><div class="toggle sl-flex astro-doynk5tl">On this page<svg aria-hidden="true" class="caret astro-doynk5tl astro-c6vsoqas" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg> </div><span class="display-current astro-doynk5tl"></span></summary><div class="dropdown astro-doynk5tl"><ul class="isMobile astro-g2bywc46" style="--depth: 0;"> <li class="astro-g2bywc46" style="--depth: 0;"> <a href="#_top" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">Overview</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#fleet-1" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">fleet (1)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#runs-16" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">runs (16)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#intake-7" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">intake (7)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#verify-9" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">verify (9)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#factory-7" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">factory (7)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#delivery-7" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">delivery (7)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#core-13" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">core (13)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#ui-18" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">ui (18)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#repo-4" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">repo (4)</span> </a>  </li> </ul> </div></details></nav></mobile-starlight-toc></div><div class="right-sidebar-panel sl-hidden lg:sl-block astro-pb3aqygn"><div class="sl-container astro-pb3aqygn"><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul class="astro-g2bywc46" style="--depth: 0;"> <li class="astro-g2bywc46" style="--depth: 0;"> <a href="#_top" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">Overview</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#fleet-1" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">fleet (1)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#runs-16" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">runs (16)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#intake-7" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">intake (7)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#verify-9" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">verify (9)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#factory-7" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">factory (7)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#delivery-7" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">delivery (7)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#core-13" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">core (13)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#ui-18" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">ui (18)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#repo-4" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">repo (4)</span> </a>  </li> </ul> </nav></starlight-toc></div></div> </div> </aside> <div class="main-pane astro-67yu43on">  <main data-pagefind-body class="astro-bguv2lll" lang="en" dir="ltr">    <div class="content-panel astro-7nkwcw3z"> <div class="sl-container astro-7nkwcw3z"> <h1 id="_top" class="astro-j6tvhyss">Shipped features</h1>  </div> </div>  <div class="content-panel astro-7nkwcw3z"> <div class="sl-container astro-7nkwcw3z"> <div class="sl-markdown-content"> <p><em>Generated by <code dir="auto">scripts/gen_capabilities.py</code> from <code dir="auto">docs/features/</code> — never edit by hand.</em></p>
-<p><strong>82 features</strong> · shipped 81 · partial 0 · reverted 1</p>
-<h2 id="fleet-1">fleet (1)</h2>
+</script>   </div>  </div> </div> </div> </nav> <div class="main-frame astro-vrdttmbt">  <script type="module">const a=document.getElementById("starlight__sidebar"),n=a?.querySelector("sl-sidebar-state-persist"),o="sl-sidebar-state",i=()=>{let t=[];const e=n?.dataset.hash||"";try{const s=sessionStorage.getItem(o),r=JSON.parse(s||"{}");Array.isArray(r.open)&&r.hash===e&&(t=r.open)}catch{}return{hash:e,open:t,scroll:a?.scrollTop||0}},c=t=>{try{sessionStorage.setItem(o,JSON.stringify(t))}catch{}},d=()=>c(i()),l=(t,e)=>{const s=i();s.open[e]=t,c(s)};n?.addEventListener("click",t=>{if(!(t.target instanceof Element))return;const e=t.target.closest("summary")?.closest("details");if(!e)return;const s=e.querySelector("sl-sidebar-restore"),r=parseInt(s?.dataset.index||"");isNaN(r)||l(!e.open,r)});addEventListener("visibilitychange",()=>{document.visibilityState==="hidden"&&d()});addEventListener("pageHide",d);</script> <div class="lg:sl-flex astro-67yu43on"> <aside class="right-sidebar-container print:hidden astro-67yu43on"> <div class="right-sidebar astro-67yu43on"> <script type="module" src="/spiral/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.C181hMzK.js"></script><script type="module" src="/spiral/_astro/TableOfContents.astro_astro_type_script_index_0_lang.CKWWgpjV.js"></script><div class="lg:sl-hidden astro-pb3aqygn"><mobile-starlight-toc data-min-h="2" data-max-h="3" class="astro-doynk5tl"><nav aria-labelledby="starlight__on-this-page--mobile" class="astro-doynk5tl"><details id="starlight__mobile-toc" class="astro-doynk5tl"><summary id="starlight__on-this-page--mobile" class="sl-flex astro-doynk5tl"><div class="toggle sl-flex astro-doynk5tl">On this page<svg aria-hidden="true" class="caret astro-doynk5tl astro-c6vsoqas" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg> </div><span class="display-current astro-doynk5tl"></span></summary><div class="dropdown astro-doynk5tl"><ul class="isMobile astro-g2bywc46" style="--depth: 0;"> <li class="astro-g2bywc46" style="--depth: 0;"> <a href="#_top" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">Overview</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#fleet-9" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">fleet (9)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#runs-51" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">runs (51)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#intake-15" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">intake (15)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#verify-19" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">verify (19)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#factory-17" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">factory (17)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#delivery-12" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">delivery (12)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#core-22" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">core (22)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#ui-22" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">ui (22)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#repo-4" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">repo (4)</span> </a>  </li> </ul> </div></details></nav></mobile-starlight-toc></div><div class="right-sidebar-panel sl-hidden lg:sl-block astro-pb3aqygn"><div class="sl-container astro-pb3aqygn"><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul class="astro-g2bywc46" style="--depth: 0;"> <li class="astro-g2bywc46" style="--depth: 0;"> <a href="#_top" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">Overview</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#fleet-9" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">fleet (9)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#runs-51" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">runs (51)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#intake-15" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">intake (15)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#verify-19" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">verify (19)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#factory-17" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">factory (17)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#delivery-12" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">delivery (12)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#core-22" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">core (22)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#ui-22" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">ui (22)</span> </a>  </li><li class="astro-g2bywc46" style="--depth: 0;"> <a href="#repo-4" class="astro-g2bywc46" style="--depth: 0;"> <span class="astro-g2bywc46" style="--depth: 0;">repo (4)</span> </a>  </li> </ul> </nav></starlight-toc></div></div> </div> </aside> <div class="main-pane astro-67yu43on">  <main data-pagefind-body class="astro-bguv2lll" lang="en" dir="ltr">    <div class="content-panel astro-7nkwcw3z"> <div class="sl-container astro-7nkwcw3z"> <h1 id="_top" class="astro-j6tvhyss">Shipped features</h1>  </div> </div>  <div class="content-panel astro-7nkwcw3z"> <div class="sl-container astro-7nkwcw3z"> <div class="sl-markdown-content"> <p><em>Generated by <code dir="auto">scripts/gen_capabilities.py</code> from <code dir="auto">docs/features/</code> — never edit by hand.</em></p>
+<p><strong>171 features</strong> · shipped 169 · partial 1 · reverted 1</p>
+<h2 id="fleet-9">fleet (9)</h2>
 <table>
 <thead>
 <tr>
@@ -84,6 +84,62 @@
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/282">#282</a></td>
+<td>Runner fleet management: classified API errors, credential lifecycle, version registry, declarative factory automation</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1138">#1138</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/208">#208</a></td>
+<td>Every workspace runs on its own fleet, checked at the edges</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/702">#702</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/205">#205</a></td>
+<td>Resilient container-image pulls for concurrent agent runs (#205)</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/742">#742</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/197">#197</a></td>
+<td>Pinned agent SDK baked into runner images with offline smoke checks (#197)</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/762">#762</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/194">#194</a></td>
+<td>Runner and boot logs export to cloud logging</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/764">#764</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/184">#184</a></td>
+<td>Every fleet carries its own concurrency ceiling, and every surface names the fleet</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/773">#773</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/214">#214</a></td>
+<td>runner-fleet credential lifecycle and selection integrity (#214)</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/623">#623</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/179">#179</a></td>
+<td>The fleet listings answer in one batched query</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/518">#518</a></td>
+</tr>
 <tr>
 <td><a href="https://github.com/masoudghanbarii/spiral/issues/140">#140</a></td>
 <td>Run duration: one server-side total, shown in both views</td>
@@ -93,7 +149,7 @@
 </tr>
 </tbody>
 </table>
-<h2 id="runs-16">runs (16)</h2>
+<h2 id="runs-51">runs (51)</h2>
 <table>
 <thead>
 <tr>
@@ -106,11 +162,256 @@
 </thead>
 <tbody>
 <tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/289">#289</a></td>
+<td>Run detail that tells the truth</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1145">#1145</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/288">#288</a></td>
+<td>Scoped credential isolation for agent runs</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1144">#1144</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/285">#285</a></td>
+<td>Agent command-execution safety: no self-matching polls, no indefinite hangs</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1141">#1141</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/284">#284</a></td>
+<td>Pluggable agent backends with resumable sessions and tracker synchronization</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1140">#1140</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/283">#283</a></td>
+<td>Provider-aware token accounting at the credential proxy</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/283">#283</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/160">#160</a></td>
+<td>mid-step human input checkpoints: an agent run pauses, the slot frees, an answer resumes it</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1136">#1136</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/158">#158</a></td>
+<td>quota-aware step retry: a run pauses on a provider quota, waits out the window, and requeues</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1137">#1137</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/210">#210</a></td>
+<td>credential rotation across owners with per-run ownership pinning (issue #210)</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/690">#690</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/203">#203</a></td>
+<td>Commit attribution: the task owner authors the agent’s commits</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/749">#749</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/201">#201</a></td>
+<td>JavaScript automation steps with a bundled runner SDK and interpreter (#201)</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/758">#758</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/198">#198</a></td>
+<td>lock-free sync planning with attempt-tagged errors (issue #198)</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/761">#761</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/193">#193</a></td>
+<td>failed-run diagnostic logs in the dashboard, the JSON API and the desktop app (#193)</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/765">#765</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/190">#190</a></td>
+<td>Per-run provider and model snapshot, end to end</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/767">#767</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/189">#189</a></td>
+<td>Archived work-item view with an explicit restore path</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/768">#768</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/188">#188</a></td>
+<td>Stage-action catalog: gated, authorized item moves with per-item locks</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/0">#0</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/187">#187</a></td>
+<td>Persistent per-task chat with policy-checked actions</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/770">#770</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/180">#180</a></td>
+<td>Agent governance: the anti-churn gate and the churn stop-rule park</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/774">#774</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/178">#178</a></td>
+<td>Network-isolation enforcement and hermetic probe testing for agent runs</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/775">#775</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/176">#176</a></td>
+<td>Run-lifecycle memory management with safe time parsing and shared handler logic</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/776">#776</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/243">#243</a></td>
+<td>The diff-size guardrail: oversized agent changesets are refused before anything could publish</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/531">#531</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/242">#242</a></td>
+<td>The fleet scheduler: priority, dependency ordering, concurrency caps and retry limits</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/532">#532</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/231">#231</a></td>
+<td>agent workflow runbooks: delivery playbook, RSI runbook, scheduled automation recipes</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/539">#539</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/217">#217</a></td>
+<td>Run outcome classification: non-failure stops never read as failures</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/545">#545</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/212">#212</a></td>
+<td>CI failure feedback loop, failed-step detail and PR-stall detection</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/675">#675</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/174">#174</a></td>
+<td>Follow-up steering on the rerun flow (issue #174)</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/528">#528</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/264">#264</a></td>
+<td>Batch orchestration: bounded-concurrency agent batches with retries, timeouts and a PR rate cap</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/280">#280</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/257">#257</a></td>
+<td>Run outcome taxonomy: interrupted and no-change-needed, with the failure classifier</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/456">#456</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/256">#256</a></td>
+<td>Run lifecycle resilience: attribution, snapshot, terminal gate</td>
+<td>partial</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/514">#514</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/255">#255</a></td>
+<td>Chat action classes and confirmation gates</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/503">#503</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/254">#254</a></td>
+<td>portable model dispatch with priority fallback and route resolution</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/515">#515</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/253">#253</a></td>
+<td>Check-run publishing for the verification lifecycle</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/517">#517</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/246">#246</a></td>
+<td>Token permission validation before the merge step</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/523">#523</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/157">#157</a></td>
+<td>Scoped agent permissions for elevated CI workflow editing</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/279">#279</a></td>
+</tr>
+<tr>
 <td><a href="https://github.com/masoudghanbarii/spiral/issues/152">#152</a></td>
 <td>Per-kind span index: O(1)-seek kind queries over the append-only store</td>
 <td>shipped</td>
 <td>2026-12-14</td>
 <td><a href="https://github.com/masoudghanbarii/spiral/pull/272">#272</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/151">#151</a></td>
+<td>Per-action failure visibility in run logs, states and scorecards</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/275">#275</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/149">#149</a></td>
+<td>Post-run agent chat sessions</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/273">#273</a></td>
 </tr>
 <tr>
 <td><a href="https://github.com/masoudghanbarii/spiral/issues/146">#146</a></td>
@@ -219,7 +520,7 @@
 </tr>
 </tbody>
 </table>
-<h2 id="intake-7">intake (7)</h2>
+<h2 id="intake-15">intake (15)</h2>
 <table>
 <thead>
 <tr>
@@ -231,6 +532,62 @@
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/169">#169</a></td>
+<td>Task-intent fast path: pings and questions answer without a build</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/876">#876</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/202">#202</a></td>
+<td>webhook stage-automation failures surfaced and main-branch repair intake</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/757">#757</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/200">#200</a></td>
+<td>User-defined stage pipelines on production lines</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/759">#759</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/225">#225</a></td>
+<td>Repository slug validation at every entry point</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/543">#543</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/224">#224</a></td>
+<td>Rerun contention guard and base-branch watch</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/544">#544</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/182">#182</a></td>
+<td>Durable Git sync source storage with reconciliation of open PR rows</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/000">#000</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/249">#249</a></td>
+<td>Durable event-admission ledger: redeliveries refuse after job deletion</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/522">#522</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/155">#155</a></td>
+<td>Hot reload and drain mode for pipeline configuration changes</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/277">#277</a></td>
+</tr>
 <tr>
 <td><a href="https://github.com/masoudghanbarii/spiral/issues/139">#139</a></td>
 <td>Webhook loop guard: the daemon never re-triggers itself</td>
@@ -282,7 +639,7 @@
 </tr>
 </tbody>
 </table>
-<h2 id="verify-9">verify (9)</h2>
+<h2 id="verify-19">verify (19)</h2>
 <table>
 <thead>
 <tr>
@@ -294,6 +651,76 @@
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/287">#287</a></td>
+<td>Dependency vulnerability scanning for lockfile advisories</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1143">#1143</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/286">#286</a></td>
+<td>Cross-platform tool error classification (#286)</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1142">#1142</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/172">#172</a></td>
+<td>The ingest pass enforces the PR-to-issue linkage (#172)</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/830">#830</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/211">#211</a></td>
+<td>Merge-confidence checks and the gated auto-merge (#211)</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/683">#683</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/204">#204</a></td>
+<td>review-history reconciliation with authoritative reviewer decisions</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/746">#746</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/237">#237</a></td>
+<td>Commit-tied merge approval: a later push can never inherit the earlier verdict</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/535">#535</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/235">#235</a></td>
+<td>Deterministic merge-gate tripwire in observe mode</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/235">#235</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/258">#258</a></td>
+<td>Task-lifecycle reconciliation for agent runs</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/444">#444</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/248">#248</a></td>
+<td>The verifier demands rendered proof and failure-mode tests</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/521">#521</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/156">#156</a></td>
+<td>Deterministic test-timing infrastructure for timing-sensitive suites</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/278">#278</a></td>
+</tr>
 <tr>
 <td><a href="https://github.com/masoudghanbarii/spiral/issues/143">#143</a></td>
 <td>Test isolation helpers: GlobalGuard and fresh-store truncation</td>
@@ -359,7 +786,7 @@
 </tr>
 </tbody>
 </table>
-<h2 id="factory-7">factory (7)</h2>
+<h2 id="factory-17">factory (17)</h2>
 <table>
 <thead>
 <tr>
@@ -371,6 +798,76 @@
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/293">#293</a></td>
+<td>Plugin and extension loading validation for factory targets</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/0">#0</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/199">#199</a></td>
+<td>workspace model-source switch with read-only preview, explicit confirm and rollback</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/760">#760</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/196">#196</a></td>
+<td>Pull-request import with line owner selection plus live settings sync</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/763">#763</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/185">#185</a></td>
+<td>Agent defaults with hand-spelled duration timeouts and explicit run contexts</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/772">#772</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/238">#238</a></td>
+<td>Feature-flag gated releases: a merge can ship dark</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/534">#534</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/233">#233</a></td>
+<td>CI check polling with dependency-aware grace periods</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/537">#537</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/229">#229</a></td>
+<td>standing merge authorization and the shared terminology glossary</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/541">#541</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/215">#215</a></td>
+<td>The pipeline definition gets validate, diff and merge tooling</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/548">#548</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/213">#213</a></td>
+<td>per-step effort and advisor tuning in the pipeline definition</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/664">#664</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/153">#153</a></td>
+<td>Agent skills and principles: definitions, a selection router and stop rules</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/276">#276</a></td>
+</tr>
 <tr>
 <td><a href="https://github.com/masoudghanbarii/spiral/issues/137">#137</a></td>
 <td>ratcheting code-quality budget — capture, check, propose, factory-check gate</td>
@@ -422,7 +919,7 @@
 </tr>
 </tbody>
 </table>
-<h2 id="delivery-7">delivery (7)</h2>
+<h2 id="delivery-12">delivery (12)</h2>
 <table>
 <thead>
 <tr>
@@ -434,6 +931,41 @@
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/209">#209</a></td>
+<td>Observability integration catalog: webhooks and metrics adapters fed from the state fold</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/0">#0</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/175">#175</a></td>
+<td>Payload size bounds on the worker delivery (#175)</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/777">#777</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/239">#239</a></td>
+<td>DORA delivery metrics per repository and ISO week</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/533">#533</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/230">#230</a></td>
+<td>Installer fails fast: checksum-tool pre-flight and actionable GitHub API errors</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/540">#540</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/216">#216</a></td>
+<td>Installer archive and platform traps, progress-fold regressions</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/547">#547</a></td>
+</tr>
 <tr>
 <td><a href="https://github.com/masoudghanbarii/spiral/issues/85">#85</a></td>
 <td>scripts: never bundle a placeholder app icon (#85)</td>
@@ -485,7 +1017,7 @@
 </tr>
 </tbody>
 </table>
-<h2 id="core-13">core (13)</h2>
+<h2 id="core-22">core (22)</h2>
 <table>
 <thead>
 <tr>
@@ -497,6 +1029,69 @@
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/296">#296</a></td>
+<td>Credential and session security for the served dashboard</td>
+<td>shipped</td>
+<td>2026-12-18</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1151">#1151</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/295">#295</a></td>
+<td>Context-usage tracking with compaction-aware bucket selection</td>
+<td>shipped</td>
+<td>2026-12-18</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1150">#1150</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/292">#292</a></td>
+<td>Schema-versioned contracts with capability negotiation</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1148">#1148</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/291">#291</a></td>
+<td>Git commit identity: the run’s author and committer, by configuration</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1147">#1147</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/290">#290</a></td>
+<td>Store startup recovery: the guarded initialization with backup and salvage</td>
+<td>shipped</td>
+<td>2026-12-17</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/1146">#1146</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/207">#207</a></td>
+<td>shared runner action catalog with capability checks and merge-gate enforcement</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/712">#712</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/206">#206</a></td>
+<td>Iterative pipeline steps with loop semantics and the definitions control plane (#206)</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/726">#726</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/186">#186</a></td>
+<td>the park’s status note on the work-item view</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/771">#771</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/220">#220</a></td>
+<td>Harden file I/O and subprocess capture against corruption, exhaustion, and races</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/546">#546</a></td>
+</tr>
 <tr>
 <td><a href="https://github.com/masoudghanbarii/spiral/issues/150">#150</a></td>
 <td>credential-scoped authorization for the JSON API and the WebSocket stream</td>
@@ -590,7 +1185,7 @@
 </tr>
 </tbody>
 </table>
-<h2 id="ui-18">ui (18)</h2>
+<h2 id="ui-22">ui (22)</h2>
 <table>
 <thead>
 <tr>
@@ -602,6 +1197,34 @@
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/192">#192</a></td>
+<td>Concise structured refresh-failure warnings, cached fleet survives failures</td>
+<td>shipped</td>
+<td>2026-12-16</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/766">#766</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/236">#236</a></td>
+<td>Grouped CLI help and an accessible dashboard</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/536">#536</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/228">#228</a></td>
+<td>The dock icon stays the spiral while the app runs</td>
+<td>shipped</td>
+<td>2026-12-15</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/542">#542</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/masoudghanbarii/spiral/issues/260">#260</a></td>
+<td>Exponential backoff for the active-run poll</td>
+<td>shipped</td>
+<td>2026-12-14</td>
+<td><a href="https://github.com/masoudghanbarii/spiral/pull/315">#315</a></td>
+</tr>
 <tr>
 <td><a href="https://github.com/masoudghanbarii/spiral/issues/115">#115</a></td>
 <td>retry action for failed runs — POST /api/runs/{item}/retry + dashboard button (#115)</td>
