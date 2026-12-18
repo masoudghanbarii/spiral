@@ -1,6 +1,6 @@
 ---
 issue: 304
-pr: 0
+pr: 2049
 area: core
 status: shipped
 date: 2026-12-18
