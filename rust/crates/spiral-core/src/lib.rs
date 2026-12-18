@@ -27,6 +27,7 @@ pub mod commit_attribution;
 pub mod confidence;
 pub mod confidence_gate;
 pub mod context;
+pub mod context_usage;
 pub mod contract;
 pub mod cost;
 pub mod credential_scopes;

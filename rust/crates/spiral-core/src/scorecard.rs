@@ -321,6 +321,26 @@ pub struct Scorecard {
     /// Older cards deserialize exactly as before.
     #[serde(default)]
     pub reached_sdk: bool,
+    /// The highest context fill any snapshot of the run reported, in
+    /// tokens (issue #295): the high-water across the run's
+    /// `context_usage` spans — compaction or not (the peak is the
+    /// budget-tuning figure, the pre-compaction size it drove toward).
+    /// `None` on a run the meter never recorded a reading for — the
+    /// field's absence is the pre-#295 shape, never a zero fill.
+    #[serde(default)]
+    pub peak_context_fill: Option<u64>,
+    /// The context fill the meter reads at the run's end (issue #295):
+    /// the selected bucket's tokens — condenser-role entries filtered
+    /// out, the most recently active agent-role entry's reading; the
+    /// max-across-all fallback only when the run had no agent-role
+    /// entry at all. `None` with no reading, as above.
+    #[serde(default)]
+    pub final_context_fill: Option<u64>,
+    /// How many compactions the run performed (issue #295): its
+    /// `context_compacted` spans. Older cards without the field
+    /// deserialize as 0 — the pre-#295 shape, never a count.
+    #[serde(default)]
+    pub compaction_count: usize,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -463,6 +483,9 @@ fn score_run(
         model_executed: None,
         reached_sdk: false,
         validation_fallback: None,
+        peak_context_fill: None,
+        final_context_fill: None,
+        compaction_count: 0,
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
@@ -493,6 +516,14 @@ fn score_run(
     // reported as `Answered` — the run is not fully successful.
     let mut in_run_action_failed = false;
     let mut in_run_action_ambiguous = false;
+    // The run's context-usage meter (issue #295): one ledger, built the
+    // way a live caller builds theirs — one snapshot pushed per
+    // `context_usage` span, in the fold's chronological order, then the
+    // selection and peak read off it. Compaction events are not re-
+    // derived here: the run's own `context_compacted` spans are the
+    // recorded events (the fold never re-litigates the writer's
+    // emission), so the count is their number.
+    let mut usage_ledger = crate::context_usage::ContextUsageLedger::new();
 
     for span in &run_spans {
         if card.item.is_none() {
@@ -605,6 +636,19 @@ fn score_run(
                 card.reached_sdk = true;
             }
             "empty_run" => empty_run_seen = true,
+            // The context-usage meter (issue #295): the observation is
+            // pushed onto the ledger in fold order — the selection and
+            // peak read off it after the walk. A span whose attrs name
+            // no readable observation touches nothing.
+            "context_usage" => {
+                if let Some(snapshot) = crate::context_usage::snapshot_of_span(span) {
+                    usage_ledger.push(snapshot);
+                }
+            }
+            // The recorded compaction event (issue #295): the count is
+            // the run's emitted events — never re-derived from the
+            // readings here.
+            "context_compacted" => card.compaction_count += 1,
             "run_finished" => {
                 let status_success = attr_str(&span.attrs, "status").as_deref() == Some("success");
                 // The last `run_finished` of the run is its finish; its
@@ -634,6 +678,13 @@ fn score_run(
 
     card.first_pass_ci = first_conclusion_success;
     card.time_to_green_s = time_to_green.filter(|seconds| seconds.is_finite());
+    // The context-usage readings (issue #295): the peak across every
+    // recorded snapshot, the final fill the selection rule reports —
+    // the most recently active non-condenser bucket's tokens, max-fallback
+    // only with no agent-role entry — and a run the meter never
+    // recorded for reads both `null`.
+    card.peak_context_fill = usage_ledger.peak_tokens();
+    card.final_context_fill = usage_ledger.final_tokens();
     // The run that has the item's `pr_merged` span is the shipping run;
     // an `escaped_defect` span anywhere on the item marks it (issue #35).
     card.escaped = has_escaped && pr_merged;

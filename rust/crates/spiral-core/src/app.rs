@@ -923,8 +923,37 @@ pub fn scorecard_line(card: &Scorecard) -> String {
         .duration_s
         .map(|seconds| format!(" · {seconds:.0}s"))
         .unwrap_or_default();
+    // The context-usage meter's readings (issue #295): the run's
+    // recorded fill — the final the selection rules name, the peak the
+    // run reached — and its compactions, shown whenever the meter
+    // recorded anything for the run. A run the meter never recorded
+    // for reads the pre-#295 shape: the sentence says nothing, never
+    // "ctx null / 0".
+    let mut context = String::new();
+    if card.final_context_fill.is_some()
+        || card.peak_context_fill.is_some()
+        || card.compaction_count > 0
+    {
+        let fill = |tokens: Option<u64>| {
+            tokens
+                .map(|t| t.to_string())
+                .unwrap_or_else(|| "—".to_string())
+        };
+        context = format!(
+            " · ctx {} final / {} peak",
+            fill(card.final_context_fill),
+            fill(card.peak_context_fill),
+        );
+        // The count is named even at 0 once the meter speaks — the
+        // honest "no compaction" beside the readings it belongs to.
+        context.push_str(&match card.compaction_count {
+            0 => " · no compaction".to_string(),
+            1 => " · 1 compaction".to_string(),
+            count => format!(" · {count} compactions"),
+        });
+    }
     format!(
-        "{} · {} · {} CI run{} · {} red{verdicts}{duration}",
+        "{} · {} · {} CI run{} · {} red{verdicts}{duration}{context}",
         outcome_word(card.outcome),
         card.model.as_deref().unwrap_or("model unknown"),
         card.ci_runs,
@@ -4932,6 +4961,36 @@ mod tests {
         );
     }
 
+    // The context-usage meter's run-detail line (issue #295): the
+    // readings and the compactions ride it, the meter-less run says
+    // nothing — never a "ctx null" sentence.
+    #[test]
+    fn scorecard_line_carries_the_context_meter() {
+        let mut metered = scorecards(&[
+            sp("2026-12-01T09:00:00Z", "run_started", Some(11), json!({})),
+            sp("2026-12-01T09:10:00Z", "run_finished", Some(11), json!({})),
+        ])[0]
+            .clone();
+        metered.compaction_count = 2;
+        metered.peak_context_fill = Some(12000);
+        metered.final_context_fill = Some(4000);
+        let line = scorecard_line(&metered);
+        assert!(
+            line.contains("ctx 4000 final / 12000 peak · 2 compactions"),
+            "the readings and the count ride the line: {line}"
+        );
+        // A recorded run with no compaction names the zero honestly.
+        metered.compaction_count = 0;
+        assert!(scorecard_line(&metered).contains(" · no compaction"));
+        // The meter-less card keeps the pre-#295 sentence (nothing).
+        let plain = scorecards(&[
+            sp("2026-12-01T09:20:00Z", "run_started", Some(12), json!({})),
+            sp("2026-12-01T09:10:00Z", "run_finished", Some(12), json!({})),
+        ])[0]
+            .clone();
+        assert!(!scorecard_line(&plain).contains("ctx"));
+    }
+
     #[test]
     fn verdict_criterion_and_url_lines() {
         let results = vec![
@@ -5938,6 +5997,9 @@ mod tests {
             model_requested: None,
             model_executed: None,
             reached_sdk: false,
+            peak_context_fill: None,
+            final_context_fill: None,
+            compaction_count: 0,
         }
     }
 

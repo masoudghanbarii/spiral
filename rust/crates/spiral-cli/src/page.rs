@@ -557,9 +557,11 @@ const cards=d.scorecards||[];
 if(!cards.length){el.innerHTML='<span class="dim">no finished runs in the trace store yet (run `spiral score`)</span>';return;}
 rows='';cards.forEach(c=>{rows+='<tr><td><code>'+esc(c.item)+'</code></td><td>'+esc(c.run)+'</td>'+
 '<td>'+cardOutcomePill(c)+'</td><td>'+esc(c.ci_red||0)+'</td><td>'+esc(c.fallbacks||0)+'</td>'+
-'<td>'+fmtS(c.duration_s)+'</td><td>'+esc(c.ci_runs||0)+'</td><td>'+esc(c.runner||'—')+'</td><td>'+shortIso(c.finished_ts)+'</td></tr>';});
-el.innerHTML='<table><tr><th>item</th><th>run</th><th>outcome</th><th>ci red</th><th>fallbacks</th><th>duration</th><th>ci runs</th><th>runner</th><th>finished</th></tr>'+rows+'</table>'+
-'<div class="dim" style="padding:6px 8px 0">'+esc(cards.length)+' finished runs, newest first · in-flight runs score without a span until they finish</div>';}
+'<td>'+fmtS(c.duration_s)+'</td><td>'+esc(c.ci_runs||0)+'</td><td>'+ctxToks(c.final_context_fill)+' / '+ctxToks(c.peak_context_fill)+'</td><td>'+esc(c.compaction_count||0)+'</td>'+
+'<td>'+esc(c.runner||'—')+'</td><td>'+shortIso(c.finished_ts)+'</td></tr>';});
+el.innerHTML='<table><tr><th>item</th><th>run</th><th>outcome</th><th>ci red</th><th>fallbacks</th><th>duration</th><th>ci runs</th><th>final / peak ctx</th><th>compactions</th><th>runner</th><th>finished</th></tr>'+rows+'</table>'+
+'<div class="dim" style="padding:6px 8px 0">'+esc(cards.length)+' finished runs, newest first · in-flight runs score without a span until they finish · ctx = context fill in tokens (issue #295: condenser readings filtered, most recently active bucket)</div>';}
+function ctxToks(v){return v==null?'—':v.toLocaleString('en-US');}
 async function pollScorecards(){try{const res=await fetch('/api/scorecards',{cache:'no-store'});
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderScorecards(await res.json());}catch(e){document.getElementById('scorecards').innerHTML=

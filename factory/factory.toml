@@ -846,23 +846,30 @@ reviewers = []
 # two validation points), spiral_store::plugin_catalog (the fail-closed
 # store) and the five regression tests' verdicts add 51 panicking
 # calls; every other limit is untouched.
+#
+# issue #295: the ratchet moves for the context-usage meter —
+# spiral_core::context_usage (the ledger, the selection rules and the
+# compaction detector), the scorecard's meter fold and the contract
+# regressions' verdicts add 27 panicking calls, mostly in the tests'
+# assertion verdicts; every other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 62
-since = "2026-12-17T21:51:52Z"
+since = "2026-12-18T01:25:18Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5155
-since = "2026-12-17T21:51:52Z"
+limit = 5182
+since = "2026-12-18T01:25:18Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-17T21:51:52Z"
+since = "2026-12-18T01:25:18Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-17T21:51:52Z"
+since = "2026-12-18T01:25:18Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

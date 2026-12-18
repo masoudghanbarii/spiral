@@ -1576,3 +1576,308 @@ fn re_folding_a_trace_is_byte_for_byte_stable() {
     let second = serde_json::to_string(&scorecards(&trace)[0]).unwrap();
     assert_eq!(first, second, "byte-for-byte identical");
 }
+
+// --- The context-usage meter (issue #295) --------------------------------
+
+use spiral_core::context_usage::{
+    context_compacted_span, context_usage_span, snapshot_of_span, ContextCompacted,
+    ContextUsageRole, ContextUsageSnapshot,
+};
+
+/// One context-usage observation of the test item: a run-stamped
+/// `context_usage` span through the builder the writers use.
+fn usage(ts: &str, run: u64, bucket: &str, tokens: u64, role: ContextUsageRole) -> Span {
+    context_usage_span(
+        &ITEM.parse::<ItemRef>().unwrap(),
+        run,
+        &ContextUsageSnapshot::new(bucket, tokens, ts, role),
+        "3fa9c1e2b7d0",
+    )
+}
+
+/// One compaction event of the test item: a run-stamped
+/// `context_compacted` span through the builder the writers use.
+fn compacted(ts: &str, run: u64, bucket: &str, before: u64, after: u64) -> Span {
+    context_compacted_span(
+        &ITEM.parse::<ItemRef>().unwrap(),
+        run,
+        &ContextCompacted {
+            bucket_key: bucket.into(),
+            role: ContextUsageRole::Agent,
+            before_tokens: before,
+            after_tokens: after,
+            dropped_tokens: before - after,
+        },
+        ts,
+        "3fa9c1e2b7d0",
+    )
+}
+
+/// The profile-switch regression (issue #295, the hardcoded-default
+/// pitfall): the run starts on the default bucket (8000, older), then
+/// a profile switch introduces a UUID-suffixed bucket (3000, newer).
+/// The meter reports the new bucket's reading — never the frozen
+/// default.
+#[test]
+fn context_fill_follows_the_profile_switch_bucket() {
+    // The spans arrive in arbitrary order; the fold settles on ts.
+    let runs = answered_run(30);
+    let mut trace = runs;
+    trace.insert(
+        1,
+        usage(
+            "2026-12-10T09:20:00Z",
+            30,
+            "default",
+            8000,
+            ContextUsageRole::Agent,
+        ),
+    );
+    trace.insert(
+        2,
+        usage(
+            "2026-12-10T09:30:00Z",
+            30,
+            "profile-9f3a2b1c-4d5e-4f60-8a70-112233445566",
+            3000,
+            ContextUsageRole::Agent,
+        ),
+    );
+    trace.reverse();
+    let card = &scorecards(&trace)[0];
+    assert_eq!(
+        card.final_context_fill,
+        Some(3000),
+        "the newer profile bucket wins, not the stale default"
+    );
+    assert_eq!(card.peak_context_fill, Some(8000));
+    assert_eq!(card.compaction_count, 0);
+}
+
+/// The pinned-meter regression (issue #295, the max-across-all-buckets
+/// pitfall): agent 10000, condenser 2000, post-compaction agent 3000 —
+/// the fill reports 3000, never the 10000 the plain maximum would pin
+/// at; the compaction the drop carried is the recorded event's, and
+/// the peak stays the honest high-water.
+#[test]
+fn context_fill_reads_post_compaction_not_the_pinned_max() {
+    let mut trace = vec![
+        sp("2026-12-10T09:00:00Z", "run_started", Some(31), json!({})),
+        usage(
+            "2026-12-10T09:10:00Z",
+            31,
+            "default",
+            10000,
+            ContextUsageRole::Agent,
+        ),
+        usage(
+            "2026-12-10T09:10:30Z",
+            31,
+            "condenser",
+            2000,
+            ContextUsageRole::Condenser,
+        ),
+        usage(
+            "2026-12-10T09:11:00Z",
+            31,
+            "default",
+            3000,
+            ContextUsageRole::Agent,
+        ),
+        compacted("2026-12-10T09:11:00Z", 31, "default", 10000, 3000),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(31),
+            json!({"status": "success"}),
+        ),
+    ];
+    trace.reverse(); // arrival order never matters: the fold settles on ts
+    let card = &scorecards(&trace)[0];
+    assert_eq!(
+        card.final_context_fill,
+        Some(3000),
+        "the post-compaction agent reading wins"
+    );
+    assert_eq!(
+        card.peak_context_fill,
+        Some(10000),
+        "the peak is the pre-compaction high-water"
+    );
+    assert_eq!(card.compaction_count, 1, "the recorded event is the count");
+}
+
+/// The compaction-detector fixture (issue #295): the bucket goes from
+/// 12000 to 4000, the writer records the emitted event, and two
+/// separate drops make the card's count 2.
+#[test]
+fn compaction_count_reads_the_recorded_events() {
+    let trace = vec![
+        sp("2026-12-10T09:00:00Z", "run_started", Some(32), json!({})),
+        usage(
+            "2026-12-10T09:10:00Z",
+            32,
+            "default",
+            12000,
+            ContextUsageRole::Agent,
+        ),
+        compacted("2026-12-10T09:11:00Z", 32, "default", 12000, 4000),
+        compacted("2026-12-10T09:20:00Z", 32, "default", 9000, 2000),
+        usage(
+            "2026-12-10T09:12:00Z",
+            32,
+            "default",
+            4000,
+            ContextUsageRole::Agent,
+        ),
+        usage(
+            "2026-12-10T09:19:00Z",
+            32,
+            "default",
+            9000,
+            ContextUsageRole::Agent,
+        ),
+        usage(
+            "2026-12-10T09:21:00Z",
+            32,
+            "default",
+            2000,
+            ContextUsageRole::Agent,
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(32),
+            json!({"status": "success"}),
+        ),
+    ];
+    let card = &scorecards(&trace)[0];
+    assert_eq!(card.compaction_count, 2, "two recorded compaction events");
+    assert_eq!(card.final_context_fill, Some(2000));
+    assert_eq!(card.peak_context_fill, Some(12000));
+}
+
+/// The no-non-condenser-bucket fallback (issue #295): with only
+/// condenser-role entries, the selection falls back to the maximum
+/// across all entries — 5000, the reading the run's only bucket
+/// reached.
+#[test]
+fn context_fill_falls_back_to_max_with_no_agent_role() {
+    let trace = vec![
+        sp("2026-12-10T09:00:00Z", "run_started", Some(33), json!({})),
+        usage(
+            "2026-12-10T09:10:00Z",
+            33,
+            "condenser",
+            2000,
+            ContextUsageRole::Condenser,
+        ),
+        usage(
+            "2026-12-10T09:20:00Z",
+            33,
+            "condenser",
+            5000,
+            ContextUsageRole::Condenser,
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(33),
+            json!({"status": "success"}),
+        ),
+    ];
+    let card = &scorecards(&trace)[0];
+    assert_eq!(
+        card.final_context_fill,
+        Some(5000),
+        "the maximum, the condenser-only fallback"
+    );
+    assert_eq!(card.peak_context_fill, Some(5000));
+}
+
+/// A run the meter never recorded for reads both fills `null` and the
+/// count 0 — the pre-#295 shape, and an old recorded card without the
+/// fields still deserializes (never a refusal).
+#[test]
+fn context_fields_absent_without_the_meter_and_old_cards_round_trip() {
+    let trace = vec![
+        sp("2026-12-10T09:00:00Z", "run_started", Some(34), json!({})),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_finished",
+            Some(34),
+            json!({"status": "success"}),
+        ),
+    ];
+    let card = &scorecards(&trace)[0];
+    assert_eq!(card.peak_context_fill, None);
+    assert_eq!(card.final_context_fill, None);
+    assert_eq!(card.compaction_count, 0);
+    let legacy = r#""run":1,"factory":"f","fallbacks":0,"ci_runs":0,"ci_red":0,"first_pass_ci":null,"verdicts_failed":0,"duration_s":null,"time_to_green_s":null,"outcome":"in_flight","finished_ts":null,"escaped":false"#;
+    let old: spiral_core::scorecard::Scorecard =
+        serde_json::from_str(&format!("{{{legacy}}}")).unwrap();
+    assert_eq!(old.peak_context_fill, None);
+    assert_eq!(old.final_context_fill, None);
+    assert_eq!(old.compaction_count, 0);
+}
+
+/// A misreported observation touches nothing: a `context_usage` span
+/// missing its role (or its count or bucket) never becomes a reading,
+/// never a silent agent default — the meter is fed only by what its
+/// writers actually stamped.
+#[test]
+fn malformed_usage_observations_never_become_readings() {
+    assert_eq!(
+        snapshot_of_span(&sp(
+            "2026-12-10T09:10:00Z",
+            "context_usage",
+            Some(35),
+            json!({"bucket_key": "default", "token_count": 9000}),
+        )),
+        None,
+        "no role: not an observation"
+    );
+    assert_eq!(
+        snapshot_of_span(&sp(
+            "2026-12-10T09:10:00Z",
+            "context_usage",
+            Some(35),
+            json!({"bucket_key": "default", "role": "agent"}),
+        )),
+        None,
+        "no count: not an observation"
+    );
+    assert_eq!(
+        snapshot_of_span(&sp(
+            "2026-12-10T09:10:00Z",
+            "context_usage",
+            Some(35),
+            json!({"token_count": 9000, "role": "agent"}),
+        )),
+        None,
+        "no bucket: not an observation"
+    );
+    assert_eq!(
+        snapshot_of_span(&sp(
+            "2026-12-10T09:10:00Z",
+            "context_usage",
+            Some(35),
+            json!({"bucket_key": "default", "token_count": 9000, "role": "ghost"}),
+        )),
+        None,
+        "an unknown role is not a readable one"
+    );
+    // And a well-formed one reads back whole.
+    let read = snapshot_of_span(&usage(
+        "2026-12-10T09:10:00Z",
+        35,
+        "default",
+        9000,
+        ContextUsageRole::Agent,
+    ))
+    .expect("reads");
+    assert_eq!(read.bucket_key, "default");
+    assert_eq!(read.token_count, 9000);
+    assert_eq!(read.role, ContextUsageRole::Agent);
+    assert_eq!(read.timestamp, "2026-12-10T09:10:00Z");
+}

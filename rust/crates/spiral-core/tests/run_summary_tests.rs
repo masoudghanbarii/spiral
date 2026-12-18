@@ -412,6 +412,9 @@ fn answered(run: u64) -> Scorecard {
         model_requested: None,
         model_executed: None,
         reached_sdk: false,
+        peak_context_fill: None,
+        final_context_fill: None,
+        compaction_count: 0,
     }
 }
 
