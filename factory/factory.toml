@@ -872,25 +872,28 @@ reviewers = []
 # panicking_calls limit 5301 -> 5355; every other limit is untouched.
 
 
-
+# issue #302: the sidebar's group tree — the fold's workspace field,
+# the pure grouping layer's tests, the sidebar's tree paint tests and
+# the toggle's persistence folds raise the panicking_calls limit
+# 5355 -> 5361; every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 62
-since = "2026-12-18T06:38:50Z"
+since = "2026-12-18T20:51:37Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5355
-since = "2026-12-18T06:38:50Z"
+limit = 5361
+since = "2026-12-18T20:51:37Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-18T06:38:50Z"
+since = "2026-12-18T20:51:37Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-18T06:38:50Z"
+since = "2026-12-18T20:51:37Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

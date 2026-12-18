@@ -24,8 +24,8 @@ use spiral_core::{
     app::{
         detail, factory_view, glyph, update, AppState, Effect, FactoryView, Filter, InspectorTab,
         MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PaletteState, PipelinesView,
-        ReactorHealth, RunTail, RunView, Screen, StateGroup, StreamHealth, Toast, TriggerDraft,
-        TriggersCounts, TriggersView,
+        ReactorHealth, RunTail, RunView, Screen, Settings, StateGroup, StreamHealth, Toast,
+        TriggerDraft, TriggersCounts, TriggersView,
     },
     dora::{DoraReport, DoraRow},
     factory::Factory,
@@ -2548,4 +2548,306 @@ fn the_notifications_toggle_moves_the_core_state() {
         !harness.state().settings.notifications_enabled,
         "the click opts back out"
     );
+}
+
+// -- The fleet sidebar's group tree (issue #302) -------------------------
+
+/// One folded view in a named workspace, for the tree fleet.
+fn view_ws(ref_: &str, state: ItemState, workspace: &str, last_ts: &str) -> ItemView {
+    ItemView {
+        workspace: Some(workspace.into()),
+        ..view_ts(ref_, state, last_ts)
+    }
+}
+
+/// The mock fleet of issue #302's handoff step 8: 3 containers × 2
+/// workspaces × 9 items = 54 items, past [`TREE_THRESHOLD`], so the
+/// group tree is the sidebar's default presentation. Every workspace
+/// name is unique per container, so a query naming one workspace can
+/// only match its container's items — deterministic group visibility.
+/// The item references run `corp/<repo>#1..54` in fixture order, so the
+/// leaf at `corp/gateway#19` is (container `runner`, workspace `gamma`).
+fn tree_fleet() -> Vec<ItemView> {
+    const CONTAINERS: [(&str, [&str; 2]); 3] = [
+        ("gateway", ["alpha", "beta"]),
+        ("runner", ["gamma", "delta"]),
+        ("store", ["echo", "foxtrot"]),
+    ];
+
+    let mut items = Vec::new();
+    let mut issue = 0;
+    for (repo, workspaces) in CONTAINERS {
+        for ws in workspaces {
+            for _ in 0..9 {
+                issue += 1;
+                items.push(view_ws(
+                    &format!("corp/{repo}#{issue}"),
+                    ItemState::Building,
+                    ws,
+                    "2026-12-01T10:00:00Z",
+                ));
+            }
+        }
+    }
+    items
+}
+
+/// A taller-than-default window still shows every sidebar row: the
+/// ScrollArea holding the tree clips below the fold otherwise.
+fn tree_harness(state: AppState) -> Harness<'static, AppState> {
+    sized_harness(state, egui::vec2(1024.0, 2400.0))
+}
+
+/// A fleet past the threshold renders the group tree — headers with
+/// the name and the item count, the leaves nested under them — and a
+/// leaf selects its item.
+#[test]
+fn a_fleet_past_the_threshold_renders_the_group_tree() {
+    let mut harness = tree_harness(state_with(tree_fleet(), None));
+
+    // The container headers, each with the name and its subtree count.
+    harness.get_by_label("▾ gateway · 18");
+    harness.get_by_label("▾ runner · 18");
+    harness.get_by_label("▾ store · 18");
+    // The workspace headers, and one leaf nested under them.
+    harness.get_by_label("▾ alpha · 9");
+    harness.get_by_label("▾ beta · 9");
+    harness.get_by_label("▾ gamma · 9");
+    harness.get_by_label("▾ delta · 9");
+    harness.get_by_label("▾ echo · 9");
+    harness.get_by_label("▾ foxtrot · 9");
+    harness.get_by_label("● corp/gateway#1");
+
+    // A leaf is a real row: clicking it selects the item.
+    harness.get_by_label("● corp/gateway#1").click();
+    harness.run();
+    assert_eq!(
+        harness.state().selected,
+        Some(item("corp/gateway#1")),
+        "the click must select the clicked leaf's item"
+    );
+}
+
+/// The flat rows stay the default beneath the threshold: no group
+/// headers, no sidebar-shaped leaf rows (issue #302 pitfall (f)).
+#[test]
+fn the_sidebar_stays_flat_beneath_the_threshold() {
+    let harness = harness(state_with(
+        vec![view_ws("corp/portal#1", ItemState::Building, "alpha", TS)],
+        None,
+    ));
+
+    // The threshold reads the whole fleet, not the visible slice: one
+    // item shows no tree, no matter what it carries.
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("▾ portal · "))
+            .count(),
+        0,
+        "a small fleet must not render group headers"
+    );
+    assert_eq!(
+        harness
+            .query_all(By::new().label("● corp/portal#1"))
+            .count(),
+        0,
+        "a small fleet must not render sidebar leaf rows"
+    );
+    // The flat presentation is intact: the repo row and the central row.
+    harness.get_by_label_contains("portal · ");
+    harness.get_by_label(central_row("corp/portal#1", ItemState::Building, 1, 0).as_str());
+}
+
+/// Collapsing a group node hides its whole subtree but touches only
+/// its own key: its children keep their state (issue #302 pitfall (a))
+/// and every sibling group is untouched.
+#[test]
+fn collapsing_a_group_hides_its_subtree_and_its_key_alone() {
+    let mut harness = tree_harness(state_with(tree_fleet(), None));
+
+    harness.get_by_label("▾ gateway · 18").click();
+    harness.run();
+
+    // The header shows collapsed…
+    harness.get_by_label("▸ gateway · 18");
+    // …its subtree is hidden…
+    assert_eq!(
+        harness.query_all(By::new().label("▾ alpha · 9")).count(),
+        0,
+        "the collapsed container must hide its workspace headers"
+    );
+    assert_eq!(
+        harness
+            .query_all(By::new().label("● corp/gateway#1"))
+            .count(),
+        0,
+        "the collapsed container must hide its leaves"
+    );
+    // …and its siblings are untouched.
+    harness.get_by_label("▾ runner · 18");
+    harness.get_by_label("▾ gamma · 9");
+    harness.get_by_label("● corp/runner#19");
+
+    // Only the container's own key carried the collapse.
+    assert_eq!(
+        harness.state().settings.tree_collapsed,
+        std::collections::BTreeSet::from(["container:gateway".to_string()]),
+        "the collapse must be persisted by the parent's semantic key alone"
+    );
+}
+
+/// Re-expanding a collapsed parent restores its children to the state
+/// they kept while hidden (issue #302 pitfall (b)): a workspace
+/// collapsed before its parent stays collapsed after the re-expand.
+#[test]
+fn reexpanding_a_parent_restores_children_state() {
+    let mut harness = tree_harness(state_with(tree_fleet(), None));
+
+    // Collapse one workspace, then its whole container.
+    harness.get_by_label("▾ gamma · 9").click();
+    harness.run();
+    harness.get_by_label("▸ gamma · 9");
+    harness.get_by_label("▾ gateway · 18").click();
+    harness.run();
+    harness.get_by_label("▸ gateway · 18");
+
+    // Re-expand the container.
+    harness.get_by_label("▸ gateway · 18").click();
+    harness.run();
+
+    // The workspace collapsed before the parent hides: it is still
+    // collapsed.
+    harness.get_by_label("▸ gamma · 9");
+    assert_eq!(
+        harness
+            .query_all(By::new().label("● corp/runner#19"))
+            .count(),
+        0,
+        "the re-expanded parent must not un-collapse the child"
+    );
+
+    // Its sibling workspace, never toggled, is exactly as expanded as
+    // it was.
+    harness.get_by_label("▾ delta · 9");
+    harness.get_by_label("● corp/runner#28");
+
+    // A different container, untouched by every click here on
+    // `gamma` and `gateway`.
+    harness.get_by_label("▾ store · 18");
+
+    // Both toggles folded: the container's key left the set on the
+    // re-expand, and the workspace's stayed — the collapsed set is
+    // exactly the still-collapsed group.
+    assert_eq!(
+        harness.state().settings.tree_collapsed,
+        std::collections::BTreeSet::from(["container:runner|workspace:gamma".to_string()]),
+        "the re-expansion removes the parent's key and nothing else"
+    );
+}
+
+/// The filter runs before the tree build: groups with no visible
+/// children are not rendered at all (issue #302 pitfall (c)).
+#[test]
+fn a_filter_hides_empty_groups() {
+    let mut harness = tree_harness(state_with(tree_fleet(), None));
+
+    // Type into the sidebar's filter field (the window's one text
+    // field): `gamma` names one workspace only.
+    let field = harness.get_by_role(Role::TextInput);
+    field.focus();
+    harness.run();
+    harness.get_by_role(Role::TextInput).type_text("gamma");
+    harness.run();
+
+    // The matching container keeps its matched workspace…
+    harness.get_by_label("▾ gamma · 9");
+    harness.get_by_label("▾ runner · 9");
+    harness.get_by_label("● corp/runner#19");
+    // …its sibling workspace has no visible children and is hidden…
+    assert_eq!(
+        harness.query_all(By::new().label("▾ delta · 9")).count(),
+        0,
+        "a workspace with no visible children must not render"
+    );
+    // …and so are the containers with nothing under the filter.
+    assert_eq!(
+        harness.query_all(By::new().label("▾ gateway · 9")).count(),
+        0,
+        "a container with no visible children must not render"
+    );
+    assert_eq!(
+        harness.query_all(By::new().label("▾ store · 18")).count(),
+        0
+    );
+
+    // The sidebar says nothing is wrong when a query empties the whole
+    // tree — a wider query would, and the fold owns the count.
+    harness.get_by_label("9 items");
+}
+
+/// A query matching one child keeps the whole chain: the container and
+/// workspace headers stay, carrying the narrowed counts (issue #302
+/// pitfall (d)) — the hierarchy is never flattened by the filter.
+#[test]
+fn a_filter_keeps_matched_children_nested() {
+    let mut harness = tree_harness(state_with(tree_fleet(), None));
+
+    let field = harness.get_by_role(Role::TextInput);
+    field.focus();
+    harness.run();
+    harness
+        .get_by_role(Role::TextInput)
+        .type_text("corp/runner#19");
+    harness.run();
+
+    // The matched leaf nests under headers that narrowed to it.
+    harness.get_by_label("▾ runner · 1");
+    harness.get_by_label("▾ gamma · 1");
+    harness.get_by_label("● corp/runner#19");
+    // The sibling workspace has nothing matching and is hidden.
+    assert_eq!(harness.query_all(By::new().label("▾ delta · 1")).count(), 0);
+    // The other containers have nothing matching and are hidden.
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("▾ gateway"))
+            .count(),
+        0
+    );
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("▾ store"))
+            .count(),
+        0
+    );
+}
+
+/// The collapse state the tree persists by semantic keys comes back
+/// collapsed after a restart: the saved settings read back through
+/// `Msg::SettingsLoaded` and the fold applies them (issue #302's
+/// persistence criterion) — and a key that outlives the items it names
+/// reads as dormant, never as corruption.
+#[test]
+fn collapse_state_survives_a_restart_by_semantic_keys() {
+    // The saved file's content, as a restart's boot reads it.
+    let settings = Settings {
+        onboarding_done: true,
+        tree_collapsed: std::collections::BTreeSet::from([
+            "container:gateway".to_string(),
+            "container:gone|workspace:phantom".to_string(),
+        ]),
+        ..Settings::default()
+    };
+    let mut state = state_with(tree_fleet(), None);
+    update(&mut state, Msg::SettingsLoaded(settings));
+
+    let harness = tree_harness(state);
+    harness.get_by_label("▸ gateway · 18");
+    assert_eq!(
+        harness.query_all(By::new().label("▾ alpha · 9")).count(),
+        0,
+        "the container comes back collapsed, hiding its workspaces"
+    );
+    // The dormant key changed nothing about the other containers.
+    harness.get_by_label("▾ runner · 18");
+    harness.get_by_label("▾ store · 18");
 }

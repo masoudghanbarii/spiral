@@ -191,7 +191,9 @@ pub struct Filter {
     /// Only items in this glyph group; `None` shows every group.
     pub group: Option<StateGroup>,
     /// Case-insensitive substring match against the item reference
-    /// (`owner/repo#12`); the empty query (the default) matches all.
+    /// (`owner/repo#12`) or the item's named workspace (issue #302, the
+    /// group key the sidebar's tree shows); the empty query (the
+    /// default) matches all.
     pub query: String,
 }
 
@@ -199,7 +201,7 @@ impl Filter {
     /// Does the view pass this filter? An item the fold lost the
     /// identity of answers every non-trivial filter with "no": it cannot
     /// be named, grouped or searched.
-    fn matches(&self, view: &ItemView) -> bool {
+    pub(crate) fn matches(&self, view: &ItemView) -> bool {
         if let Some(repo) = &self.repo {
             let in_repo = view
                 .item
@@ -219,8 +221,17 @@ impl Filter {
             let Some(item) = &view.item else {
                 return false;
             };
-            let haystack = item.to_string().to_lowercase();
-            if !haystack.contains(&self.query.to_lowercase()) {
+            // The item reference (`owner/repo#12`) already carries the
+            // container; the named workspace (issue #302) is the group
+            // key the reference cannot name. Either match shows the
+            // item, so a workspace-typed query keeps its items nested.
+            let lowered = self.query.to_lowercase();
+            let in_ref = item.to_string().to_lowercase().contains(&lowered);
+            let in_workspace = view
+                .workspace
+                .as_deref()
+                .is_some_and(|name| name.to_lowercase().contains(&lowered));
+            if !in_ref && !in_workspace {
                 return false;
             }
         }
@@ -1817,6 +1828,11 @@ pub enum Msg {
     SetGroup(Option<StateGroup>),
     /// The operator typed in the search field.
     SetQuery(String),
+    /// The operator toggled a sidebar group node's expanded/collapsed
+    /// state (issue #302): the payload is the [`crate::grouping::GroupKey`]
+    /// semantic key — container and workspace names, never a row index —
+    /// so the persisted state survives item churn.
+    ToggleTreeGroup(String),
     /// The operator pressed the down arrow (ADR-0001 A2): move the
     /// selection to the next visible item, stopping at the list's last.
     SelectNext,
@@ -2404,6 +2420,19 @@ pub struct Settings {
     /// operator across sessions and machines.
     #[serde(default)]
     pub notifications_enabled: bool,
+    /// The sidebar's collapsed group nodes (issue #302), as the
+    /// [`crate::grouping::GroupKey`] semantic strings — `container:<repo>`
+    /// and `container:<repo>|workspace:<name>`. The *collapsed* set is
+    /// what's stored: the default is every node expanded, so a fresh
+    /// install (and any unreadable settings file) reads as an expanded
+    /// tree and the persisted file holds only the operator's
+    /// exceptions. Keys outlive item churn — a group's identity is its
+    /// semantic key, never a row index — so items joining or leaving
+    /// leave every sibling group's state untouched. Machine-local UI
+    /// state, like the cursor style: written to the local settings
+    /// file only, riding no backend sync.
+    #[serde(default)]
+    pub tree_collapsed: BTreeSet<String>,
 }
 
 /// The Ready screen's checklist (issue #50): the choices made, one line
@@ -2636,6 +2665,19 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::SetQuery(query) => {
             state.filter.query = query;
             Vec::new()
+        }
+        Msg::ToggleTreeGroup(key) => {
+            // Independent per-node toggling (issue #302): the fold
+            // touches exactly the key's own membership — a parent's
+            // collapse never rewrites its children's keys — so every
+            // child's state survives the parent's collapse and comes
+            // back on the re-expand. `state.settings` is the persisted
+            // side: the next `SaveSettings` keeps it across restarts,
+            // and machine-local UI state rides no backend sync.
+            if !state.settings.tree_collapsed.remove(&key) {
+                state.settings.tree_collapsed.insert(key);
+            }
+            vec![Effect::SaveSettings(state.settings.clone())]
         }
         Msg::SelectNext => {
             let before = state.selected.clone();
@@ -6838,6 +6880,7 @@ mod tests {
                         identity: None,
                         offline_queue: Vec::new(),
                         notifications_enabled: false,
+                        tree_collapsed: BTreeSet::new(),
                     }),
                     Effect::SaveUserState(vec![
                         crate::user_state::Upsert {

@@ -437,6 +437,14 @@ pub struct ItemView {
     /// item serialises exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
+    /// The workspace (issue #302): the named workspace the item's work
+    /// ran in — `attrs.workspace`, stamped by the daemon's row fold, the
+    /// newest span carrying a non-empty name wins. `None` is the
+    /// unnamed default workspace every pre-#302 span implies: the item
+    /// serialises exactly as before and the sidebar's group tree files
+    /// it under the workspace-level default node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// The task intent the item's newest fast-path resolution carried
     /// (issue #169): `attrs.intent` of the newest `fast_path_resolved`
     /// span — `health_check` or `informational`, the snake_case
@@ -628,6 +636,17 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     view.runner = Some(runner.to_string());
                 }
             }
+        }
+
+        // The workspace (issue #302): any span may stamp
+        // `attrs.workspace` with the named workspace its work ran in —
+        // the newest stamp wins, a later name replacing an earlier one,
+        // so the view always names the workspace the item's most recent
+        // work belongs to. An absent or empty stamp keeps the
+        // last-carried name (and a span-set default of `None` means the
+        // unnamed default workspace).
+        if let Some(workspace) = attr_str(&span.attrs, "workspace") {
+            view.workspace = Some(workspace);
         }
 
         // The transition trace (issue #209): the state before this

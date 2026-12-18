@@ -22,6 +22,7 @@ use spiral_core::app::{
     MergeGateOutcome, MergeGateRuleView, Msg, Screen, StateGroup, TriggerDraft,
 };
 use spiral_core::experiment::ExperimentStatus;
+use spiral_core::grouping::{fleet_tree_active, group_tree, GroupNode};
 use spiral_core::run_summary::SnapshotStatus;
 use spiral_core::span::Stage;
 use spiral_core::state::ItemView;
@@ -262,6 +263,25 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     let mut msgs = Vec::new();
 
     ui.heading("Fleet");
+
+    // The sidebar's filter field (issue #302): it sits at the top of
+    // the sidebar, above everything it narrows — the repo rows and, on
+    // large fleets, the group tree. It is the field the central panel
+    // used to paint, moved (not copied): the window keeps exactly one
+    // text field, and it belongs to the thing it filters. Only the
+    // work-items screen paints it, as before.
+    if state.screen == Screen::WorkItems {
+        let mut query = state.filter.query.clone();
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut query)
+                .hint_text("Search (owner/repo#12)")
+                .desired_width(240.0),
+        );
+        if field.changed() {
+            msgs.push(Msg::SetQuery(query));
+        }
+    }
+
     let rows = fleet(&state.items, &state.known_repos);
 
     if ui
@@ -280,6 +300,30 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     if rows.is_empty() {
         ui.label("No repos loaded yet.");
+    }
+
+    // The group tree (issue #302): past the threshold it is the
+    // sidebar's default presentation on the work-items screen — work
+    // items nested `container → workspace → item`, each group node
+    // independently collapsible, the collapse set the persisted
+    // semantic keys of `Settings::tree_collapsed`. Below the threshold
+    // the sidebar keeps today's shape, so every small-fleet paint (and
+    // test that reads it) is unchanged.
+    if state.screen == Screen::WorkItems && fleet_tree_active(state.items.len()) {
+        // The filter applies before the build (the fold of
+        // [`Msg::SetQuery`] and [`Msg::SetRepo`] feeds this read), so
+        // groups with no visible children never render.
+        let tree = group_tree(&state.items, &state.filter, &state.settings.tree_collapsed);
+        ui.add_space(6.0);
+        if tree.is_empty() {
+            ui.label("No items match.");
+        } else {
+            ScrollArea::vertical().show(ui, |ui| {
+                for node in &tree {
+                    paint_group_node(state, node, 0, ui, &mut msgs);
+                }
+            });
+        }
     }
 
     // The screens ([A6], issue #39): the Factory and Triggers entries
@@ -336,6 +380,49 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     msgs
+}
+
+/// One node of the sidebar's group tree (issue #302), painted depth
+/// steps in: a group header shows the disclosure marker, the name and
+/// the item count and toggles `Msg::ToggleTreeGroup(key)`; a leaf
+/// shows the item's state glyph next to its reference and selects
+/// through `Msg::Select`. A group's collapse is read, not painted:
+/// collapsed nodes hide their children until the header toggles them
+/// back, and children keep their own state because each node's flag
+/// lives under its own key ([`GroupNode::key`], persisted verbatim).
+fn paint_group_node(
+    state: &AppState,
+    node: &GroupNode,
+    depth: usize,
+    ui: &mut Ui,
+    msgs: &mut Vec<Msg>,
+) {
+    ui.horizontal(|ui| {
+        ui.add_space(depth as f32 * 14.0);
+        match &node.item {
+            None => {
+                let marker = if node.collapsed { "▸" } else { "▾" };
+                if ui
+                    .selectable_label(false, format!("{} {} · {}", marker, node.label, node.count))
+                    .clicked()
+                {
+                    msgs.push(Msg::ToggleTreeGroup(node.key.clone()));
+                }
+            }
+            Some(item) => {
+                let selected = state.selected.as_ref() == Some(item);
+                let text = format!("{} {}", node.state.map(glyph).unwrap_or("·"), node.label);
+                if ui.selectable_label(selected, text).clicked() {
+                    msgs.push(Msg::Select(item.clone()));
+                }
+            }
+        }
+    });
+    if !node.collapsed {
+        for child in &node.children {
+            paint_group_node(state, child, depth + 1, ui, msgs);
+        }
+    }
 }
 
 /// One sidebar row's text (ADR-0001 A2): the repo's most urgent glyph
@@ -790,18 +877,12 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     ui.heading("Work items");
 
-    // The search field: every keystroke is forwarded as a message and
-    // comes back folded into `state.filter.query` for the next frame.
-    let mut query = state.filter.query.clone();
-    let field = ui.add(
-        egui::TextEdit::singleline(&mut query)
-            .hint_text("Search (owner/repo#12)")
-            .desired_width(240.0),
-    );
-    if field.changed() {
-        msgs.push(Msg::SetQuery(query));
-    }
-
+    // The search field moved to the sidebar's top (issue #302): it
+    // filters the sidebar first, so it paints there, above the rows
+    // and the group tree it narrows. The fold of `Msg::SetQuery` and
+    // `Msg::SetRepo` has already scoped [`visible`] before this panel
+    // paints; nothing here re-filters.
+    //
     // The four group toggles; clicking a lit one turns it off again.
     for group in GROUPS {
         let on = state.filter.group == Some(group);

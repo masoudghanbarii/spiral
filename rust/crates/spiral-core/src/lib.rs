@@ -53,6 +53,7 @@ pub mod flags;
 pub mod force_start;
 pub mod git_identity;
 pub mod governance;
+pub mod grouping;
 pub mod hooks;
 pub mod ingest_daemon;
 pub mod intake;
