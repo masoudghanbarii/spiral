@@ -7430,9 +7430,19 @@ mod tests {
         // turn's step already failed. The indicator must settle, not spin.
         let subject = item("masoudghanbarii/spiral#349");
         let spans = vec![
-            sp("2026-12-01T09:00:00Z", "run_started", Some(11), json!({ "model": "m" })),
+            sp(
+                "2026-12-01T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({ "model": "m" }),
+            ),
             sp("2026-12-01T09:00:05Z", "step_started", Some(11), json!({})),
-            sp("2026-12-01T09:00:09Z", "step_failed", Some(11), json!({ "error": true })),
+            sp(
+                "2026-12-01T09:00:09Z",
+                "step_failed",
+                Some(11),
+                json!({ "error": true }),
+            ),
         ];
         let mut state = AppState::default();
         state.tab = InspectorTab::Run;
@@ -7445,22 +7455,36 @@ mod tests {
             crate::turn_activity::Activity::SettledFailure,
             "a failed step settles the indicator even while the run reads running"
         );
-        assert!(!state.run.activity.spinning(), "no spinner on a settled turn");
+        assert!(
+            !state.run.activity.spinning(),
+            "no spinner on a settled turn"
+        );
     }
 
     #[test]
     fn a_live_run_with_no_settled_step_keeps_spinning() {
         let subject = item("masoudghanbarii/spiral#349");
         let spans = vec![
-            sp("2026-12-01T09:00:00Z", "run_started", Some(11), json!({ "model": "m" })),
+            sp(
+                "2026-12-01T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({ "model": "m" }),
+            ),
             sp("2026-12-01T09:00:05Z", "step_started", Some(11), json!({})),
         ];
         let mut state = AppState::default();
         state.tab = InspectorTab::Run;
 
-        update(&mut state, Msg::DetailLoaded(Box::new(detail(&subject, &spans))));
+        update(
+            &mut state,
+            Msg::DetailLoaded(Box::new(detail(&subject, &spans))),
+        );
 
         assert_eq!(state.run.activity, crate::turn_activity::Activity::Active);
-        assert!(state.run.activity.spinning(), "a genuinely live turn keeps its spinner");
+        assert!(
+            state.run.activity.spinning(),
+            "a genuinely live turn keeps its spinner"
+        );
     }
 }

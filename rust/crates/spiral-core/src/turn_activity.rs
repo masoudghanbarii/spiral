@@ -74,10 +74,21 @@ pub const TOOL_CALL_ATTR: &str = "tool_call";
 const ERROR_KINDS: &[&str] = &["run_failed", "step_failed", "action_failed", "error"];
 
 /// Span kinds that settle a turn as a rejection.
-const REJECT_KINDS: &[&str] = &["run_rejected", "step_rejected", "action_rejected", "rejected", "verdict"];
+const REJECT_KINDS: &[&str] = &[
+    "run_rejected",
+    "step_rejected",
+    "action_rejected",
+    "rejected",
+    "verdict",
+];
 
 /// Span kinds that settle a turn as a success.
-const SUCCESS_KINDS: &[&str] = &["run_completed", "run_finished", "step_completed", "action_done"];
+const SUCCESS_KINDS: &[&str] = &[
+    "run_completed",
+    "run_finished",
+    "step_completed",
+    "action_done",
+];
 
 /// The resolved activity of one turn — what the live run view paints.
 ///
@@ -182,17 +193,28 @@ pub fn partition(spans: &[Span]) -> Vec<Turn> {
             }
             Some(turn) if stamped.is_some() => {
                 turns.push(turn);
-                open = Some(Turn { id: stamped.unwrap().to_string(), spans: vec![span.clone()] });
+                open = Some(Turn {
+                    id: stamped.unwrap().to_string(),
+                    spans: vec![span.clone()],
+                });
             }
             Some(turn) => open = Some(continue_turn(turn, span)),
             None => {
-                let id = stamped.map(str::to_string).unwrap_or_else(|| turns.len().to_string());
+                let id = stamped
+                    .map(str::to_string)
+                    .unwrap_or_else(|| turns.len().to_string());
                 // With no marker scheme in play every span stands alone;
                 // a closing marker never opens a turn, it only ends one.
                 if stamped.is_some() || !closing && has_markers(spans) {
-                    open = Some(Turn { id, spans: vec![span.clone()] });
+                    open = Some(Turn {
+                        id,
+                        spans: vec![span.clone()],
+                    });
                 } else {
-                    turns.push(Turn { id, spans: vec![span.clone()] });
+                    turns.push(Turn {
+                        id,
+                        spans: vec![span.clone()],
+                    });
                 }
             }
         }
@@ -260,7 +282,10 @@ fn is_reject_attr(span: &Span) -> bool {
 }
 
 fn attr_bool(span: &Span, key: &str) -> bool {
-    span.attrs.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+    span.attrs
+        .get(key)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 /// The last observation per tool call id **within** `spans`.
@@ -320,7 +345,10 @@ mod tests {
 
     #[test]
     fn a_turn_with_no_settling_event_is_active() {
-        let spans = vec![span("agent_turn_started", json!({})), span("step_started", json!({}))];
+        let spans = vec![
+            span("agent_turn_started", json!({})),
+            span("step_started", json!({})),
+        ];
         assert_eq!(classify(&spans), Activity::Active);
         assert!(Activity::Active.spinning());
     }
@@ -337,9 +365,15 @@ mod tests {
 
     #[test]
     fn rejection_outranks_error_which_outranks_success() {
-        let both = vec![span("step_completed", json!({})), span("step_rejected", json!({}))];
+        let both = vec![
+            span("step_completed", json!({})),
+            span("step_rejected", json!({})),
+        ];
         assert_eq!(classify(&both), Activity::SettledRejection);
-        let err_then_ok = vec![span("step_failed", json!({})), span("step_completed", json!({}))];
+        let err_then_ok = vec![
+            span("step_failed", json!({})),
+            span("step_completed", json!({})),
+        ];
         assert_eq!(classify(&err_then_ok), Activity::SettledFailure);
     }
 
@@ -380,8 +414,14 @@ mod tests {
 
     #[test]
     fn pitfall_2_later_turn_reuse_does_not_settle_the_earlier_turn() {
-        let turn_one = vec![span(TURN_START_KIND, json!({})), span("tool_result", json!({}))];
-        let turn_two = vec![span(TURN_START_KIND, json!({})), span("step_failed", json!({}))];
+        let turn_one = vec![
+            span(TURN_START_KIND, json!({})),
+            span("tool_result", json!({})),
+        ];
+        let turn_two = vec![
+            span(TURN_START_KIND, json!({})),
+            span("step_failed", json!({})),
+        ];
 
         // Turn one stays active on its own: nothing settled it.
         assert_eq!(classify(&turn_one), Activity::Active);
@@ -396,11 +436,17 @@ mod tests {
         // from its own spans only.
         let turn_one = vec![
             span(TURN_START_KIND, json!({"turn_id": "1"})),
-            span("tool_result", json!({TOOL_CALL_ATTR: "tc-9", "error": false})),
+            span(
+                "tool_result",
+                json!({TOOL_CALL_ATTR: "tc-9", "error": false}),
+            ),
         ];
         let turn_two = vec![
             span(TURN_START_KIND, json!({"turn_id": "2"})),
-            span("tool_result", json!({TOOL_CALL_ATTR: "tc-9", "error": true})),
+            span(
+                "tool_result",
+                json!({TOOL_CALL_ATTR: "tc-9", "error": true}),
+            ),
         ];
 
         assert_eq!(classify(&turn_one), Activity::Active);
@@ -414,7 +460,10 @@ mod tests {
     #[test]
     fn only_the_last_observation_per_action_id_wins() {
         let spans = vec![
-            span("tool_result", json!({TOOL_CALL_ATTR: "tc-1", "error": true})),
+            span(
+                "tool_result",
+                json!({TOOL_CALL_ATTR: "tc-1", "error": true}),
+            ),
             span("tool_result", json!({TOOL_CALL_ATTR: "tc-1"})),
         ];
         let actions = actions(&spans);
@@ -437,7 +486,10 @@ mod tests {
         assert_eq!(turns[0].spans.len(), 2);
         assert_eq!(turns[0].id, "1");
         assert_eq!(turns[1].id, "2");
-        assert_eq!(resolve_all(&spans), vec![Activity::SettledSuccess, Activity::Active]);
+        assert_eq!(
+            resolve_all(&spans),
+            vec![Activity::SettledSuccess, Activity::Active]
+        );
     }
 
     #[test]
@@ -451,12 +503,18 @@ mod tests {
         ];
         let turns = partition(&spans);
         assert_eq!(turns.len(), 2);
-        assert_eq!(resolve_all(&spans), vec![Activity::Active, Activity::SettledFailure]);
+        assert_eq!(
+            resolve_all(&spans),
+            vec![Activity::Active, Activity::SettledFailure]
+        );
     }
 
     #[test]
     fn no_markers_falls_back_to_one_span_one_turn() {
-        let spans = vec![span("run_started", json!({})), span("step_failed", json!({}))];
+        let spans = vec![
+            span("run_started", json!({})),
+            span("step_failed", json!({})),
+        ];
         let turns = partition(&spans);
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].id, "0");
