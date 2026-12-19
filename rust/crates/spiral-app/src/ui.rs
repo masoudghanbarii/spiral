@@ -28,6 +28,9 @@ use spiral_core::span::Stage;
 use spiral_core::state::ItemView;
 use spiral_core::transcript::Block;
 use spiral_core::trigger_engine::TriggerAction;
+use spiral_core::turn_activity::Activity;
+
+use crate::theme::tokens;
 
 /// The four group toggles, in the ADR-0001 A2 order.
 const GROUPS: [StateGroup; 4] = [
@@ -621,6 +624,14 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.heading(heading);
+        // The turn-scoped activity indicator (issue #349): what the
+        // *current turn* is doing, folded from that turn's spans — never
+        // the run's own status. A step that failed or was rejected
+        // settles this row right away, while the execution status still
+        // reads `running` (the status only leaves that state on an
+        // explicit continue), so the operator never watches a false
+        // "working" signal on a run that has already stopped.
+        activity_badge(run.activity, ui);
         // The Follow toggle: the checkbox mirrors the fold's state, so
         // a click only forwards what changed.
         let mut follow = run.follow;
@@ -679,6 +690,25 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
             }
         }
     });
+}
+
+/// The Run tab's activity indicator (issue #349): a leading glyph and the
+/// resolved activity's stable label.
+///
+/// The glyph — a spinner only while [`Activity::spinning`] — and the label
+/// both come from the *turn*, never from the run's own status, so a step
+/// that failed or was rejected inside a still-`running` execution paints
+/// its settled outcome instead of a false "working" signal.
+fn activity_badge(activity: Activity, ui: &mut Ui) {
+    let (glyph, color) = match activity {
+        // ○ nothing settled yet: the turn is still moving (issue #349)
+        Activity::Active => ("◌", tokens::GOLD_400),
+        // ✓ landed
+        Activity::SettledSuccess => ("●", tokens::SUCCESS),
+        // ✕ the turn ended on a failure or a rejection
+        Activity::SettledFailure | Activity::SettledRejection => ("●", tokens::ERROR),
+    };
+    ui.colored_label(color, format!("{glyph} {}", activity.label()));
 }
 
 /// The failure panel (issue #193): the Run tab's collapsible diagnostic
