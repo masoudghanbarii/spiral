@@ -396,6 +396,7 @@ fn the_fused_report_counts_survive_the_split() {
             appended: 1,
             duplicates: 0,
             parse_errors: 0,
+            corrupted_items: 0,
         }
     );
     let _ = std::fs::remove_dir_all(&home);

@@ -387,7 +387,11 @@ pub fn plan_daemon_sync(
 fn extract_work_item_id_from_line(line: &str) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(line)
         .ok()
-        .and_then(|v| v.get("work_item_id").and_then(|id| id.as_str()).map(String::from))
+        .and_then(|v| {
+            v.get("work_item_id")
+                .and_then(|id| id.as_str())
+                .map(String::from)
+        })
 }
 
 /// One raw log line into the plan: blank lines are padding (not
@@ -417,13 +421,11 @@ fn ingest_line(
                 "corrupt-{}",
                 hex::encode(line.bytes().take(16).collect::<Vec<_>>())
             );
-            let work_item_id = extract_work_item_id_from_line(line).unwrap_or_else(|| "unknown".to_string());
+            let work_item_id =
+                extract_work_item_id_from_line(line).unwrap_or_else(|| "unknown".to_string());
             let reason = format!("parse error: {e}");
             let preview = if line.len() > 500 {
-                Some(format!(
-                    "{}...",
-                    line.chars().take(500).collect::<String>()
-                ))
+                Some(format!("{}...", line.chars().take(500).collect::<String>()))
             } else {
                 Some(line.to_string())
             };
