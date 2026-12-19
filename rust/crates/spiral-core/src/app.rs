@@ -7444,7 +7444,10 @@ mod tests {
                 json!({ "error": true }),
             ),
         ];
-        let mut state = AppState { tab: InspectorTab::Run, ..AppState::default() };
+        let mut state = AppState {
+            tab: InspectorTab::Run,
+            ..AppState::default()
+        };
         let detail = detail(&subject, &spans);
 
         update(&mut state, Msg::DetailLoaded(Box::new(detail)));
@@ -7472,7 +7475,10 @@ mod tests {
             ),
             sp("2026-12-01T09:00:05Z", "step_started", Some(11), json!({})),
         ];
-        let mut state = AppState { tab: InspectorTab::Run, ..AppState::default() };
+        let mut state = AppState {
+            tab: InspectorTab::Run,
+            ..AppState::default()
+        };
 
         update(
             &mut state,
