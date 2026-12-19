@@ -26,6 +26,7 @@ pub mod pipeline_store;
 /// state the validation layer reads, schema-stamped, 0600, written
 /// atomically.
 pub mod plugin_catalog;
+pub mod profile_store;
 pub mod provenance;
 pub mod regressions;
 pub mod retry_store;

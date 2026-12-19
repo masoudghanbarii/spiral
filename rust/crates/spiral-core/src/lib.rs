@@ -77,6 +77,7 @@ pub mod pipeline;
 /// validation the issue asks for (definition load and run queue).
 pub mod plugins;
 pub mod pr_import;
+pub mod profiles;
 pub mod provenance;
 pub mod quality;
 pub mod quota;
