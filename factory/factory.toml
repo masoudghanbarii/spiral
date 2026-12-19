@@ -887,24 +887,27 @@ reviewers = []
 # the runner's lifecycle seam and their contract tests add 40 panicking
 # calls (fixtures and verdicts only); every other limit is untouched.
 
+# issue #343: the ratchet moves for structured QA verification — the
+# feature-map regression tests add 12 panicking calls and 1 allow
+# (fixtures and verdicts only); every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 62
-since = "2026-12-19T20:29:50Z"
+limit = 63
+since = "2026-12-19T21:18:07Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5469
-since = "2026-12-19T20:29:50Z"
+limit = 5481
+since = "2026-12-19T21:18:07Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-19T20:29:50Z"
+since = "2026-12-19T21:18:07Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-19T20:29:50Z"
+since = "2026-12-19T21:18:07Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
