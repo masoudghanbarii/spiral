@@ -3159,6 +3159,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spiral-core",
+ "tempfile",
 ]
 
 [[package]]
