@@ -2533,6 +2533,85 @@ fn review_row(
 /// over the store's freshest spans; a success appends exactly one span
 /// (the `(item, token)` span-id dedupe is the unique index), and the
 /// error map says which edge case refused the write.
+/// List corrupted items (issue #334).
+fn api_corrupted_items(options: &Options) -> Vec<u8> {
+    use spiral_store::corrupted;
+    
+    let daemon_dir = options.daemon_dir.as_deref().unwrap_or(&spiral_home());
+    match corrupted::list_corrupted_items(daemon_dir) {
+        Ok(items) => {
+            let json = serde_json::json!({
+                "corrupted_items": items,
+                "count": items.len(),
+            });
+            serde_json::to_vec(&json).unwrap_or_else(|_| b"{\"error\":\"serialization\"}".to_vec())
+        }
+        Err(e) => {
+            let json = serde_json::json!({
+                "error": "corrupted_items_load",
+                "message": e.to_string(),
+            });
+            serde_json::to_vec(&json).unwrap_or_else(|_| b"{\"error\":\"serialization\"}".to_vec())
+        }
+    }
+}
+
+/// Delete a corrupted item by ID (issue #334).
+fn api_corrupted_item_delete(options: &Options, request: &Request) -> Vec<u8> {
+    use spiral_store::corrupted;
+    
+    let daemon_dir = options.daemon_dir.as_deref().unwrap_or(&spiral_home());
+    
+    // Parse the request body to get the item ID
+    let body_str = String::from_utf8_lossy(&request.body);
+    let parsed: serde_json::Value = match serde_json::from_str(&body_str) {
+        Ok(v) => v,
+        Err(_) => {
+            return send(
+                400,
+                br#"{"error":"invalid_json","message":"request body must be valid JSON"}"#,
+                "application/json; charset=utf-8",
+            );
+        }
+    };
+    
+    let item_id = match parsed.get("id").and_then(|v| v.as_str()) {
+        Some(id) => id,
+        None => {
+            return send(
+                400,
+                br#"{"error":"missing_id","message":"request must include 'id' field"}"#,
+                "application/json; charset=utf-8",
+            );
+        }
+    };
+    
+    match corrupted::delete_corrupted_item(daemon_dir, item_id) {
+        Ok(true) => {
+            let json = serde_json::json!({
+                "ok": true,
+                "deleted": item_id,
+            });
+            serde_json::to_vec(&json).unwrap_or_else(|_| b"{\"error\":\"serialization\"}".to_vec())
+        }
+        Ok(false) => {
+            let json = serde_json::json!({
+                "ok": false,
+                "error": "not_found",
+                "message": format!("corrupted item '{}' not found", item_id),
+            });
+            serde_json::to_vec(&json).unwrap_or_else(|_| b"{\"error\":\"serialization\"}".to_vec())
+        }
+        Err(e) => {
+            let json = serde_json::json!({
+                "error": "delete_failed",
+                "message": e.to_string(),
+            });
+            serde_json::to_vec(&json).unwrap_or_else(|_| b"{\"error\":\"serialization\"}".to_vec())
+        }
+    }
+}
+
 fn api_review_decision(options: &Options, request: &Request) -> Vec<u8> {
     let json = |code: u16, value: Value| {
         send(
@@ -3394,6 +3473,12 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         // The trigger rules' CRUD (issue #131).
         else if path == "/api/triggers" {
             api_trigger_create(options, &request)
+        }
+        // The corrupted-item delete (issue #334): removes a corrupted
+        // item from the registry without attempting to fetch child records.
+        else if path == "/api/corrupted_items/delete" {
+            api_corrupted_item_delete(options, &request)
+        }
         } else if path == "/api/triggers/update" {
             api_trigger_update(options, &request)
         } else if path == "/api/triggers/delete" {
@@ -3461,6 +3546,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_item_trace(options, &item) // issue #124
     } else if path == "/api/triggers" {
         api_triggers(options) // issue #131
+    } else if path == "/api/corrupted_items" {
+        api_corrupted_items(options) // issue #334
     } else {
         send(
             404,
