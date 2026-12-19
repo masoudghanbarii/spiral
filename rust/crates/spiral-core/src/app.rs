@@ -1174,6 +1174,12 @@ pub fn commands() -> Vec<Command> {
             needs_item: false,
             needs_text: false,
         },
+        Command {
+            id: "show_memory",
+            title: "Show: agent memory",
+            needs_item: false,
+            needs_text: false,
+        },
     ]
 }
 
@@ -1277,6 +1283,9 @@ pub enum Screen {
     /// current handoff pointers, the stage and dispatch counts, and the
     /// rule-creation/deletion form the operator manages them with.
     Triggers,
+    /// The agent memory view (issue #342): query and browse the
+    /// long-term memory store by repository, path and category.
+    Memory,
 }
 
 /// The triggers screen's data (issue #131): what a `Msg::TriggersLoaded`
@@ -2660,6 +2669,7 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
             "show_factory" => show_screen(state, Screen::Factory),
             "show_triggers" => show_screen(state, Screen::Triggers),
             "show_work_items" => show_screen(state, Screen::WorkItems),
+            "show_memory" => show_screen(state, Screen::Memory), // issue #342
             _ => Vec::new(),
         }
     }
