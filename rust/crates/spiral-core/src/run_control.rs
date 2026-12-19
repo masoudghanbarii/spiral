@@ -34,7 +34,13 @@ pub struct OwnershipLease {
 
 impl OwnershipLease {
     /// Create a new lease. Caller must provide `now_unix` for purity.
-    pub fn new(lease_id: String, run_id: String, holder_id: String, ttl_secs: u64, now_unix: u64) -> Self {
+    pub fn new(
+        lease_id: String,
+        run_id: String,
+        holder_id: String,
+        ttl_secs: u64,
+        now_unix: u64,
+    ) -> Self {
         Self {
             lease_id,
             run_id,
@@ -66,7 +72,15 @@ impl LeaseRegistry {
     pub fn new() -> Self {
         Self { leases: Vec::new() }
     }
+}
 
+impl Default for LeaseRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LeaseRegistry {
     /// Acquire or reclaim a lease for a run.
     /// Returns error if held by another active holder.
     /// `now_unix` passed for purity.
@@ -100,7 +114,11 @@ impl LeaseRegistry {
 
     /// Release a lease explicitly.
     pub fn release(&mut self, run_id: &str, holder_id: &str) -> bool {
-        if let Some(pos) = self.leases.iter().position(|l| l.run_id == run_id && l.holder_id == holder_id) {
+        if let Some(pos) = self
+            .leases
+            .iter()
+            .position(|l| l.run_id == run_id && l.holder_id == holder_id)
+        {
             self.leases.remove(pos);
             true
         } else {
@@ -110,7 +128,9 @@ impl LeaseRegistry {
 
     /// Check if a run has an active lease. `now_unix` passed for purity.
     pub fn has_active_lease(&self, run_id: &str, now_unix: u64) -> bool {
-        self.leases.iter().any(|l| l.run_id == run_id && !l.is_stale(now_unix))
+        self.leases
+            .iter()
+            .any(|l| l.run_id == run_id && !l.is_stale(now_unix))
     }
 
     /// Get lease for a run (active or stale).
@@ -326,7 +346,8 @@ mod tests {
 
     #[test]
     fn test_session_migration() {
-        let mut state = SessionState::new(1, "run-1".to_string(), serde_json::json!({"v1": "data"}));
+        let mut state =
+            SessionState::new(1, "run-1".to_string(), serde_json::json!({"v1": "data"}));
         assert!(state.migrate(2).is_ok());
         assert_eq!(state.schema_version, 2);
 
@@ -374,7 +395,7 @@ mod tests {
     #[test]
     fn test_turn_boundary_snapshot() {
         let mut boundary = TurnBoundary::new("run-1".to_string());
-        
+
         boundary.enter_turn();
         assert!(boundary.mid_turn);
 
