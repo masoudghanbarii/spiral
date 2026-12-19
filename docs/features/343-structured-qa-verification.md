@@ -1,6 +1,6 @@
 ---
 issue: 343
-pr: 0
+pr: 2059
 area: verify
 status: shipped
 date: 2026-12-19
