@@ -434,6 +434,35 @@ fn default_count_window_seconds() -> u64 {
     3600
 }
 
+/// One tool required by an image variant (issue #341): the tool's
+/// executable name and an optional minimum version constraint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequiredTool {
+    /// The executable name (e.g. `"git"`, `"node"`).
+    pub name: String,
+    /// The optional minimum version constraint (e.g. `">=2.0"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_version: Option<String>,
+}
+
+/// One named container image variant (issue #341): a base image reference,
+/// the required tools with their version constraints, and an optional list
+/// of deferred tools that can be installed on demand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageVariant {
+    /// The variant's unique name (e.g. `"slim"`, `"full"`).
+    pub name: String,
+    /// The base image reference (e.g. `"ubuntu:22.04"`).
+    pub base_image: String,
+    /// The required tools with their minimum version constraints.
+    pub required_tools: Vec<RequiredTool>,
+    /// The optional deferred tools that can be installed on demand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred_tools: Vec<RequiredTool>,
+}
+
 /// The factory definition, `factory/factory.toml` (ADR-0001 D9). Unknown
 /// keys are an error, so the file cannot grow a field the code does not
 /// know about. (`Eq` is gone since issue #34: `[watch]` carries a ratio.)
@@ -485,6 +514,11 @@ pub struct Factory {
     /// valid.
     #[serde(default)]
     pub quality_budget: Option<crate::quality::QualityBudget>,
+    /// The `[image_variants]` table (issue #341): named container image
+    /// variants with their required tools and optional deferred tools.
+    /// Absent means no image variant management.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_variants: Vec<ImageVariant>,
 }
 
 impl Factory {
@@ -509,6 +543,32 @@ impl Factory {
     /// cannot appear here, because it never enters the definition.
     pub fn to_toml(&self) -> Result<String, String> {
         toml::to_string(self).map_err(|e| format!("factory.toml could not be exported: {e}"))
+    }
+
+    /// Resolve an image variant by name (issue #341). Returns `Ok` with
+    /// the variant, or `Err` with a message listing the available
+    /// variant names when the named variant does not exist.
+    pub fn resolve_image_variant(&self, name: &str) -> Result<&ImageVariant, String> {
+        self.image_variants
+            .iter()
+            .find(|v| v.name == name)
+            .ok_or_else(|| {
+                let available: Vec<&str> = self
+                    .image_variants
+                    .iter()
+                    .map(|v| v.name.as_str())
+                    .collect();
+                format!(
+                    "factory.toml: image variant {:?} not found; available variants: {:?}",
+                    name, available
+                )
+            })
+    }
+
+    /// The names of all declared image variants, in file order
+    /// (issue #341).
+    pub fn image_variant_names(&self) -> Vec<&str> {
+        self.image_variants.iter().map(|v| v.name.as_str()).collect()
     }
 }
 
@@ -741,6 +801,59 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             &factory.intake_routing,
             &factory.target,
         ));
+    }
+
+    // The [image_variants] section (issue #341): each variant must have
+    // a unique name, non-empty required_tools list, and no empty tool
+    // names. Absent section (empty vec) means no variant management.
+    if !factory.image_variants.is_empty() {
+        let mut seen_names: Vec<&str> = Vec::new();
+        for (i, variant) in factory.image_variants.iter().enumerate() {
+            if variant.name.trim().is_empty() {
+                errors.push(format!(
+                    "factory.toml: image_variants[{i}].name must not be empty"
+                ));
+            } else if seen_names.contains(&variant.name.as_str()) {
+                errors.push(format!(
+                    "factory.toml: image_variants[{i}].name {:?} appears more than once",
+                    variant.name
+                ));
+            }
+            seen_names.push(&variant.name);
+
+            if variant.base_image.trim().is_empty() {
+                errors.push(format!(
+                    "factory.toml: image_variants[{i}].base_image must not be empty"
+                ));
+            }
+
+            if variant.required_tools.is_empty() {
+                errors.push(format!(
+                    "factory.toml: image_variants[{i}] ({:?}) must have at least one required_tool",
+                    variant.name
+                ));
+            }
+
+            // Check each required tool has a non-empty name.
+            for (j, tool) in variant.required_tools.iter().enumerate() {
+                if tool.name.trim().is_empty() {
+                    errors.push(format!(
+                        "factory.toml: image_variants[{}].required_tools[{}] name must not be empty",
+                        i, j
+                    ));
+                }
+            }
+
+            // Check each deferred tool has a non-empty name.
+            for (j, tool) in variant.deferred_tools.iter().enumerate() {
+                if tool.name.trim().is_empty() {
+                    errors.push(format!(
+                        "factory.toml: image_variants[{}].deferred_tools[{}] name must not be empty",
+                        i, j
+                    ));
+                }
+            }
+        }
     }
 
     if errors.is_empty() {

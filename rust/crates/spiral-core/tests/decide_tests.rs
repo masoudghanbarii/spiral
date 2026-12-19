@@ -116,6 +116,7 @@ fn empty_factory() -> Factory {
         },
         target: Vec::new(),
         quality_budget: None,
+        image_variants: vec![],
     }
 }
 

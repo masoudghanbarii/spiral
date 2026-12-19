@@ -340,6 +340,15 @@ fn build_runner_wiring<'a>(
             frozen_paths: factory.frozen.paths.clone(),
             capability_modes: spiral_core::context::modes_map(&factory.modes),
         },
+        // The image variant (issue #341): the factory's declared
+        // variant name (when present) rides every run's span. The
+        // compressed size is unknown at intake — it is measured by
+        // the build pipeline, not the factory definition.
+        image_variant_name: factory
+            .image_variants
+            .first()
+            .map(|v| v.name.clone()),
+        image_compressed_size_bytes: None,
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

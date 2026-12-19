@@ -741,6 +741,8 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
         assignment: None,
         rotation: None,
         context: Default::default(),
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
     }
 }
 
@@ -757,6 +759,8 @@ fn no_proxy_config() -> RunnerConfig {
         assignment: None,
         rotation: None,
         context: Default::default(),
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
     }
 }
 

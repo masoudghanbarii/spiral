@@ -82,6 +82,7 @@ fn test_factory() -> Factory {
             reviewers: vec![],
         }],
         quality_budget: None,
+        image_variants: vec![],
     }
 }
 

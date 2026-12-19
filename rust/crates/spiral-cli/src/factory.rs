@@ -20,6 +20,7 @@ use serde_json::json;
 use spiral_core::owners::OwnerError;
 use spiral_store::factory_files::load_factory;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::quality::enforce_quality_budget;
 use crate::serve;
@@ -68,6 +69,12 @@ fn check(flags: &[String]) -> i32 {
             // CI-safe on checkouts whose home carries no accounts
             // (e.g. the runner's).
             errors.extend(resolution_errors(&factory));
+            // The build-environment half of the image-variant validation
+            // (issue #341): every declared variant's required tools are
+            // probed against the build environment — `tool --version`,
+            // matched against the declared minimum. Deferred tools are
+            // never probed here: they install on demand at runtime.
+            errors.extend(build_environment_errors(&factory));
             if errors.is_empty() {
                 println!("{}", json!({ "ok": true, "version": version }));
                 0
@@ -181,4 +188,89 @@ fn resolution_errors(factory: &spiral_core::factory::Factory) -> Vec<String> {
 /// The one-line spelling of one unresolved owner (issue #126).
 fn render_resolution_error(target: &str, error: &OwnerError) -> String {
     format!("owner directory: target {target:?} owner: {error}")
+}
+
+/// The build-environment errors of the factory's declared image variants
+/// (issue #341): for each variant every required tool is probed —
+/// `tool --version` — and the reported version checked against the
+/// declared minimum. Every problem is collected, never first-fail: the
+/// check answers in one report so an operator fixes every missing tool
+/// in one pass. A factory without image variants never spawns anything,
+/// so this check stays CI-safe on checkouts without the tools.
+fn build_environment_errors(factory: &spiral_core::factory::Factory) -> Vec<String> {
+    if factory.image_variants.is_empty() {
+        return Vec::new();
+    }
+    let errors = spiral_core::image_variant::validate_build_environment(
+        factory,
+        |tool: &spiral_core::factory::RequiredTool| probe_tool(tool),
+    )
+    .err()
+    .unwrap_or_default();
+    errors
+        .into_iter()
+        .map(|error| {
+            format!(
+                "image variant {:?}: {}",
+                error.variant_name,
+                error
+                    .tool_name
+                    .map(|tool| format!("{tool:?}: {}", error.message))
+                    .unwrap_or_else(|| error.message)
+            )
+        })
+        .collect()
+}
+
+/// Probe one required tool: spawn `<tool> --version`, read the reported
+/// version, and check it against the declared minimum. `Ok(())` when the
+/// tool is present and meets its constraint; `Err` describing the problem
+/// otherwise (missing tool, unparseable version, below the minimum).
+/// The version parse is deliberately forgiving: the first run of digits
+/// and dots in the output is the version (`git version 2.39.3 (Apple
+/// Git-88)` → `2.39.3`), and a constraint-less tool only needs to exist.
+fn probe_tool(tool: &spiral_core::factory::RequiredTool) -> Result<(), String> {
+    let output = Command::new(&tool.name)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("not found (cannot run: {e})"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "present but failed `--version` (exit {})",
+            output
+                .status
+                .code()
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "signal".to_string())
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = first_version(&text).ok_or_else(|| {
+        format!("present but no version found in its --version output ({})", text.trim())
+    })?;
+    match tool.min_version.as_deref() {
+        Some(constraint) if !spiral_core::image_variant::meets_version_constraint(&version, constraint) => {
+            Err(format!(
+                "version {version} is below the minimum {constraint}"
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The first version-looking token of a `--version` output: a run of
+/// digits and dots that contains at least one dot (`2.39.3`, `1.70`),
+/// skipping leading text like `git version` or `node v`.
+fn first_version(text: &str) -> Option<String> {
+    for token in text.split_whitespace() {
+        let cleaned = token.trim_start_matches('v');
+        if cleaned.contains('.')
+            && cleaned
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.')
+        {
+            return Some(cleaned.to_string());
+        }
+    }
+    None
 }

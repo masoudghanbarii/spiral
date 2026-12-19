@@ -616,6 +616,23 @@ pub fn run_started_span(
     span
 }
 
+/// Stamp an image variant on a `run_started` span (issue #341): the
+/// variant's name and, when known, the compressed size of the image
+/// that was used. Both attributes are optional — absent when the
+/// variant or the size is unknown.
+pub fn stamp_image_variant(
+    span: &mut crate::span::Span,
+    variant_name: &str,
+    compressed_size_bytes: Option<u64>,
+) {
+    span.attrs
+        .insert("image_variant_name".into(), json!(variant_name));
+    if let Some(size) = compressed_size_bytes {
+        span.attrs
+            .insert("image_compressed_size_bytes".into(), json!(size));
+    }
+}
+
 /// `model_retry` (issue #41): one model exited non-zero (or could not
 /// spawn, exit code `-1`) and the chain moves on. Routed: `repo`/
 /// `issue` → item, `run_id` → run. `attrs` keep `model` (the display

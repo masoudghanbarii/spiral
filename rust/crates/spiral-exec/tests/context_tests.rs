@@ -96,6 +96,8 @@ fn config(chain: &[&str]) -> RunnerConfig {
         assignment: None,
         rotation: None,
         context: Default::default(),
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
     }
 }
 

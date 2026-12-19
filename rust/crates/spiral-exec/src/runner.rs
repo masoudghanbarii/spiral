@@ -116,6 +116,15 @@ pub struct RunnerConfig {
     /// optional caller override. The default is the full default
     /// envelope, zero configuration.
     pub context: ContextPropagationConfig,
+    /// The image variant this run uses (issue #341): when set, every
+    /// `run_started` span is stamped with the variant's name and its
+    /// compressed size (when known). `None` means no variant is
+    /// configured — spans carry no image metadata.
+    pub image_variant_name: Option<String>,
+    /// The compressed size of the image variant, in bytes (issue #341):
+    /// stamped onto `run_started` spans when present. `None` means the
+    /// size is unknown (the image is not yet measured or not applicable).
+    pub image_compressed_size_bytes: Option<u64>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -561,22 +570,31 @@ pub fn run_one(
         None => &serde_json::Value::Object(empty),
     };
     let material = BuilderJob::from_payload(item, &job.event, payload);
-    append(
-        store,
-        &run_started_span(
-            item,
-            run,
-            &job.event,
-            &job.action,
-            &config.chain,
-            &transcript,
-            &ts0,
-            version,
-            pinned.map(|p| p.agent_id.as_str()),
-            material.issue_url.as_deref(),
-            job.owner.as_deref(),
-        ),
+    let mut span = run_started_span(
+        item,
+        run,
+        &job.event,
+        &job.action,
+        &config.chain,
+        &transcript,
+        &ts0,
+        version,
+        pinned.map(|p| p.agent_id.as_str()),
+        material.issue_url.as_deref(),
+        job.owner.as_deref(),
     );
+    // The image variant metadata (issue #341): when a variant is
+    // configured, stamp the run-started span with its name and, when
+    // known, its compressed size — the fleet's image-efficiency
+    // signal. No variant, no stamp; the run carries no image metadata.
+    if let Some(ref name) = config.image_variant_name {
+        spiral_core::runner::stamp_image_variant(
+            &mut span,
+            name,
+            config.image_compressed_size_bytes,
+        );
+    }
+    append(store, &span);
 
     // In-flight visibility, warn-only like the daemon's apply.
     let _ = github.add_label(&repo_full, item.issue, &config.home.label);

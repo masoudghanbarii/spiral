@@ -11,6 +11,7 @@
 pub mod agent;
 pub mod audit;
 pub mod credproxy;
+pub mod deferred_install;
 pub mod deliveries;
 pub mod executor;
 pub mod github;

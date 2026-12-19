@@ -797,6 +797,8 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         assignment: None,
         rotation: Some(rotation),
         context: Default::default(),
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
     }
 }
 

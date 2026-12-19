@@ -22,6 +22,7 @@ pub mod experiment;
 pub mod factory;
 pub mod force_start;
 pub mod hooks;
+pub mod image_variant;
 pub mod ingest_daemon;
 pub mod intake;
 pub mod intake_registry;
