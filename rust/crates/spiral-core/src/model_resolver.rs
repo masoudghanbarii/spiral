@@ -67,10 +67,7 @@ impl ModelProfileResolver {
         S: Into<String>,
     {
         Self {
-            known_profiles: known_profiles
-                .into_iter()
-                .map(|p| p.into())
-                .collect(),
+            known_profiles: known_profiles.into_iter().map(|p| p.into()).collect(),
             active_profile: active_profile.map(|p| p.into()),
         }
     }
@@ -230,7 +227,8 @@ mod tests {
     #[test]
     fn never_returns_empty_display_for_non_empty_input() {
         // Pitfall 1: resolver must never return empty display for non-empty input.
-        let resolver: ModelProfileResolver = ModelProfileResolver::new(Vec::<String>::new(), None::<String>);
+        let resolver: ModelProfileResolver =
+            ModelProfileResolver::new(Vec::<String>::new(), None::<String>);
         let resolved = resolver.resolve("some-model");
 
         assert!(!resolved.display_name.is_empty());
