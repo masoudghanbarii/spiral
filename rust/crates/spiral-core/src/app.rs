@@ -1097,6 +1097,17 @@ pub struct RunView {
     /// first slice of a failed run opens it (`FailureSlice`'s auto-open
     /// rule in the fold); a collapse is the operator's explicit fold.
     pub failure_open: bool,
+    /// The turn-scoped activity indicator (issue #349): the resolved
+    /// activity of the run's **latest turn**, folded from that turn's
+    /// spans by [`crate::turn_activity::resolve`].
+    ///
+    /// This — never the run's own status — decides whether the Run tab
+    /// paints a spinner. A step that failed or was rejected settles the
+    /// indicator even while the execution status still reads `running`
+    /// (the status only leaves that state on an explicit continue), so
+    /// the operator never watches a false-positive "working" signal on a
+    /// run that has already stopped making progress.
+    pub activity: crate::turn_activity::Activity,
 }
 
 impl Default for RunView {
@@ -1115,6 +1126,7 @@ impl Default for RunView {
             expanded: Default::default(),
             failure: None,
             failure_open: false,
+            activity: crate::turn_activity::Activity::Active,
         }
     }
 }
@@ -2715,6 +2727,12 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     ..RunView::default()
                 };
             }
+            // The Run tab's spinner keys off the latest turn's spans, not
+            // the run's status (issue #349): a step that failed or was
+            // rejected inside a still-`running` execution settles the
+            // indicator now, rather than spinning until the run is
+            // explicitly continued.
+            state.run.activity = crate::turn_activity::resolve(&detail.spans);
             state.detail = Some(detail);
             // A different item's rows must not surface another item's
             // unfolded `attrs`; the new detail starts collapsed.
@@ -7401,5 +7419,48 @@ mod tests {
             ),
             "the persisted write carries the backend's true: {effects:?}"
         );
+    }
+
+    // ---- Issue #349: the Run tab's indicator is turn-scoped. ----
+
+    #[test]
+    fn a_failed_step_settles_the_run_tab_while_the_run_still_reads_running() {
+        // The pitfall #349 names: the work item is still `Building`
+        // (the execution status has not left `running`), but the current
+        // turn's step already failed. The indicator must settle, not spin.
+        let subject = item("masoudghanbarii/spiral#349");
+        let spans = vec![
+            sp("2026-12-01T09:00:00Z", "run_started", Some(11), json!({ "model": "m" })),
+            sp("2026-12-01T09:00:05Z", "step_started", Some(11), json!({})),
+            sp("2026-12-01T09:00:09Z", "step_failed", Some(11), json!({ "error": true })),
+        ];
+        let mut state = AppState::default();
+        state.tab = InspectorTab::Run;
+        let detail = detail(&subject, &spans);
+
+        update(&mut state, Msg::DetailLoaded(Box::new(detail)));
+
+        assert_eq!(
+            state.run.activity,
+            crate::turn_activity::Activity::SettledFailure,
+            "a failed step settles the indicator even while the run reads running"
+        );
+        assert!(!state.run.activity.spinning(), "no spinner on a settled turn");
+    }
+
+    #[test]
+    fn a_live_run_with_no_settled_step_keeps_spinning() {
+        let subject = item("masoudghanbarii/spiral#349");
+        let spans = vec![
+            sp("2026-12-01T09:00:00Z", "run_started", Some(11), json!({ "model": "m" })),
+            sp("2026-12-01T09:00:05Z", "step_started", Some(11), json!({})),
+        ];
+        let mut state = AppState::default();
+        state.tab = InspectorTab::Run;
+
+        update(&mut state, Msg::DetailLoaded(Box::new(detail(&subject, &spans))));
+
+        assert_eq!(state.run.activity, crate::turn_activity::Activity::Active);
+        assert!(state.run.activity.spinning(), "a genuinely live turn keeps its spinner");
     }
 }
