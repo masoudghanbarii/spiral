@@ -29,6 +29,7 @@
 //! prompts). Every pass therefore mirrors them with
 //! [`sync_run_logs`]: a best-effort copy that can never fail the pass.
 
+use crate::corrupted::{self, CorruptedItem};
 use crate::run_logs::RUNS;
 use crate::trace::{AppendStatus, TraceStore};
 use serde_json::{json, Map, Value};
@@ -69,6 +70,8 @@ pub struct IngestReport {
     pub duplicates: usize,
     /// Records that could not become spans (bad JSON, no kind, no ts).
     pub parse_errors: usize,
+    /// Corrupted items recorded in the registry (issue #334).
+    pub corrupted_items: usize,
 }
 
 /// Run one ingest pass. `daemon_dir` may be missing altogether — the
@@ -141,7 +144,7 @@ pub fn ingest_daemon(
                 break;
             }
             consumed += line.len();
-            ingest_line(&mut report, store, line, factory_version)?;
+            ingest_line(&mut report, store, line, factory_version, daemon_dir)?;
         }
         offsets.insert(rel.to_string(), json!(start + consumed as u64));
     }
@@ -289,12 +292,14 @@ fn ledger_rows(doc: &Value) -> Vec<&Value> {
 
 /// One raw log line into the report: blank lines are padding (not
 /// records), malformed records are counted and skipped (ADR-0001 F3:
-/// one bad line never stops the pass).
+/// one bad line never stops the pass). Corrupted records are also recorded
+/// in the corrupted-items registry (issue #334).
 fn ingest_line(
     report: &mut IngestReport,
     store: &TraceStore,
     raw_line: &str,
     factory_version: &str,
+    daemon_dir: &Path,
 ) -> io::Result<()> {
     let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
     let line = line.strip_suffix('\r').unwrap_or(line);
@@ -304,12 +309,52 @@ fn ingest_line(
             report.read += 1;
             append_span(report, store, &span)?;
         }
-        Err(_) => {
+        Err(e) => {
             report.read += 1;
             report.parse_errors += 1;
+            
+            // Record corrupted item in registry (issue #334)
+            let item_id = format!("corrupt-{}", hex::encode(&line.bytes().take(16).collect::<Vec<_>>()));
+            let work_item_id = extract_work_item_id_from_line(line).unwrap_or_else(|| "unknown".to_string());
+            let reason = format!("parse error: {e}");
+            let preview = if line.len() > 500 {
+                Some(format!("{}...", &line.chars().take(500).collect::<String>()))
+            } else {
+                Some(line.to_string())
+            };
+            
+            if let Err(_) = corrupted::record_corrupted_item(
+                daemon_dir,
+                item_id,
+                work_item_id,
+                reason,
+                preview,
+            ) {
+                // Best effort: log but don't fail the pass
+                eprintln!("warning: failed to record corrupted item in registry");
+            }
+            report.corrupted_items += 1;
         }
     }
     Ok(())
+}
+
+/// Attempt to extract a work-item ID from a malformed line (best effort).
+fn extract_work_item_id_from_line(line: &str) -> Option<String> {
+    // Try to parse as JSON and look for common work-item fields
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+        if let Some(obj) = value.as_object() {
+            // Look for common work-item ID fields
+            for field in &["item", "work_item", "workItem", "id", "issue"] {
+                if let Some(val) = obj.get(field) {
+                    if let Some(s) = val.as_str() {
+                        return Some(s.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn append_span(report: &mut IngestReport, store: &TraceStore, span: &Span) -> io::Result<()> {
