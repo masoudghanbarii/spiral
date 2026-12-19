@@ -22,7 +22,7 @@ Requirements: `bash`, `git`, a Rust toolchain from [rustup](https://rustup.rs) (
 
 ## 2. As the runner for every pull request and merge
 
-This is the NyxProtocol setup: a self-hosted GitHub Actions runner on the machine picks up each workflow run. GitHub only schedules the job and shows the result.
+This mirrors the parent project's setup: a self-hosted GitHub Actions runner on the machine picks up each workflow run. GitHub only schedules the job and shows the result.
 
 1. Install the Rust toolchain for the user the runner runs as: follow <https://rustup.rs>, then `rustup component add rustfmt clippy`.
 2. Register a runner for this repository: GitHub, repository **Settings**, **Actions**, **Runners**, **New self-hosted runner**. Give it the label `hmac` (or reuse the label of your existing runners). Install it as a service so it survives a reboot (`./svc.sh install` and `./svc.sh start` in the runner directory). A runner registered for another repository does not serve this one; each repository under a personal account needs its own registration.

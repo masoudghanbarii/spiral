@@ -22,6 +22,7 @@
 
 use crate::automation_yaml::{self, Yaml};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
@@ -1210,6 +1211,149 @@ pub fn simulate_apply(
     Ok((state, plan))
 }
 
+// ------------------------------------------------------------------------
+// The plan-validation fallback (issue #196, pitfall 4)
+// ------------------------------------------------------------------------
+
+/// Why a hosted-side validation of a plan said no.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlanRejection {
+    /// An authorization-style rejection (`403` on a plan whose every
+    /// local check passes). Not a verdict on the plan's content — the
+    /// credentials or the hosted authority say no, and pitfall 4
+    /// happens exactly when this is treated as a content failure.
+    AuthDenied { reason: String },
+    /// A real validation failure: the hosted side judged the plan's
+    /// content and refused it. Never a fallback trigger.
+    Invalid { reason: String },
+}
+
+impl PlanRejection {
+    /// Whether the rejection is the authorization-style one.
+    pub fn is_auth_denied(&self) -> bool {
+        matches!(self, PlanRejection::AuthDenied { .. })
+    }
+
+    /// The rejection's reason text, either kind.
+    pub fn reason(&self) -> &str {
+        match self {
+            PlanRejection::AuthDenied { reason } | PlanRejection::Invalid { reason } => reason,
+        }
+    }
+}
+
+/// Where a plan's validation completed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValidationSource {
+    /// The hosted side accepted the plan.
+    Remote,
+    /// The hosted side answered an authorization-style rejection and
+    /// the locally passing checks carried the verification through —
+    /// the fallback, flagged in the run scorecard (pitfall 4).
+    LocalFallback,
+}
+
+/// A plan's completed validation: where it verified and whether the
+/// scorecard must flag the fallback. `flagged` is `true` exactly when
+/// `via` is [`ValidationSource::LocalFallback`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlanValidation {
+    pub via: ValidationSource,
+    /// The hosted rejection's reason when the fallback fired — the
+    /// discrepancy the scorecard surfaces ("local validation passed; the
+    /// hosted side answered `<reason>`").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+}
+
+impl PlanValidation {
+    pub fn flagged(&self) -> bool {
+        self.via == ValidationSource::LocalFallback
+    }
+}
+
+/// Validate a plan through its two checks, remote-first (issue #196,
+/// pitfall 4): the hosted side answers first; an authorization-style
+/// rejection does NOT stop the apply when the plan locally passes —
+/// the local checks carry the verification (the completion path), and
+/// the result is flagged so the run scorecard shows the discrepancy. A
+/// genuine hosted content failure, a local failure, or a rejection
+/// with locally failing checks all stop with the rejection's reason —
+/// no fallback, no apply-side improvisation.
+///
+/// `local` is the plan's own checks (the local half, pure and always
+/// available); `remote` is the hosted validation attempt. Order is
+/// fixed: local runs only after the remote rejection is identified as
+/// an auth-style one, so a locally invalid plan never rides a remote
+/// outage.
+pub fn validate_plan(
+    plan: &Plan,
+    local: &dyn Fn(&Plan) -> Result<(), String>,
+    remote: &dyn Fn(&Plan) -> Result<(), PlanRejection>,
+) -> Result<PlanValidation, String> {
+    match remote(plan) {
+        Ok(()) => Ok(PlanValidation {
+            via: ValidationSource::Remote,
+            fallback_reason: None,
+        }),
+        Err(PlanRejection::AuthDenied { reason }) => {
+            // The hosted side said no without judging the content. Local
+            // verification is the completion path — attempted, and only a
+            // passing plan completes; a locally failing one reports the
+            // first failure (never the auth word as a verdict).
+            match local(plan) {
+                Ok(()) => Ok(PlanValidation {
+                    via: ValidationSource::LocalFallback,
+                    fallback_reason: Some(reason),
+                }),
+                Err(local_reason) => Err(format!(
+                    "the plan failed local validation after the hosted authority rejected it \
+                     ({reason}): {local_reason}"
+                )),
+            }
+        }
+        Err(PlanRejection::Invalid { reason }) => Err(reason),
+    }
+}
+
+/// The `plan_validated` span (issue #196): the validation outcome as a
+/// D4 span. `attrs.via` is `remote` or `local_fallback`; the fallback
+/// carries `attrs.fallback_reason` and `attrs.flagged = true` — the
+/// fields the run scorecard reads to surface the
+/// verification-fallback discrepancy (`scorecard.rs` folds every
+/// `plan_validated` span of the run).
+pub fn plan_validated_span(
+    item: &crate::span::ItemRef,
+    run: u64,
+    validation: &PlanValidation,
+    ts: &str,
+    factory: &str,
+) -> crate::span::Span {
+    let via = match validation.via {
+        ValidationSource::Remote => "remote",
+        ValidationSource::LocalFallback => "local_fallback",
+    };
+    let mut attrs = Map::new();
+    attrs.insert("via".into(), Value::String(via.to_string()));
+    if let Some(reason) = &validation.fallback_reason {
+        attrs.insert("fallback_reason".into(), Value::String(reason.clone()));
+        attrs.insert("flagged".into(), Value::Bool(true));
+    }
+    crate::span::Span::new(
+        crate::span::span_id("spiral", &format!("plan_validated|{item}|{run}|{ts}")),
+        ts.to_string(),
+        Some(item.clone()),
+        Some(run),
+        crate::span::Stage::Verify,
+        "plan_validated",
+        "spiral",
+        factory,
+        attrs,
+    )
+}
+
 /// Record that an apply touched an automation's runnable config, so a
 /// new version is adopted for it after the fold (once, in plan order).
 fn note_versioned(versioned: &mut Vec<String>, name: &str) {
@@ -2056,5 +2200,147 @@ mod tests {
             outcome,
             Err(ApplyError::Stale(_)) | Err(ApplyError::Conflict { .. })
         ));
+    }
+
+    // ------------------------------------------------ issue #196:
+    // the plan-validation fallback (pitfall 4)
+
+    fn test_plan() -> Plan {
+        Plan {
+            token: "tok".into(),
+            base_revision: 1,
+            doc_sha: "sha".into(),
+            actions: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn plan_item() -> crate::span::ItemRef {
+        crate::span::ItemRef {
+            owner: "octo".into(),
+            repo: "sp".into(),
+            issue: 7,
+        }
+    }
+
+    /// A hosted acceptance verifies remotely — no fallback, no flag.
+    #[test]
+    fn a_remote_acceptance_verifies_without_a_fallback() {
+        let plan = test_plan();
+        let validation = validate_plan(
+            &plan,
+            &|_| Err("local checks are never consulted".into()),
+            &|_| Ok(()),
+        )
+        .expect("the remote accepted");
+        assert_eq!(validation.via, ValidationSource::Remote);
+        assert!(!validation.flagged());
+        assert_eq!(validation.fallback_reason, None);
+    }
+
+    /// Pitfall 4 (issue #196): a hosted AUTHORIZATION rejection with
+    /// locally passing checks completes the verification through the
+    /// local checks — the completion path, flagged.
+    #[test]
+    fn an_auth_denied_remote_with_passing_local_checks_completes_via_the_fallback() {
+        let plan = test_plan();
+        let validation = validate_plan(&plan, &|_| Ok(()), &|_| {
+            Err(PlanRejection::AuthDenied {
+                reason: "403: the credentials say no".into(),
+            })
+        })
+        .expect("the local checks carry the verification");
+        assert_eq!(validation.via, ValidationSource::LocalFallback);
+        assert!(validation.flagged());
+        assert_eq!(
+            validation.fallback_reason.as_deref(),
+            Some("403: the credentials say no")
+        );
+
+        // The flagged fallback lands in the scorecard as the
+        // validation-fallback reason — the discrepancy surfaced, never
+        // folded into the failure counts.
+        let ts = "2026-01-05T00:00:00Z";
+        let started = crate::span::Span::new(
+            crate::span::span_id("spiral", "run_started:1"),
+            ts.to_string(),
+            Some(plan_item()),
+            Some(1),
+            crate::span::Stage::Run,
+            "run_started",
+            "spiral",
+            "fac1",
+            Map::new(),
+        );
+        let validated = plan_validated_span(&plan_item(), 1, &validation, ts, "fac1");
+        let cards = crate::scorecard::scorecards(&[started, validated]);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(
+            cards[0].validation_fallback.as_deref(),
+            Some("403: the credentials say no"),
+            "the card flags the fallback"
+        );
+        assert_eq!(cards[0].failure_reason, None);
+    }
+
+    /// A locally failing plan NEVER rides the fallback: the first local
+    /// failure reports, the auth word never becomes a verdict.
+    #[test]
+    fn a_locally_failing_plan_reports_the_local_failure_past_the_remote_rejection() {
+        let plan = test_plan();
+        let error = validate_plan(
+            &plan,
+            &|_| Err("the plan orphans nightly's dependents".into()),
+            &|_| {
+                Err(PlanRejection::AuthDenied {
+                    reason: "403".into(),
+                })
+            },
+        )
+        .expect_err("local failure stops the apply");
+        assert!(
+            error.contains("the plan orphans nightly's dependents"),
+            "the local failure names itself: {error}"
+        );
+    }
+
+    /// A hosted CONTENT rejection is a verdict, never a fallback
+    /// trigger — the rejection's reason stops the apply.
+    #[test]
+    fn a_hosted_content_refusal_stops_with_the_reason() {
+        let plan = test_plan();
+        let error = validate_plan(&plan, &|_| Ok(()), &|_| {
+            Err(PlanRejection::Invalid {
+                reason: "the plan deletes unknown automations".into(),
+            })
+        })
+        .expect_err("content failures are verdicts");
+        assert_eq!(error, "the plan deletes unknown automations");
+    }
+
+    /// The `plan_validated` span: `via` rides the attrs; the fallback
+    /// carries `fallback_reason` and `flagged = true`.
+    #[test]
+    fn the_plan_validated_span_stamps_via_and_the_fallback_flag() {
+        let remote = PlanValidation {
+            via: ValidationSource::Remote,
+            fallback_reason: None,
+        };
+        let span = plan_validated_span(&plan_item(), 3, &remote, "t1", "fac1");
+        assert_eq!(span.kind, "plan_validated");
+        assert_eq!(span.run, Some(3));
+        assert_eq!(span.stage, crate::span::Stage::Verify);
+        assert_eq!(span.attrs["via"], serde_json::json!("remote"));
+        assert!(span.attrs.get("fallback_reason").is_none());
+        assert!(span.attrs.get("flagged").is_none());
+
+        let fallback = PlanValidation {
+            via: ValidationSource::LocalFallback,
+            fallback_reason: Some("403".into()),
+        };
+        let span = plan_validated_span(&plan_item(), 3, &fallback, "t1", "fac1");
+        assert_eq!(span.attrs["via"], serde_json::json!("local_fallback"));
+        assert_eq!(span.attrs["flagged"], serde_json::json!(true));
+        assert_eq!(span.attrs["fallback_reason"], serde_json::json!("403"));
     }
 }

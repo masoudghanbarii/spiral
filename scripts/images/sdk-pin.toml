@@ -1,0 +1,21 @@
+# The runner image's pin file (issue #197) — the single place the
+# image's two pins live.
+#
+#   base_tag      the runtime base's FLOATING MINOR tag (`MAJOR.MINOR`,
+#                 exactly two parts, never an exact patch): security
+#                 patches flow through without an image rebuild, while
+#                 the SDK stays exactly pinned.
+#   sdk_version   the agent SDK baked into the image at build time:
+#                 exactly `MAJOR.MINOR.PATCH`, never a range or a
+#                 floating tag.
+#
+# The build (scripts/images/build_runner_image.sh) and the spiral-core
+# pin validation (spiral_core::runner_image::ImagePin) enforce the same
+# contract; a pin that names a patch on the base or a floating SDK
+# version refuses the build.
+
+[pin]
+base_repository = "ghcr.io/masoudghanbarii/spiral-runner-base"
+base_tag = "1.9"
+sdk_name = "spiral-runner-sdk"
+sdk_version = "1.0.0"

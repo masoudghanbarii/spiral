@@ -31,6 +31,10 @@
 //!     file-backed lock lives in `spiral_store::catalog`);
 //!   - [`EffortPolicy`], [`EffortDecision`], [`check_effort`] — pre-run
 //!     validation of a configured effort level against the target model;
+//!   - [`plan_source_switch`] — validation of a model-source switch
+//!     (issue #258): the provider-specific effort setting is carried
+//!     only when the destination proves it, else reset to the
+//!     destination's default or dropped;
 //!   - [`enforce_effort`], [`EnforcedRun`], [`enforce_chain`] — the
 //!     execution-time safety net: the model actually invoked, after a
 //!     fallback-chain transition, is re-checked before dispatch;
@@ -754,9 +758,124 @@ pub fn enforce_chain(
         .collect()
 }
 
+// ------------------------------------------------------ source switching
+
+/// What validating one model-source switch (issue #258) keeps and
+/// changes: the provider-specific settings the switch carries are
+/// compatible → preserved; incompatible → reset to the destination's
+/// default; nothing provable → dropped. The plan is what both the live
+/// config and the persisted definition must adopt (the caller writes
+/// them together or not at all).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSwitchPlan {
+    /// The switch's origin, as named.
+    pub from: String,
+    /// The switch's destination, as named.
+    pub to: String,
+    /// The effort level carried over unchanged (compatible with the
+    /// destination, or no level was saved and none applies).
+    pub preserved: Option<EffortLevel>,
+    /// The level the saved one reset to (the destination's default):
+    /// set exactly when the saved level is unsupported by the
+    /// destination and a default could prove it.
+    pub reset: Option<EffortLevel>,
+    /// The explanation for the operator (an empty string when nothing
+    /// changed).
+    pub note: String,
+}
+
+impl ModelSwitchPlan {
+    /// Whether the switch changed any provider-specific setting.
+    #[must_use]
+    pub fn is_changed(&self) -> bool {
+        !self.note.is_empty()
+    }
+}
+
+/// Validate a model-source switch before it is applied (issue #258):
+/// the provider-specific settings live with the source's provider, and
+/// carrying them across unvalidated is how a run fails before it
+/// starts. `saved_effort_name` is the level the source's settings
+/// spell (the run-only or saved override); the catalog's destination
+/// entry decides:
+///
+/// - listed and supported → the level is **preserved**;
+/// - listed but unsupported → reset to the destination's default level
+///   (when the entry proves one), otherwise dropped;
+/// - the destination unknown, or its efforts null/absent → the level
+///   is dropped (a catalog that cannot prove a level never sends one).
+///
+/// `to == from` or an empty destination is a no-op plan.
+pub fn plan_source_switch(
+    catalog: Option<&ModelCatalog>,
+    from_ref: &str,
+    to_ref: &str,
+    saved_effort_name: Option<&str>,
+) -> ModelSwitchPlan {
+    let plan = ModelSwitchPlan {
+        from: from_ref.to_string(),
+        to: to_ref.to_string(),
+        preserved: None,
+        reset: None,
+        note: String::new(),
+    };
+    if to_ref.is_empty() || from_ref == to_ref {
+        return plan;
+    }
+    let Some(requested) = saved_effort_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .and_then(EffortLevel::parse_name)
+    else {
+        return plan;
+    };
+    let entry = catalog.and_then(|catalog| catalog.get_ref(to_ref));
+    let proven = entry.map(|entry| &entry.efforts).and_then(Presence::value);
+    match proven {
+        Some(levels) if levels.contains(&requested) => ModelSwitchPlan {
+            note: String::new(),
+            preserved: Some(requested),
+            ..plan
+        },
+        Some(_) => {
+            let default = entry.and_then(|entry| entry.default_effort.clone().value().copied());
+            match default {
+                Some(default) => ModelSwitchPlan {
+                    note: format!(
+                        "the level `{requested}` is unsupported by {to_ref} — reset to its \
+                         default `{default}`"
+                    ),
+                    preserved: None,
+                    reset: Some(default),
+                    ..plan
+                },
+                None => ModelSwitchPlan {
+                    note: format!(
+                        "the level `{requested}` is unsupported by {to_ref} and no default is \
+                         listed — the level is dropped (the model's own default applies)"
+                    ),
+                    preserved: None,
+                    reset: None,
+                    ..plan
+                },
+            }
+        }
+        None => ModelSwitchPlan {
+            note: format!(
+                "the catalog cannot prove which effort levels {to_ref} supports — the level \
+                 `{requested}` is dropped (the model's own default applies)"
+            ),
+            preserved: None,
+            reset: None,
+            ..plan
+        },
+    }
+}
+
 // ------------------------------------------------------- desktop settings
 
 /// One saved effort setting as the desktop UI shows it (issue #105).
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedEffortRow {
     /// The model the setting names — the chain-entry text.
@@ -1409,5 +1528,154 @@ mod tests {
         assert!(catalog.get_ref("p/m").is_some());
         assert!(catalog.get_ref("").is_none());
         assert!(catalog.get_ref("p/other").is_none());
+    }
+
+    // --------------------------------------------------- source switch
+
+    fn switch_catalog() -> ModelCatalog {
+        let mut catalog = ModelCatalog::new();
+        catalog.merge_insert(ModelEntry {
+            efforts: Presence::Value(vec![EffortLevel::Low, EffortLevel::Medium]),
+            ..ModelEntry::new("prov-b", "model-b")
+        });
+        catalog.merge_insert(ModelEntry {
+            efforts: Presence::Value(vec![EffortLevel::Minimal]),
+            default_effort: Presence::Value(EffortLevel::Minimal),
+            ..ModelEntry::new("prov-c", "model-c")
+        });
+        catalog.merge_insert(entry(
+            "prov-d",
+            "model-d",
+            Presence::Value(vec![EffortLevel::Minimal]),
+        ));
+        catalog
+    }
+
+    #[test]
+    fn a_compatible_level_is_preserved_across_a_source_switch() {
+        let catalog = switch_catalog();
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-b/model-b",
+            Some("low"),
+        );
+        assert_eq!(plan.from, "prov-a/model-a");
+        assert_eq!(plan.to, "prov-b/model-b");
+        assert_eq!(plan.preserved, Some(EffortLevel::Low));
+        assert_eq!(plan.reset, None);
+        assert_eq!(plan.note, "");
+        assert!(!plan.is_changed(), "a preserved setting is not a change");
+    }
+
+    #[test]
+    fn an_unsupported_level_resets_to_the_destination_default() {
+        let catalog = switch_catalog();
+        // model-c supports only `minimal` and proves `minimal` as its
+        // default: the carried `high` resets to it (issue #258).
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-c/model-c",
+            Some("high"),
+        );
+        assert_eq!(plan.preserved, None);
+        assert_eq!(plan.reset, Some(EffortLevel::Minimal));
+        assert!(plan.is_changed());
+        assert!(plan.note.contains("minimal"), "the note names the reset");
+        assert!(plan.note.contains("prov-c/model-c"));
+    }
+
+    #[test]
+    fn an_unsupported_level_without_a_provable_default_is_dropped() {
+        let catalog = switch_catalog();
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-d/model-d",
+            Some("high"),
+        );
+        assert_eq!(plan.preserved, None, "carried, not proven — dropped");
+        assert_eq!(plan.reset, None, "no default listed — nothing to reset to");
+        assert!(plan.is_changed());
+        assert!(plan.note.contains("dropped"));
+    }
+
+    #[test]
+    fn a_level_no_catalog_can_prove_is_dropped_never_carried() {
+        // The destination is not in the listing at all (issue #258):
+        // an unvalidated carry would fail the run before it starts.
+        let catalog = switch_catalog();
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-x/model-x",
+            Some("high"),
+        );
+        assert_eq!(plan.preserved, None);
+        assert_eq!(plan.reset, None);
+        assert!(plan.is_changed());
+        // And the no-catalog case answers the same — never a carry.
+        let plan = plan_source_switch(None, "prov-a/model-a", "prov-b/model-b", Some("high"));
+        assert_eq!(plan.preserved, None);
+        assert!(plan.is_changed());
+    }
+
+    #[test]
+    fn a_null_or_absent_effort_list_proves_nothing_so_the_level_is_dropped() {
+        let mut catalog = ModelCatalog::new();
+        let null = ModelEntry {
+            efforts: Presence::Null,
+            ..ModelEntry::new("prov-n", "model-n")
+        };
+        catalog.merge_insert(null.clone());
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-n/model-n",
+            Some("low"),
+        );
+        assert_eq!(plan.preserved, None);
+        assert!(plan.is_changed());
+        // Absent is a third state, not null's twin (issue #105): the
+        // same answer.
+        catalog.merge_insert(ModelEntry {
+            efforts: Presence::Absent,
+            ..null
+        });
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-n/model-n",
+            Some("low"),
+        );
+        assert_eq!(plan.preserved, None);
+    }
+
+    #[test]
+    fn a_switch_with_no_saved_level_or_no_move_is_a_no_op() {
+        let catalog = switch_catalog();
+        // No level saved: nothing to validate, nothing changed.
+        let plan = plan_source_switch(Some(&catalog), "prov-a/model-a", "prov-b/model-b", None);
+        assert!(!plan.is_changed());
+        assert_eq!(plan.preserved, None);
+        // Unparseable saved name: not guessed about, unchanged.
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-b/model-b",
+            Some("sideways"),
+        );
+        assert!(!plan.is_changed());
+        // Destination empty or the same source: not a switch at all.
+        let plan = plan_source_switch(Some(&catalog), "prov-a/model-a", "", Some("high"));
+        assert!(!plan.is_changed());
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-a/model-a",
+            Some("high"),
+        );
+        assert!(!plan.is_changed());
     }
 }

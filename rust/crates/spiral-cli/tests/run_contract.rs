@@ -475,3 +475,159 @@ fn run_twice_appends_one_escaped_defect_span_and_one_ledger_line() {
         "the second pass has nothing to link: {stderr:?}"
     );
 }
+
+// ------------------------------------------------- run lifecycle (#339)
+
+/// The lifecycle seam of the batch runner: the per-item action loop
+/// reads the item's trail before each dispatch (run.rs), so a
+/// `run_cancelled` span denies the next action through the catalog's
+/// cancellation flag — the refusal is a record on the trail, never an
+/// effect — and a `run_paused` span holds the item at the boundary:
+/// its actions are not dispatched this pass.
+///
+/// The factory runs every mode off (NO_TARGET_TOML), so the only
+/// difference a cancel makes to the store is the `action_denied`
+/// span the cancellation check appends (the check precedes the mode
+/// check in the catalog); the pause's difference is the absence of
+/// any action span.
+fn seed_verifying_item(home: &Path, item: &str) {
+    use spiral_core::span::{span_id, ItemRef, Span, Stage};
+    use spiral_store::trace::TraceStore;
+    let store = TraceStore::open(home).expect("the store opens");
+    let it: ItemRef = item.parse().expect("an item ref");
+    let facts = vec![
+        (
+            "pr_opened",
+            "2026-12-01T10:00:00Z",
+            json!({"pr": 71, "sha": "cafebabe1234"}),
+        ),
+        (
+            "run_paused",
+            "2026-12-02T09:00:00Z",
+            json!({"command": "pause"}),
+        ),
+    ];
+    for (kind, ts, attrs) in facts {
+        let span = Span::new(
+            span_id("test", &format!("{it}:{kind}")),
+            ts.to_string(),
+            Some(it.clone()),
+            None,
+            Stage::Run,
+            kind,
+            "github",
+            "testfactory",
+            attrs.as_object().cloned().expect("an attrs map"),
+        );
+        store.append(&span).expect("the seed appends");
+    }
+}
+
+#[test]
+fn a_cancelled_item_refuses_the_next_action_and_records_the_denial() {
+    use spiral_store::trace::TraceStore;
+    let workdir = temp_dir("cancel");
+    make_factory_dir(&workdir, Some(NO_TARGET_TOML));
+    let home = temp_dir("home");
+    fs::create_dir_all(&home).expect("home");
+    seed_verifying_item(&home, "masoudghanbarii/spiral#71");
+    let it: spiral_core::span::ItemRef = "masoudghanbarii/spiral#71".parse().expect("an item ref");
+    let cancel = spiral_core::run_control::control_span(
+        // A run number is only read off `run_started` spans; this seed
+        // carries none, so the span names no run — the cancel steers
+        // the item's trail, not a numbered run.
+        //
+        // The ts must sort AFTER the seed spans (2026-12-02T09:00:00Z):
+        // the store reads spans in (ts_key, id) order and
+        // `latest_command` scans from the end, so an earlier-dated
+        // cancel would be hidden behind the seed's `run_paused`.
+        // 2026-12-19T12:00:00Z: after the seed, well clear of it.
+        &it,
+        1797681600.0,
+        spiral_core::run_control::RunCommand::Cancel,
+        None,
+        None,
+        None,
+        None,
+    );
+    TraceStore::open(&home)
+        .expect("the store opens")
+        .append(&cancel)
+        .expect("the cancel appends");
+
+    let output = run_once_at(&workdir, &home);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = pass_line(&output);
+    assert_eq!(report["items"], 1);
+    assert_eq!(report["actions"], 1, "the action was still decided");
+    assert_eq!(report["done"], 0, "the cancel refused the dispatch");
+
+    // The trail's record: one `action_denied` span on the item, the
+    // cancellation reason named — the runner read the cancel's span
+    // before dispatching.
+    let spans = TraceStore::open(&home)
+        .expect("the store opens")
+        .read_item(&it)
+        .spans;
+    let denied: Vec<&spiral_core::span::Span> = spans
+        .iter()
+        .filter(|span| span.kind == "action_denied")
+        .collect();
+    assert_eq!(denied.len(), 1, "exactly one denial: {spans:#?}");
+    assert_eq!(
+        denied[0].attrs.get("denial").and_then(Value::as_str),
+        Some("cancelled"),
+        "the cancellation check fired: {:?}",
+        denied[0].attrs
+    );
+    assert!(
+        !spans.iter().any(|span| span.kind == "action_done"
+            || span.kind == "action_shadow"
+            || span.kind == "action_failed"),
+        "the refused action performed no effect: {spans:#?}"
+    );
+}
+
+#[test]
+fn a_paused_item_holds_its_actions_at_the_boundary() {
+    use spiral_store::trace::TraceStore;
+    let workdir = temp_dir("pause");
+    make_factory_dir(&workdir, Some(NO_TARGET_TOML));
+    let home = temp_dir("home");
+    fs::create_dir_all(&home).expect("home");
+    seed_verifying_item(&home, "masoudghanbarii/spiral#71");
+
+    let output = run_once_at(&workdir, &home);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = pass_line(&output);
+    assert_eq!(report["items"], 1);
+    assert_eq!(report["actions"], 1, "the action was still decided");
+    assert_eq!(report["done"], 0, "the pause held the item");
+    assert_eq!(report["shadow"], 0);
+    assert_eq!(report["failed"], 0);
+
+    // The trail: the seed spans and nothing else — the pause skipped
+    // the dispatch entirely, no span, no denial. The `run_paused`
+    // span is the record.
+    let spans = TraceStore::open(&home)
+        .expect("the store opens")
+        .read_item(&"masoudghanbarii/spiral#71".parse().unwrap())
+        .spans;
+    assert!(
+        !spans.iter().any(|span| span.kind == "action_denied"
+            || span.kind == "action_done"
+            || span.kind == "action_shadow"
+            || span.kind == "action_failed"),
+        "the paused item's actions were held, not refused: {spans:#?}"
+    );
+}

@@ -159,4 +159,43 @@ mod tests {
         assert!(loaded.model_efforts.is_empty());
         let _ = fs::remove_dir_all(&home);
     }
+
+    #[test]
+    fn the_identity_entry_survives_the_file_and_an_old_file_reads_none() {
+        // Issue #291's settings persistence: the runner's git commit
+        // identity is settings-file state — the same `GitIdentity`
+        // struct the app wrote, read back whole — and a settings.json
+        // written before the entry existed reads as no identity: the
+        // ambient global config stays the pre-#291 spelling.
+        let home = temp_home("identity");
+        let identity = spiral_core::git_identity::GitIdentity {
+            author_name: "Ada Lovelace".into(),
+            author_email: "ada@example.com".into(),
+            committer_name: "Spiral".into(),
+            committer_email: "spiral@example.com".into(),
+        };
+        let settings = Settings {
+            onboarding_done: true,
+            identity: Some(identity.clone()),
+            ..Settings::default()
+        };
+        save(&home, &settings).expect("the save must succeed");
+        let loaded = load(&home);
+        assert_eq!(
+            loaded.identity,
+            Some(identity),
+            "the identity persists whole"
+        );
+        // The old file (written before #291) carries no entry.
+        let older = temp_home("identity-older");
+        fs::create_dir_all(&older).unwrap();
+        fs::write(
+            older.join(FILE_NAME),
+            "{\"onboarding_done\": true, \"shell\": \"/bin/zsh\"}",
+        )
+        .unwrap();
+        assert_eq!(load(&older).identity, None);
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&older);
+    }
 }

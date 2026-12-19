@@ -491,9 +491,8 @@ impl ProxyService {
                 // itself for callers that forward headers.
                 let (body_out, _header_out) =
                     redact_response(&response.body, &response.headers, &secrets);
-                let recorded = self
-                    .record(lease_id, 0, &format!("status:{}", response.status), now)
-                    .is_ok();
+                let recorded =
+                    self.record_delivered(lease_id, &response.body, response.status, now);
                 ProxyOutcome::Delivered {
                     status: response.status,
                     body: body_out,
@@ -522,6 +521,36 @@ impl ProxyService {
     ) -> Result<(), CredError> {
         let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
         store.record_usage(lease_id, request_bytes, status, now)
+    }
+
+    /// The delivered request's usage record (issue #283): one store
+    /// lock resolves the lease's provider, parses the provider's raw
+    /// usage report off the response body and normalizes it at the
+    /// adapter boundary into the four disjoint buckets — the point
+    /// where provider semantics diverge is this boundary, so the store
+    /// receives buckets that never double count. A body that parses to
+    /// no usage object records the row without a `tokens` field; a
+    /// provider the normalization cannot spell records the visible
+    /// zero buckets, never a guess.
+    fn record_delivered(&mut self, lease_id: &str, body: &[u8], status: u16, now: f64) -> bool {
+        let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        let provider = store.lease_provider(lease_id).unwrap_or_default();
+        let usage = serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|doc| doc.get("usage").cloned());
+        let tokens = usage
+            .as_ref()
+            .map(|raw| spiral_core::usage::normalize_usage(&provider, raw));
+        store
+            .record_usage_tokens(
+                lease_id,
+                0,
+                &format!("status:{status}"),
+                now,
+                (!provider.is_empty()).then_some(provider),
+                tokens,
+            )
+            .is_ok()
     }
 
     /// The gate's refresh count (the availability evidence).

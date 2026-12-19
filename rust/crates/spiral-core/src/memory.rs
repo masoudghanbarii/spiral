@@ -108,9 +108,22 @@ pub enum RedactionResult {
 /// Credential-like patterns the secret scanner looks for (issue #342).
 /// These are conservative: we'd rather false-positive and redact than leak.
 const SECRET_PATTERNS: &[&str] = &[
-    "sk-", "api_key", "api-key", "apikey", "token=", "secret=", "password=",
-    "-----BEGIN", "private_key", "private-key", "connection_string",
-    "mongodb://", "postgres://", "mysql://", "redis://", "amqp://",
+    "sk-",
+    "api_key",
+    "api-key",
+    "apikey",
+    "token=",
+    "secret=",
+    "password=",
+    "-----BEGIN",
+    "private_key",
+    "private-key",
+    "connection_string",
+    "mongodb://",
+    "postgres://",
+    "mysql://",
+    "redis://",
+    "amqp://",
 ];
 
 /// Scan content for credential-like patterns (issue #342). Returns a
@@ -118,13 +131,16 @@ const SECRET_PATTERNS: &[&str] = &[
 /// (the entry is too contaminated to store).
 pub fn redact_secrets(content: &str) -> RedactionResult {
     let lower = content.to_lowercase();
-    let match_count = SECRET_PATTERNS.iter().filter(|p| lower.contains(*p)).count();
+    let match_count = SECRET_PATTERNS
+        .iter()
+        .filter(|p| lower.contains(*p))
+        .count();
     if match_count == 0 {
         return RedactionResult::Clean(content.to_string());
     }
     if match_count > 3 {
         return RedactionResult::Rejected(
-            "entry rejected: too many credential-like patterns detected".to_string()
+            "entry rejected: too many credential-like patterns detected".to_string(),
         );
     }
     // Redact: replace the matched substrings with `[REDACTED]`.
@@ -163,7 +179,10 @@ pub fn extract_from_run(
     // Rule 1: detect linting config changes (e.g. .eslintrc, .rustfmt.toml,
     // pyproject.toml changes). These are conventions.
     if let Some(diff_text) = diff {
-        if diff_text.contains(".eslintrc") || diff_text.contains(".rustfmt.toml") || diff_text.contains("pyproject.toml") {
+        if diff_text.contains(".eslintrc")
+            || diff_text.contains(".rustfmt.toml")
+            || diff_text.contains("pyproject.toml")
+        {
             entries.push(MemoryEntry {
                 id: format!("{}-convention-{}", run_id, seq),
                 repo: repo.to_string(),
@@ -206,7 +225,13 @@ pub fn extract_from_run(
 
     // Rule 3: detect failure patterns (e.g. CI failures, verdict failures).
     // These are failure-patterns.
-    let ci_failures = spans.iter().filter(|s| s.kind == "ci_completed" && s.attrs.get("conclusion").and_then(|v| v.as_str()) == Some("failure")).count();
+    let ci_failures = spans
+        .iter()
+        .filter(|s| {
+            s.kind == "ci_completed"
+                && s.attrs.get("conclusion").and_then(|v| v.as_str()) == Some("failure")
+        })
+        .count();
     if ci_failures >= 2 {
         entries.push(MemoryEntry {
             id: format!("{}-failure-pattern-{}", run_id, seq),
@@ -219,7 +244,6 @@ pub fn extract_from_run(
             created_at: now,
             redaction_status: RedactionStatus::Clean,
         });
-        seq += 1;
     }
 
     entries
@@ -283,7 +307,9 @@ mod tests {
     fn test_redact_secrets_clean() {
         let result = redact_secrets("This is a clean entry with no secrets.");
         match result {
-            RedactionResult::Clean(content) => assert_eq!(content, "This is a clean entry with no secrets."),
+            RedactionResult::Clean(content) => {
+                assert_eq!(content, "This is a clean entry with no secrets.")
+            }
             _ => panic!("expected Clean"),
         }
     }

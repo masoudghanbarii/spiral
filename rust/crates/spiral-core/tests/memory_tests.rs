@@ -37,7 +37,7 @@ fn test_memory_is_native_no_external_providers() {
         created_at: 1234567890.0,
         redaction_status: RedactionStatus::Clean,
     };
-    
+
     // The entry can be created and used without any external provider.
     assert_eq!(entry.repo, "owner/repo");
     assert_eq!(entry.category, MemoryCategory::Convention);
@@ -59,7 +59,7 @@ fn test_memory_entries_have_provenance() {
         created_at: 1234567891.0,
         redaction_status: RedactionStatus::Clean,
     };
-    
+
     // The entry has both repo and provenance_run_id; these are required fields.
     assert!(!entry.repo.is_empty());
     assert!(!entry.provenance_run_id.is_empty());
@@ -80,18 +80,25 @@ fn test_memory_does_not_interfere_with_deduplication() {
     // the daemon's deduplication or cooldown state.
     let spans: Vec<Span> = vec![];
     let item = ItemRef::parse("owner/repo#789").ok();
-    
-    let entries = extract_from_run("owner/repo", item.as_ref(), "run-3", &spans, None, 1234567892.0);
-    
+
+    let entries = extract_from_run(
+        "owner/repo",
+        item.as_ref(),
+        "run-3",
+        &spans,
+        None,
+        1234567892.0,
+    );
+
     // Extraction works independently of any deduplication state.
     assert!(entries.is_empty()); // No spans, so no entries.
-    
+
     let query = MemoryQuery {
         repo: Some("owner/repo".to_string()),
         ..Default::default()
     };
     let injection = inject_for_item(&query, &entries);
-    
+
     // Injection works independently of any deduplication state.
     assert_eq!(injection, ""); // No entries, so no injection.
 }
@@ -103,9 +110,9 @@ fn test_memory_does_not_interfere_with_deduplication() {
 fn test_memory_rejects_secrets() {
     // A diff with a credential-like pattern should be rejected.
     let diff_with_secret = "api_key = \"sk-1234567890\"";
-    
+
     let result = redact_secrets(diff_with_secret);
-    
+
     match result {
         RedactionResult::Rejected(_) => {
             // Good: the entry was rejected.
@@ -119,7 +126,7 @@ fn test_memory_rejects_secrets() {
             panic!("expected rejection or redaction, got clean");
         }
     }
-    
+
     // A clean diff should pass.
     let clean_diff = "Changed the linting rules to enforce snake_case.";
     let result = redact_secrets(clean_diff);
@@ -154,15 +161,15 @@ fn test_memory_has_no_network_calls() {
         created_at: 1234567893.0,
         redaction_status: RedactionStatus::Clean,
     };
-    
+
     let query = MemoryQuery {
         repo: Some("owner/repo".to_string()),
         path_prefix: None,
         category: Some(MemoryCategory::Decision),
     };
-    
+
     let injection = inject_for_item(&query, &[entry]);
-    
+
     // Injection works without any network calls.
     assert!(injection.contains("Agent Memory"));
     assert!(injection.contains("Use Rust for performance."));

@@ -24,8 +24,11 @@
 //! ADR-0001 D4).
 
 use spiral_core::ci as optimizer;
+use spiral_core::ci_feedback;
+use spiral_core::ci_poll::{self, CheckReport, CheckStatus};
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::span::ItemRef;
+use spiral_exec::github::{GhCli, GitHub};
 use spiral_store::factory_files::load_factory;
 use spiral_store::trace::{spiral_home, AppendStatus, TraceStore};
 use std::collections::BTreeSet;
@@ -34,16 +37,21 @@ use std::path::{Path, PathBuf};
 use crate::ingest::UNVERSIONED;
 use crate::run;
 
-/// The usage block for the two `spiral ci` subcommands.
-pub const USAGE: &str = "usage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nclassify a pull request's changed file paths with the committed [ci]\nrules and print one JSON line: {\"classification\", \"full_ci\",\n\"selected\", \"skipped\", \"post_merge_manifest_validation\",\n\"allowlist_hits\", \"mode\", \"spans_recorded\"}; with --item and --record\nthe ci_classified and ci_jobs_selected spans are appended to the trace\nstore (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nvalidate the tree's declared check identifiers (rust/Cargo.toml\nworkspace members and the factory definition's frozen paths) against\nthe files that exist; prints one JSON line: {\"ok\", \"declared\",\n\"unresolved\", \"mode\"} with exit 0/1, and with --item and --record\nappends the ci_postmerge_verified or ci_postmerge_failed span (only\nunder [modes] optimize != off)\n";
+/// The usage block for the three `spiral ci` subcommands.
+pub const USAGE: &str = "usage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nclassify a pull request's changed file paths with the committed [ci]\nrules and print one JSON line: {\"classification\", \"full_ci\",\n\"selected\", \"skipped\", \"post_merge_manifest_validation\",\n\"allowlist_hits\", \"mode\", \"spans_recorded\"}; with --item and --record\nthe ci_classified and ci_jobs_selected spans are appended to the trace\nstore (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nvalidate the tree's declared check identifiers (rust/Cargo.toml\nworkspace members and the factory definition's frozen paths) against\nthe files that exist; prints one JSON line: {\"ok\", \"declared\",\n\"unresolved\", \"mode\"} with exit 0/1, and with --item and --record\nappends the ci_postmerge_verified or ci_postmerge_failed span (only\nunder [modes] optimize != off)\n\nusage: spiral ci poll --repo <owner/repo> --pr <n> [--expected <name,...>]\n           [--grace-s <s>] [--elapsed-s <s>] [--interval-s <s>]\n           [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nthe CI check poll (issue #233), the CI-wait step the daemon calls\nevery interval after opening the pull request: one bounded gh read of\nthe PR's status rollup folded into the grace-rule verdict and one JSON\nline printed ({\"verdict\", \"grace_budget_s\", \"grace_elapsed_s\",\n\"expected\", \"missing\", \"running\", \"checks\", \"spans_recorded\"}). While\na prerequisite check is pending or in progress the grace clock is\nreset to zero (held), so an aggregator check whose prerequisite jobs\nare still running can never expire the window; the clock only burns\nonce everything registered is terminal, and an expiry marks the run\nfailed with the reason \"grace period expired while waiting for\ndependent check registration\". --expected names the aggregator or\ndependent checks the merge waits on (comma-separated, repeatable);\n--grace-s is the window (default 300), --elapsed-s the clock the\ncaller carries back in (default 0), --interval-s the interval this\ncall waited (default 30). Exits 0 when every check is ready to merge,\n1 when the run is marked failed (a concluded check failure, or the\ngrace expiry), 3 while the caller should keep polling (held, waiting,\nin_grace), 2 on a usage error or a failed gh read\n\nusage: spiral ci feedback --item owner/repo#issue [--check] [--log-file <path>]\n           [--record] [--root <dir>] [--store <dir>] [--run <n>]\n           [--max-rounds <n>] [--tail-lines <n>]\n\nthe CI failure feedback loop (issue #212), the step the daemon and the\noperator call when a pull request's checks go red: the item's newest\nfailing ci_completed fact is evaluated against the feedback rounds\nalready spent on its head SHA, and one JSON line is printed —\n{\"decision\", \"item\", \"pr\", \"sha\", \"conclusion\", \"round\",\n\"retries_used\", \"max_rounds\", \"tail_lines\", \"retry_in_flight\",\n\"logs\", \"spans_recorded\"} — exit 0 for every decision (the caller\nreads the decision), 2 on a usage error, 1 on a failed store read or\nappend. decisions: \"no_failure\" (the store holds no failing CI fact\nfor the item), \"in_flight\" (a round for this SHA is already queued\nand unanswered — the per-PR lock, never a second round on top),\n\"retried\" (queue a revise round; the plan names the round and the\nbounded log tails), \"exhausted\" (the SHA spent its rounds; record the\nexhausted line once, escalate to a human). --check evaluates without\ntouching the store; --record appends the ci_feedback_retried span (or,\nonce, the ci_feedback_exhausted one) — the span-id dedup serializes\nconcurrent requeues per PR (ADR-0001 D4). --log-file names a failing\nlog to cut the tail from (the last tail-lines lines, then a hard\ncharacter ceiling, the most recent lines kept); without it the plan\ncarries no tails. The round limit and tail length come from the\nfactory's [ci_feedback] table; --max-rounds and --tail-lines override\n\nusage: spiral ci repair --repo <owner/name> --branch <name> --head <sha>\n           [--default-branch <name>] [--max-open <n>] [--open-window-s <s>]\n           [--name <check-name>] [--log-file <path>] [--check] [--record]\n           [--root <dir>] [--store <dir>]\n\nthe main-branch CI-failure repair intake (issue #202), the step the\ndaemon calls when the default branch's checks go red — there is no\npull request for the [ci_feedback] loop to follow, so the intake\nrecords the failure as a repair. The store's open intake spans for\nthe repository decide one JSON line ({\"decision\", \"repo\", \"branch\",\n\"head\", \"open_repairs\", \"failed\", \"spans_recorded\"}) — exit 0 for\nevery decision (the caller reads the decision), 2 on a usage error,\n1 on a failed store read or append. decisions: \"nothing_failed\" (no\nfailure named), \"wrong_branch\" (the failure rode a non-default branch\n— the PR path governs those), \"already_tracked\" (the same failing\norigin — one repair per (branch, head), two concurrent intakes dedup\nto one append), \"repo_limit\" (the repository is at its live\nopen-repair ceiling; the failed head is recorded once as its own\naudit line), \"created\" (a new intake span). Only live intakes count:\none older than --open-window-s (default one week) ages out, so old\nrepairs never fill the cap forever; --max-open (default 2) and the\nbranch gate override the defaults. --check evaluates without\nappending; --record appends the repair_intake_created span (or, once\nper head, the repair_intake_capped one) — the span-id dedup\nserializes concurrent intakes per origin (ADR-0001 D4). --log-file\nnames a failing log to cut the bounded tail from; --name labels the\nfailing check\n";
 
 /// The `spiral ci` entry point; `args` is everything after `ci`.
 pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("plan") => plan(&args[1..]),
         Some("manifest") => manifest(&args[1..]),
+        Some("poll") => poll(&args[1..]),
+        Some("feedback") => feedback(&args[1..]),
+        Some("repair") => repair(&args[1..]),
         _ => {
-            eprintln!("spiral ci: expected 'plan' or 'manifest'\n\n{USAGE}");
+            eprintln!(
+                "spiral ci: expected 'plan', 'manifest', 'poll', 'feedback' or 'repair'\n\n{USAGE}"
+            );
             2
         }
     }
@@ -396,4 +404,722 @@ fn manifest(input: &[String]) -> i32 {
     } else {
         1
     }
+}
+
+// ------------------------------------------------------------- #233: poll
+
+/// One parsed `spiral ci poll` flag set: the PR to poll, the expected
+/// dependent checks and the grace parameters, plus the shared record
+/// flags the other two subcommands parse.
+struct PollFlags {
+    repo: String,
+    pr: u64,
+    expected: Vec<String>,
+    grace_s: u64,
+    elapsed_s: u64,
+    interval_s: u64,
+    item: Option<ItemRef>,
+    record: bool,
+    run: Option<u64>,
+    root: PathBuf,
+    store: Option<PathBuf>,
+}
+
+fn parse_u64(raw: &str, name: &str) -> Option<u64> {
+    match raw.parse::<u64>() {
+        Ok(value) => Some(value),
+        Err(_) => {
+            eprintln!("spiral ci: {name} must be a number, got {raw}");
+            None
+        }
+    }
+}
+
+/// Parse the poll's flags; an unrecognized flag (or a missing value)
+/// prints and returns `None`.
+fn poll_flags(input: &[String]) -> Option<PollFlags> {
+    let mut flags = PollFlags {
+        repo: String::new(),
+        pr: 0,
+        expected: Vec::new(),
+        grace_s: 300,
+        elapsed_s: 0,
+        interval_s: 30,
+        item: None,
+        record: false,
+        run: None,
+        root: PathBuf::from("."),
+        store: None,
+    };
+    let mut i = 0;
+    while i < input.len() {
+        match input[i].as_str() {
+            "--repo" => {
+                i += 1;
+                match input.get(i) {
+                    Some(repo) => flags.repo = repo.clone(),
+                    None => {
+                        eprintln!("spiral: --repo requires a value");
+                        return None;
+                    }
+                }
+            }
+            "--pr" => {
+                let value = next_value(input, &mut i, "--pr")?;
+                flags.pr = parse_u64(&value, "--pr")?;
+            }
+            "--grace-s" | "--grace" => {
+                let value = next_value(input, &mut i, "--grace-s")?;
+                flags.grace_s = parse_u64(&value, "--grace-s")?;
+            }
+            "--elapsed-s" | "--elapsed" => {
+                let value = next_value(input, &mut i, "--elapsed-s")?;
+                flags.elapsed_s = parse_u64(&value, "--elapsed-s")?;
+            }
+            "--interval-s" | "--interval" => {
+                let value = next_value(input, &mut i, "--interval-s")?;
+                flags.interval_s = parse_u64(&value, "--interval-s")?;
+            }
+            "--expected" | "--expect" => {
+                let value = next_value(input, &mut i, "--expected")?;
+                flags.expected.extend(split_paths(&value));
+            }
+            "--item" | "--item=" => {
+                let value = next_value(input, &mut i, "--item")?;
+                match ItemRef::parse(&value) {
+                    Ok(item) => flags.item = Some(item),
+                    Err(e) => {
+                        eprintln!("spiral ci: {e}");
+                        return None;
+                    }
+                }
+            }
+            "--record" => flags.record = true,
+            "--root" => flags.root = PathBuf::from(next_value(input, &mut i, "--root")?),
+            "--store" => {
+                flags.store = Some(PathBuf::from(next_value(input, &mut i, "--store")?));
+            }
+            "--run" => {
+                let value = next_value(input, &mut i, "--run")?;
+                match value.parse::<u64>() {
+                    Ok(run_id) => flags.run = Some(run_id),
+                    Err(_) => {
+                        eprintln!("spiral ci: --run must be a run id");
+                        return None;
+                    }
+                }
+            }
+            other => {
+                if let Some(expected) = other.strip_prefix("--expected=") {
+                    flags.expected.extend(split_paths(expected));
+                } else if let Some(repo) = other.strip_prefix("--repo=") {
+                    flags.repo = repo.to_string();
+                } else {
+                    eprintln!("spiral ci: unrecognized flag {other}");
+                    return None;
+                }
+            }
+        }
+        i += 1;
+    }
+    if !spiral_core::repo_slug::is_valid(&flags.repo) {
+        eprintln!("spiral ci: --repo must be owner/name, got {}", flags.repo);
+        return None;
+    }
+    if flags.pr == 0 {
+        eprintln!("spiral ci: --pr <number> is required");
+        return None;
+    }
+    Some(flags)
+}
+
+/// The rollup read (issue #233 handoff 4: "the daemon enters a CI-wait
+/// state that invokes the poller at a configurable interval" — the edge
+/// owns the one bounded gh read, the core owns the verdict): each gh
+/// check folded to the poll report, its dependency flag set from the
+/// expected names.
+fn checks_of(repo: &str, pr: u64, expected: &[String]) -> Result<Vec<CheckReport>, String> {
+    let github = GhCli::new();
+    let checks = github
+        .checks(repo, pr)
+        .map_err(|e| format!("the status rollup could not be read: {e}"))?;
+    Ok(checks
+        .iter()
+        .map(|check| CheckReport {
+            name: check.name.clone(),
+            status: CheckStatus::from_gh(&check.status, check.conclusion.as_deref()),
+            dependent: expected.contains(&check.name),
+        })
+        .collect())
+}
+
+/// `spiral ci poll` — the CI-wait step (issue #233): read the PR's
+/// status rollup through gh, evaluate the grace rule, print one JSON
+/// line, and return the exit code the daemon's loop acts on.
+fn poll(input: &[String]) -> i32 {
+    let Some(flags) = poll_flags(input) else {
+        return 2;
+    };
+    if flags.record && flags.item.is_none() {
+        eprintln!("spiral ci: --record requires --item owner/repo#issue");
+        return 2;
+    }
+
+    let reports = match checks_of(&flags.repo, flags.pr, &flags.expected) {
+        Ok(reports) => reports,
+        Err(e) => {
+            eprintln!("spiral ci: {e}");
+            return 2;
+        }
+    };
+    let rolled = ci_poll::poll(&reports, &flags.expected);
+    let grace = ci_poll::Grace::new(flags.grace_s);
+    let verdict = ci_poll::evaluate(&grace, flags.elapsed_s, flags.interval_s, &rolled);
+
+    let mut spans_recorded = false;
+    if flags.record {
+        let ts = run::now_utc();
+        let version = version_stamped(&flags.root);
+        let store = match store_of(flags.store.clone()) {
+            Ok(store) => store,
+            Err(e) => {
+                eprintln!("spiral ci: {e}");
+                return 1;
+            }
+        };
+        let span = ci_poll::poll_span(
+            flags.item.clone(),
+            flags.run,
+            &ts,
+            &version,
+            &grace,
+            &rolled,
+            &verdict,
+        );
+        if let Err(e) = store.append(&span) {
+            eprintln!("spiral ci: could not append the poll span: {e}");
+            return 1;
+        }
+        if let ci_poll::Verdict::Expired { missing, .. } = &verdict {
+            let span = ci_poll::expired_span(flags.item, flags.run, &ts, &version, missing);
+            if let Err(e) = store.append(&span) {
+                eprintln!("spiral ci: could not append the grace span: {e}");
+                return 1;
+            }
+        }
+        spans_recorded = true;
+    }
+
+    println!(
+        "{}",
+        serde_json::json!({
+            "verdict": verdict.name(),
+            "repo": flags.repo,
+            "pr": flags.pr,
+            "grace_budget_s": flags.grace_s,
+            "grace_elapsed_s": verdict.grace_elapsed_s(),
+            "grace_interval_s": flags.interval_s,
+            "expected": flags.expected,
+            "missing": rolled.missing,
+            "running": rolled.running,
+            "checks": rolled
+                .checks
+                .iter()
+                .map(|check| serde_json::json!({
+                    "name": check.name,
+                    "status": check.status.as_str(),
+                    "dependent": check.dependent,
+                }))
+                .collect::<Vec<_>>(),
+            "spans_recorded": spans_recorded,
+        })
+    );
+
+    match &verdict {
+        ci_poll::Verdict::Ready => 0,
+        _ if verdict.is_failed() => 1,
+        _ => 3,
+    }
+}
+
+// ------------------------------------------------- `ci feedback` (#212)
+
+/// The bytes of a `--log-file` the tail ever reads (`feedback`'s
+/// boundedness): the read seeks the file's end minus this window, so a
+/// multi-megabyte log is never pulled whole into the plan. One mebibyte
+/// is far past every character ceiling the tail keeps.
+const TAIL_READ_BYTES: u64 = 1 << 20;
+
+/// One parsed `feedback` flag set (issue #212).
+struct FeedbackFlags {
+    item: Option<ItemRef>,
+    check: bool,
+    record: bool,
+    log_file: Option<PathBuf>,
+    run: Option<u64>,
+    root: PathBuf,
+    store: Option<PathBuf>,
+    max_rounds: Option<u64>,
+    tail_lines: Option<usize>,
+}
+
+/// Parse the `feedback` flags. An unrecognized flag (or a missing or
+/// out-of-range value) prints and returns `None`.
+fn feedback_flags(input: &[String]) -> Option<FeedbackFlags> {
+    let mut flags = FeedbackFlags {
+        item: None,
+        check: false,
+        record: false,
+        log_file: None,
+        run: None,
+        root: PathBuf::from("."),
+        store: None,
+        max_rounds: None,
+        tail_lines: None,
+    };
+    let mut i = 0;
+    while i < input.len() {
+        match input[i].as_str() {
+            "--item" => {
+                let value = next_value(input, &mut i, "--item")?;
+                match ItemRef::parse(&value) {
+                    Ok(item) => flags.item = Some(item),
+                    Err(e) => {
+                        eprintln!("spiral ci: {e}");
+                        return None;
+                    }
+                }
+            }
+            "--check" => flags.check = true,
+            "--record" => flags.record = true,
+            "--log-file" => {
+                flags.log_file = Some(PathBuf::from(next_value(input, &mut i, "--log-file")?))
+            }
+            "--root" => flags.root = PathBuf::from(next_value(input, &mut i, "--root")?),
+            "--store" => flags.store = Some(PathBuf::from(next_value(input, &mut i, "--store")?)),
+            "--run" => {
+                let value = next_value(input, &mut i, "--run")?;
+                match value.parse::<u64>() {
+                    Ok(number) => flags.run = Some(number),
+                    Err(_) => {
+                        eprintln!("spiral ci: --run must be a run id");
+                        return None;
+                    }
+                }
+            }
+            "--max-rounds" => match next_value(input, &mut i, "--max-rounds")?.parse::<u64>() {
+                Ok(rounds @ 1..=100) => flags.max_rounds = Some(rounds),
+                _ => {
+                    eprintln!("spiral ci: --max-rounds must be 1..=100");
+                    return None;
+                }
+            },
+            "--tail-lines" => match next_value(input, &mut i, "--tail-lines")?.parse::<usize>() {
+                Ok(lines @ 0..=100_000) => flags.tail_lines = Some(lines),
+                _ => {
+                    eprintln!("spiral ci: --tail-lines must be 0..=100000");
+                    return None;
+                }
+            },
+            other => {
+                eprintln!("spiral ci: unrecognized flag {other}");
+                return None;
+            }
+        }
+        i += 1;
+    }
+    if flags.item.is_none() {
+        eprintln!("spiral ci: --item owner/repo#issue is required");
+        return None;
+    }
+    Some(flags)
+}
+
+/// The `--log-file` read (issue #212): the log's tail window decoded,
+/// or the named per-run error a read failure leaves — surfaced, never
+/// silence. The entry the plan carries for one local log source.
+fn log_of_file(path: &Path) -> ci_feedback::FeedbackLog {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "log-file".into());
+    match log_tail_file(path) {
+        Ok(tail) => ci_feedback::FeedbackLog {
+            run_id: 0,
+            name,
+            log_tail: Some(tail),
+            error: None,
+        },
+        Err(error) => ci_feedback::FeedbackLog {
+            run_id: 0,
+            name,
+            log_tail: None,
+            error: Some(error),
+        },
+    }
+}
+
+/// The bounded tail read: the file's last [`TAIL_READ_BYTES`] bytes,
+/// decoded lossily, cut back to a line boundary when the head clipped
+/// mid-line — a multi-megabyte log never rides the plan whole.
+fn log_tail_file(path: &Path) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("could not open {path:?}: {e}"))?;
+    let length = file
+        .metadata()
+        .map_err(|e| format!("could not size {path:?}: {e}"))?
+        .len();
+    let skip = length.saturating_sub(TAIL_READ_BYTES);
+    file.seek(SeekFrom::Start(skip))
+        .map_err(|e| format!("could not seek {path:?}: {e}"))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| format!("could not read {path:?}: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    if skip == 0 {
+        return Ok(text.to_string());
+    }
+    Ok(match text.find('\n') {
+        Some(line_break) => text[line_break + 1..].to_string(),
+        None => String::new(),
+    })
+}
+
+/// `spiral ci feedback` (issue #212): the newest failing CI fact of the
+/// item read, evaluated against the rounds its SHA already spent, one
+/// JSON line printed; with `--record` the round (or the once-only
+/// exhausted line) is appended. The evaluation itself never fails the
+/// command: every decision reports with exit 0, so a poller can run it
+/// on a clock and read `decision`.
+fn feedback(input: &[String]) -> i32 {
+    let Some(flags) = feedback_flags(input) else {
+        return 2;
+    };
+    let Some(item) = flags.item.clone() else {
+        return 2;
+    };
+    let store = match store_of(flags.store) {
+        Ok(store) => store,
+        Err(e) => {
+            eprintln!("spiral ci: {e}");
+            return 1;
+        }
+    };
+    // The strict read (issue #212): a failing store is not an empty item
+    // — a decision about requeueing fix rounds must see read errors.
+    let trace = match store.read_item_strict(&item) {
+        Ok(trace) => trace,
+        Err(e) => {
+            eprintln!("spiral ci: could not read {item}: {e}");
+            return 1;
+        }
+    };
+    // The configuration: the factory's `[ci_feedback]` table when the
+    // checkout carries a loadable factory; the flag overrides win.
+    let mut cfg = match load_factory(&flags.root) {
+        Ok((factory, _, _)) => factory.ci_feedback.unwrap_or_default(),
+        Err(_) => ci_feedback::CiFeedbackConfig::default(),
+    };
+    if let Some(max_rounds) = flags.max_rounds {
+        cfg.max_rounds = Some(max_rounds);
+    }
+    if let Some(tail_lines) = flags.tail_lines {
+        cfg.tail_lines = Some(tail_lines);
+    }
+    let logs = flags
+        .log_file
+        .as_deref()
+        .map(|path| vec![log_of_file(path)]);
+    let Some((decision, plan)) = ci_feedback::evaluate(&trace.spans, &cfg, logs) else {
+        println!(
+            "{}",
+            serde_json::json!({
+                "decision": "no_failure",
+                "item": item.to_string(),
+                "logs": [],
+                "spans_recorded": false,
+            })
+        );
+        return 0;
+    };
+    let mut spans_recorded = false;
+    if flags.record && !flags.check {
+        let ts = run::now_utc();
+        let version = version_stamped(&flags.root);
+        let span = match decision {
+            ci_feedback::Decision::Retried => {
+                Some(ci_feedback::retried_span(&item, &plan, &version, &ts))
+            }
+            ci_feedback::Decision::Exhausted => {
+                Some(ci_feedback::exhausted_span(&item, &plan, &version, &ts))
+            }
+            // The no-op decisions append nothing: nothing happened.
+            _ => None,
+        };
+        if let Some(span) = span {
+            match store.append(&span) {
+                Err(e) => {
+                    eprintln!("spiral ci: could not append the feedback span: {e}");
+                    return 1;
+                }
+                Ok(status) => spans_recorded = status == AppendStatus::Appended,
+            }
+        }
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "decision": decision.as_str(),
+            "item": item.to_string(),
+            "pr": plan.pr,
+            "sha": plan.sha,
+            "conclusion": plan.conclusion,
+            "round": plan.round,
+            "retries_used": plan.retries_used,
+            "max_rounds": plan.max_rounds,
+            "tail_lines": plan.tail_lines,
+            "retry_in_flight": plan.retry_in_flight,
+            "exhausted": plan.exhausted,
+            "logs": plan.logs,
+            "spans_recorded": spans_recorded,
+        })
+    );
+    0
+}
+
+/// One parsed repair-intake flag set (issue #202): the failure's origin
+/// (repo, branch, head), the default branch and open-repair ceiling
+/// overrides, the optional failing log, and the shared store/record
+/// flags.
+struct RepairFlags {
+    repo: Option<String>,
+    branch: Option<String>,
+    head: Option<String>,
+    default_branch: Option<String>,
+    max_open: Option<usize>,
+    open_window_s: Option<usize>,
+    name: Option<String>,
+    log_file: Option<PathBuf>,
+    record: bool,
+    check_only: bool,
+    root: PathBuf,
+    store: Option<PathBuf>,
+}
+
+/// Parse the repair-intake flags. An unrecognized flag (or a missing
+/// value) prints and returns `None`.
+fn repair_flags(input: &[String]) -> Option<RepairFlags> {
+    let mut flags = RepairFlags {
+        repo: None,
+        branch: None,
+        head: None,
+        default_branch: None,
+        max_open: None,
+        open_window_s: None,
+        name: None,
+        log_file: None,
+        record: false,
+        check_only: false,
+        root: PathBuf::from("."),
+        store: None,
+    };
+    let mut i = 0;
+    while i < input.len() {
+        match input[i].as_str() {
+            "--repo" => flags.repo = Some(next_value(input, &mut i, "--repo")?),
+            "--branch" => flags.branch = Some(next_value(input, &mut i, "--branch")?),
+            "--head" => flags.head = Some(next_value(input, &mut i, "--head")?),
+            "--default-branch" => {
+                flags.default_branch = Some(next_value(input, &mut i, "--default-branch")?)
+            }
+            "--max-open" => {
+                let value = next_value(input, &mut i, "--max-open")?;
+                match value.parse::<usize>() {
+                    Ok(n) if n > 0 => flags.max_open = Some(n),
+                    _ => {
+                        eprintln!("spiral ci: --max-open must be a positive count");
+                        return None;
+                    }
+                }
+            }
+            "--open-window-s" => {
+                let value = next_value(input, &mut i, "--open-window-s")?;
+                match value.parse::<usize>() {
+                    Ok(n) => flags.open_window_s = Some(n),
+                    _ => {
+                        eprintln!("spiral ci: --open-window-s must be seconds");
+                        return None;
+                    }
+                }
+            }
+            "--name" => flags.name = Some(next_value(input, &mut i, "--name")?),
+            "--log-file" => {
+                flags.log_file = Some(PathBuf::from(next_value(input, &mut i, "--log-file")?))
+            }
+            "--check" => flags.check_only = true,
+            "--record" => flags.record = true,
+            "--root" => flags.root = PathBuf::from(next_value(input, &mut i, "--root")?),
+            "--store" => flags.store = Some(PathBuf::from(next_value(input, &mut i, "--store")?)),
+            other => {
+                eprintln!("spiral ci: unexpected argument {other:?}");
+                return None;
+            }
+        }
+        i += 1;
+    }
+    Some(flags)
+}
+
+/// `spiral ci repair` — the main-branch CI-failure repair intake
+/// (issue #202). The store's open intake spans (this repo only) decide
+/// the verdict: the same (branch, head) origin is already tracked, a
+/// repo at its live ceiling reports the cap, and otherwise a new intake
+/// span is appended (the span-id dedup keeps one record per failing
+/// origin; ADR-0001 D4). Every decision exits 0 — the caller reads the
+/// decision like `ci feedback`'s; the capped head is recorded once as
+/// its own audit line.
+fn repair(input: &[String]) -> i32 {
+    let Some(flags) = repair_flags(input) else {
+        return 2;
+    };
+    let Some(repo) = flags.repo.as_deref().filter(|repo| !repo.is_empty()) else {
+        eprintln!("spiral ci: repair requires --repo <owner/name>");
+        return 2;
+    };
+    let Some(branch) = flags.branch.as_deref().filter(|branch| !branch.is_empty()) else {
+        eprintln!("spiral ci: repair requires --branch <name>");
+        return 2;
+    };
+    let Some(head) = flags.head.as_deref().filter(|head| !head.is_empty()) else {
+        eprintln!(
+            "spiral ci: repair requires --head <sha> — the origin's identity the dedup keys on"
+        );
+        return 2;
+    };
+    let repo = repo.to_string();
+    let branch = branch.to_string();
+    let head = head.to_string();
+    let store = match store_of(flags.store.clone()) {
+        Ok(store) => store,
+        Err(e) => {
+            eprintln!("spiral ci: {e}");
+            return 1;
+        }
+    };
+    // The open intakes of this repository off the store's fleet spans
+    // (a default-branch failure belongs to no work item, issue #202):
+    // the created spans, deduplicated per (branch, head), each stamped
+    // with the epoch the store read its ts as — an unparseable stamp
+    // rides as `0`, the never-ages-out reading.
+    let open: Vec<spiral_core::repair_intake::OpenRepair> = {
+        let mut seen = BTreeSet::new();
+        store
+            .fleet_spans()
+            .into_iter()
+            .filter(|span| span.kind == spiral_core::repair_intake::KIND_CREATED)
+            .filter(|span| {
+                span.attrs
+                    .get("repo")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|span_repo| span_repo == repo)
+            })
+            .filter_map(|span| {
+                let branch = span.attrs.get("branch")?.as_str()?.to_string();
+                let head = span.attrs.get("head")?.as_str()?.to_string();
+                if !seen.insert((branch.clone(), head.clone())) {
+                    return None;
+                }
+                Some(spiral_core::repair_intake::OpenRepair {
+                    branch,
+                    head,
+                    at_s: spiral_core::lifecycle::to_epoch(&serde_json::Value::String(
+                        span.ts.clone(),
+                    ))
+                    .unwrap_or(0.0),
+                })
+            })
+            .collect()
+    };
+    let cfg = match load_factory(&flags.root) {
+        Ok((factory, _, _)) => factory.ci_feedback.unwrap_or_default(),
+        Err(_) => ci_feedback::CiFeedbackConfig::default(),
+    };
+    // The failing run's bounded detail: the log's tail (the factory's
+    // tail length; the same hard character ceiling `ci feedback` rides)
+    // only when the edge passed a log.
+    let detail = flags.log_file.as_deref().and_then(|path| {
+        std::fs::read_to_string(path).ok().map(|log| {
+            ci_feedback::join_tail(
+                &ci_feedback::tail_lines(&log, cfg.tail_lines()),
+                ci_feedback::MAX_TAIL_CHARS,
+            )
+        })
+    });
+    let failed = vec![spiral_core::repair_intake::FailedRun {
+        name: flags
+            .name
+            .clone()
+            .unwrap_or_else(|| "github_actions".into()),
+        detail,
+    }];
+    let mut candidate = spiral_core::repair_intake::IntakeInput {
+        repo: repo.clone(),
+        branch: branch.clone(),
+        default_branch: flags
+            .default_branch
+            .clone()
+            .unwrap_or_else(|| "master".into()),
+        head: head.clone(),
+        failed,
+        open: open.clone(),
+        max_open: flags.max_open.unwrap_or(0),
+        now_s: 0.0,
+        open_window_s: flags.open_window_s.unwrap_or(0),
+    };
+    // The reading moment: the same clock the appended span stamps.
+    candidate.now_s =
+        spiral_core::lifecycle::to_epoch(&serde_json::Value::String(run::now_utc())).unwrap_or(0.0);
+    let decision = spiral_core::repair_intake::evaluate(&candidate);
+    // The intake spans: one created (new origin) or one capped (the
+    // ceiling's audit line, once per head) — concurrent repeats of this
+    // exact call append nothing more (the store drops the duplicate
+    // ids).
+    let mut spans_recorded = false;
+    if flags.record && !flags.check_only {
+        let ts = run::now_utc();
+        let version = version_stamped(&flags.root);
+        let span = match decision {
+            spiral_core::repair_intake::RepairDecision::Created => Some(
+                spiral_core::repair_intake::created_span(&candidate, &ts, &version),
+            ),
+            spiral_core::repair_intake::RepairDecision::RepoLimit { .. } => Some(
+                spiral_core::repair_intake::capped_span(&candidate, &ts, &version),
+            ),
+            // The no-op decisions append nothing: nothing happened.
+            _ => None,
+        };
+        if let Some(span) = span {
+            match store.append(&span) {
+                Err(e) => {
+                    eprintln!("spiral ci: could not append the intake span: {e}");
+                    return 1;
+                }
+                Ok(status) => spans_recorded = status == AppendStatus::Appended,
+            }
+        }
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "decision": decision.as_str(),
+            "repo": repo,
+            "branch": branch,
+            "head": head,
+            "open_repairs": open.len(),
+            "failed": candidate.failed.iter().map(|run| run.name.as_str()).collect::<Vec<_>>(),
+            "spans_recorded": spans_recorded,
+        })
+    );
+    0
 }

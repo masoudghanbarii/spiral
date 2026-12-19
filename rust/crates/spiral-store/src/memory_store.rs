@@ -35,14 +35,14 @@ impl MemoryStore {
         let home = home.into();
         let memory_dir = home.join(MEMORY_DIR);
         fs::create_dir_all(&memory_dir)?;
-        
+
         // Set permissions to 0700 (owner-only).
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&memory_dir, fs::Permissions::from_mode(0o700))?;
         }
-        
+
         Ok(MemoryStore { home })
     }
 
@@ -55,7 +55,9 @@ impl MemoryStore {
     fn repo_file_path(&self, repo: &str) -> PathBuf {
         // Convert "owner/repo" to "owner__repo" for the filename.
         let filename = repo.replace('/', "__");
-        self.home.join(MEMORY_DIR).join(format!("{}.jsonl", filename))
+        self.home
+            .join(MEMORY_DIR)
+            .join(format!("{}.jsonl", filename))
     }
 
     /// Append a memory entry to the store (issue #342).
@@ -63,27 +65,27 @@ impl MemoryStore {
     /// a duplicate (same id).
     pub fn append(&self, entry: &MemoryEntry) -> io::Result<bool> {
         let path = self.repo_file_path(&entry.repo);
-        
+
         // Check for duplicates (same id).
         if self.entry_exists(&entry.id, &entry.repo)? {
             return Ok(false);
         }
-        
+
         let line = serde_json::to_string(entry)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        
+
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)?;
-        
+
         // Set permissions to 0600 (owner-only).
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         }
-        
+
         writeln!(file, "{}", line)?;
         Ok(true)
     }
@@ -101,11 +103,11 @@ impl MemoryStore {
         if !path.exists() {
             return Ok(Vec::new());
         }
-        
+
         let file = fs::File::open(&path)?;
         let reader = BufReader::new(file);
         let mut entries = Vec::new();
-        
+
         for line in reader.lines() {
             let line = line?;
             if line.trim().is_empty() {
@@ -119,7 +121,7 @@ impl MemoryStore {
                 }
             }
         }
-        
+
         Ok(entries)
     }
 
@@ -134,9 +136,9 @@ impl MemoryStore {
                 "memory query requires a repo filter",
             )
         })?;
-        
+
         let entries = self.read_repo(repo)?;
-        
+
         let filtered: Vec<MemoryEntry> = entries
             .into_iter()
             .filter(|e| {
@@ -146,18 +148,18 @@ impl MemoryStore {
                         return false;
                     }
                 }
-                
+
                 // Category filter.
                 if let Some(ref category) = query.category {
                     if e.category != *category {
                         return false;
                     }
                 }
-                
+
                 true
             })
             .collect();
-        
+
         Ok(filtered)
     }
 
@@ -167,7 +169,7 @@ impl MemoryStore {
         if !memory_dir.exists() {
             return Ok(Vec::new());
         }
-        
+
         let mut repos = Vec::new();
         for entry in fs::read_dir(&memory_dir)? {
             let entry = entry?;
@@ -181,7 +183,7 @@ impl MemoryStore {
                 }
             }
         }
-        
+
         Ok(repos)
     }
 }
@@ -203,7 +205,7 @@ mod tests {
     fn test_memory_store_append_and_read() {
         let temp_dir = TempDir::new().unwrap();
         let store = MemoryStore::open(temp_dir.path()).unwrap();
-        
+
         let entry = MemoryEntry {
             id: "test-1".to_string(),
             repo: "owner/repo".to_string(),
@@ -215,7 +217,7 @@ mod tests {
             created_at: 1234567890.0,
             redaction_status: RedactionStatus::Clean,
         };
-        
+
         store.append(&entry).unwrap();
         let entries = store.read_repo("owner/repo").unwrap();
         assert_eq!(entries.len(), 1);
@@ -226,7 +228,7 @@ mod tests {
     fn test_memory_store_query() {
         let temp_dir = TempDir::new().unwrap();
         let store = MemoryStore::open(temp_dir.path()).unwrap();
-        
+
         let entry = MemoryEntry {
             id: "test-1".to_string(),
             repo: "owner/repo".to_string(),
@@ -238,15 +240,15 @@ mod tests {
             created_at: 1234567890.0,
             redaction_status: RedactionStatus::Clean,
         };
-        
+
         store.append(&entry).unwrap();
-        
+
         let query = MemoryQuery {
             repo: Some("owner/repo".to_string()),
             path_prefix: Some("src/".to_string()),
             category: Some(MemoryCategory::Convention),
         };
-        
+
         let results = store.query(&query).unwrap();
         assert_eq!(results.len(), 1);
     }
