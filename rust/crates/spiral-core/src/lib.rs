@@ -48,6 +48,7 @@ pub mod factory_automation;
 pub mod factory_diff;
 pub mod factory_lifecycle;
 pub mod failed_step;
+pub mod feature_map;
 pub mod fetch_policy;
 pub mod flags;
 pub mod force_start;
