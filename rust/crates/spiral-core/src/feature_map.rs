@@ -1,4 +1,3 @@
-
 use std::collections::BTreeMap;
 
 /// The schema version of the map file. A map that declares another
@@ -320,8 +319,7 @@ pub fn apply_outcome(
             // annotation on the *new* outcome suppresses it; the runner
             // also honours a previous not-defect, so an operator who
             // classified a row once does not classify it again.
-            let annotated = outcome.is_not_defect()
-                || previous.map_or(false, |p| p.is_not_defect());
+            let annotated = outcome.is_not_defect() || previous.is_some_and(|p| p.is_not_defect());
             if annotated {
                 None
             } else {
@@ -484,7 +482,10 @@ pub fn verify_map(
         let previous = row.outcome.clone();
         let expected = expected_text(&row);
         let observed = observed_text(&outcome, &row);
-        let baseline = row.pinned.clone().unwrap_or_else(|| current_hash.to_string());
+        let baseline = row
+            .pinned
+            .clone()
+            .unwrap_or_else(|| current_hash.to_string());
 
         let applied = apply_outcome(
             &row,
@@ -573,7 +574,10 @@ impl std::fmt::Display for MapError {
             MapError::Io(e) => write!(f, "feature map unreadable: {e}"),
             MapError::Parse(e) => write!(f, "feature map malformed: {e}"),
             MapError::UnsupportedVersion(v) => {
-                write!(f, "feature map version {v} is not supported (expected {MAP_VERSION})")
+                write!(
+                    f,
+                    "feature map version {v} is not supported (expected {MAP_VERSION})"
+                )
             }
             MapError::DuplicateId(id) => write!(f, "feature map declares {id} twice"),
         }
@@ -590,7 +594,7 @@ impl std::error::Error for MapError {}
 /// keep in step.
 pub fn parse_map(text: &str) -> Result<FeatureMap, MapError> {
     let doc = crate::automation_yaml::parse(text)
-        .map_err(|e| MapError::Parse(format!("line {}: {}", e.line.map_or(0, |l| l), e.message)))?;
+        .map_err(|e| MapError::Parse(format!("line {}: {}", e.line.unwrap_or(0), e.message)))?;
     let version = doc
         .get("version")
         .and_then(|v| match v {
@@ -682,7 +686,10 @@ pub fn render_map(map: &FeatureMap) -> String {
     out.push_str("rows:\n");
     for (id, row) in &map.rows {
         out.push_str(&format!("  {id}:\n"));
-        out.push_str(&format!("    description: {}\n", yaml_scalar(&row.description)));
+        out.push_str(&format!(
+            "    description: {}\n",
+            yaml_scalar(&row.description)
+        ));
         out.push_str("    paths:\n");
         if row.paths.is_empty() {
             out.push_str("      []\n");
@@ -696,8 +703,14 @@ pub fn render_map(map: &FeatureMap) -> String {
             out.push_str("      []\n");
         } else {
             for assertion in &row.assertions {
-                out.push_str(&format!("      - claim: {}\n", yaml_scalar(&assertion.claim)));
-                out.push_str(&format!("        check: {}\n", yaml_scalar(&assertion.check)));
+                out.push_str(&format!(
+                    "      - claim: {}\n",
+                    yaml_scalar(&assertion.claim)
+                ));
+                out.push_str(&format!(
+                    "        check: {}\n",
+                    yaml_scalar(&assertion.check)
+                ));
             }
         }
         if let Some(stack) = &row.stack {

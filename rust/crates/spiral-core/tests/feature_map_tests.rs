@@ -80,9 +80,16 @@ fn changed_code_reverifies_and_files_regression() {
 
     assert_eq!(report.results.len(), 1, "the changed row must re-verify");
     assert!(report.results[0].changed, "the row's code changed");
-    assert_eq!(report.regressions.len(), 1, "a pass-to-fail is a regression");
+    assert_eq!(
+        report.regressions.len(),
+        1,
+        "a pass-to-fail is a regression"
+    );
     assert_eq!(report.regressions[0].feature, "ui.chips.link-host");
-    assert_eq!(report.regressions[0].baseline, "aaa1111", "the baseline it broke");
+    assert_eq!(
+        report.regressions[0].baseline, "aaa1111",
+        "the baseline it broke"
+    );
     assert_eq!(report.regressions[0].current, "bbb2222");
     assert!(expected_text(map.row("ui.chips.link-host").unwrap()).contains("chips"));
 
@@ -95,7 +102,10 @@ fn changed_code_reverifies_and_files_regression() {
     let body = render_regression(&report.regressions[0]);
     assert!(body.contains("ui.chips.link-host"));
     assert!(body.contains("aaa1111"), "the filing names the baseline");
-    assert!(body.contains("bbb2222"), "the filing names the current state");
+    assert!(
+        body.contains("bbb2222"),
+        "the filing names the current state"
+    );
 }
 
 /// Pitfall 1, the other half: a row whose code did *not* change is left
@@ -134,7 +144,10 @@ fn an_already_failing_row_is_not_refiled() {
     );
 
     assert!(!report.has_regressions(), "already on the books");
-    assert!(report.results[0].suppressed.is_some(), "and the reason is kept");
+    assert!(
+        report.results[0].suppressed.is_some(),
+        "and the reason is kept"
+    );
 }
 
 /// Pitfall 2: a row whose assertions cannot execute (missing binary,
@@ -155,7 +168,10 @@ fn missing_dependency_is_blocked_not_skipped() {
 
     assert_eq!(report.blocked, vec!["intake.webhook.signature".to_string()]);
     assert!(report.has_blocked(), "the report must surface the hole");
-    assert!(!report.has_regressions(), "a blocked row is not a regression");
+    assert!(
+        !report.has_regressions(),
+        "a blocked row is not a regression"
+    );
 
     // The row is surfaced, not dropped from the map.
     let row = next.row("intake.webhook.signature").unwrap();
@@ -214,9 +230,12 @@ fn not_defect_suppresses_regression_filing() {
     );
 
     assert!(!report.has_regressions(), "by design, so nothing to file");
-    assert_eq!(next.row("ui.chips.link-host").unwrap().outcome, Some(Outcome::NotDefect {
-        rationale: "chips intentionally link to the origin, not the host".to_string(),
-    }));
+    assert_eq!(
+        next.row("ui.chips.link-host").unwrap().outcome,
+        Some(Outcome::NotDefect {
+            rationale: "chips intentionally link to the origin, not the host".to_string(),
+        })
+    );
 
     // A later run sees the annotation already on the row and files
     // nothing either — the operator classifies a row once.
@@ -255,7 +274,13 @@ fn not_defect_carries_its_rationale() {
         applied.outcome.rationale(),
         Some("https://example.test/adr/7")
     );
-    assert_eq!(Outcome::NotDefect { rationale: String::new() }.as_str(), "not-defect");
+    assert_eq!(
+        Outcome::NotDefect {
+            rationale: String::new()
+        }
+        .as_str(),
+        "not-defect"
+    );
 }
 
 /// Pitfall 4: evidence pinned to a stale code hash is rejected, and the
@@ -286,14 +311,21 @@ fn stale_baseline_evidence_is_rejected() {
 
     // And the stale rows are enumerable before the run.
     assert_eq!(map.stale_rows("bbb2222").len(), 1);
-    assert!(map.stale_rows("aaa1111").is_empty(), "current pin, nothing stale");
+    assert!(
+        map.stale_rows("aaa1111").is_empty(),
+        "current pin, nothing stale"
+    );
 }
 
 /// A row that was never verified is unverified, not stale: it has no
 /// evidence to drift, but it still has to run.
 #[test]
 fn an_unverified_row_runs_and_pins() {
-    let mut row = FeatureRow::new("engine.retry.backoff", "retries back off", vec!["engine/".into()]);
+    let mut row = FeatureRow::new(
+        "engine.retry.backoff",
+        "retries back off",
+        vec!["engine/".into()],
+    );
     row.outcome = None;
     let map = map_with(vec![row]);
 
@@ -337,7 +369,10 @@ fn map_file_round_trips() {
     assert_eq!(row.description, "UI chips link to the configured host");
     assert_eq!(row.paths, vec!["ui/".to_string()]);
     assert_eq!(row.assertions.len(), 1);
-    assert_eq!(row.assertions[0].check, "cargo test -p spiral-ui chips_link_host");
+    assert_eq!(
+        row.assertions[0].check,
+        "cargo test -p spiral-ui chips_link_host"
+    );
     assert_eq!(row.stack.as_deref(), Some("docker compose up"));
     assert_eq!(pinned_to(row), Some("aaa1111"));
     assert_eq!(
@@ -353,7 +388,10 @@ fn map_file_round_trips() {
 #[test]
 fn an_unsupported_map_version_is_refused() {
     let err = parse_map("version: 99\nrows: {}\n").unwrap_err();
-    assert!(format!("{err}").contains("99"), "the error names the version");
+    assert!(
+        format!("{err}").contains("99"),
+        "the error names the version"
+    );
 
     let err = parse_map("version: not-a-number\nrows: {}\n").unwrap_err();
     assert!(format!("{err}").contains("version") || format!("{err}").contains("malformed"));
@@ -419,8 +457,14 @@ fn full_daily_cycle_classifies_every_scenario() {
     assert_eq!(report.passed(), vec!["engine.retry.backoff"]);
 
     // The map on disk reflects the run: fresh pins, recorded outcomes.
-    assert_eq!(pinned_to(next.row("ui.chips.link-host").unwrap()), Some("bbb2222"));
-    assert_eq!(pinned_to(next.row("intake.webhook.signature").unwrap()), Some("aaa1111"));
+    assert_eq!(
+        pinned_to(next.row("ui.chips.link-host").unwrap()),
+        Some("bbb2222")
+    );
+    assert_eq!(
+        pinned_to(next.row("intake.webhook.signature").unwrap()),
+        Some("aaa1111")
+    );
 
     // The rendered report names every scenario, including the hole.
     let rendered = render_report(&report);

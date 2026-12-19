@@ -288,7 +288,10 @@ fn qa(flags: &[String]) -> i32 {
     let text = match std::fs::read_to_string(&map_path) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("spiral: cannot read feature map {}: {e}", map_path.display());
+            eprintln!(
+                "spiral: cannot read feature map {}: {e}",
+                map_path.display()
+            );
             return 2;
         }
     };
@@ -307,16 +310,14 @@ fn qa(flags: &[String]) -> i32 {
     // execute is blocked, never skipped. Without a stack runner wired
     // in, every assertion is unexecutable — which the run reports as
     // blocked coverage rather than as a silent pass.
-    let (next, report) = spiral_core::feature_map::verify_map(
-        &map,
-        &changed,
-        &current,
-        &stamp,
-        &probe_unavailable,
-    );
+    let (next, report) =
+        spiral_core::feature_map::verify_map(&map, &changed, &current, &stamp, &probe_unavailable);
 
     if let Err(e) = std::fs::write(&map_path, spiral_core::feature_map::render_map(&next)) {
-        eprintln!("spiral: cannot write feature map {}: {e}", map_path.display());
+        eprintln!(
+            "spiral: cannot write feature map {}: {e}",
+            map_path.display()
+        );
     }
 
     emit_blocked_spans(&report, &next);
@@ -337,7 +338,9 @@ fn qa(flags: &[String]) -> i32 {
 /// The probe used when no stack runner is wired in: the assertions
 /// cannot execute, so the row is blocked. This is the pitfall-2 rule at
 /// the CLI edge — an unexecutable row is surfaced, never passed.
-fn probe_unavailable(row: &spiral_core::feature_map::FeatureRow) -> spiral_core::feature_map::Outcome {
+fn probe_unavailable(
+    row: &spiral_core::feature_map::FeatureRow,
+) -> spiral_core::feature_map::Outcome {
     let _ = row;
     spiral_core::feature_map::Outcome::Blocked
 }
