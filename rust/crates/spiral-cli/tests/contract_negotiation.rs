@@ -222,9 +222,24 @@ fn get_manifest_serves_this_builds_contract() {
         Some(routes) => routes,
         None => panic!("the manifest names no routes: {manifest}"),
     };
-    assert_eq!(routes.len(), 7, "every registered route publishes");
+    assert_eq!(routes.len(), 10, "every registered route publishes");
     assert_eq!(routes["/api/triggers"], Some(8), "the v1 trigger fields");
     assert_eq!(routes["/api/runs/retry"], Some(2));
+    assert_eq!(
+        routes["/api/runs/pause"],
+        Some(4),
+        "the pause lifecycle's four fields (issue #339)"
+    );
+    assert_eq!(
+        routes["/api/runs/resume"],
+        Some(4),
+        "the resume lifecycle's four fields (issue #339)"
+    );
+    assert_eq!(
+        routes["/api/runs/cancel"],
+        Some(4),
+        "the cancel lifecycle's four fields (issue #339)"
+    );
     assert_eq!(
         routes["/api/user_state"],
         Some(5),

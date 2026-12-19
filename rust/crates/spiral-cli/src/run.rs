@@ -33,6 +33,7 @@ use spiral_core::defects::{escaped_defect_span, issue_body, link_defects, merged
 use spiral_core::experiment::{self, Decision, Experiment, ExperimentStatus, EXPERIMENT_STARTED};
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::release::ReleaseDecision;
+use spiral_core::run_control;
 use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ItemRef, Span};
 use spiral_core::state::ItemView;
@@ -334,11 +335,30 @@ pub fn run(flags: &[String]) -> i32 {
         for action in &actions {
             let capability = action.capability();
             let mode = effective_mode(&factory, capability, &evidence);
+            // The lifecycle ledger (issue #339): the item's trail's
+            // newest lifecycle command steers this dispatch — a cancel
+            // denies the action through the catalog's cancellation flag
+            // (the refusal is recorded on the trail, never an effect),
+            // and a pause holds the item at the boundary: its actions
+            // are not dispatched this pass, and the next pass runs
+            // them once the resume lands. The read is fresh per action
+            // — the same seam the executor's idempotency check rides —
+            // so a pause or cancel takes effect at the next boundary,
+            // not the next pass.
+            let lifecycle_command = action
+                .item()
+                .and_then(|item| run_control::latest_command(&store.read_item(item).spans));
+            if lifecycle_command == Some(run_control::RunCommand::Pause) {
+                continue;
+            }
             // The dispatch context (issue #207): the factory's targets
             // in scope, the merge gate closed — no merge-class action
             // is decided into this loop, and the catalog seals one if
             // it ever is.
-            let run_ctx = RunContext::guarded(mode, scope.iter().cloned());
+            let mut run_ctx = RunContext::guarded(mode, scope.iter().cloned());
+            if lifecycle_command == Some(run_control::RunCommand::Cancel) {
+                run_ctx = run_ctx.cancelled();
+            }
             let outcome = executor::execute(
                 action,
                 &run_ctx,

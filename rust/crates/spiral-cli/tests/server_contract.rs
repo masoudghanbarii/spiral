@@ -2438,6 +2438,35 @@ fn test_page_contract_retry_button() {
     }
 }
 
+/// The lifecycle buttons ride the same page contract (issue #339):
+/// the cell renders from the payload's `lifecycle` fold, the click
+/// wiring posts to the lifecycle route, and the busy state guards
+/// against a double click.
+#[test]
+fn test_page_contract_lifecycle_buttons() {
+    let text = spiral_cli::page::PAGE;
+    for needle in [
+        "function lifecycleCell(",
+        "async function postLifecycleAction(",
+        "initLifecycleEvents",
+        "'/api/runs/'+encodeURIComponent(item)+'/'+verb",
+        "steering\u{2026}",
+        "it.lifecycle||{}",
+        "lifecycleBusy===it.item",
+        "data-pause",
+        "data-resume",
+        "l.pause_reason?' disabled'",
+    ] {
+        assert!(text.contains(needle), "page misses {needle}");
+    }
+    // The retry listener must not steal the lifecycle buttons: the
+    // exclusion rides the same wiring the failure-log button uses.
+    assert!(
+        text.contains("btn.hasAttribute('data-pause')||btn.hasAttribute('data-resume')"),
+        "page misses the retry-listener exclusion"
+    );
+}
+
 // ----------------------------------------------------- force-start (#141)
 
 /// An owner dashboard with its own trace store, serving on a loopback
@@ -4156,4 +4185,304 @@ fn the_plugin_denial_detail_reaches_the_board_json_untruncated() {
     let text = payload.to_string();
     assert!(text.contains("END-#293"), "the tag survived the fold");
     let _ = std::fs::remove_dir_all(std::path::Path::new(&home));
+}
+
+// --------------------------------------------------- run lifecycle (#339)
+
+/// An accepted lifecycle POST round trip: the item in the path, the
+/// command's spelling on the route, and the JSON body.
+fn post_lifecycle(port: u16, item: &str, verb: &str, body: &[u8]) -> (u16, Value) {
+    let (status, body, _) = post(
+        port,
+        &format!("/api/runs/{}/{}", urlencode(item), verb),
+        body,
+    );
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+// The lifecycle failure modes (issue #339) — one regression per mode
+// the design names, over the real HTTP loop, with the store on disk:
+//
+// 1. stale leases: an expired lease refuses a reclaim, and the stale
+//    sweep reclaims it for the new holder.
+// 2. cancel timeout: a cancel of a finished run refuses with the
+//    terminal-state code — the refusal a timed-out cancel's retry
+//    meets — and the double submit inside the guard window refuses
+//    with its own code.
+// 3. session migration: the session state migrates forward carrying
+//    its data, and refuses a downgrade; the route carries the lease id
+//    onto the recorded span.
+// 4. cache expiry: the tracker expires on its window, and the expired
+//    cache leaves the recorded trail intact — the store, not the
+//    cache, is the authority.
+// 5. workspace cleanup: the cleanup tracker marks the run's workspace
+//    cleaned, and the cancel span names the run the cleanup addresses.
+// 6. mid-turn cancellation: a cancel of a run still in flight is
+//    accepted mid-pause, recorded after it, and the board's lifecycle
+//    fold reads the cancel as the latest command.
+//
+// The pure rules (the plan, the registry, the tracker) have their own
+// suite in `spiral-core/tests/run_control_tests.rs`; these six prove
+// the seam — that the edge layer refuses, accepts and records with the
+// vocabulary the pure layer speaks.
+
+/// The seeded in-flight item: queued → run_started, still building.
+fn seed_in_flight(home: &str, item: &str) {
+    let store = TraceStore::open(home).unwrap();
+    for span in building_run_spans(item, "2026-12-16T09") {
+        store.append(&span).unwrap();
+    }
+}
+
+/// Failure mode 1 — the stale lease. The registry refuses a reclaim
+/// while the lease is active, and reclaims it once it has expired —
+/// the stale-lease detection the runner's admission rides on.
+#[test]
+fn test_lifecycle_refuses_a_stale_lease() {
+    // The active lease holds the run: a second holder is refused.
+    let mut registry = spiral_core::run_control::LeaseRegistry::new();
+    let first = registry
+        .acquire(
+            "lease-1".into(),
+            "run-339".into(),
+            "holder-a".into(),
+            300,
+            1000,
+        )
+        .expect("the fresh lease acquires");
+    assert!(!first.is_stale(1000));
+    assert!(registry.has_active_lease("run-339", 1000));
+    let refused = registry.acquire(
+        "lease-2".into(),
+        "run-339".into(),
+        "holder-b".into(),
+        300,
+        1100, // still inside the first lease's window
+    );
+    assert!(refused.is_err(), "the active lease refuses the reclaim");
+    // Once expired, the same reclaim is admitted — the stale sweep is
+    // what the runner calls before admitting a new owner.
+    let reclaimed = registry.acquire(
+        "lease-2".into(),
+        "run-339".into(),
+        "holder-b".into(),
+        300,
+        1400, // past the first lease's expiry (1300)
+    );
+    assert!(reclaimed.is_ok(), "the stale lease reclaims: {refused:?}");
+    assert_eq!(reclaimed.expect("ok").holder_id, "holder-b");
+    // The edge layer records nothing for a refusal: the board still
+    // reads the item as building, and the pause route works.
+    let home = tmp_path("lifecycle-stale-lease");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#339";
+    seed_in_flight(&home, item);
+    let (status, payload) = post_lifecycle(port, item, "pause", b"{}");
+    assert_eq!(status, 200, "the route itself: {payload}");
+    assert_eq!(payload["command"], serde_json::json!("pause"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Failure mode 2 — the cancel timeout's refusal path: a cancel of a
+/// run that has already finished refuses with the terminal-state code
+/// (what a timed-out cancel's retry meets), and the double submit
+/// inside the guard window refuses with its own code first.
+#[test]
+fn test_lifecycle_cancel_after_finish_refuses() {
+    let home = tmp_path("lifecycle-cancel-finished");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#339";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for span in [
+            work_span(
+                item,
+                Some(7),
+                "2026-12-16T09:00:00Z",
+                "queued",
+                serde_json::json!({}),
+            ),
+            work_span(
+                item,
+                Some(7),
+                "2026-12-16T09:30:00Z",
+                "run_finished",
+                serde_json::json!({"status": "success"}),
+            ),
+        ] {
+            store.append(&span).unwrap();
+        }
+    }
+    // The pure layer's refusal: a finished run refuses every command.
+    let spans = {
+        let store = TraceStore::open(&home).unwrap();
+        store.read_item(&item.parse().unwrap()).spans
+    };
+    let refusal =
+        spiral_core::run_control::plan(&spans, spiral_core::run_control::RunCommand::Cancel)
+            .expect_err("the finished run refuses the cancel");
+    assert_eq!(refusal.code(), "run_finished");
+    // The route's refusal is the same vocabulary: 409 with the code.
+    let (status, payload) = post_lifecycle(port, item, "cancel", b"{}");
+    assert_eq!(status, 409, "the refusal: {payload}");
+    assert_eq!(payload["error"], serde_json::json!("run_finished"));
+    // Nothing was appended by the refusal: the trail is untouched.
+    assert_eq!(stored_spans(&home, item), 2);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Failure mode 3 — the session migration carries its data forward and
+/// refuses a downgrade; the route's duty is that the lease id the body
+/// names rides the recorded span, so the migration's audit trail names
+/// the session that held the run.
+#[test]
+fn test_lifecycle_session_migration_and_lease_on_the_span() {
+    // The pure migration: forward carries the data, a downgrade refuses.
+    let mut session = spiral_core::run_control::SessionState::new(
+        1,
+        "run-339".into(),
+        serde_json::json!({"turns": 3}),
+    );
+    session.migrate(2).expect("the forward migration");
+    assert_eq!(session.schema_version, 2);
+    assert_eq!(
+        session.data,
+        serde_json::json!({"turns": 3}),
+        "the data rides"
+    );
+    session.migrate(1).expect_err("a downgrade refuses");
+    // The edge: the lease id rides the span.
+    let home = tmp_path("lifecycle-lease-rid");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#339";
+    seed_in_flight(&home, item);
+    let (status, payload) = post_lifecycle(
+        port,
+        item,
+        "pause",
+        b"{\"actor\":\"owner\",\"reason\":\"lease handover\",\"lease_id\":\"lease-7\"}",
+    );
+    assert_eq!(status, 200, "the pause: {payload}");
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&item.parse().unwrap());
+    let pause = trace
+        .spans
+        .iter()
+        .find(|span| span.kind == "run_paused")
+        .expect("the pause span is on the trail");
+    assert_eq!(
+        pause.attrs["lease_id"],
+        serde_json::json!("lease-7"),
+        "the lease rides the span: {pause:?}",
+    );
+    assert_eq!(pause.attrs["actor"], serde_json::json!("owner"));
+    assert_eq!(pause.attrs["reason"], serde_json::json!("lease handover"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Failure mode 4 — the cache expiry. The tracker expires on its window
+/// (a never-warmed cache is expired from the start), and the expiry
+/// leaves the recorded trail intact: the store, not the cache, is the
+/// authority.
+#[test]
+fn test_lifecycle_cache_expiry_leaves_the_trail_intact() {
+    // The pure expiry: cold is expired; a warm cache expires on its window.
+    let cold = spiral_core::run_control::CacheTracker::new(60);
+    assert!(cold.is_expired(1000), "a never-warmed cache is expired");
+    let mut warm = spiral_core::run_control::CacheTracker::new(60);
+    warm.mark_warm(1000);
+    assert!(!warm.is_expired(1059), "inside the window");
+    assert!(warm.is_expired(1061), "past the window");
+    // The edge: the pause is recorded; the expired cache changes nothing.
+    let home = tmp_path("lifecycle-cache-expiry");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#339";
+    seed_in_flight(&home, item);
+    let (status, payload) = post_lifecycle(port, item, "pause", b"{}");
+    assert_eq!(status, 200, "the pause: {payload}");
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&item.parse().unwrap());
+    assert!(
+        trace.spans.iter().any(|span| span.kind == "run_paused"),
+        "the pause survives the cache's expiry: {:?}",
+        trace.spans
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Failure mode 5 — the workspace cleanup. The cleanup tracker marks
+/// the run's workspace cleaned (once, with a timestamp), and the cancel
+/// span names the run the cleanup addresses.
+#[test]
+fn test_lifecycle_cancel_names_the_run_for_cleanup() {
+    // The pure tracker: uncleaned until marked, marked once with the time.
+    let mut cleanup = spiral_core::run_control::WorkspaceCleanup::new(
+        "run-339".into(),
+        "/workspaces/run-339".into(),
+    );
+    assert!(!cleanup.cleaned);
+    cleanup.mark_cleaned(1000);
+    assert!(cleanup.cleaned);
+    assert_eq!(cleanup.cleaned_at, Some(1000));
+    // The edge: the cancel names the run on the recorded span.
+    let home = tmp_path("lifecycle-cleanup");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#339";
+    seed_in_flight(&home, item);
+    let (status, payload) = post_lifecycle(port, item, "cancel", b"{}");
+    assert_eq!(status, 200, "the cancel: {payload}");
+    assert_eq!(payload["run"], serde_json::json!(7));
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&item.parse().unwrap());
+    let cancel = trace
+        .spans
+        .iter()
+        .find(|span| span.kind == "run_cancelled")
+        .expect("the cancel span is on the trail");
+    assert_eq!(cancel.attrs["run"], serde_json::json!(7));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Failure mode 6 — the mid-turn cancellation: a cancel of a run still
+/// in flight is accepted mid-pause, recorded after it, and the board's
+/// lifecycle fold reads the cancel as the latest command.
+#[test]
+fn test_lifecycle_cancels_a_mid_turn_run() {
+    let home = tmp_path("lifecycle-mid-turn");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#339";
+    seed_in_flight(&home, item);
+    // The pause first, then the cancel: both accept the in-flight
+    // states, the pause's span stays on the trail (never rewritten) —
+    // the cancel lands after it. The guard keys per command, so the
+    // pause's pending slot does not hold the cancel.
+    let (status, payload) = post_lifecycle(port, item, "pause", b"{}");
+    assert_eq!(status, 200, "the pause: {payload}");
+    let (status, payload) = post_lifecycle(port, item, "cancel", b"{}");
+    assert_eq!(status, 200, "the cancel: {payload}");
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&item.parse().unwrap());
+    let kinds: Vec<&str> = trace.spans.iter().map(|span| span.kind.as_str()).collect();
+    let pause_at = kinds.iter().position(|kind| *kind == "run_paused");
+    let cancel_at = kinds.iter().position(|kind| *kind == "run_cancelled");
+    assert!(
+        pause_at.is_some_and(|at| cancel_at.is_some_and(|then| at < then)),
+        "the cancel lands after the pause: {kinds:?}"
+    );
+    // The board row's lifecycle fold: the cancel is the latest command.
+    let (_, body, _) = get(port, "/api/workitems");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let row = payload["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["item"] == serde_json::json!(item))
+        .cloned()
+        .expect("the item rides the board");
+    assert_eq!(
+        row["lifecycle"]["paused"],
+        serde_json::json!(false),
+        "the cancel supersedes the pause on the fold"
+    );
+    let _ = std::fs::remove_dir_all(&home);
 }

@@ -1979,6 +1979,14 @@ pub fn workitems_payload(home: &str) -> Value {
                 "manual_run".into(),
                 serde_json::to_value(manual_run).unwrap_or(Value::Null),
             );
+            // The lifecycle buttons' state (issue #339): the pure fold
+            // of the same spans — whether a pause is on record and what
+            // each command would be refused with right now.
+            let lifecycle = spiral_core::run_control::status(spans);
+            obj.insert(
+                "lifecycle".into(),
+                serde_json::to_value(lifecycle).unwrap_or(Value::Null),
+            );
         }
         rows.push((view.last_ts.as_deref().and_then(ts_key), label, row));
     }
@@ -4357,6 +4365,27 @@ fn restore_item(path: &str) -> Option<String> {
     item_write_segment(path, "/restore")
 }
 
+/// The work item a pause POST path names (`/api/runs/{item}/pause` and
+/// `/api/items/{item}/pause`, with their `/api/v1/` spellings),
+/// percent-decoded; `None` for any other POST path.
+fn pause_item(path: &str) -> Option<String> {
+    item_write_segment(path, "/pause")
+}
+
+/// The work item a resume POST path names (`/api/runs/{item}/resume`
+/// and `/api/items/{item}/resume`, with their `/api/v1/` spellings),
+/// percent-decoded; `None` for any other POST path.
+fn resume_item(path: &str) -> Option<String> {
+    item_write_segment(path, "/resume")
+}
+
+/// The work item a cancel POST path names (`/api/runs/{item}/cancel`
+/// and `/api/items/{item}/cancel`, with their `/api/v1/` spellings),
+/// percent-decoded; `None` for any other POST path.
+fn cancel_item(path: &str) -> Option<String> {
+    item_write_segment(path, "/cancel")
+}
+
 /// The `{item}` segment of an item-scoped write route: the text between
 /// one of the write prefixes (`/api/items/` and `/api/runs/`, each also
 /// under `/api/v1/`) and the verb suffix, percent-decoded.
@@ -5045,6 +5074,213 @@ fn api_restore(
                         200,
                         serde_json::json!({"ok": true, "item": key, "span": span.id,
                             "state": view.state.map(|state| state.event_name())}),
+                    )
+                }
+                Err(e) => refused(
+                    500,
+                    serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                ),
+            }
+        }
+        Err(rejection) => refused(
+            409,
+            serde_json::json!({"error": rejection.code(), "message": rejection.message()}),
+        ),
+    }
+}
+
+// ------------------------------------------------- run lifecycle (#339)
+
+/// The double-submit guard window of the lifecycle endpoints (issue
+/// #339): an accepted pause, resume or cancel keeps its pending slot
+/// this long and a second POST of the same command inside the window is
+/// refused with a conflict instead of appending a duplicate span. The
+/// guard slots are keyed `pause:{item}` / `resume:{item}` /
+/// `cancel:{item}` on the same [`RetryGuard`] the retry, the manual run
+/// and the archive/restore use, so the seven write actions never
+/// collide.
+pub const LIFECYCLE_GUARD_WINDOW_S: f64 = 300.0;
+
+/// The run-lifecycle endpoint of issue #339: `POST /api/runs/{item}/
+/// pause|resume|cancel` (and the `/api/items/{item}/…` spellings) steer
+/// one work item's run. The checks are the pure [`spiral_core::
+/// run_control::plan`]; the effect is one lifecycle span appended to
+/// the store, linked to the same work item (the append-only store never
+/// rewrites what came before). The body is a JSON object at most —
+/// `actor` (who issued it), `reason` (why) and `lease_id` (the
+/// ownership lease the command was admitted under) ride the span's
+/// attrs; `command` must name the route's own command when present.
+/// Responses: 200 accepted, 400 bad body / bad item, 409 not in a
+/// steerable state / double submit, 413 oversized body, 500 the store
+/// failed. The response's `state` is the fold's own answer — the
+/// command's effect re-read back.
+fn api_run_control(
+    options: &Options,
+    guard: &RetryGuard,
+    item_text: &str,
+    command: spiral_core::run_control::RunCommand,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let route = format!(
+        "/api/runs/{}",
+        spiral_core::run_control::command_name(command)
+    );
+    // Body shape: a JSON object at most; an oversized one is refused
+    // unread, an unparsable one refused before any effect.
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+            "message": format!(
+                "the request body is over the {} endpoint's size cap",
+                spiral_core::run_control::command_name(command)
+            )}),
+        );
+    }
+    let body = if request.body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(&request.body) {
+            Ok(Value::Object(map)) => {
+                // The versioned-body gate (issue #292): the envelope
+                // check and the named/extension split, before effect.
+                let classified = match contract_gate(&route, map) {
+                    Ok(classified) => classified,
+                    Err(refusal) => {
+                        return json(
+                            refusal.code,
+                            serde_json::json!({"error": refusal.error, "message": refusal.message}),
+                        )
+                    }
+                };
+                Some((classified.fields, classified.extensions))
+            }
+            Ok(_) => None,
+            Err(_) => {
+                return json(
+                    400,
+                    serde_json::json!({"error": "bad_body",
+                    "message": format!(
+                        "the {} body must be empty or one JSON object",
+                        spiral_core::run_control::command_name(command)
+                    )}),
+                )
+            }
+        }
+    };
+    let actor = body
+        .as_ref()
+        .and_then(|(fields, _)| fields.get("actor"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| name.trim().chars().take(200).collect::<String>());
+    let reason = body
+        .as_ref()
+        .and_then(|(fields, _)| fields.get("reason"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| text.trim().chars().take(500).collect::<String>());
+    let lease_id = body
+        .as_ref()
+        .and_then(|(fields, _)| fields.get("lease_id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| id.trim().chars().take(200).collect::<String>());
+    // The body's `command`, when it names one, must match the route —
+    // a pause body on the resume route is a contradiction, refused
+    // before any effect.
+    if let Some((fields, _)) = &body {
+        if let Some(named) = fields.get("command").and_then(Value::as_str) {
+            if spiral_core::run_control::parse_command(named) != Some(command) {
+                return json(
+                    400,
+                    serde_json::json!({"error": "command_mismatch",
+                    "message": format!(
+                        "the body names the command {named}, the route is {}",
+                        spiral_core::run_control::command_name(command)
+                    )}),
+                );
+            }
+        }
+    }
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
+        Err(e) => {
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
+        }
+    };
+    let key = item.to_string();
+    // Double-submit guard (the TTL window), keyed to the command.
+    let guard_key = format!("{}:{key}", spiral_core::run_control::command_name(command));
+    let now = system_now_f64();
+    if let Some(wait_s) = guard.admit(&guard_key, now, LIFECYCLE_GUARD_WINDOW_S) {
+        return json(
+            409,
+            serde_json::json!({"error": format!("pending_{}", spiral_core::run_control::command_name(command)),
+                "message": format!(
+                    "a {} of this work item was already accepted",
+                    spiral_core::run_control::command_name(command)
+                ),
+                "retry_in_s": wait_s.round()}),
+        );
+    }
+    let refused = |code: u16, value: Value| {
+        guard.release(&guard_key);
+        json(code, value)
+    };
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return refused(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let trace = store.read_item(&item);
+    // The command's ts strictly sorts after every existing span of the
+    // item: `iso` truncates to whole seconds, and same-key spans read
+    // in id order — the command must win every order.
+    let now = spiral_core::archive::ts_after(&trace.spans, now);
+    match spiral_core::run_control::plan(&trace.spans, command) {
+        Ok(()) => {
+            // The lifecycle signal: one new span, linked to the same
+            // work item — the item's history is never rewritten.
+            let run = spiral_core::run_control::latest_run(&trace.spans);
+            let span = spiral_core::run_control::control_span(
+                &item,
+                now,
+                command,
+                run,
+                actor.as_deref(),
+                reason.as_deref(),
+                lease_id.as_deref(),
+            );
+            match store.append(&span) {
+                Ok(_) => {
+                    let view = state::fold(&trace.spans);
+                    json(
+                        200,
+                        serde_json::json!({"ok": true, "item": key, "span": span.id,
+                            "command": spiral_core::run_control::command_name(command),
+                            "run": run,
+                            "state": view.state.map(|state| state.as_name().to_string())}),
                     )
                 }
                 Err(e) => refused(
@@ -8344,6 +8580,35 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The run-lifecycle writes (issue #339): the same write
+                // resource the retry names — one work item's run.
+                if let Some(item) = pause_item(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "runs",
+                        item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                if let Some(item) = resume_item(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "runs",
+                        item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                if let Some(item) = cancel_item(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "runs",
+                        item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 // The per-task chat write (issue #187): one work item's
                 // conversation — a message, a typed lifecycle request,
                 // its confirmation, or a question's ask/answer. The
@@ -9270,6 +9535,33 @@ fn handle_conn(
             api_archive(options, retry_guard, &item, &request)
         } else if let Some(item) = restore_item(&path) {
             api_restore(options, retry_guard, &item, &request)
+        }
+        // The run-lifecycle writes (issue #339): pause, resume and
+        // cancel of one work item's run.
+        else if let Some(item) = pause_item(&path) {
+            api_run_control(
+                options,
+                retry_guard,
+                &item,
+                spiral_core::run_control::RunCommand::Pause,
+                &request,
+            )
+        } else if let Some(item) = resume_item(&path) {
+            api_run_control(
+                options,
+                retry_guard,
+                &item,
+                spiral_core::run_control::RunCommand::Resume,
+                &request,
+            )
+        } else if let Some(item) = cancel_item(&path) {
+            api_run_control(
+                options,
+                retry_guard,
+                &item,
+                spiral_core::run_control::RunCommand::Cancel,
+                &request,
+            )
         }
         // The per-task chat write (issue #187): one work item's
         // conversation — message / request / confirm / ask / answer.
