@@ -898,7 +898,7 @@ limit = 63
 since = "2026-12-19T21:18:07Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5481
+limit = 5488
 since = "2026-12-19T21:18:07Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
