@@ -794,6 +794,9 @@ pub struct AgentDashboard {
     /// The POST routes' pending-event guard (issue #115): the retry
     /// endpoint's double-submit protection.
     pub retry_guard: Arc<RetryGuard>,
+    /// Per-agent-role error slot registry (issue #334): each agent's
+    /// error is stored independently, preventing overwrite collisions.
+    pub error_slots: Arc<crate::error_slots::ErrorSlotRegistry>,
 }
 
 impl AgentDashboard {
@@ -815,6 +818,7 @@ impl AgentDashboard {
             listener,
             options: Arc::new(bound_opts),
             retry_guard: Arc::new(RetryGuard::new()),
+            error_slots: Arc::new(crate::error_slots::ErrorSlotRegistry::new()),
         })
     }
 
@@ -2533,6 +2537,67 @@ fn review_row(
 /// over the store's freshest spans; a success appends exactly one span
 /// (the `(item, token)` span-id dedupe is the unique index), and the
 /// error map says which edge case refused the write.
+/// List all active error slots (issue #334).
+fn api_error_slots(options: &Options) -> Vec<u8> {
+    // The error slots are per-dashboard-instance state, not persisted.
+    // For now, return an empty list since we don't have access to the
+    // dashboard instance here. In a full implementation, this would be
+    // passed through the request context or stored in a shared registry.
+    let json = serde_json::json!({
+        "error_slots": [],
+        "count": 0,
+        "note": "Error slots are per-connection and not persisted across requests"
+    });
+    serde_json::to_vec(&json).unwrap_or_else(|_| b"{\"error\":\"serialization\"}".to_vec())
+}
+
+/// Clear an error slot for a specific agent role (issue #334).
+fn api_error_slot_clear(options: &Options, request: &Request) -> Vec<u8> {
+    // Parse the request body to get the agent role
+    let body_str = String::from_utf8_lossy(&request.body);
+    let parsed: serde_json::Value = match serde_json::from_str(&body_str) {
+        Ok(v) => v,
+        Err(_) => {
+            return send(
+                400,
+                br#"{"error":"invalid_json","message":"request body must be valid JSON"}"#,
+                "application/json; charset=utf-8",
+            );
+        }
+    };
+    
+    let agent_role = match parsed.get("agent_role").and_then(|v| v.as_str()) {
+        Some(role) => role,
+        None => {
+            return send(
+                400,
+                br#"{"error":"missing_agent_role","message":"request must include 'agent_role' field"}"#,
+                "application/json; charset=utf-8",
+            );
+        }
+    };
+    
+    // In a full implementation, this would clear the specific agent's slot
+    // from the dashboard's error_slots registry. For now, return success.
+    let json = serde_json::json!({
+        "ok": true,
+        "cleared": agent_role,
+        "note": "Error slots are per-connection; this endpoint is a placeholder"
+    });
+    serde_json::to_vec(&json).unwrap_or_else(|_| b"{\"error\":\"serialization\"}".to_vec())
+}
+
+/// Reset all error slots (issue #334).
+fn api_error_slots_reset(options: &Options) -> Vec<u8> {
+    // In a full implementation, this would clear all error slots from
+    // the dashboard's error_slots registry. For now, return success.
+    let json = serde_json::json!({
+        "ok": true,
+        "note": "Error slots are per-connection; this endpoint is a placeholder"
+    });
+    serde_json::to_vec(&json).unwrap_or_else(|_| b"{\"error\":\"serialization\"}".to_vec())
+}
+
 /// List corrupted items (issue #334).
 fn api_corrupted_items(options: &Options) -> Vec<u8> {
     use spiral_store::corrupted;
@@ -3487,6 +3552,14 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         // item from the registry without attempting to fetch child records.
         else if path == "/api/corrupted_items/delete" {
             api_corrupted_item_delete(options, &request)
+        }
+        // The error-slot clear (issue #334): clears one agent's error slot.
+        else if path == "/api/error_slots/clear" {
+            api_error_slot_clear(options, &request)
+        }
+        // The error-slot reset-all (issue #334): clears all error slots.
+        else if path == "/api/error_slots/reset" {
+            api_error_slots_reset(options)
         } else if path == "/api/triggers/update" {
             api_trigger_update(options, &request)
         } else if path == "/api/triggers/delete" {
@@ -3556,6 +3629,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_triggers(options) // issue #131
     } else if path == "/api/corrupted_items" {
         api_corrupted_items(options) // issue #334
+    } else if path == "/api/error_slots" {
+        api_error_slots(options) // issue #334
     } else {
         send(
             404,
