@@ -65,6 +65,7 @@ fn test_factory() -> Factory {
             runs_per_hour: 10,
             cooldown_seconds: 420,
             max_pending: 12,
+            max_artifact_inflated_bytes: 1_073_741_824,
         },
         models: Models {
             chain: vec!["ollama-cloud/glm-5.3-flash:cloud".into()],
@@ -727,6 +728,7 @@ fn admit_skips_queue_full_and_drops_the_new_job() {
             runs_per_hour: 100,
             cooldown_seconds: 1,
             max_pending: 2,
+            max_artifact_inflated_bytes: 1_073_741_824,
         },
         ..test_factory()
     };

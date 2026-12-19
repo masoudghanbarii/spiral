@@ -432,6 +432,12 @@ pub struct Budgets {
     /// hang one command long, never a hang to the attempt ceiling.
     #[serde(default = "default_command_deadline_seconds")]
     pub command_deadline_seconds: u64,
+    /// The maximum decompressed size for artifacts (issue #348). During
+    /// artifact unpacking, if the inflated output exceeds this budget, the
+    /// decompression is aborted early to prevent memory exhaustion. Default
+    /// 1 GiB.
+    #[serde(default = "default_max_artifact_inflated_bytes")]
+    pub max_artifact_inflated_bytes: u64,
 }
 
 /// The default of the optional `[budgets]` `cooldown_seconds` (issue #40).
@@ -458,6 +464,12 @@ fn default_script_operations() -> u64 {
 /// (issue #285): [`crate::cmd_safety::DEFAULT_COMMAND_DEADLINE_SECS`].
 fn default_command_deadline_seconds() -> u64 {
     crate::cmd_safety::DEFAULT_COMMAND_DEADLINE_SECS
+}
+
+/// The default of the optional `[budgets]` `max_artifact_inflated_bytes` (issue #348).
+/// Default: 1 GiB (1_073_741_824 bytes).
+fn default_max_artifact_inflated_bytes() -> u64 {
+    1_073_741_824
 }
 
 /// The `[switch]` table of `factory.toml` (issue #199): the workspace

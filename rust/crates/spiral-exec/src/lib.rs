@@ -9,6 +9,7 @@
 //! below this crate.
 
 pub mod agent;
+pub mod artifact_guard;
 pub mod audit;
 pub mod backend;
 pub mod checkrun;

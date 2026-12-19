@@ -227,6 +227,7 @@ fn factory() -> Factory {
             runs_per_hour: 10,
             cooldown_seconds: 420,
             max_pending: 12,
+            max_artifact_inflated_bytes: 1_073_741_824,
         },
         models: spiral_core::factory::Models {
             chain: vec!["model/one".into(), "model/two".into()],
