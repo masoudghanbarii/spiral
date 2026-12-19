@@ -1225,6 +1225,106 @@ fn api_scorecards(options: &Options) -> Vec<u8> {
     )
 }
 
+/// GET /api/memory (issue #342) — query the agent memory store. Returns
+/// `{"entries": [...], "count": N}`. Accepts optional query parameters:
+/// `repo` (required), `path_prefix`, `category`. Never crash the server
+/// on bad data.
+fn api_memory(options: &Options, query: &str) -> Vec<u8> {
+    use spiral_store::memory_store::MemoryStore;
+    use spiral_core::memory::MemoryCategory;
+    
+    let home = options.home.clone();
+    let params = parse_query(query);
+    
+    let repo = match params.iter().find(|(k, _)| k == "repo").map(|(_, v)| v.as_str()) {
+        Some(r) if !r.is_empty() => r.to_string(),
+        _ => {
+            return send(
+                400,
+                serde_json::json!({
+                    "error": "bad_request",
+                    "message": "the memory endpoint requires a 'repo' query parameter"
+                })
+                .to_string()
+                .as_bytes(),
+                "application/json; charset=utf-8",
+            );
+        }
+    };
+    
+    let path_prefix = params
+        .iter()
+        .find(|(k, _)| k == "path_prefix")
+        .map(|(_, v)| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    
+    let category = params
+        .iter()
+        .find(|(k, _)| k == "category")
+        .map(|(_, v)| v.as_str())
+        .filter(|s| !s.is_empty())
+        .and_then(|s| match s {
+            "convention" => Some(MemoryCategory::Convention),
+            "fix" => Some(MemoryCategory::Fix),
+            "decision" => Some(MemoryCategory::Decision),
+            "failure-pattern" => Some(MemoryCategory::FailurePattern),
+            _ => None,
+        });
+    
+    let memory_query = spiral_core::memory::MemoryQuery {
+        repo: Some(repo),
+        path_prefix,
+        category,
+    };
+    
+    let payload = match std::panic::catch_unwind(|| {
+        let home_path = if home.is_empty() {
+            spiral_store::trace::spiral_home()
+        } else {
+            std::path::PathBuf::from(&home)
+        };
+        
+        match MemoryStore::open(&home_path) {
+            Ok(store) => match store.query(&memory_query) {
+                Ok(entries) => {
+                    let json_entries: Vec<Value> = entries
+                        .iter()
+                        .map(|e| serde_json::to_value(e).unwrap_or_default())
+                        .collect();
+                    serde_json::json!({
+                        "entries": json_entries,
+                        "count": json_entries.len()
+                    })
+                }
+                Err(e) => serde_json::json!({
+                    "entries": [],
+                    "count": 0,
+                    "error": format!("memory query: {}", e)
+                }),
+            },
+            Err(e) => serde_json::json!({
+                "entries": [],
+                "count": 0,
+                "error": format!("memory store: {}", e)
+            }),
+        }
+    }) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({
+            "entries": [],
+            "count": 0,
+            "error": "RuntimeError: memory query panicked",
+        }),
+    };
+    
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
 /// GET /api/experiments (ADR-0001 D8 H3, issue #38) — never crash the
 /// server on bad data; the list `spiral experiment list` prints.
 fn api_experiments(options: &Options) -> Vec<u8> {
@@ -2833,6 +2933,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/metrics") => resource_route("metrics"),
         ("GET", "/api/stage_history") => resource_route("stage_history"),
         ("GET", "/api/hooks") => resource_route("hooks"),
+        ("GET", "/api/memory") => resource_route("memory"), // issue #342
         ("GET", "/api/triggers") => resource_route("triggers"), // issue #131
         ("GET", "/api/reviews") => resource_route("reviews"),   // issue #129
         // The stream upgrade: `?item=` narrows the subscription (and
@@ -3453,6 +3554,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         api_stage_history(options, &query)
     } else if path == "/api/hooks" {
         api_hooks(options, &query)
+    } else if path == "/api/memory" {
+        api_memory(options, &query) // issue #342
     } else if path == "/api/reviews" {
         api_reviews(options) // issue #129
     } else if let Some(item) = item_segment(&path, "/api/runs/", "/logs") {
