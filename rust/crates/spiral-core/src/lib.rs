@@ -93,6 +93,7 @@ pub mod retry;
 pub mod review;
 pub mod review_history;
 pub mod run_artifact;
+pub mod run_control;
 pub mod run_lifecycle;
 pub mod run_summary;
 pub mod run_type;
