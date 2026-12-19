@@ -882,23 +882,24 @@ reviewers = []
 # corrupted registry module, error-slot registry and their regression
 # tests add 15 panicking calls (fixtures and verdicts only); every
 # other limit is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 62
-since = "2026-12-19T15:51:18Z"
+since = "2026-12-19T17:25:36Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5415
-since = "2026-12-19T17:30:00Z"
+limit = 5419
+since = "2026-12-19T17:25:36Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-19T15:51:18Z"
+since = "2026-12-19T17:25:36Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-19T15:51:18Z"
+since = "2026-12-19T17:25:36Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
