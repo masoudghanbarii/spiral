@@ -195,6 +195,8 @@ pub struct DaemonSyncPlan {
     /// Records that could not become spans (bad JSON, no kind, no ts) —
     /// plus one per unread whole log file (the fused pass's verdict).
     pub parse_errors: usize,
+    /// Corrupted items recorded in the registry (issue #334).
+    pub corrupted_items: usize,
     /// The spans the apply half appends, in order. The store drops
     /// duplicates (ADR-0001 D4), so an overlap with live state is safe;
     /// the counts land in the report at apply time.
@@ -246,6 +248,7 @@ pub fn plan_daemon_sync(
         attempt: attempt.clone(),
         read: 0,
         parse_errors: 0,
+        corrupted_items: 0,
         spans: Vec::new(),
         offsets: Map::new(),
     };
@@ -426,8 +429,10 @@ fn ingest_line(
             };
 
             if corrupted::record_corrupted_item(daemon_dir, item_id, work_item_id, reason, preview)
-                .is_err()
+                .is_ok()
             {
+                plan.corrupted_items += 1;
+            } else {
                 // Best effort: log but don't fail the pass
                 eprintln!("warning: failed to record corrupted item in registry");
             }

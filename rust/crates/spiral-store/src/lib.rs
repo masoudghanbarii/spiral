@@ -42,10 +42,7 @@ pub mod sync;
 pub mod sync_plan;
 pub mod template_store;
 pub mod trace;
-<<<<<<< HEAD
-=======
 pub mod trace_batch;
->>>>>>> origin/master
 pub mod trace_index;
 pub mod trigger_state;
 pub mod user_state;

@@ -1346,7 +1346,6 @@ pub fn runner_image_startup(home: &Path) -> Result<Vec<String>, String> {
     let manifest = spiral_core::version_registry::parse_manifest(&text)
         .map_err(|error| format!("runner_images.json: {error}"))?;
     Ok(spiral_core::version_registry::catalog_warnings(&manifest))
->>>>>>> origin/master
 }
 
 impl AgentDashboard {
@@ -9543,7 +9542,6 @@ fn handle_conn(
         } else {
             api_batch_status(options, &batch_id, &query)
         }
->>>>>>> origin/master
     } else {
         send(
             404,
