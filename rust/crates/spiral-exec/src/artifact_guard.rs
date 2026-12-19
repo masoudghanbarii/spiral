@@ -151,10 +151,7 @@ pub fn decompress_with_budget<R: Read + Send + 'static, W: Write>(
                     let _ = child.wait();
 
                     // Try to get the compressed size from the feed thread.
-                    let compressed = feed_handle
-                        .join()
-                        .ok()
-                        .and_then(|r| r.ok());
+                    let compressed = feed_handle.join().ok().and_then(|r| r.ok());
 
                     return Err(GuardError::BudgetExceeded {
                         budget,
@@ -316,7 +313,9 @@ mod tests {
 
         {
             let mut stdin = child.stdin.take().unwrap();
-            stdin.write_all(data).expect("failed to write to gzip stdin");
+            stdin
+                .write_all(data)
+                .expect("failed to write to gzip stdin");
         }
 
         let output = child.wait_with_output().expect("failed to wait for gzip");
@@ -355,7 +354,10 @@ mod tests {
             }) => {
                 assert_eq!(b, budget);
                 assert!(inflated > budget, "inflated should exceed budget");
-                assert!(inflated <= budget + 65536, "should not inflate far beyond budget");
+                assert!(
+                    inflated <= budget + 65536,
+                    "should not inflate far beyond budget"
+                );
             }
             other => panic!("expected BudgetExceeded, got {:?}", other),
         }
@@ -374,7 +376,11 @@ mod tests {
         let result = decompress_with_budget(Cursor::new(compressed), budget, &mut output);
 
         match result {
-            Err(GuardError::BudgetExceeded { budget: b, inflated, .. }) => {
+            Err(GuardError::BudgetExceeded {
+                budget: b,
+                inflated,
+                ..
+            }) => {
                 assert_eq!(b, 0);
                 assert!(inflated > 0, "even a small artifact should be rejected");
             }
@@ -451,7 +457,10 @@ mod tests {
             Err(GuardError::BudgetExceeded { inflated, .. }) => {
                 assert!(inflated > budget);
                 // The inflated size should not be 40 MB — we rejected early.
-                assert!(inflated < 10_000_000, "should reject well before full inflation");
+                assert!(
+                    inflated < 10_000_000,
+                    "should reject well before full inflation"
+                );
             }
             other => panic!("expected BudgetExceeded, got {:?}", other),
         }
