@@ -40,7 +40,7 @@ impl ErrorSlotRegistry {
             message,
             occurred_at: Utc::now(),
         };
-        
+
         let mut slots = self.slots.lock().unwrap();
         slots.insert(agent_role, error);
     }
@@ -83,15 +83,15 @@ mod tests {
     #[test]
     fn test_error_slots_isolation() {
         let registry = ErrorSlotRegistry::new();
-        
+
         // Record errors for two agents
         registry.record_error("planner".to_string(), "planner error".to_string());
         registry.record_error("main".to_string(), "main error".to_string());
-        
+
         // Both should be present
         assert!(registry.has_error("planner"));
         assert!(registry.has_error("main"));
-        
+
         let errors = registry.list_errors();
         assert_eq!(errors.len(), 2);
     }
@@ -99,14 +99,14 @@ mod tests {
     #[test]
     fn test_clear_one_agent_leaves_others() {
         let registry = ErrorSlotRegistry::new();
-        
+
         registry.record_error("planner".to_string(), "planner error".to_string());
         registry.record_error("main".to_string(), "main error".to_string());
-        
+
         // Clear planner's error
         let cleared = registry.clear_error("planner");
         assert!(cleared);
-        
+
         // Planner should be gone, main should remain
         assert!(!registry.has_error("planner"));
         assert!(registry.has_error("main"));
@@ -115,12 +115,12 @@ mod tests {
     #[test]
     fn test_reset_all() {
         let registry = ErrorSlotRegistry::new();
-        
+
         registry.record_error("planner".to_string(), "planner error".to_string());
         registry.record_error("main".to_string(), "main error".to_string());
-        
+
         registry.reset_all();
-        
+
         assert!(!registry.has_error("planner"));
         assert!(!registry.has_error("main"));
     }

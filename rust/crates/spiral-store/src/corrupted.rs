@@ -42,24 +42,32 @@ pub fn load_registry(daemon_dir: &Path) -> io::Result<Vec<CorruptedItem>> {
         return Ok(Vec::new());
     }
 
-    let items: Vec<CorruptedItem> = serde_json::from_str(&content)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("corrupted registry: {e}")))?;
-    
+    let items: Vec<CorruptedItem> = serde_json::from_str(&content).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("corrupted registry: {e}"),
+        )
+    })?;
+
     Ok(items)
 }
 
 /// Save the corrupted-items registry to disk.
 pub fn save_registry(daemon_dir: &Path, items: &[CorruptedItem]) -> io::Result<()> {
     let registry_path = daemon_dir.join(CORRUPTED_REGISTRY_FILE);
-    
+
     // Ensure parent directory exists
     if let Some(parent) = registry_path.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    let content = serde_json::to_string_pretty(items)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("serialize corrupted items: {e}")))?;
-    
+    let content = serde_json::to_string_pretty(items).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("serialize corrupted items: {e}"),
+        )
+    })?;
+
     fs::write(&registry_path, content)?;
     Ok(())
 }
@@ -73,7 +81,7 @@ pub fn record_corrupted_item(
     raw_line_preview: Option<String>,
 ) -> io::Result<()> {
     let mut items = load_registry(daemon_dir)?;
-    
+
     let item = CorruptedItem {
         id,
         work_item_id,
@@ -84,7 +92,7 @@ pub fn record_corrupted_item(
 
     items.push(item);
     save_registry(daemon_dir, &items)?;
-    
+
     Ok(())
 }
 
@@ -97,9 +105,9 @@ pub fn list_corrupted_items(daemon_dir: &Path) -> io::Result<Vec<CorruptedItem>>
 pub fn delete_corrupted_item(daemon_dir: &Path, item_id: &str) -> io::Result<bool> {
     let mut items = load_registry(daemon_dir)?;
     let initial_len = items.len();
-    
+
     items.retain(|item| item.id != item_id);
-    
+
     if items.len() == initial_len {
         return Ok(false); // Item not found
     }
@@ -123,14 +131,15 @@ mod tests {
     #[test]
     fn test_record_and_list() {
         let temp_dir = TempDir::new().unwrap();
-        
+
         record_corrupted_item(
             temp_dir.path(),
             "test-id-1".to_string(),
             "item-123".to_string(),
             "parse error: invalid JSON".to_string(),
             Some("raw line content".to_string()),
-        ).unwrap();
+        )
+        .unwrap();
 
         let items = list_corrupted_items(temp_dir.path()).unwrap();
         assert_eq!(items.len(), 1);
@@ -141,14 +150,15 @@ mod tests {
     #[test]
     fn test_delete_item() {
         let temp_dir = TempDir::new().unwrap();
-        
+
         record_corrupted_item(
             temp_dir.path(),
             "delete-me".to_string(),
             "item-456".to_string(),
             "validation failed".to_string(),
             None,
-        ).unwrap();
+        )
+        .unwrap();
 
         let deleted = delete_corrupted_item(temp_dir.path(), "delete-me").unwrap();
         assert!(deleted);

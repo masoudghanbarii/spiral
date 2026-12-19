@@ -180,6 +180,10 @@ reviewers = []
 # test_support module's guard/fresh-store/leak-assertion regressions add
 # 9 panicking calls (fixtures and verdicts only); every other limit is
 # untouched.
+# issue #334: the ratchet moves for corrupted-item isolation — the
+# corrupted registry module, error-slot registry and their regression
+# tests add 15 panicking calls (fixtures and verdicts only); every
+# other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -188,8 +192,8 @@ limit = 36
 since = "2026-12-14T07:39:43Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2476
-since = "2026-12-14T08:48:02Z"
+limit = 2491
+since = "2026-12-19T16:10:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

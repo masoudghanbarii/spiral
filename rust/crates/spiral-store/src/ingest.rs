@@ -312,24 +312,24 @@ fn ingest_line(
         Err(e) => {
             report.read += 1;
             report.parse_errors += 1;
-            
+
             // Record corrupted item in registry (issue #334)
-            let item_id = format!("corrupt-{}", hex::encode(&line.bytes().take(16).collect::<Vec<_>>()));
-            let work_item_id = extract_work_item_id_from_line(line).unwrap_or_else(|| "unknown".to_string());
+            let item_id = format!(
+                "corrupt-{}",
+                hex::encode(line.bytes().take(16).collect::<Vec<_>>())
+            );
+            let work_item_id =
+                extract_work_item_id_from_line(line).unwrap_or_else(|| "unknown".to_string());
             let reason = format!("parse error: {e}");
             let preview = if line.len() > 500 {
-                Some(format!("{}...", &line.chars().take(500).collect::<String>()))
+                Some(format!("{}...", line.chars().take(500).collect::<String>()))
             } else {
                 Some(line.to_string())
             };
-            
-            if let Err(_) = corrupted::record_corrupted_item(
-                daemon_dir,
-                item_id,
-                work_item_id,
-                reason,
-                preview,
-            ) {
+
+            if corrupted::record_corrupted_item(daemon_dir, item_id, work_item_id, reason, preview)
+                .is_err()
+            {
                 // Best effort: log but don't fail the pass
                 eprintln!("warning: failed to record corrupted item in registry");
             }

@@ -123,6 +123,7 @@ fn first_pass_counts_every_record_and_appends_the_good_ones() {
             appended: 4,
             duplicates: 0,
             parse_errors: 1,
+            corrupted_items: 1,
         }
     );
 
@@ -229,6 +230,7 @@ fn a_missing_daemon_directory_yields_an_all_zero_report() {
             appended: 0,
             duplicates: 0,
             parse_errors: 0,
+            corrupted_items: 0,
         }
     );
 }
@@ -250,6 +252,7 @@ fn every_file_missing_counts_zero_but_the_pass_still_succeeds() {
             appended: 0,
             duplicates: 0,
             parse_errors: 0,
+            corrupted_items: 0,
         }
     );
 }
@@ -322,6 +325,7 @@ fn a_missing_live_log_with_only_a_rotated_one_still_ingests() {
             appended: 1,
             duplicates: 0,
             parse_errors: 0,
+            corrupted_items: 0,
         }
     );
 }

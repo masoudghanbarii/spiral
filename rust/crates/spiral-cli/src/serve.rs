@@ -2538,7 +2538,7 @@ fn review_row(
 /// (the `(item, token)` span-id dedupe is the unique index), and the
 /// error map says which edge case refused the write.
 /// List all active error slots (issue #334).
-fn api_error_slots(options: &Options) -> Vec<u8> {
+fn api_error_slots(_options: &Options) -> Vec<u8> {
     // The error slots are per-dashboard-instance state, not persisted.
     // For now, return an empty list since we don't have access to the
     // dashboard instance here. In a full implementation, this would be
@@ -2552,7 +2552,7 @@ fn api_error_slots(options: &Options) -> Vec<u8> {
 }
 
 /// Clear an error slot for a specific agent role (issue #334).
-fn api_error_slot_clear(options: &Options, request: &Request) -> Vec<u8> {
+fn api_error_slot_clear(_options: &Options, request: &Request) -> Vec<u8> {
     // Parse the request body to get the agent role
     let body_str = String::from_utf8_lossy(&request.body);
     let parsed: serde_json::Value = match serde_json::from_str(&body_str) {
@@ -2565,7 +2565,7 @@ fn api_error_slot_clear(options: &Options, request: &Request) -> Vec<u8> {
             );
         }
     };
-    
+
     let agent_role = match parsed.get("agent_role").and_then(|v| v.as_str()) {
         Some(role) => role,
         None => {
@@ -2576,7 +2576,7 @@ fn api_error_slot_clear(options: &Options, request: &Request) -> Vec<u8> {
             );
         }
     };
-    
+
     // In a full implementation, this would clear the specific agent's slot
     // from the dashboard's error_slots registry. For now, return success.
     let json = serde_json::json!({
@@ -2588,7 +2588,7 @@ fn api_error_slot_clear(options: &Options, request: &Request) -> Vec<u8> {
 }
 
 /// Reset all error slots (issue #334).
-fn api_error_slots_reset(options: &Options) -> Vec<u8> {
+fn api_error_slots_reset(_options: &Options) -> Vec<u8> {
     // In a full implementation, this would clear all error slots from
     // the dashboard's error_slots registry. For now, return success.
     let json = serde_json::json!({
@@ -2601,13 +2601,13 @@ fn api_error_slots_reset(options: &Options) -> Vec<u8> {
 /// List corrupted items (issue #334).
 fn api_corrupted_items(options: &Options) -> Vec<u8> {
     use spiral_store::corrupted;
-    
+
     let daemon_dir = if options.daemon_dir.is_empty() {
-        PathBuf::from(spiral_home())
+        spiral_home()
     } else {
         PathBuf::from(&options.daemon_dir)
     };
-    
+
     match corrupted::list_corrupted_items(&daemon_dir) {
         Ok(items) => {
             let json = serde_json::json!({
@@ -2629,13 +2629,13 @@ fn api_corrupted_items(options: &Options) -> Vec<u8> {
 /// Delete a corrupted item by ID (issue #334).
 fn api_corrupted_item_delete(options: &Options, request: &Request) -> Vec<u8> {
     use spiral_store::corrupted;
-    
+
     let daemon_dir = if options.daemon_dir.is_empty() {
-        PathBuf::from(spiral_home())
+        spiral_home()
     } else {
         PathBuf::from(&options.daemon_dir)
     };
-    
+
     // Parse the request body to get the item ID
     let body_str = String::from_utf8_lossy(&request.body);
     let parsed: serde_json::Value = match serde_json::from_str(&body_str) {
@@ -2648,7 +2648,7 @@ fn api_corrupted_item_delete(options: &Options, request: &Request) -> Vec<u8> {
             );
         }
     };
-    
+
     let item_id = match parsed.get("id").and_then(|v| v.as_str()) {
         Some(id) => id,
         None => {
@@ -2659,7 +2659,7 @@ fn api_corrupted_item_delete(options: &Options, request: &Request) -> Vec<u8> {
             );
         }
     };
-    
+
     match corrupted::delete_corrupted_item(&daemon_dir, item_id) {
         Ok(true) => {
             let json = serde_json::json!({
