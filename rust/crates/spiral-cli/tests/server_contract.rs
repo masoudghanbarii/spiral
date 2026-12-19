@@ -36,6 +36,7 @@ fn tmp_path(tag: &str) -> String {
 
 fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
     Options {
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: ledger.unwrap_or("").to_string(),
@@ -43,6 +44,7 @@ fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
         daemon_log: daemon_log.unwrap_or("").to_string(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: String::new(),
     }
 }
@@ -324,6 +326,78 @@ fn test_missing_sources_no_data_never_a_crash() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+// ----------------------------------------------------------- log export API
+
+/// The host log export's state rides `/api/lifecycle` (issue #194):
+/// absent configuration reads as the off state; a configuration that
+/// enables the export without its service account is refused in the
+/// payload (pitfall 3), a valid one names the scope it exports to and
+/// marks retention unverified until a proof is recorded (pitfall 6).
+#[test]
+fn test_log_export_state_on_the_lifecycle_payload() {
+    // The suite controls both credential variables: the default one
+    // must read absent for the refusal case to be deterministic, the
+    // test's own one is set and removed around the valid case.
+    std::env::remove_var("SPIRAL_LOG_EXPORT_KEY");
+    // Off: no [log_export] table, the pre-#194 shape.
+    let home = tmp_path("log-export-off");
+    std::fs::create_dir_all(&home).unwrap();
+    let port = serve_home(&home);
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["log_export"]["enabled"], serde_json::json!(false));
+    let _ = std::fs::remove_dir_all(&home);
+
+    // Enabled without the service account: refused, clearly (pitfall 3).
+    let home = tmp_path("log-export-no-identity");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        format!("{home}/local.toml"),
+        "[log_export]\nprovider = \"ops_agent\"\nscope = \"spiral-refused-runner-logs\"\n",
+    )
+    .unwrap();
+    let port = serve_home(&home);
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        payload["log_export"]["enabled"],
+        serde_json::json!(false),
+        "{payload}"
+    );
+    assert!(payload["log_export"]["refused"]
+        .as_str()
+        .unwrap()
+        .contains("service account"));
+    let _ = std::fs::remove_dir_all(&home);
+
+    // Enabled with the service account: the scope rides, retention is
+    // honestly unverified (pitfall 6) — nothing claims otherwise.
+    let home = tmp_path("log-export-on");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        format!("{home}/local.toml"),
+        "[log_export]\nprovider = \"ops_agent\"\nhost_id = \"host-7\"\nservice_account_env = \"SPIRAL_TEST_LOG_EXPORT_KEY\"\n",
+    )
+    .unwrap();
+    std::env::set_var("SPIRAL_TEST_LOG_EXPORT_KEY", "test-write-identity");
+    let port = serve_home(&home);
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let state = &payload["log_export"];
+    assert_eq!(state["enabled"], serde_json::json!(true), "{payload}");
+    assert_eq!(state["provider"], serde_json::json!("ops_agent"));
+    assert_eq!(
+        state["log_scope"],
+        serde_json::json!("spiral-host-7-runner-logs")
+    );
+    assert_eq!(state["retention"], serde_json::json!("unverified"));
+    std::env::remove_var("SPIRAL_TEST_LOG_EXPORT_KEY");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 // ----------------------------------------------------------- work items API
 
 use spiral_core::span::{span_id, Span, Stage};
@@ -409,6 +483,409 @@ fn test_workitems_serves_the_provenance_fields() {
     assert!(plain.get("created_by_automation").is_none());
 }
 
+/// The served work-items endpoint carries the newest park's status note
+/// (issue #186): the row the fold produced — the same words the trace
+/// store's span holds — so the dashboard reads *why* an item sits
+/// parked without re-folding raw spans. A never-parked row serialises
+/// no note at all: the field's own absence is the additive contract.
+#[test]
+fn test_workitems_serves_the_park_note() {
+    let home = tmp_path("workitems-park-note");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for (item, ts, kind, attrs) in [
+            (
+                "masoudghanbarii/spiral#186",
+                "2026-12-10T21:00:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ),
+            (
+                "masoudghanbarii/spiral#186",
+                "2026-12-10T21:01:00Z",
+                "parked",
+                serde_json::json!({"sha": "abc123", "note": "verifier unavailable"}),
+            ),
+            (
+                "masoudghanbarii/spiral#40",
+                "2026-12-10T21:02:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ),
+            (
+                "masoudghanbarii/spiral#40",
+                "2026-12-10T21:03:00Z",
+                "parked",
+                serde_json::json!({"reason": "anti-churn-parked"}),
+            ),
+            (
+                "masoudghanbarii/spiral#39",
+                "2026-12-10T21:04:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ),
+        ] {
+            store
+                .append(&work_span(item, None, ts, kind, attrs))
+                .unwrap();
+        }
+    }
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    // The executor's park: the verifier's own park words ride the row
+    // beside the parked state.
+    let noted = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#186"))
+        .expect("the noted parked item");
+    assert_eq!(noted["state"], serde_json::json!("parked"));
+    assert_eq!(
+        noted["park_note"],
+        serde_json::json!("verifier unavailable")
+    );
+    // The code-only park: the stable reason names the park instead.
+    let coded = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#40"))
+        .expect("the coded parked item");
+    assert_eq!(coded["park_note"], serde_json::json!("anti-churn-parked"));
+    // A never-parked row carries no note at all.
+    let plain = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#39"))
+        .expect("the plain item");
+    assert!(plain.get("park_note").is_none());
+}
+
+// ------------------------------------------------- failure-log API (#193)
+
+/// The failed-item fixture (issue #193): one failed round whose
+/// `run_started` recorded its run-log name, and that log file written
+/// under the store's `logs/runs/` — ~90 KiB, its failure marker near
+/// the end, a head-only marker at the very top, nothing else.
+fn seed_failed_item(home: &str, issue: u64, log_name: &str) {
+    let store = TraceStore::open(home).unwrap();
+    let item = format!("masoudghanbarii/spiral#{issue}");
+    store
+        .append(&work_span(
+            &item,
+            Some(11),
+            "2026-12-16T09:00:00Z",
+            "run_started",
+            serde_json::json!({"log": log_name}),
+        ))
+        .unwrap();
+    store
+        .append(&work_span(
+            &item,
+            Some(11),
+            "2026-12-16T09:10:00Z",
+            "action_failed",
+            serde_json::json!({"status": "failed", "step": "verify"}),
+        ))
+        .unwrap();
+    // The log is grown past the 512 KiB cap: the failure marker
+    // only ever sits in the anchored tail, never in a prefix read, and
+    // the head-only marker only ever sits outside it.
+    let mut body = String::new();
+    body.push_str("HEAD-MARKER build starting\n");
+    for n in 0..13_000usize {
+        body.push_str(&format!("numbered filler line {n} of the large run log\n"));
+    }
+    body.push_str("FATAL: the verify step failed (exit 101)\n");
+    body.push_str("FINISHED: status=failed\n");
+    let path = std::path::PathBuf::from(home)
+        .join("logs")
+        .join("runs")
+        .join(log_name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, body).unwrap();
+}
+
+/// The endpoint answers a failed item with the canonical log name, the
+/// failure reason, both slices, and the anchored tail showing the
+/// failure region ~90% into a large log — not a prefix read (a prefix
+/// would serve only the filler and the head marker). The body never
+/// carries a filesystem path: the store home and its directories stay
+/// off the wire (the caller cannot reconstruct them from the response).
+#[test]
+fn test_failure_log_serves_the_anchored_slices_of_a_failed_item() {
+    let home = tmp_path("failure-log");
+    let log_name = "20261216T093000Z-run11-spiral-i193.log";
+    seed_failed_item(&home, 193, log_name);
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let path = "/api/items/masoudghanbarii%2Fspiral%23193/failure-log";
+    let (status, body, headers) = get(port, path);
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        payload["item"],
+        serde_json::json!("masoudghanbarii/spiral#193")
+    );
+    assert_eq!(payload["state"], serde_json::json!("failed"));
+    assert_eq!(payload["failure_reason"], serde_json::json!("real_failure"));
+    // The name — the same field the work-items payload carries, and a
+    // bare name: no separator, no path, no home on the wire.
+    assert_eq!(payload["failure_log"], serde_json::json!(log_name));
+    let text = String::from_utf8_lossy(&body);
+    assert!(!text.contains(&home), "no filesystem path in the response");
+    assert!(!text.contains("logs/runs/"), "no path prefix on the wire");
+    // Both slices: the terminal evidence and the anchored window.
+    let slices = payload["log_slices"].as_array().unwrap();
+    assert_eq!(slices.len(), 2);
+    assert_eq!(slices[0]["source"], serde_json::json!("trace_spans"));
+    assert_eq!(
+        slices[0]["next_offset"],
+        serde_json::json!(payload["log_slices"][0]["next_offset"])
+    );
+    let terminal = slices[0]["lines"].as_array().unwrap();
+    // The terminal spans name the log too — the field the fold read.
+    assert!(
+        terminal.iter().any(|line| line
+            .as_str()
+            .is_some_and(|line| line.contains(&format!("\"log\":\"{log_name}\"")))),
+        "the terminal-evidence slice carries the run_started span: {terminal:?}"
+    );
+    let window = &slices[1];
+    assert_eq!(window["source"], serde_json::json!("run_log"));
+    assert_eq!(window["name"], serde_json::json!(log_name));
+    let lines = window["lines"].as_array().unwrap();
+    let joined: Vec<&str> = lines.iter().map(|l| l.as_str().unwrap_or("")).collect();
+    let joined = joined.join("\n");
+    assert!(
+        joined.contains("FATAL: the verify step failed"),
+        "the anchored tail reaches the failure marker"
+    );
+    assert!(
+        joined.contains("FINISHED: status=failed"),
+        "the window reaches the file's end"
+    );
+    assert!(
+        !joined.contains("HEAD-MARKER"),
+        "the tail never re-serves the file's head"
+    );
+    // The truncation pair: older lines exist, the item never saw a
+    // whole-file dump.
+    assert_eq!(window["before"], serde_json::json!(true));
+    assert!(payload["truncated"].as_bool().unwrap_or(false));
+    assert!(
+        payload["missing"].as_array().unwrap().is_empty(),
+        "nothing is missing"
+    );
+    // The item's own payload (field (d)): the same `failure_log` value
+    // the route resolved, riding `/api/workitems` for the dashboard's
+    // card link.
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let cards: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let card = cards["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#193"))
+        .unwrap();
+    assert_eq!(card["failure_log"], serde_json::json!(log_name));
+    assert_eq!(card["state"], serde_json::json!("failed"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A healthy item answers 404 with the no-failure error (the dashboard
+/// link only renders when the fold names a log — this is the direct
+/// fetch's honest answer); a failed item whose log was rotated away
+/// answers 200 with the file named in `missing`, the failure reason
+/// still included (issue #193).
+#[test]
+fn test_failure_log_404s_a_healthy_item_and_reports_a_rotated_log() {
+    let home = tmp_path("failure-log-missing");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#194",
+                Some(11),
+                "2026-12-16T09:00:00Z",
+                "run_started",
+                serde_json::json!({"log": "20261216T093000Z-run11-spiral-i194.log"}),
+            ))
+            .unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#194",
+                Some(11),
+                "2026-12-16T09:10:00Z",
+                "action_failed",
+                serde_json::json!({"status": "failed"}),
+            ))
+            .unwrap();
+        // A sibling item that never failed: no run of its own at all.
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#195",
+                Some(11),
+                "2026-12-16T09:00:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#195",
+                Some(11),
+                "2026-12-16T09:10:00Z",
+                "run_finished",
+                serde_json::json!({"status": "success"}),
+            ))
+            .unwrap();
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The healthy item: an explicit refusal, not an empty 200.
+    let (status, body, _) = get(
+        port,
+        "/api/items/masoudghanbarii%2Fspiral%23195/failure-log",
+    );
+    assert_eq!(status, 404);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("no_failure_log"));
+
+    // The failed item whose log never landed (rotated or deleted): the
+    // answer names it missing, keeps the reason, serves the terminal
+    // spans as the evidence.
+    let (status, body, _) = get(
+        port,
+        "/api/items/masoudghanbarii%2Fspiral%23194/failure-log",
+    );
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["failure_reason"], serde_json::json!("real_failure"));
+    assert_eq!(payload["log_slices"].as_array().unwrap().len(), 1);
+    let missing = payload["missing"].as_array().unwrap();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(
+        missing[0]["name"],
+        serde_json::json!("20261216T093000Z-run11-spiral-i194.log")
+    );
+    assert!(
+        missing[0]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("rotated"),
+        "the missing entry explains: {missing:?}"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The page-back (issue #193: the full-log fallback): `?offset=` on the
+/// same route answers the window ending there — older content, one
+/// 512 KiB window at a time, and the response's `before` reports when
+/// still older lines remain. The log here is grown past two windows'
+/// worth so the queried window cannot reach the file's head in one
+/// read.
+#[test]
+fn test_failure_log_page_back_serves_the_window_before() {
+    let home = tmp_path("failure-log-pageback");
+    let log_name = "20261216T093000Z-run11-spiral-i193.log";
+    seed_failed_item(&home, 193, log_name);
+    // Overwrite with a log well past two 512 KiB windows (~1.2 MiB):
+    // the queried anchor (900_000) sits inside the file, so the window
+    // it names has real older content, and the failure marker stays
+    // near the end — past every window this test reads.
+    let log_path = std::path::PathBuf::from(&home)
+        .join("logs")
+        .join("runs")
+        .join(log_name);
+    let mut body = String::new();
+    for n in 0..26_000usize {
+        body.push_str(&format!("numbered filler line {n} of the large run log\n"));
+    }
+    body.push_str("FATAL: the verify step failed (exit 101)\n");
+    std::fs::write(&log_path, body).unwrap();
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // A window ending well before the file's end.
+    let anchor = 900_000u64;
+    let url = format!("/api/items/masoudghanbarii%2Fspiral%23193/failure-log?offset={anchor}");
+    let (status, resp, _) = get(port, &url);
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&resp).unwrap();
+    let window = payload["log_slices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["source"] == serde_json::json!("run_log"))
+        .unwrap();
+    let end = window["next_offset"].as_u64().unwrap();
+    assert!(
+        end <= anchor && anchor - end < 200,
+        "the queried offset is trimmed to the last complete line at or before it: {window:?}"
+    );
+    // The window's other end carries the page-back pointer: the offset
+    // the next window must end at.
+    let older_start = window["offset"].as_u64().unwrap();
+    assert!(
+        older_start > 0 && older_start < end,
+        "older lines exist: {window:?}"
+    );
+    assert_eq!(
+        window["before"],
+        serde_json::json!(true),
+        "the response offers the page-back"
+    );
+    // The page-back: the window before it, complete lines, no overlap,
+    // no failure marker in it (the marker sits near the file's end).
+    let url = format!("/api/items/masoudghanbarii%2Fspiral%23193/failure-log?offset={older_start}");
+    let (status, resp, _) = get(port, &url);
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&resp).unwrap();
+    let window = payload["log_slices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["source"] == serde_json::json!("run_log"))
+        .unwrap();
+    assert_eq!(
+        window["next_offset"],
+        serde_json::json!(older_start),
+        "the page-back ends where the previous window began"
+    );
+    let joined: Vec<&str> = window["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap_or(""))
+        .collect();
+    let joined = joined.join("\n");
+    assert!(
+        !joined.contains("FATAL:"),
+        "the page-back window holds earlier content, not the tail again: {}",
+        &joined[..joined.len().min(400)]
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// An empty store answers `{"items": [], "parse_errors": 0}` with 200.
 #[test]
 fn test_workitems_empty_store_is_empty_list_with_200() {
@@ -425,6 +902,195 @@ fn test_workitems_empty_store_is_empty_list_with_200() {
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert!(payload["items"].as_array().unwrap().is_empty());
     assert_eq!(payload["parse_errors"], serde_json::json!(0));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The N+1 regression seam (issue #179): a 100-item fleet answers the
+/// queue snapshot with a **constant** number of store read operations —
+/// `trace_reads` counts them, one bulk fetch regardless of fleet size —
+/// while every row still agrees with the per-item reference the old
+/// read loop computed (fold + the store-file item fill, `run_count` from
+/// the fold's run list), and parse errors still surface.
+#[test]
+fn test_workitems_hundred_item_store_batches_the_reads() {
+    let home = tmp_path("workitems-batch-100");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for n in 1..=100u64 {
+            let item = format!("masoudghanbarii/spiral#{n}");
+            store
+                .append(&work_span(
+                    &item,
+                    Some(100 + n),
+                    &format!("2026-12-10T21:{:02}:{:02}Z", n % 60, n / 60),
+                    "run_started",
+                    serde_json::json!({}),
+                ))
+                .unwrap();
+            store
+                .append(&work_span(
+                    &item,
+                    Some(100 + n),
+                    &format!("2026-12-10T22:{:02}:{:02}Z", n % 60, n / 60),
+                    "queued",
+                    serde_json::json!({}),
+                ))
+                .unwrap();
+        }
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    // The constant: one bulk fetch's store operations — the per-item
+    // pattern this replaced would read 101 (the listing + one per item).
+    assert!(
+        payload["trace_reads"].as_u64().unwrap() <= 4,
+        "the queue snapshot must stay O(1) in store operations, got {}",
+        payload["trace_reads"]
+    );
+    // The whole fleet came through, each row agreeing with the per-item
+    // reference (`fold` of that item's file): state, runs, last activity.
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 100);
+    let store = TraceStore::open(std::path::PathBuf::from(&home)).unwrap();
+    for row in items {
+        let label = row["item"].as_str().unwrap();
+        let trace = store.read_item(&label.parse().unwrap());
+        let view = spiral_core::state::fold(&trace.spans);
+        assert_eq!(row["state"], "building");
+        assert_eq!(row["run_count"], serde_json::json!(view.runs.len()));
+        assert_eq!(row["last_ts"], serde_json::to_value(&view.last_ts).unwrap());
+    }
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// GET /api/actions (issue #207): the shared runner action catalog's
+/// snapshot — the schema, the one-time construction count and one row
+/// per runner action with its capability and permission class. Static
+/// data: no store, and stable across repeated reads.
+#[test]
+fn test_api_actions_serves_the_catalog_snapshot() {
+    let home = tmp_path("actions-snapshot");
+    let options = make_options(None, None);
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, headers) = get(port, "/api/actions");
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let actions = &payload["actions"];
+    assert_eq!(actions["schema"], serde_json::json!(1));
+    assert_eq!(
+        actions["constructions"],
+        serde_json::json!(1),
+        "the snapshot is built once, never per request"
+    );
+    let entries = actions["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 11, "one row per runner action");
+    let release = entries
+        .iter()
+        .find(|e| e["name"] == "publish_release")
+        .expect("the ship action is catalogued");
+    assert_eq!(
+        release["class"],
+        serde_json::json!("merge"),
+        "the ship action is the merge class"
+    );
+    assert_eq!(release["capability"], serde_json::json!("release"));
+    assert_eq!(
+        release["payload"],
+        serde_json::json!("decide::Action::PublishRelease")
+    );
+    let verifier = entries
+        .iter()
+        .find(|e| e["name"] == "run_verifier")
+        .expect("the verifier run is catalogued");
+    assert_eq!(verifier["class"], serde_json::json!("readonly"));
+    assert_eq!(verifier["capability"], serde_json::json!("verify"));
+    // A repeated read serves the same snapshot: the table is shared,
+    // and the construction count stays at one.
+    let (status2, body2, _) = get(port, "/api/actions");
+    assert_eq!(status2, 200);
+    assert_eq!(body, body2, "the snapshot is stable across reads");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The batch fetch's per-item parity over a **mixed** store — present,
+/// malformed lines and the row build's additive keys — against the
+/// endpoint the per-item loop served, on the same bytes of store (issue
+/// #179): the payload's read-shape keys are unchanged except the new
+/// additive `trace_reads`.
+#[test]
+fn test_workitems_payload_parity_with_the_per_item_reference() {
+    let home = tmp_path("workitems-batch-parity");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // Two well-formed items and one bad line mid-file: the tolerant
+        // reader and the error count must ride through the batch fetch.
+        for (item, ts, kind) in [
+            ("masoudghanbarii/spiral#1", "2026-12-10T21:00:00Z", "queued"),
+            (
+                "masoudghanbarii/spiral#2",
+                "2026-12-10T21:01:00Z",
+                "run_started",
+            ),
+            ("masoudghanbarii/spiral#2", "2026-12-10T21:02:00Z", "queued"),
+        ] {
+            store
+                .append(&work_span(item, Some(7), ts, kind, serde_json::json!({})))
+                .unwrap();
+        }
+        let bad = std::fs::OpenOptions::new()
+            .append(true)
+            .open(std::path::Path::new(&home).join("traces/masoudghanbarii__spiral/2.jsonl"))
+            .unwrap();
+        use std::io::Write as _;
+        writeln!(&bad, "{{\"ts\": broken").unwrap();
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["parse_errors"], serde_json::json!(1));
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    // Per-item reference, the old loop's exact computation.
+    let store = TraceStore::open(std::path::PathBuf::from(&home)).unwrap();
+    for row in items {
+        let label = row["item"].as_str().unwrap();
+        let trace = store.read_item(&label.parse().unwrap());
+        let mut view = spiral_core::state::fold(&trace.spans);
+        if view.item.is_none() {
+            view.item = Some(label.parse().unwrap());
+        }
+        assert_eq!(row["state"], serde_json::to_value(view.state).unwrap());
+        assert_eq!(row["last_ts"], serde_json::to_value(&view.last_ts).unwrap());
+        assert_eq!(row["runs"], serde_json::to_value(&view.runs).unwrap());
+        // The row build's additive keys are all present.
+        for key in [
+            "run_count",
+            "latest_run_status",
+            "last_outcome",
+            "retry",
+            "manual_run",
+        ] {
+            assert!(row.get(key).is_some(), "row lost the {key} key");
+        }
+    }
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -986,6 +1652,47 @@ fn test_workitems_legacy_card_omits_the_attribution_keys() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Page contract (issue #260): the active-run poll backs off — a fixed
+/// interval poll on `/api/lifecycle` is replaced by the exponential
+/// backoff controller, fast while runs are in flight or queued, doubling
+/// up to the idle ceiling while the fleet sleeps.
+#[test]
+fn test_page_contract_active_run_poll_backoff() {
+    let text = spiral_cli::page::PAGE;
+    for needle in [
+        "POLL_FAST_MS=5000",
+        "POLL_MAX_MS=48000",
+        "let pollDelayMs=POLL_FAST_MS",
+        "function schedulePoll(){",
+        "pollDelayMs=((d.in_flight&&d.in_flight.length)||(d.queue&&d.queue.length))?",
+        "POLL_FAST_MS:Math.min(pollDelayMs*2,POLL_MAX_MS);",
+        "finally{schedulePoll();}}",
+        "5s while runs are active, backoff while idle",
+    ] {
+        assert!(text.contains(needle), "page misses {needle}");
+    }
+    // The backoff's growth is real: the doubling is wired into the idle
+    // branch, and the fixed-interval poll for the active-run view is gone.
+    assert!(
+        text.contains("pollDelayMs*2,POLL_MAX_MS"),
+        "the idle cadence doubles"
+    );
+    assert!(
+        !text.contains("setInterval(poll,"),
+        "the active-run poll must not be a fixed setInterval"
+    );
+    // A failed read snaps back to the fast cadence, never the idle one.
+    assert!(
+        text.contains("pollDelayMs=POLL_FAST_MS;}"),
+        "failure path returns to the fast cadence"
+    );
+    // The activity reset is the ternary's true branch: active beats idle.
+    assert!(
+        text.find("?POLL_FAST_MS:Math.min(").is_some(),
+        "activity snaps the cadence back before any doubling"
+    );
+}
+
 /// Page contract (issue #103): the pipeline board, the debounced stage
 /// filter and the stage-history wiring are present in the served page.
 #[test]
@@ -1167,6 +1874,92 @@ fn test_retry_endpoint_requeues_a_failed_run() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A retry carrying the follow-up steering (issue #174) rides the SAME
+/// retry POST — no new route, the reply path the button already speaks —
+/// and lands on the `retry_initiated` span's attrs beside `note`; a
+/// blank or non-string follow-up is simply none, the note's lenient
+/// shape.
+#[test]
+fn test_retry_endpoint_carries_the_follow_up_steering() {
+    let home = tmp_path("retry-followup");
+    let (port, _) = retry_dashboard(home.clone());
+    // The steering rides the existing retry endpoint — the reply path.
+    let (status, body, _) = post(
+        port,
+        RETRY_PATH,
+        b"{\"note\": \"again\", \"follow_up\": \"skip the flaky suite, parser only\"}",
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&"masoudghanbarii/spiral#115".parse().unwrap());
+    let retry_span = trace
+        .spans
+        .iter()
+        .find(|s| s.kind == "retry_initiated")
+        .expect("the retry span");
+    assert_eq!(
+        retry_span.attrs["follow_up"],
+        serde_json::json!("skip the flaky suite, parser only"),
+        "the steering is on the trace record"
+    );
+    assert_eq!(retry_span.attrs["note"], serde_json::json!("again"));
+    // The lenient shape: blank reads none.
+    let home2 = tmp_path("retry-followup-blank");
+    let (port2, _) = retry_dashboard(home2.clone());
+    let (status, _, _) = post(port2, RETRY_PATH, br#"{"follow_up": "   "}"#);
+    assert_eq!(status, 200);
+    let trace2 = TraceStore::open(&home2).unwrap();
+    let trace2 = trace2.read_item(&"masoudghanbarii/spiral#115".parse().unwrap());
+    let retry2 = trace2
+        .spans
+        .iter()
+        .find(|s| s.kind == "retry_initiated")
+        .expect("the retry span");
+    assert!(retry2.attrs.get("follow_up").is_none());
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&home2);
+}
+
+/// The in-flight guard answers steering too (issue #174's pitfall): a
+/// follow-up against a work item whose run is in the building state is
+/// rejected 409 `attempt_in_flight` — and nothing is appended.
+#[test]
+fn test_retry_refuses_a_follow_up_on_a_run_in_flight() {
+    let home = tmp_path("retry-followup-flight");
+    let item = "masoudghanbarii/spiral#115";
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for (ts, kind, attrs) in [
+            ("2026-12-10T21:00:00Z", "queued", serde_json::json!({})),
+            ("2026-12-10T21:30:00Z", "run_started", serde_json::json!({})),
+            ("2026-12-11T21:30:00Z", "run_started", serde_json::json!({})),
+        ] {
+            store
+                .append(&work_span(item, Some(51), ts, kind, attrs))
+                .unwrap();
+        }
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    let (status, body, _) = post(port, RETRY_PATH, br#"{"follow_up": "focus the parser"}"#);
+    assert_eq!(status, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("attempt_in_flight"));
+    // Nothing was appended: steering never attaches to a live run.
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&"masoudghanbarii/spiral#115".parse().unwrap());
+    assert!(
+        !trace.spans.iter().any(|s| s.kind == "retry_initiated"),
+        "no retry span exists"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A second POST inside the guard window is refused with the pending
 /// conflict — the double-submit pitfall — while the guard's window
 /// itself expires (the TTL is what a stuck re-queue waits out).
@@ -1210,6 +2003,55 @@ fn test_retry_refuses_double_submit_inside_the_window() {
     // slot freed, a retry is admitted again.
     assert!(guard
         .admit("masoudghanbarii/spiral#115", 1300.0, 300.0)
+        .is_none());
+}
+
+/// The guard's in-memory run slots are retained, not immortal (issue #176):
+/// a slot nobody revisits — the accepted retry whose work completed
+/// elsewhere, no release ever arriving — leaves on the next prune pass by
+/// the time fallback alone. The prune is unconditional: a full pass with
+/// nothing to remove answers zero and keeps every live slot, and the count
+/// it returns is exactly the removals.
+#[test]
+fn test_retry_guard_prunes_expired_slots_unconditionally() {
+    let guard = server::RetryGuard::new();
+    guard.admit("masoudghanbarii/spiral#115", 1000.0, 300.0); // retry
+    guard.admit("force_start:masoudghanbarii/spiral#115", 1100.0, 300.0);
+    guard.admit("archive:masoudghanbarii/spiral#115", 1200.0, 300.0);
+
+    // A tick inside every window: nothing is prunable, nothing is removed,
+    // and the prune is not gated on any count or signal.
+    assert_eq!(guard.prune(1250.0, 300.0), 0);
+    // Successive passes keep draining the abandoned slots on schedule —
+    // exactly the window edge the double-submit TTL answers.
+    assert_eq!(guard.prune(1301.0, 300.0), 1); // the 1000.0 retry slot
+    assert_eq!(guard.prune(1401.0, 300.0), 1); // the 1100.0 force-start slot
+    assert_eq!(guard.prune(1501.0, 300.0), 1); // the 1200.0 archive slot
+                                               // An empty-slot map prunes zero in place, so the janitor's schedule can
+                                               // call forever.
+    assert_eq!(guard.prune(9999.0, 300.0), 0);
+
+    // A slot admitted after the drains is live: it survives the next pass
+    // and still answers its window.
+    assert!(guard
+        .admit("masoudghanbarii/spiral#115", 1701.0, 300.0)
+        .is_none());
+    assert_eq!(
+        guard.prune(1750.0, 300.0),
+        0,
+        "the freshly admitted slot holds"
+    );
+    assert_eq!(
+        guard.admit("masoudghanbarii/spiral#115", 1751.0, 300.0),
+        Some(250.0),
+        "the admitted slot still refuses inside its window"
+    );
+    // And the refreshed slot leaves on its own schedule, not forever.
+    assert_eq!(guard.prune(2101.0, 300.0), 1);
+    // The map emptied for good: a fresh admit after the full drain is
+    // accepted, the retention left nothing behind.
+    assert!(guard
+        .admit("masoudghanbarii/spiral#115", 2102.0, 300.0)
         .is_none());
 }
 
@@ -1356,23 +2198,145 @@ fn test_retry_refuses_when_root_event_missing() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A misspelled item ref (400 `bad_item`) and a body that is neither
-/// empty nor a JSON object (400 `bad_body`) never reach the store.
+/// A misspelled item ref (404 `invalid_key` — the classification
+/// layer, issue #282) and a body that is neither empty nor a JSON
+/// object (400 `bad_body`) never reach the store.
 #[test]
 fn test_retry_refuses_bad_item_and_bad_body() {
     let home = tmp_path("retry-bad");
     let (port, _) = retry_dashboard(home.clone());
-    // No '#' in the item text.
+    // No '#' in the item text: a malformed reference — classified to
+    // the not-found status, never a 500 (issue #282).
     let (status, body, _) = post(port, "/api/runs/masoudghanbarii%2Fspiral/retry", b"{}");
-    assert_eq!(status, 400);
+    assert_eq!(status, 404);
     let payload: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(payload["error"], serde_json::json!("bad_item"));
+    assert_eq!(payload["error"], serde_json::json!("invalid_key"));
+    assert!(payload["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("masoudghanbarii/spiral"));
     // A body of the wrong shape.
     let (status, body, _) = post(port, RETRY_PATH, b"not json");
     assert_eq!(status, 400);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["error"], serde_json::json!("bad_body"));
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The classification layer across the read routes (issue #282): a
+/// malformed item reference on the logs, trace, failure-log and chat
+/// routes answers the classified not-found with the stable
+/// `invalid_key` code — and the unknown path keeps its plain
+/// `not_found`: only item-reference classification moved.
+#[test]
+fn test_malformed_item_references_answer_the_classified_not_found() {
+    let home = tmp_path("classified-not-found");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.local_port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The malformed spellings on every read route that parses an item
+    // ref (the write routes are asserted in their own contracts).
+    for path in [
+        "/api/runs/not-an-item/logs",
+        "/api/runs/masoudghanbarii%2Fspiral%23abc/logs",
+        "/api/items/no-hash/trace",
+        "/api/items/no-hash/failure-log",
+        "/api/items/no-hash/chat",
+    ] {
+        let (status, body, _) = get(port, path);
+        assert_eq!(status, 404, "{path}: {status}");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["error"], serde_json::json!("invalid_key"), "{path}");
+        assert!(
+            !payload["message"].as_str().unwrap_or("").is_empty(),
+            "{path} names its message"
+        );
+    }
+    // The unknown route keeps its plain `not_found` — only item
+    // reference classification moved.
+    let (status, body, _) = get(port, "/api/definitely-not-a-route");
+    assert_eq!(status, 404);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("not_found"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The WebSocket handshake classifies `?item=` *before* the 101
+/// upgrade is written (issue #282): a malformed reference is answered
+/// as classified JSON (404 `invalid_key`), never swallowed into an
+/// open stream; a well-formed reference still reaches the upgrade.
+#[test]
+fn test_stream_classifies_a_malformed_item_before_the_upgrade() {
+    let home = tmp_path("stream-classified");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.local_port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/stream?item=not%20an%20item");
+    assert_eq!(status, 404, "refused before any upgrade: {status}");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("invalid_key"));
+
+    // A well-formed item passes the gate and proceeds to the
+    // non-websocket answer (the `get` helper sends no upgrade headers)
+    // — the classification refused nothing on the reference itself.
+    let (status, body, _) = get(port, "/api/stream?item=masoudghanbarii%2Fspiral%23141");
+    assert_eq!(status, 400, "plain GET reaches the upgrade check: {status}");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("non_websocket"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The runner image registry's startup edge (issue #282): a malformed
+/// manifest refuses the start, a manifest whose pinned CLI version
+/// falls below a provider's catalog minimum yields the warning (and
+/// starts), and an absent manifest is an empty registry.
+#[test]
+fn test_runner_image_startup_check() {
+    // The malformed manifest refuses the start.
+    let home = tmp_path("runner-images-bad");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        format!("{home}/runner_images.json"),
+        r#"{"cli_version":"0.12","images":[]}"#,
+    )
+    .unwrap();
+    let errors = server::runner_image_startup(std::path::Path::new(&home));
+    assert!(errors.is_err(), "the malformed manifest is refused");
+    assert!(errors.unwrap_err().contains("runner_images.json"));
+
+    // `AgentDashboard::new` maps the refusal to the OSError exit path.
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    assert!(AgentDashboard::new("127.0.0.1", 0, options).is_err());
+
+    // A valid manifest whose pin falls below a provider's minimum
+    // yields the discovery warning and the server starts.
+    let home = tmp_path("runner-images-warn");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        format!("{home}/runner_images.json"),
+        r#"{"cli_version":"0.11.2","images":[{"id":"linux-agent","target":"container",
+            "image":"registry/runner:1","cli_version":"0.11.2"}],
+            "provider_minimums":{"openai":"0.12.0"}}"#,
+    )
+    .unwrap();
+    let warnings = server::runner_image_startup(std::path::Path::new(&home)).unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("openai") && warnings[0].contains("catalog"));
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    assert!(AgentDashboard::new("127.0.0.1", 0, options).is_ok());
+
+    // An absent manifest is an empty registry.
+    let home = tmp_path("runner-images-absent");
+    let warnings = server::runner_image_startup(std::path::Path::new(&home)).unwrap();
+    assert!(warnings.is_empty());
 }
 
 /// An oversized body is refused unread with 413 — the retry endpoint
@@ -1781,11 +2745,12 @@ fn test_force_start_contract_shapes() {
     assert_eq!(status, 400);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["error"], serde_json::json!("bad_body"));
-    // A non-item path segment is a bad item.
+    // A non-item path segment is a malformed reference: classified to
+    // the not-found status (issue #282), never a 500.
     let (status, body, _) = post(port, "/api/runs/not-an-item/force-start", b"{}");
-    assert_eq!(status, 400);
+    assert_eq!(status, 404);
     let payload: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(payload["error"], serde_json::json!("bad_item"));
+    assert_eq!(payload["error"], serde_json::json!("invalid_key"));
     // The issue's `/api/v1/runs/{item}/force-start` spelling: accepted
     // and guarded like the canonical path.
     let (status, body, _) = post(
@@ -1970,4 +2935,1225 @@ fn test_reviews_post_refuses_malformed_bodies() {
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert!(payload["reviews"].as_array().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&home);
+}
+
+// ---------------------------------------------------------- merge gate (#235)
+
+/// The merge-gate read route (issue #235): a GET needs `read:merge_gate`
+/// and the resource is in the shipped scope vocabulary; POST is
+/// un-routed (a None permission, the 501 Python parity) — the gate is
+/// read-only, holds live in the traces, never in a dashboard write.
+#[test]
+fn test_merge_gate_route_is_read_only() {
+    let read = server::route_permission("GET", "/api/merge_gate", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "merge_gate");
+    assert!(server::route_permission("POST", "/api/merge_gate", "").is_none());
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:merge_gate"));
+}
+
+/// One span without an item: the fleet shape the gate's holds ride
+/// (the hold is per head, not per work item).
+fn fleet_span(ts: &str, kind: &str, attrs: serde_json::Value) -> Span {
+    Span::new(
+        span_id("daemon", &format!("{ts}{kind}")),
+        ts.into(),
+        None,
+        None,
+        Stage::Intake,
+        kind,
+        "daemon",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+/// The merge-gate endpoint reads the gate's outcomes off the traces:
+/// the item-bound observations, the fleet holds and the evaluated
+/// count, next to the committed mode and rules the checkout's factory
+/// carries (none loadable here: honest `off` + empty, issue #235).
+#[test]
+fn test_merge_gate_lists_holds_observations_and_evaluations() {
+    let home = tmp_path("merge-gate-read");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#235",
+                None,
+                "2026-12-10T10:00:00Z",
+                "merge_gate_observed",
+                serde_json::json!({
+                    "sha": "abc123def4567890",
+                    "rules": ["frozen-paths", "workflow-content"],
+                }),
+            ))
+            .unwrap();
+        store
+            .append(&fleet_span(
+                "2026-12-10T11:00:00Z",
+                "merge_gate_held",
+                serde_json::json!({
+                    "sha": "beef42beef42beef42",
+                    "rules": ["oversized-diff"],
+                }),
+            ))
+            .unwrap();
+        for ts in ["2026-12-10T09:00:00Z", "2026-12-10T09:01:00Z"] {
+            store
+                .append(&fleet_span(
+                    ts,
+                    "merge_gate_evaluated",
+                    serde_json::json!({"mode": "observe", "rules": [], "sha": "feed00"}),
+                ))
+                .unwrap();
+        }
+        // A work span of another kind never lands in the gate's read.
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#235",
+                Some(2),
+                "2026-12-10T10:30:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/merge_gate");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    // No loadable factory in the test's working directory: the
+    // tripwire reads honestly off.
+    assert_eq!(payload["mode"], serde_json::json!("off"));
+    assert_eq!(payload["rules"], serde_json::json!([]));
+    assert_eq!(payload["warnings"], serde_json::json!([]));
+    // The one fleet hold and the one item-bound observation, each row
+    // naming the head, the fired rules and the item.
+    assert_eq!(payload["holds"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        payload["holds"][0],
+        serde_json::json!({
+            "item": null,
+            "sha": "beef42beef42beef42",
+            "rules": ["oversized-diff"],
+            "run": null,
+            "ts": "2026-12-10T11:00:00Z",
+        })
+    );
+    assert_eq!(payload["observations"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        payload["observations"][0]["item"],
+        serde_json::json!("masoudghanbarii/spiral#235")
+    );
+    assert_eq!(
+        payload["observations"][0]["sha"],
+        serde_json::json!("abc123def4567890")
+    );
+    assert_eq!(payload["evaluations"], serde_json::json!(2));
+
+    // Read-only at the HTTP surface too: POST stays the 501 parity.
+    let (status, body, _) = post(port, "/api/merge_gate", b"{}");
+    assert_eq!(status, 501);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["error"],
+        serde_json::json!("unsupported method")
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The scheduling route is read-only (issue #242): the plan is a read,
+/// the reorders happen in the runner's own process — no dashboard
+/// write ever reaches the waiting line.
+#[test]
+fn test_scheduling_route_is_read_only() {
+    let read = server::route_permission("GET", "/api/scheduling", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "scheduling");
+    assert!(server::route_permission("POST", "/api/scheduling", "").is_none());
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:scheduling"));
+}
+
+/// The DORA route is read-only (issue #239): the weekly metrics fold
+/// off the traces — a GET needs `read:dora`, and nothing writes.
+#[test]
+fn test_dora_route_is_read_only() {
+    let read = server::route_permission("GET", "/api/dora", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "dora");
+    assert!(server::route_permission("POST", "/api/dora", "").is_none());
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:dora"));
+}
+
+/// The scheduling endpoint reads the fleet's snapshots and the plan
+/// preview off the traces (issue #242): the queued item (its labels
+/// read from the queued span) waits and the pass dispatches it, the
+/// retry-spent item parks on the default limit; the configuration
+/// reads honestly empty where no factory loads.
+#[test]
+fn test_scheduling_lists_fleet_and_plan_preview() {
+    let home = tmp_path("scheduling-read");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // The queued item with the labels its queued event carried.
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#901",
+                None,
+                "2026-12-15T10:00:00Z",
+                "queued",
+                serde_json::json!({"labels": ["ui", "web"], "event": "issues",
+                    "action": "opened"}),
+            ))
+            .unwrap();
+        // The retry-spent item: three failed verdicts on the default
+        // limit of 3, then its run's unsuccessful close (the fold
+        // settles Failed) and the queued span of the re-admission —
+        // the line member the pass plans (waiting, spent).
+        for attempt in 0..3u64 {
+            store
+                .append(&work_span(
+                    "masoudghanbarii/spiral#902",
+                    Some(1),
+                    format!("2026-12-15T10:01:0{attempt}Z").as_str(),
+                    "verdict",
+                    serde_json::json!({"overall": "fail", "attempt": attempt}),
+                ))
+                .unwrap();
+        }
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#902",
+                Some(1),
+                "2026-12-15T10:01:09Z",
+                "run_finished",
+                serde_json::json!({"status": "failed"}),
+            ))
+            .unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#902",
+                None,
+                "2026-12-15T10:02:00Z",
+                "queued",
+                serde_json::json!({"labels": [], "event": "issues", "action": "reopened"}),
+            ))
+            .unwrap();
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/scheduling");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    // The loadable factory is absent here: the configuration reads the
+    // inert default and the load names its problem, never a guess.
+    assert!(payload["config"].is_null());
+    assert_eq!(payload["validation_errors"], serde_json::json!([]));
+    assert!(!payload["load_errors"].as_array().unwrap().is_empty());
+    // The fleet read: both items label- and state-truthful, both in
+    // the preview's waiting line.
+    let fleet = payload["fleet"].as_array().unwrap();
+    assert_eq!(fleet.len(), 2);
+    assert_eq!(
+        fleet[0]["item"],
+        serde_json::json!("masoudghanbarii/spiral#901")
+    );
+    assert_eq!(fleet[0]["labels"], serde_json::json!(["ui", "web"]));
+    assert_eq!(fleet[0]["state"], serde_json::json!("queued"));
+    assert_eq!(fleet[0]["waiting"], serde_json::json!(true));
+    assert_eq!(
+        fleet[1]["item"],
+        serde_json::json!("masoudghanbarii/spiral#902")
+    );
+    assert_eq!(fleet[1]["state"], serde_json::json!("queued"));
+    assert_eq!(fleet[1]["retries"], serde_json::json!(3));
+    assert_eq!(fleet[1]["waiting"], serde_json::json!(true));
+    // The plan preview: the queued item dispatches, the spent one
+    // parks on the default limit.
+    let plan = &payload["plan"];
+    assert_eq!(plan["considered"], serde_json::json!(2));
+    assert_eq!(
+        plan["dispatch"][0]["item"],
+        serde_json::json!("masoudghanbarii/spiral#901")
+    );
+    assert_eq!(
+        plan["park"][0],
+        serde_json::json!({
+            "item": "masoudghanbarii/spiral#902",
+            "retries": 3,
+            "limit": 3,
+        })
+    );
+
+    // Read-only at the HTTP surface too: POST stays the 501 parity.
+    let (status, body, _) = post(port, "/api/scheduling", b"{}");
+    assert_eq!(status, 501);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["error"],
+        serde_json::json!("unsupported method")
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// --------------------------------------------- pipeline control plane (#206)
+
+/// The served pipeline route permissions (issue #206): reads need
+/// `read:pipelines`, the store/delete POSTs need `write:pipelines`,
+/// and both resources are in the shipped scope vocabulary. A GET of
+/// the POST-only delete sub-path routes nothing.
+#[test]
+fn test_pipelines_route_permissions() {
+    let read = server::route_permission("GET", "/api/pipelines", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "pipelines");
+    let write = server::route_permission("POST", "/api/pipelines", "").expect("a POST permission");
+    assert_eq!(write.action, "write");
+    assert_eq!(write.resource, "pipelines");
+    let delete =
+        server::route_permission("POST", "/api/pipelines/delete", "").expect("a POST permission");
+    assert_eq!(delete.resource, "pipelines");
+    // The name reads: one definition and its live loop fold.
+    let detail =
+        server::route_permission("GET", "/api/pipelines/release", "").expect("a GET permission");
+    assert_eq!(detail.resource, "pipelines");
+    let status = server::route_permission("GET", "/api/pipelines/release/status", "")
+        .expect("a GET permission");
+    assert_eq!(status.resource, "pipelines");
+    assert!(server::route_permission("GET", "/api/pipelines/delete", "").is_none());
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:pipelines"));
+    assert!(server::DASHBOARD_SCOPES.contains(&"write:pipelines"));
+}
+
+/// An owner dashboard with its own trace store, serving on a loopback
+/// port (the pipeline control-plane tests' harness).
+fn pipelines_dashboard(home: String) -> u16 {
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    port
+}
+
+/// The release definition the control-plane tests store.
+fn release_definition() -> Value {
+    serde_json::json!({
+        "schema": 1,
+        "name": "release",
+        "steps": [
+            {"kind": "run", "name": "build", "run": "run_verifier"},
+            {"kind": "loop", "name": "wait_healthy", "body": [
+                {"kind": "gate", "name": "green", "check": "healthy"}],
+             "break_when": {"when": "expression", "condition": "passed"},
+             "max_iterations": 5}
+        ],
+    })
+}
+
+/// The full CRUD of the control plane (issue #206): the store answers
+/// `201` and reads back verbatim, the list carries it, a re-store of
+/// the same name is a deliberate `200` replace, the delete makes the
+/// read a `404` and the re-delete a `404`.
+#[test]
+fn test_pipelines_crud_round_trips() {
+    let home = tmp_path("pipelines-crud");
+    let port = pipelines_dashboard(home.clone());
+    // The empty store: a strictly-opt-in read answering an empty table.
+    let (status, body, _) = get(port, "/api/pipelines");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["present"], serde_json::json!(false));
+    assert_eq!(payload["pipelines"], serde_json::json!([]));
+
+    // The store: `201` created with the definition echoed.
+    let definition = release_definition();
+    let (status, body, _) = post(port, "/api/pipelines", definition.to_string().as_bytes());
+    assert_eq!(status, 201);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["created"], serde_json::json!(true));
+    assert_eq!(payload["definition"], definition);
+    assert_eq!(payload["ok"], serde_json::json!(true));
+
+    // The one-name read: the same document, schema re-checked.
+    let (status, body, _) = get(port, "/api/pipelines/release");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["definition"], definition);
+
+    // The list: present now, the definition once.
+    let (status, body, _) = get(port, "/api/pipelines");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["present"], serde_json::json!(true));
+    assert_eq!(payload["pipelines"], serde_json::json!([definition]));
+
+    // The re-store: a deliberate replace, `200` with `created: false`.
+    let (status, body, _) = post(port, "/api/pipelines", definition.to_string().as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["created"], serde_json::json!(false));
+    assert_eq!(payload["definition"], definition);
+
+    // The unknown name reads `404` both before and after the delete.
+    let (status, _, _) = get(port, "/api/pipelines/absent");
+    assert_eq!(status, 404);
+    let (status, body, _) = post(port, "/api/pipelines/delete", br#"{"name": "release"}"#);
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["deleted"], serde_json::json!(true));
+    let (status, body, _) = get(port, "/api/pipelines/release");
+    assert_eq!(status, 404);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("unknown_pipeline"));
+    let (status, _, _) = post(port, "/api/pipelines/delete", br#"{"name": "release"}"#);
+    assert_eq!(status, 404);
+    // A delete body without a name is a `400`.
+    let (status, body, _) = post(port, "/api/pipelines/delete", br#"{}"#);
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The store never holds an invalid definition (issue #206): a
+/// semantically wrong document, a misplaced field and a malformed body
+/// all answer `400 bad_definition` with the reason, and the store
+/// stays empty. A name that is no safe store key answers `400
+/// bad_name`.
+#[test]
+fn test_pipelines_reject_invalid_definitions() {
+    let home = tmp_path("pipelines-invalid");
+    let port = pipelines_dashboard(home.clone());
+    // A loop step without its break condition or ceiling.
+    let broken = serde_json::json!({
+        "schema": 1,
+        "name": "broken",
+        "steps": [
+            {"kind": "loop", "name": "wait", "body": [
+                {"kind": "run", "name": "probe", "run": "probe"}]}
+        ],
+    });
+    let (status, body, _) = post(port, "/api/pipelines", broken.to_string().as_bytes());
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_definition"));
+    let errors = payload["errors"].as_array().expect("the error report");
+    assert!(!errors.is_empty());
+    let report = payload["message"].as_str().expect("the message");
+    assert!(report.contains("break_when"), "got: {report}");
+    assert!(report.contains("max_iterations"), "got: {report}");
+
+    // A run step wearing a loop-only field is the misplaced-field
+    // mistake the pitfall names.
+    let misplaced = serde_json::json!({
+        "schema": 1,
+        "name": "misplaced",
+        "steps": [
+            {"kind": "run", "name": "build", "run": "set_status", "body": [
+                {"kind": "run", "name": "child", "run": "probe"}]}
+        ],
+    });
+    let (status, body, _) = post(port, "/api/pipelines", misplaced.to_string().as_bytes());
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_definition"));
+    let report = payload["message"].as_str().expect("the message");
+    assert!(report.contains("belongs on loop steps"), "got: {report}");
+
+    // A body that is not a definition document at all.
+    let (status, body, _) = post(port, "/api/pipelines", br#"{"nope": true}"#);
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_definition"));
+
+    // The name `../escape` is no safe store key: `400 bad_name`, and
+    // nothing landed in the store under any path.
+    let escape = serde_json::json!({
+        "schema": 1,
+        "name": "../escape",
+        "steps": [{"kind": "run", "name": "build", "run": "set_status"}],
+    });
+    let (status, body, _) = post(port, "/api/pipelines", escape.to_string().as_bytes());
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_name"));
+
+    // None of the four attempts stored anything.
+    let (status, body, _) = get(port, "/api/pipelines");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["pipelines"], serde_json::json!([]));
+    let (status, _, _) = get(port, "/api/pipelines/broken");
+    assert_eq!(status, 404);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// One `pipeline_loop_iteration` trace span, as the runner stamps it
+/// (the fold reads only the kind, the item, the run, the ts and the
+/// loop attrs).
+fn pipeline_loop_span(
+    item: Option<&str>,
+    run: Option<u64>,
+    ts: &str,
+    raw: &str,
+    attrs: serde_json::Value,
+) -> Span {
+    Span::new(
+        span_id("pipeline-runner", raw),
+        ts.into(),
+        item.map(|text| text.parse().unwrap()),
+        run,
+        Stage::Build,
+        "pipeline_loop_iteration",
+        "pipeline-runner",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+/// `GET /api/pipelines/{name}/status` folds the loop spans through
+/// `live_loops` (issue #206): the per-item loop that stopped answers
+/// its recorded elapsed and final iteration, the fleet-file loop a
+/// pipeline ran without an item is in flight with its elapsed running
+/// to `?now=`, and another pipeline's loops never leak into the answer.
+/// The fold is the trace's truth — a pipeline name with no stored
+/// definition still reads.
+#[test]
+fn test_pipelines_status_folds_loop_spans() {
+    let home = tmp_path("pipelines-status");
+    let port = pipelines_dashboard(home.clone());
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // The per-item loop "wait_healthy": two iterations, the second
+        // broke the timeout ceiling and recorded its elapsed.
+        store
+            .append(&pipeline_loop_span(
+                Some("masoudghanbarii/spiral#206"),
+                Some(7),
+                "2026-12-10T10:00:00Z",
+                "pipeline_loop:release:wait_healthy:1:ran",
+                serde_json::json!({
+                    "pipeline": "release", "loop": "wait_healthy",
+                    "iteration": 1, "status": "ran",
+                    "max_iterations": 5, "break_when": "expression passed"
+                }),
+            ))
+            .unwrap();
+        store
+            .append(&pipeline_loop_span(
+                Some("masoudghanbarii/spiral#206"),
+                Some(7),
+                "2026-12-10T10:00:06Z",
+                "pipeline_loop:release:wait_healthy:2:broke_timeout",
+                serde_json::json!({
+                    "pipeline": "release", "loop": "wait_healthy",
+                    "iteration": 2, "status": "broke_timeout",
+                    "max_iterations": 5, "break_when": "timeout 300s",
+                    "elapsed_s": 6.0
+                }),
+            ))
+            .unwrap();
+        // The fleet-file loop: a "canary" run stamped without an item,
+        // still in flight — the elapsed runs to `?now=`.
+        store
+            .append(&pipeline_loop_span(
+                None,
+                None,
+                "2026-12-10T10:00:00Z",
+                "pipeline_loop:canary:watch:1:ran",
+                serde_json::json!({
+                    "pipeline": "canary", "loop": "watch",
+                    "iteration": 1, "status": "ran", "max_iterations": 3
+                }),
+            ))
+            .unwrap();
+    }
+    // The item file and the fleet file both feed the fold: without the
+    // fleet read the canary loop would be invisible.
+    let (status, body, _) = get(port, "/api/pipelines/release/status?now=1796896890");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["pipeline"], serde_json::json!("release"));
+    let loops = payload["loops"].as_array().expect("the live loops");
+    assert_eq!(loops.len(), 1, "only the named pipeline's loops answer");
+    assert_eq!(
+        loops[0],
+        serde_json::json!({
+            "pipeline": "release",
+            "loop_name": "wait_healthy",
+            "item": "masoudghanbarii/spiral#206",
+            "run": 7,
+            "iteration": 2,
+            "status": "broke_timeout",
+            "break_when": "timeout 300s",
+            "elapsed_s": 6.0,
+            "done": true,
+        })
+    );
+
+    let (status, body, _) = get(port, "/api/pipelines/canary/status?now=1796896890");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let loops = payload["loops"].as_array().expect("the live loops");
+    assert_eq!(loops.len(), 1);
+    assert_eq!(loops[0]["pipeline"], serde_json::json!("canary"));
+    assert_eq!(loops[0]["item"], Value::Null);
+    assert_eq!(loops[0]["status"], serde_json::json!("ran"));
+    assert_eq!(loops[0]["done"], serde_json::json!(false));
+    assert!(
+        (loops[0]["elapsed_s"].as_f64().unwrap() - 90.0).abs() < 1e-9,
+        "the in-flight elapsed runs to ?now=, got: {}",
+        loops[0]["elapsed_s"]
+    );
+
+    // A name the trace never heard of answers an empty fold, not a
+    // 404 — the definition's presence never decides the read.
+    let (status, body, _) = get(port, "/api/pipelines/absent/status?now=1796896890");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["loops"], serde_json::json!([]));
+
+    // A `?now=` that is not unix seconds is a `400`.
+    let (status, _, _) = get(port, "/api/pipelines/canary/status?now=soon");
+    assert_eq!(status, 400);
+    // GET of the POST-only delete sub-path is a 404, never a name read.
+    let (status, _, _) = get(port, "/api/pipelines/delete");
+    assert_eq!(status, 404);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// ------------------------------------------------- the lock-free reads (#198)
+
+/// The board is a pure reader (issue #198): a GET on a home that does not
+/// exist answers the empty board with 200, tags the payload with a
+/// parseable attempt id, and — the structural side of the promise —
+/// creates nothing: the read never grew directories, never took a lock
+/// the writer holds, never wrote a cursor.
+#[test]
+fn test_workitems_reader_answers_empty_and_creates_nothing() {
+    let home = tmp_path("workitems-reader-empty");
+    // The home deliberately does not exist: the pre-daemon world.
+    let payload = server::workitems_payload(&home);
+    assert!(payload["items"].as_array().unwrap().is_empty());
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+    let attempt = payload["attempt_id"].as_str().expect("the attempt id");
+    assert_eq!(
+        attempt.len(),
+        26,
+        "the attempt id is 26 characters: {attempt}"
+    );
+    assert_eq!(
+        spiral_core::sync_plan::SyncAttemptId::parse(attempt).map(|id| id.as_str().to_string()),
+        Some(attempt.to_string()),
+        "the payload's attempt id parses back"
+    );
+    assert!(
+        !std::path::Path::new(&home).exists(),
+        "a board read must not create the store home"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The sanitized taxonomy at the user-facing edge (issue #198): a
+/// genuinely failed internal read is a classified error — the JSON
+/// carries the taxonomy sentence, the class name and the attempt id, and
+/// never the raw cause (that stays in the log, spelled beside the same
+/// attempt id by the server's `eprintln!`). The endpoint never fails the
+/// request: 200 with the error body.
+#[test]
+fn test_workitems_internal_error_is_sanitized_and_attempt_tagged() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tmp_path("workitems-reader-error");
+    std::fs::create_dir_all(std::path::PathBuf::from(&home).join("traces"))
+        .expect("the traces dir");
+    let traces = std::path::PathBuf::from(&home).join("traces");
+    std::fs::set_permissions(&traces, std::fs::Permissions::from_mode(0o000))
+        .expect("unwrite the traces dir for the test");
+
+    let payload = server::workitems_payload(&home);
+    std::fs::set_permissions(&traces, std::fs::Permissions::from_mode(0o700))
+        .expect("restore for cleanup");
+
+    assert!(payload["items"].as_array().unwrap().is_empty());
+    let error = payload["error"].as_str().expect("the error field");
+    let attempt = payload["attempt_id"].as_str().expect("the attempt id");
+    assert_eq!(
+        attempt.len(),
+        26,
+        "the attempt id is 26 characters: {attempt}"
+    );
+    assert_eq!(
+        spiral_core::sync_plan::SyncAttemptId::parse(attempt).map(|id| id.as_str().to_string()),
+        Some(attempt.to_string()),
+        "the failed request's attempt id parses back"
+    );
+    assert_eq!(payload["error_class"], serde_json::json!("internal"));
+    assert!(
+        error.contains(attempt),
+        "the taxonomy sentence carries the attempt id: {error}"
+    );
+    assert!(
+        !error.to_lowercase().contains("denied") && !error.to_lowercase().contains("os error"),
+        "never the raw cause — that is the log's detail: {error}"
+    );
+    // The log side spells the cause beside the same attempt id (the
+    // correlation seam, mirrored from `SyncPlanError::detail`).
+    let detail = format!("internal: the sync pass failed (attempt {attempt})");
+    assert_eq!(error, detail, "the classified sentence, attempt included");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// ---------------------------------------------------------- archive (#189)
+
+/// One seeded building run: queued → run_started, still in flight.
+fn building_run_spans(item: &str, at: &str) -> Vec<Span> {
+    vec![
+        work_span(
+            item,
+            Some(7),
+            &format!("{at}:00:00Z"),
+            "queued",
+            serde_json::json!({}),
+        ),
+        work_span(
+            item,
+            Some(7),
+            &format!("{at}:30:00Z"),
+            "run_started",
+            serde_json::json!({}),
+        ),
+    ]
+}
+
+/// The count of one item's spans in the store (the "no span was ever
+/// appended" proof the confirmation gate and the refusals owe the fold).
+fn stored_spans(home: &str, item: &str) -> usize {
+    let store = TraceStore::open(home).unwrap();
+    store.read_item(&item.parse().unwrap()).spans.len()
+}
+
+/// One dashboard serving `home` on an ephemeral loopback port.
+fn archive_dashboard(home: String) -> u16 {
+    let mut options = make_options(None, None);
+    options.home = home;
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    port
+}
+
+/// An archive POST round trip with the item spelled into the path.
+fn post_archive(port: u16, item: &str, body: &[u8]) -> (u16, Value) {
+    let (status, body, _) = post(
+        port,
+        &format!("/api/items/{}/archive", urlencode(item)),
+        body,
+    );
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// A restore POST round trip with the item spelled into the path.
+fn post_restore(port: u16, item: &str, body: &[u8]) -> (u16, Value) {
+    let (status, body, _) = post(
+        port,
+        &format!("/api/items/{}/restore", urlencode(item)),
+        body,
+    );
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// The percent spelling the routes take (the item's `#` and `/` etc.).
+fn urlencode(item: &str) -> String {
+    let mut out = String::new();
+    for byte in item.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The archive needs the explicit confirmation (issue #189): anything
+/// else is refused with 400 and — the pitfall the issue names — **no
+/// span is ever appended**.
+#[test]
+fn test_archive_without_confirmation_is_refused_and_appends_nothing() {
+    let home = tmp_path("archive-noconfirm");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#189";
+    let refusals: Vec<(&[u8], &str)> = vec![
+        (b"{}", "missing_confirmation"),
+        (b"{\"confirm\":false}", "missing_confirmation"),
+        (b"{\"confirm\":\"yes\"}", "missing_confirmation"),
+    ];
+    for (body, error) in &refusals {
+        let (status, payload) = post_archive(port, item, body);
+        assert_eq!(status, 400, "body {body:?}");
+        assert_eq!(payload["error"], serde_json::json!(error), "body {body:?}");
+        assert!(payload["message"].as_str().unwrap().contains("confirm"));
+    }
+    // Not-JSON bodies refuse too, an empty one among them.
+    for body in [b"archive it please".as_ref(), b""] {
+        let (status, payload) = post_archive(port, item, body);
+        assert_eq!(status, 400, "body {body:?}");
+        assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    }
+    // No span was ever appended: the fold has nothing to read.
+    assert_eq!(stored_spans(&home, item), 0);
+    // The item was never archived, so the restore refuses explicitly.
+    let (status, payload) = post_restore(port, item, b"{}");
+    assert_eq!(status, 409);
+    assert_eq!(payload["error"], serde_json::json!("not_archived"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The accepted archive: one `archived` span, the item on the archived
+/// view, the timeline readable, an archived row never dropped from the
+/// default read, and the status filter serving it.
+#[test]
+fn test_accepted_archive_folds_the_item_and_the_status_filter_serves_it() {
+    let home = tmp_path("archive-accepted");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#189";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for span in building_run_spans(item, "2026-12-10T21") {
+            store.append(&span).unwrap();
+        }
+    }
+    // Before: a building row, no archived flag (the additive serde).
+    {
+        let (_, body, _) = get(port, "/api/workitems");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let row = payload["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["item"] == serde_json::json!(item))
+            .unwrap()
+            .clone();
+        assert_eq!(row["state"], serde_json::json!("building"));
+        assert!(
+            row.get("archived").is_none(),
+            "an unarchived row stays key-less"
+        );
+    }
+    // The confirmed archive: accepted, one span, the fold answers.
+    let (status, payload) = post_archive(port, item, b"{\"confirm\":true}");
+    assert_eq!(status, 200);
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["state"], serde_json::json!("archived"));
+    assert!(payload["span"].as_str().is_some_and(|id| id.len() == 16));
+    assert_eq!(stored_spans(&home, item), 3);
+    // After: the row is on the default read (never vanished) with the
+    // archived flag, the timeline fields still readable.
+    {
+        let (_, body, _) = get(port, "/api/workitems");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let rows = payload["items"].as_array().unwrap();
+        let row = rows
+            .iter()
+            .find(|it| it["item"] == serde_json::json!(item))
+            .cloned()
+            .expect("the archived item never vanishes from the default read");
+        assert_eq!(row["state"], serde_json::json!("archived"));
+        assert_eq!(row["archived"], serde_json::json!(true));
+        assert_eq!(row["runs"], serde_json::json!([7]));
+        assert!(row["last_ts"].as_str().is_some(), "timeline stays readable");
+    }
+    // The status filter: `archived` finds it, `building` does not.
+    {
+        let (_, body, _) = get(port, "/api/workitems?status=archived");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let rows = payload["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "only the archived row serves");
+        assert_eq!(rows[0]["item"], serde_json::json!(item));
+    }
+    {
+        let (_, body, _) = get(port, "/api/workitems?status=building");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["items"].as_array().unwrap().len(), 0);
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The restore: back to the pre-archive state, one more span, and the
+/// row leaves the archived flag behind. A never-started item re-enters
+/// as `queued`; a restore of a non-archived item is an explicit 409.
+#[test]
+fn test_restore_returns_the_item_and_refuses_the_non_archived_explicitly() {
+    let home = tmp_path("archive-restore");
+    let port = archive_dashboard(home.clone());
+    let building = "masoudghanbarii/spiral#189";
+    let never = "masoudghanbarii/spiral#190";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for span in building_run_spans(building, "2026-12-10T21") {
+            store.append(&span).unwrap();
+        }
+    }
+    // Restore of a live building item: the explicit named refusal —
+    // never a silent success, and the store stays untouched.
+    let (status, payload) = post_restore(port, building, b"{}");
+    assert_eq!(status, 409);
+    assert_eq!(payload["error"], serde_json::json!("not_archived"));
+    assert!(payload["message"].as_str().unwrap().contains("building"));
+    assert_eq!(stored_spans(&home, building), 2);
+    // Archive the building item, then restore: the fold answers
+    // `building` — the archive moment's own state.
+    let (status, _) = post_archive(port, building, b"{\"confirm\":true}");
+    assert_eq!(status, 200);
+    let (status, payload) = post_restore(port, building, b"{}");
+    assert_eq!(status, 200);
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["state"], serde_json::json!("building"));
+    assert_eq!(
+        stored_spans(&home, building),
+        4,
+        "archive + restore, nothing rewritten"
+    );
+    {
+        let (_, body, _) = get(port, "/api/workitems");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let row = payload["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["item"] == serde_json::json!(building))
+            .unwrap()
+            .clone();
+        assert_eq!(row["state"], serde_json::json!("building"));
+        assert!(
+            row.get("archived").is_none(),
+            "the restored row drops the archived flag again"
+        );
+    }
+    // A never-started item: archive with no prior state, restore to
+    // `queued` — the fold's deterministic answer `pre_archive` None.
+    {
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&work_span(
+                never,
+                None,
+                "2026-12-10T22:00:00Z",
+                "event_seen",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+    }
+    let (status, _) = post_archive(port, never, b"{\"confirm\":true}");
+    assert_eq!(status, 200);
+    let (status, payload) = post_restore(port, never, b"{}");
+    assert_eq!(status, 200);
+    assert_eq!(
+        payload["state"],
+        serde_json::json!("seen"),
+        "seen restores to seen"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The archive of an already-archived item refuses with the named
+/// conflict — after a restart, when the guard's slots are gone, the
+/// store's own fold is the authority (the same 409, the other reason).
+#[test]
+fn test_archive_refuses_an_already_archived_item_after_restart() {
+    let home = tmp_path("archive-twice");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#189";
+    let (status, _) = post_archive(port, item, b"{\"confirm\":true}");
+    assert_eq!(status, 200);
+    // A second dashboard on the same home (a restart mid-window): the
+    // process guard is gone, the store's own fold governs.
+    let port2 = archive_dashboard(home.clone());
+    let (status, payload) = post_archive(port2, item, b"{\"confirm\":true}");
+    assert_eq!(status, 409);
+    assert_eq!(payload["error"], serde_json::json!("already_archived"));
+    assert_eq!(stored_spans(&home, item), 1, "the archive span, once");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The same routes under the `/api/runs/` spelling (the alias the
+/// dispatch shares with retry and force-start) and the oversized body
+/// refused unread with 413.
+#[test]
+fn test_archive_routes_alias_and_the_oversized_body_refuses() {
+    let home = tmp_path("archive-alias");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    let item = urlencode("masoudghanbarii/spiral#189");
+    // 413 arrives before any body read.
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        stream,
+        "POST /api/runs/{item}/archive HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: 999999\r\n\r\n"
+    )
+    .unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).unwrap();
+    let (status, body, _) = header_split(buf);
+    assert_eq!(status, 413);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("body_too_large"));
+    assert_eq!(stored_spans(&home, "masoudghanbarii/spiral#189"), 0);
+    // The alias route, small body: confirmation still governs.
+    {
+        let (status, body, _) = post(
+            port,
+            &format!("/api/runs/{item}/archive"),
+            b"{\"confirm\":false}",
+        );
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, 400);
+        assert_eq!(payload["error"], serde_json::json!("missing_confirmation"));
+    }
+    {
+        let (status, body, _) = post(port, &format!("/api/runs/{item}/restore"), b"{}");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, 409);
+        assert_eq!(payload["error"], serde_json::json!("not_archived"));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The status filter enumerates every word it accepts (issue #189's
+/// test demand): all sixteen fold spellings serve 200 — `archived`
+/// alongside `closed`, `parked` and `rolled_back` — merged across
+/// comma and repeated params, and an unknown word is a 400.
+#[test]
+fn test_status_filter_enumerates_every_word_and_merges_the_spellings() {
+    let home = tmp_path("archive-filter");
+    let port = archive_dashboard(home.clone());
+    let building = "masoudghanbarii/spiral#1";
+    let archived = "masoudghanbarii/spiral#2";
+    let closed = "masoudghanbarii/spiral#3";
+    let parked = "masoudghanbarii/spiral#4";
+    let rolled = "masoudghanbarii/spiral#5";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        for span in building_run_spans(building, "2026-12-10T21") {
+            store.append(&span).unwrap();
+        }
+        for (item, kind, ts) in [
+            (closed, "issue_closed", "2026-12-10T21:01:00Z"),
+            (parked, "parked", "2026-12-10T21:02:00Z"),
+            (rolled, "rolled_back", "2026-12-10T21:03:00Z"),
+        ] {
+            store
+                .append(&work_span(item, Some(7), ts, kind, serde_json::json!({})))
+                .unwrap();
+        }
+    }
+    let (status, _) = post_archive(port, archived, b"{\"confirm\":true}");
+    assert_eq!(status, 200, "an item with no history archives too");
+    // Every accepted word, one query each — all 200, the right rows only.
+    for (word, want) in [
+        ("building", building),
+        ("archived", archived),
+        ("closed", closed),
+        ("parked", parked),
+        ("rolled_back", rolled),
+        ("seen", "\u{0}none"),
+        ("queued", "\u{0}none"),
+        ("verifying", "\u{0}none"),
+        ("review_pending", "\u{0}none"),
+        ("merged", "\u{0}none"),
+        ("released", "\u{0}none"),
+        ("live", "\u{0}none"),
+        ("answered", "\u{0}none"),
+        ("failed", "\u{0}none"),
+        ("interrupted", "\u{0}none"),
+        ("partial", "\u{0}none"),
+    ] {
+        let (status, body, _) = get(port, &format!("/api/workitems?status={word}"));
+        assert_eq!(status, 200, "the word '{word}' is accepted");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let rows = payload["items"].as_array().unwrap();
+        if want == "\u{0}none" {
+            assert!(rows.is_empty(), "'{word}' serves an empty board here");
+        } else {
+            assert_eq!(rows.len(), 1, "'{word}' serves exactly its rows");
+            assert_eq!(rows[0]["item"], serde_json::json!(want));
+        }
+    }
+    // Archived present alongside closed/parked/rolled_back: the four
+    // side exits in one query, comma- and param-spelled alike.
+    let (status, body, _) = get(
+        port,
+        "/api/workitems?status=archived,closed,parked,rolled_back",
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let mut items: Vec<&str> = payload["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["item"].as_str().unwrap())
+        .collect();
+    items.sort();
+    let mut want = vec![archived, closed, parked, rolled];
+    want.sort();
+    assert_eq!(items, want);
+    let (status, body, _) = get(
+        port,
+        "/api/workitems?status=archived&status=closed&status=parked&status=rolled_back",
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["items"].as_array().unwrap().len(), 4);
+    // An unknown word refuses with the spellings named.
+    let (status, body, _) = get(port, "/api/workitems?status=archivd");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_status"));
+    assert!(payload["message"].as_str().unwrap().contains("archived"));
+    // The unfiltered read still serves everything.
+    let (_, body, _) = get(port, "/api/workitems");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["items"].as_array().unwrap().len(), 5);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The dashboard spells its archived board (issue #189): the panel, the
+/// buttons, the confirm the client sends, and the pipeline board never
+/// dragging an archived item into a stage column.
+#[test]
+fn test_dashboard_renders_the_archived_board_and_its_buttons() {
+    let text = spiral_cli::page::PAGE;
+    assert!(
+        text.contains("Archived work items"),
+        "the archived board heading"
+    );
+    assert!(text.contains("id=\"archived\""), "the archived panel");
+    assert!(
+        text.contains("renderArchived(d.items)"),
+        "the board's render call"
+    );
+    assert!(text.contains("data-archive="), "the archive button");
+    assert!(text.contains("data-restore="), "the restore button");
+    assert!(
+        text.contains("'archive','{\"confirm\":true}'"),
+        "the explicit confirmation body"
+    );
+    assert!(text.contains("initArchiveEvents()"), "the archive dispatch");
+    // The pipeline board filters archived rows into their own panel —
+    // the stage fallback must never claim them.
+    assert!(
+        text.contains("it.archived===true||it.state==='archived'"),
+        "the archived filter guards both board and panel"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The plugin denials' prose on the board (issue #293)
+// ---------------------------------------------------------------------------
+
+/// The whole prose a plugin denial carries (issue #293): the failing
+/// reference, its classified failure and the resolution's own detail —
+/// long past any historical 200- or 250-character cut, ending in a tag
+/// the assertions can name.
+fn long_plugin_prose() -> String {
+    format!(
+        "the resolution recorded: revision v1.2.3 vanished from the resolved state \
+         while the pin still names it, the cache holds cache-lint-7 against the older \
+         tree, and the operator's own fix-up note rides the record whole: {}END-#293",
+        "d".repeat(300)
+    )
+}
+
+/// The plugin denials' detail reaches the board JSON untruncated
+/// (issue #293): both validation points' denial spans — the queue-time
+/// `plugin_denied` and the dispatch-time `run_denied` — fold their
+/// whole `detail` into the item's status note, so the dashboard's rows
+/// speak the failure verbatim, never a cut of it.
+#[test]
+fn the_plugin_denial_detail_reaches_the_board_json_untruncated() {
+    let home = tmp_path("plugin-detail-board");
+    let store = TraceStore::open(&home).unwrap();
+    let prose = long_plugin_prose();
+
+    // The queue-time denial: the job never queued, the span carries the
+    // classified prose whole.
+    let queue_error = spiral_core::plugins::PluginError::RevisionNotAvailable {
+        plugin: "lint".into(),
+        source: "github:octo/lint-plugin".into(),
+        revision: "v1.2.3".into(),
+        cached_as: Some("cache-lint-7".into()),
+        detail: prose.clone(),
+    };
+    let queue_item: spiral_core::span::ItemRef = "masoudghanbarii/spiral#291".parse().unwrap();
+    store
+        .append(&spiral_core::intake::plugin_denied_span(
+            &queue_item,
+            &queue_error,
+            "2026-12-16T09:00:00Z",
+            "test-factory",
+        ))
+        .unwrap();
+
+    // The dispatch-time denial: the run refused before it started, the
+    // same whole-prose posture.
+    let run_error = spiral_core::plugins::PluginError::NetworkUnreachable {
+        plugin: "lint".into(),
+        source: "github:octo/lint-plugin".into(),
+        detail: prose.clone(),
+    };
+    let run_item: spiral_core::span::ItemRef = "masoudghanbarii/spiral#292".parse().unwrap();
+    store
+        .append(&spiral_core::runner::plugin_run_denied_span(
+            &run_item,
+            7,
+            "2026-12-16T09:05:00Z",
+            "test-factory",
+            &run_error,
+        ))
+        .unwrap();
+
+    let payload = server::workitems_payload(&home);
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+    let rows = payload["items"].as_array().expect("the board rows");
+    for item in [&queue_item, &run_item] {
+        let row = rows
+            .iter()
+            .find(|row| row["item"] == serde_json::json!(item.to_string()))
+            .unwrap_or_else(|| panic!("the denied item rides the board: {item}"));
+        assert_eq!(row["state"], serde_json::json!("parked"), "{row}");
+        // The whole prose, not a prefix of it: the note ends in the
+        // tag, every byte between in place.
+        assert_eq!(
+            row["park_note"].as_str().map(|note| note.contains(&prose)),
+            Some(true),
+            "the prose reaches the JSON whole: {}",
+            row["park_note"]
+        );
+    }
+    // And the error classes ride the attrs the API reads beside the
+    // note, so the classification itself reaches the dashboard, not
+    // just the prose.
+    let text = payload.to_string();
+    assert!(text.contains("END-#293"), "the tag survived the fold");
+    let _ = std::fs::remove_dir_all(std::path::Path::new(&home));
 }

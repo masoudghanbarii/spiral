@@ -83,11 +83,13 @@ pub fn run(flags: &[String]) -> i32 {
         }
     };
 
-    // The items to score: the one asked for, or every item of the store.
-    let items = match item {
-        Some(item) => vec![item],
-        None => match store.list_items() {
-            Ok(items) => items,
+    // The items to score with their spans: the one asked for (one read,
+    // unchanged), or the whole store in one bulk fetch (issue #179 — the
+    // fleet listing never queries per item).
+    let items: Vec<(ItemRef, Vec<Span>)> = match item {
+        Some(item) => vec![(item.clone(), store.read_item(&item).spans)],
+        None => match store.read_all_items() {
+            Ok(batch) => batch.into_spans().0.into_iter().collect(),
             Err(e) => {
                 eprintln!("spiral score: could not list the trace store: {e}");
                 return 1;
@@ -95,9 +97,8 @@ pub fn run(flags: &[String]) -> i32 {
         },
     };
 
-    for item in items {
-        let trace = store.read_item(&item);
-        for mut card in scorecards(&trace.spans) {
+    for (item, spans) in items {
+        for mut card in scorecards(&spans) {
             // The store file's item ref is authoritative (the spans of a
             // run may include runless ones that carry no ref).
             if card.item.is_none() {

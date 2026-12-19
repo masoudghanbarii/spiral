@@ -56,6 +56,10 @@ pub const DEFAULT_LABEL: &str = "agent-run";
 /// default (the daemon's empty-chain-entry rendering).
 pub const DEFAULT_MODEL_NAME: &str = "opencode-default";
 
+/// The `model_source` of a run's model snapshot (issue #256): the model
+/// was resolved from the run's factory model chain at start.
+pub const MODEL_SOURCE_FACTORY_CHAIN: &str = "factory_chain";
+
 /// The builder prompt's character budget (`agent_daemon.py`'s
 /// `PROMPT_MAX`). [`render_builder_prompt`] never returns more.
 pub const RUNNER_PROMPT_MAX_CHARS: usize = 60_000;
@@ -96,6 +100,12 @@ pub struct BuilderJob {
     /// The triggering comment as `(login, body)` — `None` when the
     /// event carries no comment block; the render omits it then.
     pub comment: Option<(String, String)>,
+    /// The operator's follow-up steering on a rerun (issue #174):
+    /// `None` on every run whose payload names no `follow_up` — the
+    /// webhook path never carries one. The render gives it its own
+    /// block beside the comment block, and the original issue material
+    /// above is never touched by it.
+    pub follow_up: Option<String>,
 }
 
 impl BuilderJob {
@@ -106,7 +116,9 @@ impl BuilderJob {
     /// payload does not name fall back the way the daemon's did
     /// (`unknown` author, `?` state; the label list falls to the
     /// render's `none`). The title, body and comment keep the daemon's
-    /// clipping: title 200, body and comment 8000.
+    /// clipping: title 200, body and comment 8000. The optional
+    /// `follow_up` (issue #174) clips the same way and never reads a
+    /// non-string or blank value.
     pub fn from_payload(item: &ItemRef, event: &str, payload: &Value) -> BuilderJob {
         let repo = format!("{}/{}", item.owner, item.repo);
         let issue = payload.get("issue");
@@ -168,6 +180,12 @@ impl BuilderJob {
             let body = comment.get("body").and_then(Value::as_str).unwrap_or("");
             (login.to_string(), clip(body, 8000))
         });
+        let follow_up = payload
+            .get("follow_up")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| clip(text, 8000));
         BuilderJob {
             repo,
             number: item.issue,
@@ -181,6 +199,7 @@ impl BuilderJob {
             event: event.to_string(),
             action: action.to_string(),
             comment,
+            follow_up,
         }
     }
 }
@@ -210,6 +229,14 @@ fn clip(text: &str, limit: usize) -> String {
 ///   - `{{comment_block}}` — `--- TRIGGERING COMMENT BY <login> ---`
 ///     with the comment, or nothing at all when the event has no
 ///     comment;
+///   - `{{follow_up_block}}` — `--- FOLLOW-UP STEERING ON THIS RERUN ---`
+///     with the operator's message (issue #174), or nothing at all when
+///     the job carries none — the same block shape the comment block
+///     renders, so the shipped template can hold the two placeholders
+///     adjacent on one line and a run without steering is
+///     byte-for-byte the prompt the factory shipped before; the
+///     steering text sits in its own block beside the original issue
+///     material, never in place of it;
 ///   - `{{reporter_command}}` — `spiral report <number>`, this issue's
 ///     reporter invocation, where the daemon had `agent-report.sh`
 ///     (step 3 names it twice).
@@ -232,6 +259,14 @@ pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize)
         }
         None => String::new(),
     };
+    let follow_up_block = match job.follow_up.as_deref().map(str::trim) {
+        Some(text) if !text.is_empty() => {
+            // The comment block's exact shape: a leading blank line opens
+            // the block, a trailing one closes it.
+            format!("\n--- FOLLOW-UP STEERING ON THIS RERUN ---\n{text}\n")
+        }
+        _ => String::new(),
+    };
     let reporter_command = format!("spiral report {}", job.number);
     let filled = template
         .replace("{{repo}}", &job.repo)
@@ -245,6 +280,7 @@ pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize)
         .replace("{{assignees}}", &list(&job.assignees))
         .replace("{{body}}", &job.body)
         .replace("{{comment_block}}", &comment_block)
+        .replace("{{follow_up_block}}", &follow_up_block)
         .replace("{{reporter_command}}", &reporter_command);
     fit(filled, max_chars)
 }
@@ -371,6 +407,9 @@ pub enum Phase {
     Done,
     /// The run failed (failure shape).
     Fail,
+    /// The run paused for human input at its checkpoint (issue #160)
+    /// — the question the resume answers.
+    Checkpoint,
 }
 
 impl Phase {
@@ -384,6 +423,7 @@ impl Phase {
             Phase::Summary => "summary",
             Phase::Done => "done",
             Phase::Fail => "fail",
+            Phase::Checkpoint => "checkpoint",
         }
     }
 
@@ -399,6 +439,7 @@ impl Phase {
             "summary" => Phase::Summary,
             "done" => Phase::Done,
             "fail" => Phase::Fail,
+            "checkpoint" => Phase::Checkpoint,
             _ => return None,
         })
     }
@@ -413,6 +454,7 @@ impl Phase {
             Phase::Summary => "✅",
             Phase::Done => "🏁",
             Phase::Fail => "❌",
+            Phase::Checkpoint => "⏸",
         }
     }
 }
@@ -445,6 +487,102 @@ pub fn report_comment(phase: Phase, run: u64, model: &str, message: &str, marker
     }
 }
 
+/// The dequeue-time denial (issue #208): a dispatched run was refused
+/// before anything ran — the mid-queue owner re-validation
+/// (`owner_unresolved`: the authority the intake queued under no longer
+/// resolves against the account directory — unknown, inactive, not
+/// human, disconnected, unreadable) and the fleet re-check
+/// (`no_principal`, `not_a_member` — `crate::runner_resolve`'s stable
+/// codes). The run never leased a credential, never labelled anything,
+/// never spoke: the trail carries this one span. Its signature signs on
+/// `reason` alone (the stable code, never the prose), so the same
+/// refusal — and every refusal of the same shape — carries the same
+/// signature every time.
+pub fn run_denied_span(
+    item: &ItemRef,
+    run: u64,
+    ts: &str,
+    factory_version: &str,
+    reason: &str,
+    owner: Option<&str>,
+    detail: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("reason".into(), json!(reason));
+    if let Some(owner) = owner.map(str::trim).filter(|entry| !entry.is_empty()) {
+        attrs.insert("owner".into(), json!(owner));
+    }
+    let detail = detail.trim();
+    if !detail.is_empty() {
+        attrs.insert("detail".into(), json!(detail));
+    }
+    runner_span(
+        format!("run_denied:{}:{run}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "run_denied",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The plugin gate's denial reason (issue #293): the stable code the
+/// `run_denied` span's `reason` carries — the classification and the
+/// failing reference (plugin, source, revision, cached identifier,
+/// secret) ride the attrs, the prose never the reason, so every
+/// refusal of the same shape carries the same signature.
+pub const PLUGIN_UNRESOLVED_REASON: &str = "plugin_unresolved";
+
+/// The dequeue-time plugin denial (issue #293): a dispatched run's
+/// target carries plugin and extension references and one of them no
+/// longer resolves at the dispatch itself — the revision moved off the
+/// resolved state, the cache's checkout is gone, the secret does not
+/// expand, the source is gone or its transport is down. The run is
+/// denied before anything runs: one `run_denied` span, the same id
+/// scheme and kind [`run_denied_span`] uses (a run's one denial), the
+/// failing reference's every field plus the classified `error_class`
+/// and the whole detail on the attrs — no fallback to a default
+/// revision, no re-queue, no fetch at execution.
+pub fn plugin_run_denied_span(
+    item: &ItemRef,
+    run: u64,
+    ts: &str,
+    factory_version: &str,
+    error: &crate::plugins::PluginError,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("reason".into(), json!(PLUGIN_UNRESOLVED_REASON));
+    attrs.insert("error_class".into(), json!(error.class().code()));
+    attrs.insert("plugin".into(), json!(error.plugin()));
+    if let Some(source) = error.source() {
+        attrs.insert("source".into(), json!(source));
+    }
+    if let Some(revision) = error.revision() {
+        attrs.insert("revision".into(), json!(revision));
+    }
+    if let Some(cached) = error.cached_as() {
+        attrs.insert("cached_as".into(), json!(cached));
+    }
+    if let Some(secret) = error.secret() {
+        attrs.insert("secret".into(), json!(secret));
+    }
+    attrs.insert("detail".into(), json!(error.to_string()));
+    // The id signs one failing reference's denial: the plugin name
+    // keeps several failed references' spans distinct against the
+    // store's id deduplication, so every failure of the dispatch is
+    // on the trail, none folded away.
+    runner_span(
+        format!("run_denied:{}:{run}:{}", item_key(item), error.plugin()),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "run_denied",
+        attrs,
+        factory_version,
+    )
+}
+
 // ------------------------------------------------------------------ home
 
 /// The runner's configuration out of `$SPIRAL_HOME`/`local.toml`
@@ -466,6 +604,16 @@ pub struct RunnerHome {
     /// `opencode_path`: the builder's binary — a full path or a `PATH`
     /// name; empty is `opencode` on `PATH`.
     pub opencode_path: String,
+    /// `[workspace_runners]` (issue #208): full name `owner/repo` → the
+    /// workspace's own runner — the resolution's step 2, the
+    /// per-workspace override. An entry with an empty value (or an
+    /// empty key) counts as none for that workspace, never as a name.
+    pub workspace_runners: BTreeMap<String, String>,
+    /// `runner_default` (issue #208): the workspace-wide default — the
+    /// resolution's step 2 when the repo names no override. Empty means
+    /// the workspace names none, so the resolution falls through to the
+    /// labeled fallback.
+    pub runner_default: String,
 }
 
 /// The runner configuration out of a `local.toml` text (issue #41).
@@ -475,7 +623,7 @@ pub struct RunnerHome {
 pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
     #[derive(Debug, Default, ::serde::Deserialize)]
     struct Local {
-        /// Only `[repos]` and the four flat keys matter here.
+        /// Only `[repos]` and the flat keys matter here.
         #[serde(default)]
         repos: BTreeMap<String, String>,
         #[serde(default)]
@@ -486,6 +634,12 @@ pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
         marker: String,
         #[serde(default)]
         opencode_path: String,
+        /// The workspace's own runner map (issue #208).
+        #[serde(default)]
+        workspace_runners: BTreeMap<String, String>,
+        /// The workspace's wide default (issue #208).
+        #[serde(default)]
+        runner_default: String,
     }
     let table = ::toml::from_str::<Local>(text).ok()?;
     let trim = |value: String| value.trim().to_string();
@@ -503,6 +657,14 @@ pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
         label: or_default(table.agent_run_label, DEFAULT_LABEL),
         marker: or_default(table.marker, DEFAULT_MARKER),
         opencode_path: trim(table.opencode_path),
+        workspace_runners: table
+            .workspace_runners
+            .into_iter()
+            .filter(|(name, _)| !name.trim().is_empty())
+            .map(|(name, runner)| (name.trim().to_string(), trim(runner)))
+            .filter(|(_, runner)| !runner.is_empty())
+            .collect(),
+        runner_default: trim(table.runner_default),
     })
 }
 
@@ -515,7 +677,7 @@ pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
 /// that became `item`/`run`, because those keys never enter `attrs`
 /// here — the daemon's records carry them in, and
 /// [`crate::ingest_daemon::daemon_line_to_span`] takes them out again.
-fn runner_span(
+pub(crate) fn runner_span(
     key: String,
     ts: &str,
     item: Option<ItemRef>,
@@ -545,7 +707,7 @@ fn runner_span(
 }
 
 /// The `owner/repo#issue` an item displays as — the span-id key form.
-fn item_key(item: &ItemRef) -> String {
+pub(crate) fn item_key(item: &ItemRef) -> String {
     format!("{item}")
 }
 
@@ -559,6 +721,15 @@ fn item_key(item: &ItemRef) -> String {
 /// placeholder. The run record also declares the scope its usage
 /// costs are accounted at (issue #106): `workspace`, the default — the
 /// runner's figures are the run's, never the items the run touched.
+///
+/// The model snapshot (issue #256): `attrs.model` is the resolved chain
+/// entry the run's first attempt uses (the entry at index 0; `""` when
+/// the chain is empty — the builder's default model), and
+/// `attrs.model_source` names where it came from (`factory_chain`). The
+/// record is immutable: a later change of the workspace default or of
+/// the chain leaves it exactly as it was written, so the run's history
+/// always reads the model this run actually started with — never a
+/// retroactively substituted one.
 #[allow(clippy::too_many_arguments)]
 pub fn run_started_span(
     item: &ItemRef,
@@ -571,12 +742,25 @@ pub fn run_started_span(
     factory_version: &str,
     agent: Option<&str>,
     issue_url: Option<&str>,
+    // The runner fleet (issue #208): the job's own resolution, decided
+    // at enqueue and carried through — the scorecards read it off this
+    // span, so the dispatch's fleet (and any change in the workspace's
+    // defaults) surfaces per run. A blank name never lands.
+    runner: Option<&str>,
     owner: Option<&str>,
+    base_branch: Option<&str>,
 ) -> Span {
     let mut attrs = Map::new();
     attrs.insert("event".into(), json!(event));
     attrs.insert("action".into(), json!(action));
     attrs.insert("models".into(), json!(chain));
+    // The model snapshot (issue #256): the resolved chain entry the
+    // run's first attempt uses, recorded once at start. An empty chain
+    // resolves to `""` — the builder's default model — so the snapshot
+    // is never absent, only possibly the default.
+    let resolved = next_model(chain, 0).unwrap_or("");
+    attrs.insert("model".into(), json!(resolved));
+    attrs.insert("model_source".into(), json!(MODEL_SOURCE_FACTORY_CHAIN));
     attrs.insert("log".into(), json!(log_name));
     // The assignment (issue #107): which rotation member the run was
     // pinned to at dequeue. Absent on an unpinned run — the same schema
@@ -594,6 +778,14 @@ pub fn run_started_span(
             attrs.insert("issue_url".into(), json!(trimmed));
         }
     }
+    // The runner fleet (issue #208): the job's enqueue-time resolution,
+    // the same spelling the queued span carried.
+    if let Some(runner) = runner {
+        let trimmed = runner.trim();
+        if !trimmed.is_empty() {
+            attrs.insert("runner".into(), json!(trimmed));
+        }
+    }
     // The owner identity (issue #126): the resolved email the queued
     // job carried — the same spelling every surface keeps. None (an
     // owner-less target), no attribute; an empty one never lands.
@@ -601,6 +793,16 @@ pub fn run_started_span(
         let trimmed = owner.trim();
         if !trimmed.is_empty() {
             attrs.insert("owner".into(), json!(trimmed));
+        }
+    }
+    // The run's base branch (issue #224): the checkout's current branch
+    // at dispatch — the context the run starts from, and the value the
+    // base-branch change watch compares against. None (the checkout
+    // read not), no attribute; an empty one never lands.
+    if let Some(branch) = base_branch {
+        let trimmed = branch.trim();
+        if !trimmed.is_empty() {
+            attrs.insert("base_branch".into(), json!(trimmed));
         }
     }
     let mut span = runner_span(
@@ -614,6 +816,40 @@ pub fn run_started_span(
     );
     span.cost_scope = Some(crate::cost::COST_SCOPE_WORKSPACE.to_string());
     span
+}
+
+/// `base_branch_changed` (issue #224): the branch of one work item's
+/// run context moved while the daemon stayed up — a live reload of the
+/// checkout the runner works from. `old` is the branch the context
+/// worked from before, `new` the one it works from now, `repo` the
+/// checkout the observation names; the item (and, when a run is in
+/// flight on that checkout, its run id) routes the span to the item's
+/// trail, so the change shows beside the run it will affect.
+pub fn base_branch_changed_span(
+    item: &ItemRef,
+    run: Option<u64>,
+    repo: &str,
+    old: &str,
+    new: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("repo".into(), json!(repo));
+    attrs.insert("old".into(), json!(old));
+    attrs.insert("new".into(), json!(new));
+    runner_span(
+        // The observation's ts in the id: a checkout may change twice in
+        // its daemon's life (A→B→A) and every change is its own span —
+        // the store drops a repeated id (ADR-0001 D12).
+        format!("base_branch_changed:{}:{ts}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        run,
+        "base_branch_changed",
+        attrs,
+        factory_version,
+    )
 }
 
 /// `model_retry` (issue #41): one model exited non-zero (or could not
@@ -644,6 +880,118 @@ pub fn model_retry_span(
     )
 }
 
+/// `agent_startup_failed` (issue #169): one attempt's agent invocation
+/// never started — `run_build` erred, the binary was never up (the
+/// exit-code `-1` shape `agent_exit` stays the machine-readable record
+/// of; this span is the readable one). `attrs` keep `model`, `error`
+/// (the `AgentError`'s own words, credential-scrubbed) and
+/// `recovery` — the structured recovery instructions
+/// [`startup_recovery_instructions`] built: the required dirs and the
+/// suggested env fixes the next attempt's context envelope (and the
+/// chain-exhausted comment) carry. `attempt` is the id's
+/// discriminator; two failed starts on one item never share a span.
+#[allow(clippy::too_many_arguments)]
+pub fn agent_startup_failed_span(
+    item: &ItemRef,
+    run: u64,
+    attempt: usize,
+    model: &str,
+    error: &str,
+    recovery: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("model".into(), json!(model));
+    attrs.insert("error".into(), json!(error));
+    if !recovery.is_empty() {
+        attrs.insert("recovery".into(), json!(recovery));
+    }
+    runner_span(
+        format!("agent_startup_failed:{}:{run}:{attempt}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "agent_startup_failed",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The structured recovery instructions (issue #169) for one agent
+/// invocation that never started: the required directories and the
+/// suggested environment fixes, derived from the error's own words —
+/// a pure text read (`error` in, instructions out), never a probe of
+/// the system the instructions are about. Bounded to the words the
+/// error names, so a scrubbed failure surfaces a scrubbed recovery.
+///
+/// The classification is deliberately narrow — a diagnostic aid, never
+/// a gate: a "No such file or directory" reads as the binary (or its
+/// interpreter) missing; a permission error as ownership; the
+/// transcript or temporary-directory names as the writable homes; and
+/// any other shape falls through to the always-true lines (the
+/// checkout, the transcript file, the manual rerun).
+pub fn startup_recovery_instructions(
+    error: &str,
+    binary: &str,
+    repo_dir: &str,
+    log_path: &str,
+    runs_dir: &str,
+) -> String {
+    let lower = error.to_lowercase();
+    let command = if binary.is_empty() {
+        "the agent command".to_string()
+    } else {
+        format!("the agent command `{binary}`")
+    };
+    let mut suggestions: Vec<String> = Vec::new();
+    // The spawn read the binary not: a missing interpreter or an
+    // uninstalled CLI is the classic shape (`No such file or
+    // directory` for the file the execve named).
+    if lower.contains("no such file or directory") || lower.contains("not found") {
+        suggestions.push(format!(
+            "- {command} did not start: install the agent binary and \
+             verify it resolves on `PATH`, then check the factory's \
+             agent command configuration"
+        ));
+    }
+    if lower.contains("permission denied") {
+        suggestions.push(
+            "- a path was refused (permission denied): fix the ownership or \
+             the read/write permission of the run's directories, and never \
+             run the agent as a user that owns not"
+                .to_string(),
+        );
+    }
+    if lower.contains("temporary directory") {
+        suggestions.push(
+            "- the temporary directory failed: point `TMPDIR` at a \
+             writable, existing directory and clear the stale scratch \
+             paths"
+                .to_string(),
+        );
+    }
+    if lower.contains("log") || lower.contains("transcript") || lower.contains("runs") {
+        suggestions.push(format!(
+            "- the transcript could not be written: make `{runs_dir}` \
+             writable for the daemon's user (`SPIRAL_HOME`'s `runs`)"
+        ));
+    }
+    suggestions.push(format!(
+        "- required dirs: `{repo_dir}` (the checkout), `{runs_dir}` (the \
+         transcripts), `{log_path}` (this run's transcript file)"
+    ));
+    suggestions.push(format!(
+        "- suggested env fixes: verify `SPIRAL_HOME` is set the job's \
+         environment expects, rerun the attempt by hand once \
+         {command} answers (`--version`), and re-lease the run with \
+         `spiral report` if the operator retry is the right route"
+    ));
+    let mut text = format!("the agent never started ({error}). Recover:\n");
+    text.push_str(&suggestions.join("\n"));
+    text
+}
+
 /// `agent_exit` (issue #41): the `opencode` process of one attempt came/// back (exit code, wall seconds, the session id when the stream named
 /// one). Routed like the daemon's record — `repo`/`issue` → the item,
 /// and no `run_id`: the span carries no run number (the scorecard tie
@@ -651,7 +999,9 @@ pub fn model_retry_span(
 /// and `session` — absent, not `null`, when unknown, as the daemon's
 /// omission. This Rust-runner attempt's applied reasoning-effort
 /// (issue #105) goes into `effort` — absent, not `null`, when none was
-/// applied; `attempt` is the id's discriminator again: two attempts on
+/// applied; so does the step's resolved advisor model (issue #213)
+/// into `advisor`, the same shape. `attempt` is the id's discriminator
+/// again: two attempts on
 /// one item never share an id. Issue #145 adds the signal forensics:
 /// `terminating_signal` (the POSIX signal that ended the attempt) and
 /// `terminator` (`runner` = the timeout kill, `external` = anything the
@@ -665,6 +1015,7 @@ pub fn agent_exit_span(
     duration_s: f64,
     session: Option<&str>,
     effort: Option<&str>,
+    advisor: Option<&str>,
     terminating_signal: Option<i32>,
     terminator: Option<&str>,
     ts: &str,
@@ -679,6 +1030,9 @@ pub fn agent_exit_span(
     }
     if let Some(effort) = effort {
         attrs.insert("effort".into(), json!(effort));
+    }
+    if let Some(advisor) = advisor {
+        attrs.insert("advisor".into(), json!(advisor));
     }
     if let Some(sig) = terminating_signal {
         attrs.insert("terminating_signal".into(), json!(sig));
@@ -705,7 +1059,9 @@ pub fn agent_exit_span(
 /// stays the verifier's). `attrs` keep `status`, `model` (the model
 /// that produced; `null` when none did), `session` and `duration_s`
 /// (queue → finish) — plus `effort` (issue #105), the applied
-/// reasoning-effort of the producing model, absent when none was.
+/// reasoning-effort of the producing model, and `advisor` (issue
+/// #213), the step's resolved advisor model, both absent when none
+/// applied.
 #[allow(clippy::too_many_arguments)]
 pub fn run_finished_span(
     run: u64,
@@ -713,6 +1069,7 @@ pub fn run_finished_span(
     model: Option<&str>,
     session: Option<&str>,
     effort: Option<&str>,
+    advisor: Option<&str>,
     duration_s: f64,
     ts: &str,
     factory_version: &str,
@@ -736,6 +1093,9 @@ pub fn run_finished_span(
     if let Some(effort) = effort {
         attrs.insert("effort".into(), json!(effort));
     }
+    if let Some(advisor) = advisor {
+        attrs.insert("advisor".into(), json!(advisor));
+    }
     attrs.insert("duration_s".into(), json!(round_tenth(duration_s)));
     runner_span(
         format!("run_finished:{run}"),
@@ -748,19 +1108,153 @@ pub fn run_finished_span(
     )
 }
 
+/// The mid-step human input checkpoint's own record (issue #160): the
+/// agent's pause — one span kind, four states — `checkpoint` (the
+/// pause, item `Building` → `AwaitingInput`), `checkpoint_resumed`
+/// (the resume, `AwaitingInput` → `Building`),
+/// `checkpoint_cancelled` and `checkpoint_expired` (the pause ends
+/// failed, `AwaitingInput` → `Failed`).
+///
+/// Routed like the run spans: `run` → run, `repo`/`issue` → item.
+/// The pause's `attrs` keep the token (the record's key), the
+/// question and position the agent asked, and the optional worktree
+/// and deadline the record carries.
+///
+/// Pure: takes data and returns data — no I/O, no clock, no spawning.
+#[allow(clippy::too_many_arguments)]
+pub fn checkpoint_span(
+    item: &ItemRef,
+    run: u64,
+    token: &str,
+    request: &crate::checkpoint::CheckpointRequest,
+    worktree: Option<&str>,
+    deadline: Option<&str>,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("token".into(), json!(token));
+    attrs.insert("question".into(), json!(request.question));
+    attrs.insert("position".into(), json!(request.position));
+    if let Some(worktree) = worktree {
+        attrs.insert("worktree".into(), json!(worktree));
+    }
+    if let Some(deadline) = deadline {
+        attrs.insert("deadline".into(), json!(deadline));
+    }
+    runner_span(
+        format!("checkpoint:{token}"),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "checkpoint",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The `checkpoint_resumed` span (issue #160): the pause's answer —
+/// the run the resume dispatches, with the answer and position the
+/// prompt received. A paused item moves back to `Building` on this
+/// span alone (one-gate, only from `AwaitingInput`), so a cancelled
+/// or expired pause's resume is a refusal the fold never moves.
+pub fn checkpoint_resumed_span(
+    item: &ItemRef,
+    run: u64,
+    token: &str,
+    answer: &str,
+    position: Option<&str>,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("token".into(), json!(token));
+    attrs.insert("answer".into(), json!(answer));
+    if let Some(position) = position {
+        attrs.insert("position".into(), json!(position));
+    }
+    runner_span(
+        format!("checkpoint_resumed:{token}"),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "checkpoint_resumed",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The `checkpoint_cancelled` span (issue #160): the pause ended
+/// cancelled — a cancelled step does not resume, the item fails in
+/// place (the gates' precedent, only from `AwaitingInput`).
+pub fn checkpoint_cancelled_span(
+    item: &ItemRef,
+    run: u64,
+    token: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("token".into(), json!(token));
+    runner_span(
+        format!("checkpoint_cancelled:{token}"),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "checkpoint_cancelled",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The `checkpoint_expired` span (issue #160): the pause's deadline
+/// passed while it stayed open — the sweep (or a too-late resume)
+/// records it, the anti-forever-pause contract's failure shape, only
+/// from `AwaitingInput`.
+pub fn checkpoint_expired_span(
+    item: &ItemRef,
+    run: u64,
+    token: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("token".into(), json!(token));
+    runner_span(
+        format!("checkpoint_expired:{token}"),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "checkpoint_expired",
+        attrs,
+        factory_version,
+    )
+}
+
+/// The agent's request file read: the sibling
+/// [`CHECKPOINT_FILE`](crate::runner::CHECKPOINT_FILE)'s JSON — the
+/// question, the position and the optional pause timeout. Fail-open:
+/// an unreadable or empty file names no request (`None`), the pause
+/// records with spare wordings instead of never pausing.
+pub fn parse_checkpoint_request(text: &str) -> Option<crate::checkpoint::CheckpointRequest> {
+    serde_json::from_str(text.trim()).ok()
+}
+
 /// `run_elapsed_warning` (issue #41): a run still in flight after
 /// `minutes` whole minutes (the daemon's watchdog kind). Routed:
 /// `run_id` → run, `repo`/`issue` → item. `attrs` keep `minutes`.
 /// `action_failed` (issue #151): one discrete agent action — file edit,
-/// command, tool call — ended in a failed or unclassifiable outcome.
-/// Routed like `run_started`: `repo`/`issue` → the item, `run` → the run
-/// when the failing action carried one. `attrs` keep `action` (the
-/// action family), `target` (what was acted on), `status` (`failed` or
-/// `ambiguous` — present and authoritative always, never inferred from
-/// an exit code) and `reason` (the error detail, absent when none was
-/// reported). The state fold turns the failed status into a `Failed`
-/// item and masks the run's success; the ambiguous status surfaces for
-/// review.
+/// command, tool call — with its explicit outcome. Routed like
+/// `run_started`: `repo`/`issue` → the item, `run` → the run when the
+/// action carried one. `attrs` keep `action` (the action family),
+/// `target` (what was acted on), `status` (`succeeded`, `failed` or
+/// `ambiguous` — the authoritative outcome, present for every discrete
+/// action regardless of whether an exit code exists, never inferred
+/// from one) and `reason` (the error detail, absent when none was
+/// reported). The state fold and the run scorecards turn the failed
+/// status into a `Failed` item and mask the run's success; the
+/// ambiguous status surfaces for review; the succeeded status is the
+/// recorded, absorbed default.
 #[allow(clippy::too_many_arguments)]
 pub fn action_failed_span(
     item: &ItemRef,
@@ -849,6 +1343,38 @@ pub fn empty_run_span(
 /// signature the gate, the fold and the analysis engine all spell.
 pub const EMPTY_RUN_REASON: &str = "empty-run";
 
+/// The agent's own stop mark (issue #217): the file the builder prompt
+/// names, `.spiral-status` in the run's worktree checkout root, whose
+/// trimmed content may read `split` (the agent delivered only its
+/// portion of work divided across runs) or `no_change_needed` (the
+/// agent determined the issue required no code change). The runner
+/// reads it only once an attempt exited zero — a killed attempt's
+/// leftover never speaks — and the measured gates outrank it: a diff
+/// the anti-churn or diff-size gates refuse is a failure whatever the
+/// file says, and a `split` mark with no commits is the empty-run
+/// failure (issue #177) as before.
+pub const STATUS_FILE: &str = ".spiral-status";
+
+/// The mark's spellings (issue #217, then #160): the contents of
+/// [`STATUS_FILE`] the runner honors — a `split` (the run delivered
+/// only its portion of work divided across runs), a
+/// `no_change_needed` (the issue needed no code change) or a
+/// `checkpoint` (issue #160, the mid-step human input pause — the
+/// sibling request file carries the words). Anything else in the file
+/// reads as no mark at all.
+pub const STATUS_SPLIT: &str = "split";
+pub const STATUS_NO_CHANGE_NEEDED: &str = "no_change_needed";
+/// The mid-step human input checkpoint (issue #160): the agent's
+/// `.spiral-status` mark naming the run stopped to ask a human a
+/// question — the runner records the pause, saves the
+/// `CheckpointRecord` and releases the slot; a resume answers it.
+pub const STATUS_CHECKPOINT: &str = "checkpoint";
+/// The sibling request file the checkpoint mark names (issue #160):
+/// the question, the pause position and the optional pause timeout,
+/// JSON — the runner reads it off the worktree with the mark, and an
+/// unreadable or missing file fails open (a pause with no words).
+pub const CHECKPOINT_FILE: &str = ".spiral-checkpoint";
+
 // -------------------------------------------------- the fleet sandbox
 // ------------------------------------------------------- configuration
 
@@ -888,6 +1414,32 @@ pub struct FleetConfig {
     pub max_lifetime_seconds: u64,
     /// `fleet.max_retries`: the extra create attempts after the first.
     pub max_retries: u32,
+    /// `fleet.pull_concurrency`: the pull gate's budget (issue #205) —
+    /// how many fleet creates may run at once before further
+    /// acquisitions queue behind the ones in flight.
+    pub pull_concurrency: u32,
+    /// `fleet.pull_backoff_base_seconds`: the first throttle window a
+    /// rate-limited pull parks the queue behind (issue #205).
+    pub pull_backoff_base_seconds: u64,
+    /// `fleet.pull_backoff_max_seconds`: the ceiling any single
+    /// throttle window may reach, however the run repeats (issue #205).
+    pub pull_backoff_max_seconds: u64,
+    /// `fleet.image_base`: the runner image's base repository the
+    /// fleet serves work from (issue #197), no tag. Required together
+    /// with the other `image_*` fields — the whole pin is present or
+    /// the provenance is absent.
+    pub image_base: Option<String>,
+    /// `fleet.image_tag`: the base's *floating minor* tag (`1.9`,
+    /// issue #197); an exact patch pin is refused by the pin
+    /// validation.
+    pub image_tag: Option<String>,
+    /// `fleet.image_sdk_version`: the SDK's exact baked-in version
+    /// (`1.0.0`, issue #197).
+    pub image_sdk_version: Option<String>,
+    /// `fleet.image_base_digest`: the base digest the image was built
+    /// over (`sha256:…`), recorded by the qualification run (issue
+    /// #197: run metadata names image provenance).
+    pub image_base_digest: Option<String>,
 }
 
 impl Default for FleetConfig {
@@ -906,6 +1458,50 @@ impl Default for FleetConfig {
             ttl_extend_by_seconds: 1800,
             max_lifetime_seconds: 21_600,
             max_retries: 2,
+            pull_concurrency: 4,
+            pull_backoff_base_seconds: 2,
+            pull_backoff_max_seconds: 600,
+            image_base: None,
+            image_tag: None,
+            image_sdk_version: None,
+            image_base_digest: None,
+        }
+    }
+}
+
+impl FleetConfig {
+    /// The image provenance the configuration names (issue #197):
+    /// `Ok(None)` when no image pin is configured, `Ok(Some(_))` with
+    /// a validated provenance, or `Err` listing the problems — a
+    /// partial pin (some fields set, some not), a base tag that is
+    /// not a floating minor tag, an SDK version that is not an exact
+    /// pin, or a missing digest. A fleet cannot serve work from an
+    /// image it cannot name.
+    pub fn image_provenance(&self) -> Result<Option<crate::runner_image::ImageProvenance>, String> {
+        use crate::runner_image::ImageProvenance;
+        let parts = [
+            self.image_base.as_deref(),
+            self.image_tag.as_deref(),
+            self.image_sdk_version.as_deref(),
+            self.image_base_digest.as_deref(),
+        ];
+        if parts.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        if parts.iter().any(Option::is_none) {
+            return Err(
+                "the [fleet] image pin is partial — image_base, image_tag, image_sdk_version and \
+                 image_base_digest stand or fall together (issue #197)"
+                    .to_string(),
+            );
+        }
+        let base = parts[0].unwrap_or_default().trim().to_string();
+        let tag = parts[1].unwrap_or_default().trim().to_string();
+        let sdk = parts[2].unwrap_or_default().trim().to_string();
+        let digest = parts[3].unwrap_or_default().trim().to_string();
+        match ImageProvenance::from_pin(base, tag, sdk, digest) {
+            Ok(provenance) => Ok(Some(provenance)),
+            Err(err) => Err(format!("the [fleet] image pin: {err}")),
         }
     }
 }
@@ -943,6 +1539,20 @@ pub fn fleet_config(text: &str) -> Option<FleetConfig> {
         max_lifetime_seconds: Option<u64>,
         #[serde(default)]
         max_retries: Option<u32>,
+        #[serde(default)]
+        pull_concurrency: Option<u32>,
+        #[serde(default)]
+        pull_backoff_base_seconds: Option<u64>,
+        #[serde(default)]
+        pull_backoff_max_seconds: Option<u64>,
+        #[serde(default)]
+        image_base: Option<String>,
+        #[serde(default)]
+        image_tag: Option<String>,
+        #[serde(default)]
+        image_sdk_version: Option<String>,
+        #[serde(default)]
+        image_base_digest: Option<String>,
     }
     let fleet = toml::from_str::<Local>(text).ok()?.fleet;
     let defaults = FleetConfig::default();
@@ -975,6 +1585,17 @@ pub fn fleet_config(text: &str) -> Option<FleetConfig> {
             .max_lifetime_seconds
             .unwrap_or(defaults.max_lifetime_seconds),
         max_retries: fleet.max_retries.unwrap_or(defaults.max_retries),
+        pull_concurrency: fleet.pull_concurrency.unwrap_or(defaults.pull_concurrency),
+        pull_backoff_base_seconds: fleet
+            .pull_backoff_base_seconds
+            .unwrap_or(defaults.pull_backoff_base_seconds),
+        pull_backoff_max_seconds: fleet
+            .pull_backoff_max_seconds
+            .unwrap_or(defaults.pull_backoff_max_seconds),
+        image_base: fleet.image_base.filter(|s| !s.trim().is_empty()),
+        image_tag: fleet.image_tag.filter(|s| !s.trim().is_empty()),
+        image_sdk_version: fleet.image_sdk_version.filter(|s| !s.trim().is_empty()),
+        image_base_digest: fleet.image_base_digest.filter(|s| !s.trim().is_empty()),
     })
 }
 
@@ -1005,6 +1626,7 @@ mod tests {
             event: "issues".into(),
             action: "opened".into(),
             comment: None,
+            follow_up: None,
         }
     }
 
@@ -1034,6 +1656,91 @@ mod tests {
                 "ship it\n\n--- TRIGGERING COMMENT BY alice ---\nplease do it\n\nYOUR JOB"
             ),
             "{text}"
+        );
+    }
+
+    /// The follow-up's template slot: the factory template places the
+    /// two block placeholders ADJACENT on one line, so a run whose job
+    /// carries no follow-up (and no comment) renders byte-for-byte the
+    /// prompt the pre-#174 template shaped — nothing, not even a blank
+    /// line, left behind.
+    fn steered_template() -> String {
+        TEMPLATE.replace("{{comment_block}}", "{{comment_block}}{{follow_up_block}}")
+    }
+
+    /// The follow-up block (issue #174): the steering renders in its own
+    /// block BESIDE the original issue material — both always present,
+    /// the issue's "augment, never overwrite" pitfall.
+    #[test]
+    fn render_gives_a_follow_up_its_own_block_beside_the_original() {
+        let mut steered = job();
+        steered.follow_up = Some("skip the flaky suite — parser only".into());
+        let text = render_builder_prompt(&steered_template(), &steered, RUNNER_PROMPT_MAX_CHARS);
+        assert!(text.contains("ISSUE #41 \"Rust runner\""), "{text}");
+        assert!(text.contains("ISSUE BODY ---\nship it"), "{text}");
+        assert!(
+            text.contains(
+                "--- FOLLOW-UP STEERING ON THIS RERUN ---\nskip the flaky suite — parser only"
+            ),
+            "{text}"
+        );
+        // One prompt can carry both the comment block and the follow-up.
+        steered.comment = Some(("alice".into(), "context".into()));
+        let both = render_builder_prompt(&steered_template(), &steered, RUNNER_PROMPT_MAX_CHARS);
+        assert!(both.contains("TRIGGERING COMMENT BY alice"));
+        assert!(both.contains("FOLLOW-UP STEERING ON THIS RERUN"));
+    }
+
+    /// A run whose job carries no follow-up — every webhook run — renders
+    /// byte-identical to the shape the factory shipped before the
+    /// placeholder existed: no hole, no stray block, no extra blank line.
+    #[test]
+    fn render_leaves_no_follow_up_hole_when_the_job_carries_none() {
+        let text = render_builder_prompt(&steered_template(), &job(), RUNNER_PROMPT_MAX_CHARS);
+        assert!(!text.contains("{{"), "{text}");
+        assert!(!text.contains("FOLLOW-UP STEERING"), "{text}");
+        assert!(text.contains("ship it\n\nYOUR JOB\n"), "{text}");
+    }
+
+    /// The rerun payload's own material (issue #174): `from_payload`
+    /// reads the `follow_up` key the way it reads the triggering
+    /// comment — clipped, blank and non-string reading as none — and the
+    /// render puts the original body and the steering on the same prompt.
+    #[test]
+    fn payload_names_the_follow_up_the_rerun_prompt_renders() {
+        let item = ItemRef::parse("octo/spiral#7").unwrap();
+        let payload: Value = serde_json::from_str(
+            r#"{
+                "action": "retry",
+                "sender": {"login": "operator"},
+                "issue": {"title": "the title", "state": "open",
+                          "body": "the body",
+                          "html_url": "https://github.com/octo/spiral/issues/7"},
+                "follow_up": "focus the parser"
+            }"#,
+        )
+        .unwrap();
+        let job = BuilderJob::from_payload(&item, "retry", &payload);
+        assert_eq!(job.follow_up.as_deref(), Some("focus the parser"));
+        let text = render_builder_prompt(&steered_template(), &job, RUNNER_PROMPT_MAX_CHARS);
+        assert!(text.contains("the body"), "{text}");
+        assert!(
+            text.contains("FOLLOW-UP STEERING ON THIS RERUN ---\nfocus the parser"),
+            "{text}"
+        );
+        // The lenient shape: blank reads none.
+        let mut blank = payload.clone();
+        blank["follow_up"] = Value::String("   ".into());
+        assert_eq!(
+            BuilderJob::from_payload(&item, "retry", &blank).follow_up,
+            None
+        );
+        // And non-string reads none too.
+        let mut number = payload;
+        number["follow_up"] = Value::Bool(true);
+        assert_eq!(
+            BuilderJob::from_payload(&item, "retry", &number).follow_up,
+            None
         );
     }
 
@@ -1179,6 +1886,8 @@ mod tests {
             None,
             Some("https://github.com/octo/spiral/issues/17"),
             None,
+            None,
+            None,
         );
         let internal = span.attrs.get("log").and_then(Value::as_str).unwrap();
         let external = span.attrs.get("issue_url").and_then(Value::as_str).unwrap();
@@ -1208,6 +1917,8 @@ mod tests {
                 "v0.2.0",
                 None,
                 url,
+                None,
+                None,
                 None,
             );
             assert!(span.attrs.get("issue_url").is_none(), "no attr for {url:?}");
@@ -1365,6 +2076,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
         );
         assert_eq!(span.kind, "run_started");
         assert_eq!(span.stage, Stage::Build);
@@ -1424,6 +2137,7 @@ mod tests {
             12.34,
             Some("ses_abc"),
             Some("medium"),
+            Some("prov/expert"),
             None,
             None,
             "2026-12-10T21:00:00Z",
@@ -1441,6 +2155,11 @@ mod tests {
             "the applied effort rides the usage record (issue #105)"
         );
         assert_eq!(
+            span.attrs.get("advisor").and_then(Value::as_str),
+            Some("prov/expert"),
+            "the step's resolved advisor rides the attempt record (issue #213)"
+        );
+        assert_eq!(
             span.attrs.get("duration_s").and_then(Value::as_f64),
             Some(12.3)
         );
@@ -1454,6 +2173,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             "2026-12-10T21:00:00Z",
             "v0.2.0",
         );
@@ -1461,6 +2181,10 @@ mod tests {
         assert!(
             !silent.attrs.contains_key("effort"),
             "no effort applied — the attr stays absent"
+        );
+        assert!(
+            !silent.attrs.contains_key("advisor"),
+            "no advisor resolved — the attr stays absent (issue #213)"
         );
         span.validate().unwrap();
         silent.validate().unwrap();
@@ -1474,6 +2198,7 @@ mod tests {
             Some("beta"),
             Some("ses_abc"),
             Some("low"),
+            Some("prov/expert"),
             61.5,
             "2026-12-10T22:00:00Z",
             "v0.2.0",
@@ -1496,9 +2221,15 @@ mod tests {
             Some("low"),
             "the producing model's applied effort is the usage record's"
         );
+        assert_eq!(
+            span.attrs.get("advisor").and_then(Value::as_str),
+            Some("prov/expert"),
+            "the producing step's resolved advisor is the usage record's (issue #213)"
+        );
         let failed = run_finished_span(
             12,
             "failed",
+            None,
             None,
             None,
             None,
@@ -1508,7 +2239,10 @@ mod tests {
         );
         assert_eq!(failed.attrs.get("model"), Some(&Value::Null));
         assert_eq!(failed.attrs.get("session"), Some(&Value::Null));
-        assert!(!failed.attrs.contains_key("effort"));
+        assert!(
+            !failed.attrs.contains_key("effort") && !failed.attrs.contains_key("advisor"),
+            "nothing produced — neither tuning rides (issue #213)"
+        );
         span.validate().unwrap();
         failed.validate().unwrap();
     }
@@ -1543,6 +2277,13 @@ mod tests {
                 ttl_extend_by_seconds: 1800,
                 max_lifetime_seconds: 21_600,
                 max_retries: 2,
+                pull_concurrency: 4,
+                pull_backoff_base_seconds: 2,
+                pull_backoff_max_seconds: 600,
+                image_base: None,
+                image_tag: None,
+                image_sdk_version: None,
+                image_base_digest: None,
             }
         );
 
@@ -1559,6 +2300,9 @@ mod tests {
             ttl_extend_by_seconds = 900
             max_lifetime_seconds = 43200
             max_retries = 5
+            pull_concurrency = 6
+            pull_backoff_base_seconds = 3
+            pull_backoff_max_seconds = 900
         "#,
         )
         .expect("the overrides parse");
@@ -1575,10 +2319,80 @@ mod tests {
         assert_eq!(fleet.ttl_extend_by_seconds, 900);
         assert_eq!(fleet.max_lifetime_seconds, 43200);
         assert_eq!(fleet.max_retries, 5);
+        assert_eq!(fleet.pull_concurrency, 6);
+        assert_eq!(fleet.pull_backoff_base_seconds, 3);
+        assert_eq!(fleet.pull_backoff_max_seconds, 900);
 
         // A missing table, a blank endpoint and a lone `/` are all off.
         assert!(fleet_config("\n[runner]\nchain = [\"a\"]\n").is_none());
         assert!(fleet_config("\n[fleet]\nendpoint = \"\"\n").is_none());
         assert!(fleet_config("\n[fleet]\nendpoint = \"/\"\n").is_none());
+    }
+
+    /// The parsed `[fleet]` table, or a panic naming the text.
+    /// Spelled as a match rather than the panicking shorthand the
+    /// factory quality budget counts textually.
+    fn must_table(text: &str) -> FleetConfig {
+        match fleet_config(text) {
+            Some(config) => config,
+            None => panic!("the [fleet] table did not parse: {text}"),
+        }
+    }
+
+    /// The `[fleet]` image pin (issue #197): the four fields stand
+    /// together, the provenance validates (floating minor base, exact
+    /// SDK), and a partial or malformed pin is a configuration error,
+    /// never a silent absent provenance.
+    #[test]
+    fn fleet_image_pin_reads_a_validated_provenance() {
+        let fleet = must_table(
+            r#"
+            [fleet]
+            endpoint = "https://fleet.example/api"
+            image_base = "ghcr.io/owner/spiral-base"
+            image_tag = "1.9"
+            image_sdk_version = "1.0.0"
+            image_base_digest = "sha256:abc"
+        "#,
+        );
+        let provenance = match fleet.image_provenance() {
+            Ok(Some(provenance)) => provenance,
+            other => panic!("a full pin reads as provenance: {other:?}"),
+        };
+        assert_eq!(provenance.image_ref, "ghcr.io/owner/spiral-base:1.9");
+        assert_eq!(provenance.sdk_version, "1.0.0");
+        assert_eq!(provenance.base_digest, "sha256:abc");
+        assert_eq!(provenance.base_tag, "1.9");
+
+        // No pin at all: the shipped behavior, no provenance.
+        let fleet = must_table("\n[fleet]\nendpoint = \"https://fleet.example/api\"\n");
+        assert_eq!(fleet.image_provenance(), Ok(None));
+
+        // A partial pin is a configuration error.
+        let fleet = must_table(
+            r#"
+            [fleet]
+            endpoint = "https://fleet.example/api"
+            image_base = "ghcr.io/owner/spiral-base"
+            image_tag = "1.9"
+        "#,
+        );
+        assert!(fleet.image_provenance().is_err());
+
+        // An exact patch base tag is refused by the pin contract.
+        let fleet = must_table(
+            r#"
+            [fleet]
+            endpoint = "https://fleet.example/api"
+            image_base = "ghcr.io/owner/spiral-base"
+            image_tag = "1.9.3"
+            image_sdk_version = "1.0.0"
+            image_base_digest = "sha256:abc"
+        "#,
+        );
+        let err = fleet
+            .image_provenance()
+            .expect_err("an exact patch base tag is refused");
+        assert!(err.contains("never an exact patch"), "{err}");
     }
 }

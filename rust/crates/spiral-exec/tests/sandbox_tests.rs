@@ -13,19 +13,23 @@
 //!   5. a pagination **cursor loop aborts** the walk;
 //!   6. a **redirect is refused** without forwarding credentials.
 
+use serde_json::{json, Value};
 use spiral_core::intake::IntakeJob;
 use spiral_core::span::ItemRef;
 use spiral_exec::agent::FakeAgentRunner;
 use spiral_exec::github::FakeGitHub;
-use spiral_exec::runner::{run_one, RunnerConfig};
+use spiral_exec::runner::{run_one, serve, JobQueue, RunOutcome, RunnerConfig};
 use spiral_exec::sandbox::{
-    FakeProvider, Provider, ResourceDefaults, SandboxError, SandboxSpec, SANDBOX_SOURCE,
+    FakeProvider, Provider, ResourceDefaults, SandboxError, SandboxSpec, SandboxStatus,
+    SANDBOX_SOURCE,
 };
 use spiral_exec::sandbox_http::{FakeHttpTransport, HttpResponse};
 use spiral_exec::sandbox_manager::{
-    runtime_from_fleet, FakeSandboxRuntime, LifecycleManager, SandboxRuntime, TtlPolicy,
+    runtime_from_fleet, FakeSandboxRuntime, LifecycleManager, PullPolicy, SandboxRuntime,
+    TtlPolicy, SANDBOX_RATE_LIMITED_REASON,
 };
 use spiral_exec::sandbox_provider::RemoteProvider;
+use spiral_exec::sandbox_pull::PullCoordinator;
 use spiral_store::trace::TraceStore;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -68,6 +72,10 @@ fn job(queued_epoch: f64) -> IntakeJob {
         payload: None,
         owner: None,
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
+        model: None,
+        runner: Option::None,
     }
 }
 
@@ -81,23 +89,49 @@ fn home() -> spiral_core::runner::RunnerHome {
         label: "agent-run".into(),
         marker: spiral_core::runner::DEFAULT_MARKER.into(),
         opencode_path: String::new(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
     }
 }
 
 /// A single-model config.
 fn config() -> RunnerConfig {
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
+        command_deadline_seconds: 300,
+        // The quota pause's budget (issue #158): the tests' factory
+        // count, one pause over it fails clean.
+        quota_retries: 3,
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
+        permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        effort: None,
+        advisor: None,
+        advisors: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
+        skills: Default::default(),
+        diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
+        commit_attribution: None,
+        delivery: Default::default(),
+        backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
     }
 }
 
@@ -620,6 +654,57 @@ fn a_page_cap_stops_an_endless_listing() {
 
 // ------------------------------------------------ pitfall 2: ttl/extend
 
+/// The validated log export (issue #194): a host whose lease carries a
+/// log scope stamps the `sandbox_created` span with it, rides it on
+/// the lease and labels the sandbox with it — the pointer an operator
+/// and a post-mortem walk from a run to the host's exported logs.
+#[test]
+fn a_lease_with_a_log_scope_stamps_it_onto_the_created_span_and_labels() {
+    let item = item();
+    let fake = Arc::new(FakeProvider::new().with_create_fallback("sb-scoped"));
+    let store = store("log-scope");
+    let manager = LifecycleManager::new(
+        Box::new(fake.clone()),
+        TtlPolicy::default(),
+        ResourceDefaults {
+            cpu: 2,
+            memory: 4096,
+            disk: 20,
+        },
+        store.clone(),
+        "test-factory",
+    )
+    .with_log_scope(Some("spiral-host-7-runner-logs".to_string()));
+    let now = 1_765_000_000.0;
+    let Some(lease) = manager.begin(&item, 9, 600, now) else {
+        panic!("the fallback provisions");
+    };
+    assert_eq!(
+        lease.log_scope.as_deref(),
+        Some("spiral-host-7-runner-logs")
+    );
+    let created = store
+        .read_item(&item)
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "sandbox_created")
+        .expect("the begin records the created span");
+    assert_eq!(
+        created
+            .attrs
+            .get(spiral_core::runner_log::ATTR_LOG_SCOPE)
+            .and_then(|v| v.as_str()),
+        Some("spiral-host-7-runner-logs")
+    );
+    // The sandbox labels name the scope, the fleet's server-side read.
+    let specs = fake.specs();
+    let spec = specs.last().expect("the create records its spec");
+    assert_eq!(
+        spec.labels.get("spiral-log-scope").map(String::as_str),
+        Some("spiral-host-7-runner-logs")
+    );
+}
+
 /// The lifecycle manager extends a sandbox that is running out of life
 /// mid-run: inside the margin band the heartbeat calls `extend_ttl`
 /// with the policy's extension size and records `sandbox_created`,
@@ -766,7 +851,7 @@ fn an_unreadable_credential_leaves_the_fleet_off() {
         token_env = "SPIRAL_NO_SUCH_TOKEN_ENV_9X"
     "#;
     let fleet = spiral_core::runner::fleet_config(fleet_text).expect("the fleet parses");
-    assert!(runtime_from_fleet(&fleet, store("no-token"), "test-factory", None).is_none());
+    assert!(runtime_from_fleet(&fleet, store("no-token"), "test-factory", None, None).is_none());
 }
 
 // ------------------------------------------------- the runner, e2e
@@ -847,7 +932,8 @@ fn a_timed_out_run_still_reclaims_its_sandbox() {
         outcome,
         spiral_exec::runner::RunOutcome::Finished {
             run: 9,
-            status: "timeout".into()
+            // The limit kill reads as the interrupted stop (issue #217).
+            status: "interrupted".into()
         }
     );
     assert_eq!(
@@ -856,7 +942,9 @@ fn a_timed_out_run_still_reclaims_its_sandbox() {
             "begin".to_string(),
             "lease:sb-fake-1".to_string(),
             "heartbeat".to_string(),
-            "teardown:timeout".to_string()
+            // The teardown key follows the finish's status spelling —
+            // the limit kill is the interrupted stop (issue #217).
+            "teardown:interrupted".to_string()
         ],
         "reclaim in every outcome"
     );
@@ -933,7 +1021,11 @@ fn the_runner_drives_the_lifecycle_manager_end_to_end() {
         },
         store.clone(),
         "test-factory",
-    );
+    )
+    // The host's log scope (issue #194): the run's own record names
+    // it, the pointer a post-mortem walks from the run to the host
+    // logs the stop is reconstructed from.
+    .with_log_scope(Some("spiral-host-7-runner-logs".to_string()));
     // t0, heartbeat, attempt start, its exit stamp, t_end.
     let mut now = clock(&[1000.0, 1000.0, 1000.0, 1100.0, 1105.0]);
 
@@ -996,6 +1088,22 @@ fn the_runner_drives_the_lifecycle_manager_end_to_end() {
         "the same sandbox was reclaimed: {:?}",
         fake.calls()
     );
+    // The run's own record names the log scope (issue #194): the
+    // attribute rides `run_started`, the navigation from run to host
+    // logs — alongside the sandbox_created stamp it derives from.
+    let started = store
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "run_started")
+        .expect("the run records its start");
+    assert_eq!(
+        started
+            .attrs
+            .get(spiral_core::runner_log::ATTR_LOG_SCOPE)
+            .and_then(|v| v.as_str()),
+        Some("spiral-host-7-runner-logs")
+    );
 }
 
 // -------------------------------------------------------------- helpers
@@ -1011,4 +1119,665 @@ fn sandbox_status(
         state: state.to_string(),
         ttl_remaining_seconds: ttl_remaining,
     }
+}
+
+// ------------------------------------------------- throttled pulls (#205)
+
+/// The fleet's rate limit, hand-built: the 429 the classified provider
+/// error carries — the exact shape the resilience layer parks on
+/// (issue #205).
+fn rate_limited() -> SandboxError {
+    SandboxError::Status {
+        code: 429,
+        class: "rate_limited",
+        detail: "too many creates, settle down".to_string(),
+    }
+}
+
+/// An alive sandbox's status: the monitor's clean answer, TTL far
+/// above the margin so the heartbeat never extends.
+fn alive_status(id: &str) -> SandboxStatus {
+    SandboxStatus {
+        id: id.to_string(),
+        state: "running".to_string(),
+        ttl_remaining_seconds: 3600,
+    }
+}
+
+/// The pull-gating manager out of a scripted provider, the resources
+/// the other e2e tests use and the policy passed in.
+fn pull_coordinator(
+    fake: FakeProvider,
+    store: &TraceStore,
+    policy: PullPolicy,
+) -> PullCoordinator<LifecycleManager> {
+    let manager = LifecycleManager::new(
+        Box::new(fake),
+        TtlPolicy::default(),
+        ResourceDefaults {
+            cpu: 2,
+            memory: 4096,
+            disk: 20,
+        },
+        store.clone(),
+        "test-factory",
+    );
+    PullCoordinator::new(manager, policy)
+}
+
+/// A run's begin that hits the fleet's 429 parks the run — never
+/// degrades it: the outcome names the stable throttle reason and the
+/// window, the trail carries the classified error span and nothing of
+/// the run itself, and the dequeue's gate names the throttle too
+/// (issue #205 b: never a disk or generic error's posture).
+#[test]
+fn the_rate_limited_pull_throttles_the_run_instead_of_degrading() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("pull-429");
+    let cfg = config();
+    let fake = FakeProvider::new().with_create(vec![Err(rate_limited())]);
+    let coordinator = pull_coordinator(fake, &store, PullPolicy::default());
+    let mut now = clock(&[1000.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        Some(&coordinator),
+        &job(998.0),
+        11,
+        None,
+        &mut now,
+    );
+
+    match &outcome {
+        RunOutcome::SandboxThrottled {
+            repo,
+            run,
+            reason,
+            retry_after_seconds,
+            attempt,
+        } => {
+            assert_eq!(repo, "masoudghanbarii/spiral");
+            assert_eq!(*run, 11);
+            assert_eq!(
+                reason, SANDBOX_RATE_LIMITED_REASON,
+                "the stable throttle reason"
+            );
+            assert_eq!(*retry_after_seconds, 2, "the default base window");
+            assert_eq!(*attempt, 0, "the first rung");
+        }
+        other => panic!("the 429 throttles the run, got {other:?}"),
+    }
+    assert!(
+        outcome.never_started().is_some(),
+        "the run's pull is throttled, it never started"
+    );
+    // The trail: the provision's classified error span — and nothing
+    // of the run itself (no run_started, no sandbox_created, no
+    // labels, no comment).
+    let spans = store.read_item(&item()).spans;
+    let errors: Vec<&_> = spans
+        .iter()
+        .filter(|span| span.kind == "sandbox_error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{:?}", sandbox_kinds(&store));
+    assert_eq!(
+        errors[0].attrs.get("class").and_then(Value::as_str),
+        Some("rate_limited"),
+        "the classified 429 rides the error span"
+    );
+    assert!(
+        !spans.iter().any(|span| span.kind == "run_started"),
+        "the throttled run never started: {:?}",
+        kinds_of(&spans)
+    );
+    assert!(
+        !spans.iter().any(|span| span.kind == "sandbox_created"),
+        "no lease exists for the throttled run"
+    );
+    assert!(gh.comments().is_empty(), "no comment on the throttled run");
+    assert!(gh.labels().is_empty(), "no labels on the throttled run");
+    assert_eq!(
+        agent.build_calls(),
+        0,
+        "the builder never ran for the throttled run"
+    );
+}
+
+/// The serve loop's throttled burst (issue #205 a, c, d): the first
+/// run's 429 opens the window and parks its job — the second job pops
+/// inside the window and parks without asking the fleet again (skipped
+/// in the window, the remaining seconds named); when the window has
+/// passed the loop re-dispatches both from the side line (their run
+/// ids kept), the one `sandbox_burst` summary span lands on the first
+/// resumed run's trail naming the parks, the reason and the waited
+/// seconds, and both runs finish with the fleet's then-answerable
+/// creates.
+#[test]
+fn the_serve_loop_parks_the_throttled_burst_and_resumes_after_the_window() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("pull-serve");
+    let cfg = config();
+    // One scripted 429; every create the resumed runs ask for mints
+    // under the fallback prefix (the fleet answers once the window
+    // has passed). The minted leases' monitor probes ride scripted
+    // alive statuses (the heartbeat reads them, issue #122 style).
+    let fake = FakeProvider::new()
+        .with_create(vec![Err(rate_limited())])
+        .with_create_fallback("sb-live")
+        .with_status("sb-live-1", vec![Ok(alive_status("sb-live-1"))])
+        .with_status("sb-live-2", vec![Ok(alive_status("sb-live-2"))]);
+    let coordinator = pull_coordinator(fake, &store, PullPolicy::default());
+    let queue = JobQueue::new();
+    queue.push(job(1.0));
+    let mut second = job(2.0);
+    second.item = "masoudghanbarii/spiral#42"
+        .parse::<ItemRef>()
+        .expect("the item");
+    queue.push(second);
+
+    // s1: the first job's gate (open) — s2: its t0, the begin's 429 —
+    // s3: the park's tick (the window due is tick.ceil + 2) — s4: the
+    // loop-top probe before the window passes — s5: the second job's
+    // gate (the window, named in remaining seconds) — s6: the probe
+    // past both dues (the resume, the burst span) — then the resumed
+    // runs' stamps and the tail the spins repeat.
+    let mut now = clock(&[
+        1000.0, 1000.0, 1000.5, 1001.0, 1001.0, 1003.0, 1003.0, 1100.0, 1105.0, 1150.0, 1155.0,
+    ]);
+    let served_count = Rc::new(RefCell::new(0u64));
+    let counter = Rc::clone(&served_count);
+    let mut stop = move || {
+        *counter.borrow_mut() += 1;
+        *counter.borrow() > 12
+    };
+
+    let served = serve(
+        &queue,
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        Some(&coordinator),
+        &mut stop,
+        &mut now,
+        false,
+    );
+
+    assert_eq!(served, 2, "both parked runs re-dispatched and served");
+    assert_eq!(agent.build_calls(), 2, "both resumed runs built");
+    let stats = coordinator.stats();
+    assert_eq!(stats.created, 2, "the fleet answered the resumed creates");
+    assert_eq!(stats.throttled, 1, "exactly one direct 429");
+    assert_eq!(
+        stats.skipped, 0,
+        "the second job parked at the gate, not the begin"
+    );
+    assert_eq!(stats.inflight, 0);
+    assert_eq!(stats.max_inflight, 1, "the loop pulls one at a time");
+
+    // The first item's trail: the 429's classified error, its park
+    // (the stable reason, the full window, the first rung), and the
+    // resumed run's create — no second error.
+    let first_spans = store.read_item(&item()).spans;
+    let first_errors: Vec<&_> = first_spans
+        .iter()
+        .filter(|span| span.kind == "sandbox_error")
+        .collect();
+    assert_eq!(first_errors.len(), 1, "{:?}", kinds_of(&first_spans));
+    assert_eq!(
+        first_errors[0].attrs.get("class").and_then(Value::as_str),
+        Some("rate_limited")
+    );
+    let first_parks: Vec<&_> = first_spans
+        .iter()
+        .filter(|span| span.kind == "parked")
+        .collect();
+    assert_eq!(first_parks.len(), 1, "{:?}", kinds_of(&first_spans));
+    assert_eq!(
+        first_parks[0].attrs["reason"],
+        json!("sandbox_rate_limited")
+    );
+    assert_eq!(first_parks[0].attrs["retry_after_seconds"], json!(2));
+    assert_eq!(first_parks[0].attrs["attempt"], json!(0));
+    let first_park_run = first_parks[0].attrs["run"].as_u64().expect("the run");
+    assert_eq!(
+        first_spans
+            .iter()
+            .filter(|span| span.kind == "sandbox_created")
+            .count(),
+        1,
+        "the resumed run leased: {:?}",
+        kinds_of(&first_spans)
+    );
+    assert!(
+        first_spans.iter().any(|span| span.kind == "run_started"),
+        "the resumed run started and recorded"
+    );
+
+    // The second item's trail: parked inside the window — the
+    // remaining seconds, not the whole window (issue #205 d) — and a
+    // resumed run of its own, no error of any class.
+    let second_spans = store
+        .read_item(
+            &"masoudghanbarii/spiral#42"
+                .parse::<ItemRef>()
+                .expect("the item"),
+        )
+        .spans;
+    let second_parks: Vec<&_> = second_spans
+        .iter()
+        .filter(|span| span.kind == "parked")
+        .collect();
+    assert_eq!(second_parks.len(), 1);
+    assert_eq!(
+        second_parks[0].attrs["reason"],
+        json!("sandbox_rate_limited"),
+        "never a disk or generic error's posture"
+    );
+    assert_eq!(
+        second_parks[0].attrs["retry_after_seconds"],
+        json!(1),
+        "the window's remaining seconds"
+    );
+    let second_park_run = second_parks[0].attrs["run"].as_u64().expect("the run");
+    assert!(
+        !second_spans.iter().any(|span| span.kind == "sandbox_error"),
+        "the skipped job never asked the fleet"
+    );
+    assert_eq!(
+        second_spans
+            .iter()
+            .filter(|span| span.kind == "sandbox_created")
+            .count(),
+        1,
+        "the resumed run leased"
+    );
+
+    // The burst summary (issue #205 a): exactly one `sandbox_burst`
+    // span — on the first resumed run's trail, naming both parks, the
+    // reason and the waited seconds, with the park's run id kept.
+    let bursts: Vec<&_> = second_spans
+        .iter()
+        .chain(first_spans.iter())
+        .filter(|span| span.kind == "sandbox_burst")
+        .collect();
+    assert_eq!(bursts.len(), 1, "one burst, one span");
+    assert_eq!(bursts[0].attrs["parked"], json!(2));
+    assert_eq!(bursts[0].attrs["reason"], json!("sandbox_rate_limited"));
+    assert_eq!(
+        bursts[0].attrs["waited_seconds"],
+        json!(2),
+        "the seconds the line waited out"
+    );
+    assert_eq!(
+        bursts[0].attrs["item"],
+        json!("masoudghanbarii/spiral#42"),
+        "the burst rides the first resumed run's trail"
+    );
+    assert_eq!(
+        bursts[0].run,
+        Some(second_park_run),
+        "the re-dispatch kept the park's run id"
+    );
+    assert_ne!(
+        first_park_run, second_park_run,
+        "the two jobs ran under their own run ids"
+    );
+    assert_eq!(
+        first_spans
+            .iter()
+            .filter(|span| span.kind == "sandbox_burst")
+            .count(),
+        0,
+        "never a second summary on the other trail"
+    );
+}
+
+/// The span kinds of a trail, for the failure messages.
+fn kinds_of(spans: &[spiral_core::span::Span]) -> Vec<String> {
+    spans.iter().map(|span| span.kind.clone()).collect()
+}
+
+// ------------------------------------------------ sandbox allocation (#328)
+
+/// Pitfall 1 — the two modes are **distinguishable**: a warm hand-out
+/// (the pool's inventory already held a sandbox for the item) and a
+/// cold provision (the pool was empty) stamp different
+/// `sandbox_allocation` values on their `sandbox_created` spans, and
+/// the warm path never calls create. The mode is the manager's own
+/// recorded fact — never inferred from timing or state after the fact.
+#[test]
+fn a_warm_handout_and_a_cold_provision_are_distinguishable_on_the_spans() {
+    let item = item();
+    let now = 1_765_000_000.0;
+
+    // The warm run: the pool's inventory already holds a running
+    // sandbox for the item's labels — the begin hands it out with no
+    // create call at all.
+    let warm_fake = Arc::new(
+        FakeProvider::new()
+            .with_list(vec![Ok(vec![alive_status("sb-warm")])])
+            .with_create_fallback("sb-unused"),
+    );
+    let warm_store = store("alloc-warm");
+    let warm_manager = LifecycleManager::new(
+        Box::new(warm_fake.clone()),
+        TtlPolicy::default(),
+        ResourceDefaults {
+            cpu: 2,
+            memory: 4096,
+            disk: 20,
+        },
+        warm_store.clone(),
+        "test-factory",
+    );
+    let Some(warm_lease) = warm_manager.begin(&item, 1, 600, now) else {
+        panic!("the pool's sandbox is handed out");
+    };
+    assert_eq!(warm_lease.id, "sb-warm");
+    let warm_spans = warm_store.read_item(&item).spans;
+    let warm_created = warm_spans
+        .iter()
+        .find(|span| span.kind == "sandbox_created")
+        .expect("the hand-out records the created span");
+    assert_eq!(
+        warm_created
+            .attrs
+            .get(spiral_core::factory::ATTR_SANDBOX_ALLOCATION)
+            .and_then(|v| v.as_str()),
+        Some("warm"),
+        "the pool's own hand-out is stamped warm"
+    );
+    assert!(
+        !warm_fake
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("create:")),
+        "a warm hand-out never provisions: {:?}",
+        warm_fake.calls()
+    );
+    assert!(
+        warm_fake
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("list:")),
+        "the pool is read first: {:?}",
+        warm_fake.calls()
+    );
+
+    // The cold run: the pool's inventory is empty — the begin
+    // provisions and stamps the create cold.
+    let cold_fake = Arc::new(FakeProvider::new().with_create_fallback("sb-cold"));
+    let cold_store = store("alloc-cold");
+    let cold_manager = LifecycleManager::new(
+        Box::new(cold_fake.clone()),
+        TtlPolicy::default(),
+        ResourceDefaults {
+            cpu: 2,
+            memory: 4096,
+            disk: 20,
+        },
+        cold_store.clone(),
+        "test-factory",
+    );
+    let Some(cold_lease) = cold_manager.begin(&item, 2, 600, now) else {
+        panic!("the fallback provisions");
+    };
+    assert_eq!(cold_lease.id, "sb-cold-1");
+    let cold_spans = cold_store.read_item(&item).spans;
+    let cold_created = cold_spans
+        .iter()
+        .find(|span| span.kind == "sandbox_created")
+        .expect("the provision records the created span");
+    assert_eq!(
+        cold_created
+            .attrs
+            .get(spiral_core::factory::ATTR_SANDBOX_ALLOCATION)
+            .and_then(|v| v.as_str()),
+        Some("cold"),
+        "a fresh provision is stamped cold"
+    );
+    assert!(
+        cold_fake
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("create:")),
+        "the empty pool provisions"
+    );
+
+    // The two spans never agree: the warm run's record says warm, the
+    // cold run's says cold — the pitfall a timing inference would fall
+    // into is exactly what the recorded attribute rules out.
+    assert_ne!(
+        warm_created
+            .attrs
+            .get(spiral_core::factory::ATTR_SANDBOX_ALLOCATION)
+            .and_then(|v| v.as_str()),
+        cold_created
+            .attrs
+            .get(spiral_core::factory::ATTR_SANDBOX_ALLOCATION)
+            .and_then(|v| v.as_str()),
+    );
+}
+
+/// Pitfall 2 — the mode is **event-driven**: the value rides the
+/// manager's own `sandbox_created` span (the pool's event at hand-out
+/// time), and a reader — the state fold — picks it up from that span's
+/// attrs alone. Nothing polls the provider, and no timestamp or state
+/// string is reinterpreted after the fact.
+#[test]
+fn the_allocation_mode_rides_the_event_span_not_a_polled_reading() {
+    let item = item();
+    let now = 1_765_000_000.0;
+
+    // One warm hand-out recorded, then nothing: the fake's inventory
+    // is not re-read, the provider is never asked again after the
+    // hand-out, and the fold reads the mode off the span.
+    let fake = Arc::new(
+        FakeProvider::new()
+            .with_list(vec![Ok(vec![alive_status("sb-warm")])])
+            .with_create_fallback("sb-unused"),
+    );
+    let trace = store("alloc-event");
+    let manager = LifecycleManager::new(
+        Box::new(fake.clone()),
+        TtlPolicy::default(),
+        ResourceDefaults {
+            cpu: 2,
+            memory: 4096,
+            disk: 20,
+        },
+        trace.clone(),
+        "test-factory",
+    );
+    let Some(lease) = manager.begin(&item, 1, 600, now) else {
+        panic!("the pool's sandbox is handed out");
+    };
+    let calls_after_begin = fake.calls().len();
+
+    // The fold over the stored spans carries the mode — the same
+    // reader the dashboard's item timeline rides.
+    let spans = trace.read_item(&item).spans;
+    let mut by_item = std::collections::BTreeMap::new();
+    by_item.insert(item.clone(), spans.clone());
+    let views = spiral_core::state::fold_batch(&by_item);
+    let view = &views[&item];
+    assert_eq!(
+        view.sandbox_allocation,
+        Some(spiral_core::factory::SandboxAllocation::Warm),
+        "the fold reads the mode off the event span"
+    );
+
+    // The manager is done with the pool: no further *list* call happens
+    // between the hand-out and the read (the provider is not polled).
+    let teardown_ts = now + 60.0;
+    manager.teardown(lease, "success", teardown_ts);
+    let calls_after_teardown = fake.calls();
+    assert!(
+        !calls_after_teardown[calls_after_begin..]
+            .iter()
+            .any(|call| call.starts_with("list:")),
+        "teardown never re-reads the pool: {:?}",
+        calls_after_teardown
+    );
+
+    // A second begin after the pool emptied stamps cold — the mode is
+    // decided per event, from the provider's answer at that moment,
+    // never carried over from the previous run's reading.
+    let empty = Arc::new(FakeProvider::new().with_create_fallback("sb-next"));
+    let trace2 = store("alloc-event-2");
+    let manager2 = LifecycleManager::new(
+        Box::new(empty.clone()),
+        TtlPolicy::default(),
+        ResourceDefaults {
+            cpu: 2,
+            memory: 4096,
+            disk: 20,
+        },
+        trace2.clone(),
+        "test-factory",
+    );
+    let Some(_lease2) = manager2.begin(&item, 2, 600, now + 120.0) else {
+        panic!("the empty pool provisions");
+    };
+    let spans2 = trace2.read_item(&item).spans;
+    let mut by_item2 = std::collections::BTreeMap::new();
+    by_item2.insert(item.clone(), spans2);
+    let views2 = spiral_core::state::fold_batch(&by_item2);
+    assert_eq!(
+        views2[&item].sandbox_allocation,
+        Some(spiral_core::factory::SandboxAllocation::Cold),
+        "the second event decides the second run's mode"
+    );
+}
+
+/// Pitfall 3 — a **missing or unparseable mode stays unknown**: a span
+/// without the attribute (a pre-#328 trace, or a sandbox-less run)
+/// leaves the item without an allocation — the view and the scorecard
+/// never default to warm or cold. An unparseable value keeps the last
+/// carried mode rather than inventing one.
+#[test]
+fn a_missing_or_unparseable_allocation_never_invents_a_mode() {
+    let item = item();
+
+    // A pre-#328 span: a sandbox_created with no allocation attribute.
+    let pre328 = spiral_exec::sandbox::sandbox_span(
+        "sandbox_created",
+        "0",
+        "2026-12-01T10:00:00Z",
+        Some(&item),
+        Some(1),
+        &[("sandbox", json!("sb-old"))],
+        "test-factory",
+    );
+    let mut by_item = std::collections::BTreeMap::new();
+    by_item.insert(item.clone(), vec![pre328]);
+    let views = spiral_core::state::fold_batch(&by_item);
+    assert_eq!(
+        views[&item].sandbox_allocation, None,
+        "a span without the attribute leaves the view silent"
+    );
+
+    // An unparseable value keeps the last-carried mode: warm first,
+    // then a garbage stamp — the view still reads warm, never `None`
+    // and never a guess.
+    let warm = spiral_exec::sandbox::sandbox_span(
+        "sandbox_created",
+        "0",
+        "2026-12-01T10:00:00Z",
+        Some(&item),
+        Some(1),
+        &[
+            ("sandbox", json!("sb-warm")),
+            (spiral_core::factory::ATTR_SANDBOX_ALLOCATION, json!("warm")),
+        ],
+        "test-factory",
+    );
+    let garbage = spiral_exec::sandbox::sandbox_span(
+        "sandbox_extended",
+        "1",
+        "2026-12-01T10:01:00Z",
+        Some(&item),
+        Some(1),
+        &[
+            ("sandbox", json!("sb-warm")),
+            (
+                spiral_core::factory::ATTR_SANDBOX_ALLOCATION,
+                json!("not-a-mode"),
+            ),
+        ],
+        "test-factory",
+    );
+    let mut by_item = std::collections::BTreeMap::new();
+    by_item.insert(item.clone(), vec![warm, garbage]);
+    let views = spiral_core::state::fold_batch(&by_item);
+    assert_eq!(
+        views[&item].sandbox_allocation,
+        Some(spiral_core::factory::SandboxAllocation::Warm),
+        "an unparseable stamp keeps the last-carried mode"
+    );
+
+    // The scorecard never invents one either: a run whose spans carry
+    // no sandbox event scores `None` (older cards deserialize
+    // unchanged), and a warm event scores warm.
+    let started = spiral_exec::sandbox::sandbox_span(
+        "run_started",
+        "0",
+        "2026-12-01T10:00:00Z",
+        Some(&item),
+        Some(1),
+        &[],
+        "test-factory",
+    );
+    let cards = spiral_core::scorecard::scorecards(&[started]);
+    assert_eq!(
+        cards[0].sandbox_allocation, None,
+        "a run with no sandbox spans scores no allocation"
+    );
+
+    let warm_span = spiral_exec::sandbox::sandbox_span(
+        "sandbox_created",
+        "0",
+        "2026-12-01T10:00:05Z",
+        Some(&item),
+        Some(1),
+        &[
+            ("sandbox", json!("sb-warm")),
+            (spiral_core::factory::ATTR_SANDBOX_ALLOCATION, json!("warm")),
+        ],
+        "test-factory",
+    );
+    let finished = spiral_exec::sandbox::sandbox_span(
+        "run_finished",
+        "1",
+        "2026-12-01T10:05:00Z",
+        Some(&item),
+        Some(1),
+        &[("status", json!("success"))],
+        "test-factory",
+    );
+    let cards = spiral_core::scorecard::scorecards(&[
+        spiral_exec::sandbox::sandbox_span(
+            "run_started",
+            "0",
+            "2026-12-01T10:00:00Z",
+            Some(&item),
+            Some(1),
+            &[],
+            "test-factory",
+        ),
+        warm_span,
+        finished,
+    ]);
+    assert_eq!(
+        cards[0].sandbox_allocation,
+        Some(spiral_core::factory::SandboxAllocation::Warm),
+        "the scorecard reads the event's recorded mode"
+    );
 }

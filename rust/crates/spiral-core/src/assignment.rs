@@ -41,6 +41,16 @@
 //!   the first real task then rides that same reservation
 //!   ([`RotationState::next_task_agent`]), so taskless work costs zero
 //!   turns and the sequence stays aligned with actual work.
+//! - **The turn counter.** Every consumed turn advances
+//!   [`RotationState.turn`] exactly once, and the
+//!   [`Assignment`] hands back the turn number it rode (issue #210):
+//!   the run's spans, the state fold, the queue snapshot and the
+//!   assignment map can all say *which member ran, on which turn*, so
+//!   the alternation is visible instead of guessed. Duplicates consume
+//!   nothing and move the counter never; a taskless reservation names
+//!   the turn it will become and the consuming task's number matches.
+//!   Dispatches never advance the revision — the counter is the
+//!   dispatch's own, the revision stays the mutations'.
 //!
 //! # Mutations
 //!
@@ -96,14 +106,20 @@ impl AgentMember {
 }
 
 /// The run-to-agent pin a dispatch hands back (issue #107): the agent
-/// the run is assigned to and the credential the run's lease and cost
-/// rows ride. A clone — the pure state keeps only the pointer's move.
+/// the run is assigned to, the credential the run's lease and cost
+/// rows ride, and the rotation turn the pin rode (issue #210) — the
+/// record surfaces as `agent`/`turn` wherever the trail names the run.
+/// A clone — the pure state keeps only the pointer's move.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
     /// The selected agent's identifier.
     pub agent_id: String,
     /// The selected agent's credential identifier.
     pub credential: String,
+    /// The rotation turn the pin rode (issue #210): one past every
+    /// earlier real task's turn, exactly — the number the run's
+    /// attribution surfaces.
+    pub turn: u64,
 }
 
 /// The taskless run's reservation (issue #107): the agent the next real
@@ -140,6 +156,16 @@ pub struct RotationState {
     /// real task consumes it — same agent, one pointer advance).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved: Option<ReservedTurn>,
+    /// The turn counter (issue #210): how many real tasks have taken a
+    /// rotation turn so far. It advances exactly once per
+    /// [`RotationState::next_task_agent`] selection (the taskless
+    /// reservation shares the first task's turn and never advances
+    /// it) — the number every [`Assignment`] hands back. Serde
+    /// default: a pre-#210 document loads with the counter at zero and
+    /// the next turn is numbered `1`, exactly as if the history before
+    /// it had been counted.
+    #[serde(default)]
+    pub turn: u64,
     /// The processed delivery GUIDs, oldest first, bounded at
     /// [`SEEN_CAPACITY`]: the persistent duplicate guard (the intake's
     /// in-memory one forgets on restart).
@@ -391,11 +417,11 @@ impl RotationState {
     /// Otherwise the first eligible member from the pointer is selected
     /// (a pending taskless reservation takes that one turn: the real
     /// task shares it with the warm-up), the pointer parks just past
-    /// the selection, and the delivery is recorded. Dispatches never
-    /// bump the revision — only operator mutations do — but the
-    /// pointer's move still persists: the durable layer rewrites the
-    /// state every advance, so a restart picks the sweep up where it
-    /// stopped.
+    /// the selection, the turn counter advances once (issue #210), and
+    /// the delivery is recorded. Dispatches never bump the revision —
+    /// only operator mutations do — but the pointer and the turn still
+    /// persist: the durable layer rewrites the state every advance, so
+    /// a restart picks the sweep up where it stopped.
     pub fn next_task_agent(
         &mut self,
         delivery: &str,
@@ -405,24 +431,32 @@ impl RotationState {
         }
         if self.seen.iter().any(|id| id == delivery) {
             // The duplicate guard (issue #107): the delivery was
-            // processed once already — skip entirely, no second turn.
+            // processed once already — skip entirely, no second turn,
+            // no second number. The counter stays exactly where it
+            // was.
             return Ok(None);
         }
         // The reserved turn (taskless share, issue #107): the first
-        // real task after a warm-up rides the warm-up's reservation.
+        // real task after a warm-up rides the warm-up's reservation —
+        // the consume below advances the turn once, so the taskless
+        // pair's turn number is exactly the one the reservation named.
         if let Some(assignment) = self.consume_reservation() {
             self.record_seen(delivery);
             return Ok(Some(assignment));
         }
         let Some((index, agent)) = self.select_from_pointer() else {
-            // Nothing eligible: refuse whole — nothing selected, and
-            // the delivery is NOT recorded, so a retry after a member
-            // reconnects assigns normally.
+            // Nothing eligible: refuse whole — nothing selected, no
+            // turn numbered, and the delivery is NOT recorded, so a
+            // retry after a member reconnects assigns normally.
             return Err(AssignmentError::EmptyRotation);
         };
+        let agent_id = agent.agent_id.clone();
+        let credential = agent.credential.clone();
+        self.turn += 1;
         let assignment = Assignment {
-            agent_id: agent.agent_id.clone(),
-            credential: agent.credential.clone(),
+            agent_id,
+            credential,
+            turn: self.turn,
         };
         self.park_pointer_past(index);
         self.record_seen(delivery);
@@ -460,6 +494,10 @@ impl RotationState {
                 return Ok(Some(Assignment {
                     agent_id: member.agent_id,
                     credential: member.credential,
+                    // The reserved turn's number (issue #210): the one
+                    // the first real task will confirm — shared, never
+                    // spent twice by the pair's taskless lead-in.
+                    turn: self.turn + 1,
                 }));
             }
             // The reserved agent left (removed or disconnected): the
@@ -467,13 +505,16 @@ impl RotationState {
             self.reserved = None;
         }
         // Reserve — never consume — the next real task's turn: the scan
-        // runs, the pointer stays exactly where it was.
+        // runs, the pointer stays exactly where it was and the turn
+        // counter stays unadvanced (the number below is the one the
+        // consuming task will find).
         let Some((_index, agent)) = self.select_from_pointer() else {
             return Err(AssignmentError::EmptyRotation);
         };
         let assignment = Assignment {
             agent_id: agent.agent_id.clone(),
             credential: agent.credential.clone(),
+            turn: self.turn + 1,
         };
         self.reserved = Some(ReservedTurn {
             agent_id: agent.agent_id.clone(),
@@ -508,11 +549,12 @@ impl RotationState {
     }
 
     /// The pending reservation, if its agent is still eligible:
-    /// consumed here (cleared, pointer advanced past it once) so the
-    /// warm-up and the first real task together cost exactly one turn.
-    /// A dead reservation (removed or disconnected agent) falls back to
-    /// the plain scan — re-validation, never a hand-off to a member
-    /// that no longer exists.
+    /// consumed here (cleared, pointer advanced past it once, the turn
+    /// counted exactly once) so the warm-up and the first real task
+    /// together cost exactly one turn. A dead reservation (removed or
+    /// disconnected agent) falls back to the plain scan —
+    /// re-validation, never a hand-off to a member that no longer
+    /// exists.
     fn consume_reservation(&mut self) -> Option<Assignment> {
         let reserved = self
             .reserved
@@ -524,10 +566,12 @@ impl RotationState {
             .position(|m| m.agent_id == reserved.agent_id)
             .expect("the reservation's agent is an eligible member");
         self.park_pointer_past(index);
+        self.turn += 1;
         let member = &self.members[index];
         Some(Assignment {
             agent_id: member.agent_id.clone(),
             credential: member.credential.clone(),
+            turn: self.turn,
         })
     }
 

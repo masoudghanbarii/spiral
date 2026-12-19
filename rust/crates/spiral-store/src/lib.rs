@@ -6,22 +6,47 @@
 pub mod assignment_store;
 pub mod automation_store;
 pub mod catalog_store;
+pub mod chat_store;
+pub mod checkpoint_store;
 pub mod corrupted;
 pub mod credentials;
+pub mod credentials_secure;
 pub mod factory_files;
+pub mod factory_specs;
 pub mod health;
 pub mod hooks;
 pub mod ingest;
+pub mod intake_admissions;
 pub mod intake_claims;
 pub mod migrate;
+pub mod notifications;
+pub mod observability_store;
 pub mod owner_directory;
+pub mod pipeline_store;
+/// The server-side plugin-catalog store (issue #293): the resolution
+/// state the validation layer reads, schema-stamped, 0600, written
+/// atomically.
+pub mod plugin_catalog;
+pub mod profile_store;
 pub mod provenance;
 pub mod regressions;
+pub mod retry_store;
 pub mod run_logs;
 pub mod setup_store;
+pub mod stage_actions;
 pub mod stage_history;
 pub mod stage_index;
+pub mod startup_recovery;
+pub mod switch_store;
+pub mod sync;
+pub mod sync_plan;
 pub mod template_store;
 pub mod trace;
+<<<<<<< HEAD
+=======
+pub mod trace_batch;
+>>>>>>> origin/master
 pub mod trace_index;
 pub mod trigger_state;
+pub mod user_state;
+pub mod workspace_files;

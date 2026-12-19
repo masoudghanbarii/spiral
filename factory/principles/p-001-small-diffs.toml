@@ -1,0 +1,16 @@
+# The principle registry (issue #153): one principle per file, one short
+# paragraph each, declarative statements only — context the agents are
+# injected with, never a procedure to follow. Parsed and validated against
+# the schema in spiral-core::skills at startup (`spiral factory check`);
+# versioned with the factory definition, since every file under factory/
+# stamps the factory version.
+
+schema = 1
+id = "p-001-small-diffs"
+version = 1
+statement = """
+The smallest diff that completes the work is the right diff. Small
+changes are readable at a glance, verify quickly and revert cleanly;
+large ones carry hidden costs to every reviewer, to the verifier and to
+the one who must unwind them.
+"""
