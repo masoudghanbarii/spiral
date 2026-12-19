@@ -29,7 +29,7 @@
 //! prompts). Every pass therefore mirrors them with
 //! [`sync_run_logs`]: a best-effort copy that can never fail the pass.
 
-use crate::corrupted::{self, CorruptedItem};
+use crate::corrupted;
 use crate::run_logs::RUNS;
 use crate::trace::{AppendStatus, TraceStore};
 use serde_json::{json, Map, Value};
@@ -345,7 +345,7 @@ fn extract_work_item_id_from_line(line: &str) -> Option<String> {
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
         if let Some(obj) = value.as_object() {
             // Look for common work-item ID fields
-            for field in &["item", "work_item", "workItem", "id", "issue"] {
+            for field in ["item", "work_item", "workItem", "id", "issue"] {
                 if let Some(val) = obj.get(field) {
                     if let Some(s) = val.as_str() {
                         return Some(s.to_string());

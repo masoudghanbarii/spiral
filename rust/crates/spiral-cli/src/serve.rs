@@ -2537,8 +2537,13 @@ fn review_row(
 fn api_corrupted_items(options: &Options) -> Vec<u8> {
     use spiral_store::corrupted;
     
-    let daemon_dir = options.daemon_dir.as_deref().unwrap_or(&spiral_home());
-    match corrupted::list_corrupted_items(daemon_dir) {
+    let daemon_dir = if options.daemon_dir.is_empty() {
+        PathBuf::from(spiral_home())
+    } else {
+        PathBuf::from(&options.daemon_dir)
+    };
+    
+    match corrupted::list_corrupted_items(&daemon_dir) {
         Ok(items) => {
             let json = serde_json::json!({
                 "corrupted_items": items,
@@ -2560,7 +2565,11 @@ fn api_corrupted_items(options: &Options) -> Vec<u8> {
 fn api_corrupted_item_delete(options: &Options, request: &Request) -> Vec<u8> {
     use spiral_store::corrupted;
     
-    let daemon_dir = options.daemon_dir.as_deref().unwrap_or(&spiral_home());
+    let daemon_dir = if options.daemon_dir.is_empty() {
+        PathBuf::from(spiral_home())
+    } else {
+        PathBuf::from(&options.daemon_dir)
+    };
     
     // Parse the request body to get the item ID
     let body_str = String::from_utf8_lossy(&request.body);
@@ -2586,7 +2595,7 @@ fn api_corrupted_item_delete(options: &Options, request: &Request) -> Vec<u8> {
         }
     };
     
-    match corrupted::delete_corrupted_item(daemon_dir, item_id) {
+    match corrupted::delete_corrupted_item(&daemon_dir, item_id) {
         Ok(true) => {
             let json = serde_json::json!({
                 "ok": true,
@@ -3478,7 +3487,6 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         // item from the registry without attempting to fetch child records.
         else if path == "/api/corrupted_items/delete" {
             api_corrupted_item_delete(options, &request)
-        }
         } else if path == "/api/triggers/update" {
             api_trigger_update(options, &request)
         } else if path == "/api/triggers/delete" {
