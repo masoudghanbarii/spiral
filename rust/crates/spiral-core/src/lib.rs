@@ -67,6 +67,7 @@ pub mod merge_permissions;
 pub mod metrics;
 pub mod migrate;
 pub mod model_fallback;
+pub mod model_resolver;
 pub mod notifications;
 pub mod observability;
 pub mod owners;
