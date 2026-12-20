@@ -913,24 +913,28 @@ reviewers = []
 # Ratchet (#349): panicking_calls 5488 -> 5491 for the turn-scoped activity
 # resolution module — its span-attr and item-ref reads, captured with
 # `verify quality capture --allow-raise`.
+# Ratchet (#352): panicking_calls 5491 -> 5512 for the model discovery
+# subsystem — the probe layer's parse/unwrap paths, the CLI's JSON-line
+# rendering and their contract tests, captured with `verify quality
+# capture --root . --allow-raise`; every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 63
-since = "2026-12-19T23:03:37Z"
+since = "2026-12-20T00:25:35Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5491
-since = "2026-12-19T23:03:37Z"
+limit = 5512
+since = "2026-12-20T00:25:35Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-19T23:03:37Z"
+since = "2026-12-20T00:25:35Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-19T23:03:37Z"
+since = "2026-12-20T00:25:35Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

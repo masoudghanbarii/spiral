@@ -76,7 +76,7 @@ fn a_probe_feeds_the_cache_and_the_fallback_ordering() {
     // The cache stores it under the provider's name.
     let mut cache = ModelDiscoveryCache::new();
     cache.set(&provider, listing);
-    let listings = cache.valid_listings(&[provider.clone()]);
+    let listings = cache.valid_listings(std::slice::from_ref(&provider));
     assert!(listings.contains_key("llamacpp"));
 
     // A plan entry the listing vouches for is live; one it does not
@@ -226,7 +226,7 @@ fn an_explicit_selection_is_never_reordered() {
         &openai,
         probe(&openai, &transport, 500).listing.expect("a listing"),
     );
-    let listings = cache.valid_listings(&[openai.clone()]);
+    let listings = cache.valid_listings(std::slice::from_ref(&openai));
 
     // An explicit plan (origin Explicit) is returned unchanged even when
     // its models are unknown to discovery.

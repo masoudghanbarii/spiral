@@ -271,6 +271,7 @@ fn factory() -> Factory {
         governance_intake: None,
         max_simultaneous_runs: None,
         review_thresholds: None,
+        providers: Vec::new(),
     }
 }
 

@@ -55,7 +55,6 @@ pub fn listing_endpoint(provider: &Provider) -> String {
 /// presentation (issue #352). A missing environment variable is a
 /// probe-time failure, never a panic: the listing comes back `failed`
 /// and the fallback chain skips the provider.
-#[must_use]
 pub fn auth_headers(provider: &Provider) -> Result<Vec<(String, String)>, String> {
     match &provider.auth {
         ProviderAuth::None => Ok(Vec::new()),
