@@ -349,6 +349,153 @@ fn usage_rows_are_recorded_per_proxied_request() {
     assert!(store.record_usage("lease-unknown", 1, "200", 4.0).is_err());
 }
 
+// ------------------------------------------------- token accounting
+
+/// #283 regression: the token accounting lands provider, normalization
+/// key and buckets on the usage row verbatim, and the fold reads the
+/// run's exact spend — disjoint buckets sum without double counting.
+#[test]
+fn token_buckets_record_and_fold_exactly() {
+    let mut store = CredentialStore::open_memory();
+    let openai = store
+        .add_credential("member-openai", "openai", "tok-o", &KEY, 0.0)
+        .expect("seals");
+    let anthropic = store
+        .add_credential("member-anthropic", "anthropic", "tok-a", &KEY, 0.0)
+        .expect("seals");
+    let lease_o = store
+        .reserve_lease(&openai, 41, 600, 1.0)
+        .expect("reserves");
+    let lease_a = store
+        .reserve_lease(&anthropic, 42, 600, 1.0)
+        .expect("reserves");
+
+    // The boundary normalized an OpenAI answer (details extracted from
+    // the totals) and an Anthropic answer (caches already disjoint);
+    // a pre-accounting row keeps its old shape.
+    store
+        .record_usage_tokens(
+            &lease_o,
+            0,
+            "status:200",
+            2.0,
+            store.lease_provider(&lease_o),
+            Some(spiral_core::usage::TokenBuckets {
+                input: 1_000,
+                cached_input: 500,
+                output: 500,
+                reasoning: 700,
+            }),
+        )
+        .expect("records the openai buckets");
+    store
+        .record_usage_tokens(
+            &lease_a,
+            0,
+            "status:200",
+            3.0,
+            store.lease_provider(&lease_a),
+            Some(spiral_core::usage::TokenBuckets {
+                input: 2_000,
+                cached_input: 3_400,
+                output: 900,
+                reasoning: 0,
+            }),
+        )
+        .expect("records the anthropic buckets");
+    store
+        .record_usage(&lease_o, 12, "rejected:redirect", 4.0)
+        .expect("records the legacy-row shape");
+
+    // The provider rides the row — the credential's own spelling.
+    assert_eq!(
+        store.lease_provider(&lease_o).as_deref(),
+        Some("openai"),
+        "the normalization key the boundary normalized against"
+    );
+    let rows_o = store.usage_for_run(41);
+    assert_eq!(rows_o[0]["provider"], serde_json::json!("openai"));
+    assert_eq!(
+        rows_o[0]["tokens"],
+        serde_json::json!({"input": 1000, "cached_input": 500, "output": 500, "reasoning": 700})
+    );
+    assert_eq!(store.lease_provider(&lease_a).as_deref(), Some("anthropic"));
+
+    // The fold is exact: the legacy row (no buckets) reads as nothing,
+    // the disjoint buckets sum to the run and store totals.
+    let folded_o = store.usage_buckets_for_run(41);
+    assert_eq!(
+        folded_o,
+        spiral_core::usage::TokenBuckets {
+            input: 1_000,
+            cached_input: 500,
+            output: 500,
+            reasoning: 700,
+        }
+    );
+    let store_total = store.usage_buckets();
+    assert_eq!(
+        store_total,
+        spiral_core::usage::TokenBuckets {
+            input: 3_000,
+            cached_input: 3_900,
+            output: 1_400,
+            reasoning: 700,
+        }
+    );
+    assert_eq!(store_total.total(), 9_000);
+    assert!(
+        store
+            .usage_for_run(41)
+            .iter()
+            .find(|row| row["status"] == serde_json::json!("rejected:redirect"))
+            .is_some_and(|row| row.get("tokens").is_none()),
+        "the legacy spelling stays bucket-free"
+    );
+
+    // A stray lease still refuses the token row like the plain row.
+    assert!(store
+        .record_usage_tokens(
+            "lease-unknown",
+            0,
+            "status:200",
+            5.0,
+            None,
+            Some(spiral_core::usage::TokenBuckets::default()),
+        )
+        .is_err());
+}
+
+/// #283 pitfall (the subscription blind spot): a credential whose
+/// provider the boundary could not spell still records — with the
+/// visible zero buckets, never a guessed sum.
+#[test]
+fn unknown_providers_record_visible_zero_buckets() {
+    let mut store = CredentialStore::open_memory();
+    let id = store
+        .add_credential("member-unknown", "some-subscription", "tok", &KEY, 0.0)
+        .expect("seals");
+    let lease = store.reserve_lease(&id, 51, 600, 1.0).expect("reserves");
+    store
+        .record_usage_tokens(
+            &lease,
+            0,
+            "status:200",
+            2.0,
+            store.lease_provider(&lease),
+            Some(spiral_core::usage::TokenBuckets::default()),
+        )
+        .expect("records");
+    let rows = store.usage_for_run(51);
+    assert_eq!(rows[0]["provider"], serde_json::json!("some-subscription"));
+    assert_eq!(
+        rows[0]["tokens"],
+        serde_json::json!({"input": 0, "cached_input": 0, "output": 0, "reasoning": 0})
+    );
+    assert!(store.usage_buckets_for_run(51).is_zero());
+    assert!(store.usage_buckets().is_zero());
+}
+
 // --------------------------------------------------------------- gate
 
 /// #102 regression: concurrent lease checks never produce

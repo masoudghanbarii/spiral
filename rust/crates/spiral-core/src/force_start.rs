@@ -258,22 +258,24 @@ pub fn plan(spans: &[Span], trigger_configured: bool) -> Result<(), Rejection> {
 
 /// The manual run still owed to the operator (issue #141): the item's
 /// latest `force_started` span while no later span says the queue
-/// served it — a `run_started` (the attempt picked it up) or a `queued`
+/// served it — a `run_started` (the attempt picked it up), a `queued`
 /// (the enqueue's own record, the way the engine's reconcile writes it)
-/// both answer. This is the intake-side reconcile's pickup key: the
-/// invocation surfaces (the API, the CLI, the desktop button) only ever
-/// append the span; the runner queue lives in the intake process, so
-/// the span is the cross-process queue ticket, and this read is what
-/// turns it into one elevated queue entry. Idempotent by construction:
-/// as soon as any consumer records the pickup, the `Some` goes away.
+/// or a `run_denied` (issue #208's deterministic refusal: the ticket
+/// was served — by a refusal, never by a rerun) all answer. This is the
+/// reconcile's pickup key: the invocation surfaces (the API, the CLI,
+/// the desktop button) only ever append the span; the runner queue
+/// lives in the runner process, so the span is the cross-process queue
+/// ticket, and this read is what turns it into one elevated queue
+/// entry. Idempotent by construction: as soon as any consumer records
+/// the pickup, the `Some` goes away.
 pub fn pickup(spans: &[Span]) -> Option<&Span> {
     let at = spans
         .iter()
         .rposition(|span| span.kind == FORCE_START_KIND)?;
     let rest = &spans[at + 1..];
-    let served = rest
-        .iter()
-        .any(|span| span.kind == "run_started" || span.kind == "queued");
+    let served = rest.iter().any(|span| {
+        span.kind == "run_started" || span.kind == "queued" || span.kind == "run_denied"
+    });
     (!served).then_some(&spans[at])
 }
 
@@ -407,7 +409,16 @@ pub fn job(item: &ItemRef, force_span_id: &str, epoch: f64) -> IntakeJob {
         queued_epoch: epoch,
         payload: None,
         owner: None,
+        // The requested model (issue #190): the force-start path has no
+        // factory context here — the exec edge stamps the dispatch
+        // chain's first entry on the queued span.
+        model: None,
         force_start: true,
+        runner: Option::None,
+        // A force-start run skips the queue and its stages: it
+        // dispatches like the operator asked, not through stage 0.
+        stage: String::new(),
+        step: String::new(),
     }
 }
 

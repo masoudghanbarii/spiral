@@ -6,7 +6,7 @@
 //! a redelivered event from spending a second turn across restarts, and
 //! turns are shared the taskless way.
 
-use spiral_core::assignment::AgentMember;
+use spiral_core::assignment::{AgentMember, AssignmentError};
 use spiral_store::assignment_store::{AssignmentStore, AssignmentStoreError};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -348,4 +348,51 @@ fn concurrent_dispatches_never_lose_a_turn() {
         "five full pairs parked the sweep where it started"
     );
     assert_eq!(state.seen.len(), 10, "every delivery recorded exactly once");
+}
+
+/// The configured-ness signal (issue #210): the document's existence
+/// alone — absent until the first rewrite, present through every
+/// reload, whatever the roster. The runner's dispatch query reads it
+/// to tell a legacy-unconfigured rotation (dispatch unpinned) from a
+/// configured one whose refusals park loudly.
+#[test]
+fn the_document_exists_once_written_and_never_before() {
+    let home = temp_home("has-document");
+    {
+        let store = AssignmentStore::open(&home).expect("the store opens");
+        assert!(
+            !store.has_document(),
+            "an uninitialized store is the unconfigured rotation"
+        );
+        // A refused dispatch (the empty pool's EmptyRotation) persists
+        // nothing — the refusal is not a write, which keeps the store
+        // unconfigured until a real mutation or advance lands.
+        let refused = store.next_task_agent("d1");
+        assert!(
+            matches!(
+                refused,
+                Err(AssignmentStoreError::Assignment(
+                    AssignmentError::EmptyRotation
+                ))
+            ),
+            "the empty pool refuses cleanly"
+        );
+        assert!(
+            !store.has_document(),
+            "a refused dispatch never writes the document"
+        );
+    }
+    // The accepted mutation lands the document: configured from now on.
+    let store = AssignmentStore::open(&home).expect("the store reopens");
+    assert!(!store.has_document(), "nothing wrote until a mutation did");
+    seed_two(&store);
+    assert!(
+        store.has_document(),
+        "the configured member pool's signal is on"
+    );
+    // The signal survives a restart, whatever further dispatches do.
+    let store = AssignmentStore::open(&home).expect("the store reopens");
+    assert!(store.has_document(), "the document survives a restart");
+    let _ = store.next_task_agent("d2").expect("the turn is taken");
+    assert!(store.has_document());
 }

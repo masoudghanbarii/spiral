@@ -21,6 +21,8 @@ use serde_json::Map;
 use std::fmt;
 use std::str::FromStr;
 
+use crate::factory::RunContext;
+
 /// Schema version of the span record (ADR-0001 D4). A reader sees a line
 /// from any future schema as `SpanError::UnknownVersion` instead of
 /// silently mis-reading it.
@@ -82,6 +84,14 @@ impl ItemRef {
             Ok(issue) => issue,
             Err(_) => return Err(bad_item(text, "issue must be an integer")),
         };
+        // The slug rules (issue #225): the `owner/repo` pair must be a
+        // valid repository slug — the same judgement every other entry
+        // point applies. The dot-prefixed special repositories
+        // (`.github` among them) are valid; traversal, all-dot names
+        // and off-alphabet text are refused with the slug's own reason.
+        if let Err(e) = crate::repo_slug::parse(&format!("{owner}/{repo}")) {
+            return Err(bad_item(text, e.reason()));
+        }
         Ok(ItemRef {
             owner: owner.into(),
             repo: repo.into(),
@@ -203,6 +213,27 @@ pub struct Span {
     /// automation's own marker carries. `None` when unstamped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by_automation: Option<String>,
+    /// The run context (issue #185): where the run executed —
+    /// `worktree`, `isolated` or `shared` ([`RunContext`]). The
+    /// definition's agent settings declare it; the run's spans carry
+    /// it, so the folded work-item view answers "where did this run
+    /// execute" from the record, not from the runner's code position.
+    /// `None` on spans predating the field and on non-run records —
+    /// those round-trip unchanged, and [`crate::state`] folds a
+    /// `run_context` found anywhere else into
+    /// [`crate::state::ItemView::run_context_misplaced`], the drift
+    /// never silently swallowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_context: Option<RunContext>,
+    /// The keys a future schema version names beyond this build's field
+    /// set (issue #292): captured verbatim on parse, re-emitted on
+    /// write — an older build reading a newer trace round-trips the
+    /// fields it does not know, never silently dropping one into a
+    /// rewrite. Empty (and not serialized) on every record this build
+    /// wrote: the field is the forward-compatibility gate, not an
+    /// extension point for request bodies (those ride `attrs`).
+    #[serde(default, flatten, skip_serializing_if = "Map::is_empty")]
+    pub extensions: Map<String, serde_json::Value>,
 }
 
 /// The FNV-1a 64-bit offset basis; `span_id("", "")` is this value.
@@ -286,6 +317,8 @@ impl Span {
             cost_scope: None,
             created_by_run: None,
             created_by_automation: None,
+            run_context: None,
+            extensions: Map::new(),
         }
     }
 

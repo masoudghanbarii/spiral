@@ -344,10 +344,16 @@ struct Gallery {
 
 /// Open the gallery window (`spiral-app --gallery`).
 pub fn run_gallery() -> eframe::Result {
+    let mut viewport = ViewportBuilder::default()
+        .with_title("Spiral — component gallery")
+        .with_inner_size(vec2(900.0, 800.0));
+    // Same dock icon as the app window (issue #228): one logo in every
+    // entry point, closed, dev run and bundle run.
+    if let Some(icon) = crate::app_icon::icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_title("Spiral — component gallery")
-            .with_inner_size(vec2(900.0, 800.0)),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

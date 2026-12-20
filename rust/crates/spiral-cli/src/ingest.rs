@@ -151,6 +151,10 @@ pub fn run(flags: &[String]) -> i32 {
         trusted_authors,
         &views,
         &factory_version,
+        factory.as_ref().and_then(|factory| factory.flags.as_ref()),
+        factory
+            .as_ref()
+            .and_then(|factory| factory.confidence_gate.as_ref()),
         &now_utc(),
     );
     println!(

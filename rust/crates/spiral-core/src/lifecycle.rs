@@ -453,10 +453,33 @@ fn automation_display(entry: &Value) -> Value {
 /// already set wins — the run's own metadata is the authority; a record
 /// adds only a null. Empty strings are no value.
 fn backfill_run_metadata(o: &mut Map<String, Value>, src: &Value) {
-    for key in ["automation", "stage"] {
+    // `agent`/`turn` backfill a run whose start line carried no pin
+    // (issue #210): the ledger row (or a later entry) that knows the
+    // member and the turn fills them — the same rule the metadata keys
+    // follow, the sources the fold can trust, never a guess.
+    // `run_type` rides the same rule (issue #289): a queued record or a
+    // ledger row that knows the run's origin types the run whose start
+    // line pre-dates the discriminator — verbatim, never guessed from a
+    // shared field.
+    for key in [
+        "run_type",
+        "automation",
+        "stage",
+        "agent",
+        "turn",
+        "credential_source",
+    ] {
         let set = o
             .get(key)
-            .map(|v| !v.is_null() && v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false))
+            .map(|v| {
+                !v.is_null()
+                    && v.as_str()
+                        .map(|s| !s.trim().is_empty())
+                        // The pin's turn is a number, not a string: a
+                        // present turn (whatever its value) is set, and
+                        // a source turn never demotes an existing one.
+                        .unwrap_or_else(|| v.as_u64().is_some())
+            })
             .unwrap_or(false);
         if set {
             continue;
@@ -584,6 +607,45 @@ fn new_run(entry: &Value) -> Value {
         "stage".into(),
         entry.get("stage").cloned().unwrap_or(nul.clone()),
     );
+    // The run's origin (issue #289): a dedicated `run_type` field —
+    // scheduled | manual | retry | fallback — is the ONLY discriminator
+    // for the type badge. Two runs sharing a command id must render
+    // distinct labels, so no shared field (automation, event, action)
+    // may serve as the discriminator. Passes through only when the
+    // run's own record carries it; null when it does not — the pure
+    // layer never guesses, and an unrecognised origin never renders.
+    r.insert(
+        "run_type".into(),
+        entry.get("run_type").cloned().unwrap_or(nul.clone()),
+    );
+    // The run's credential source (issue #357): which source kind
+    // funded the run — run_override | saved_secret |
+    // connected_account | environment_default, per the resolution
+    // contract. Passes through only when the run's own record carries
+    // it; null when it does not — the pure layer never guesses.
+    r.insert(
+        "credential_source".into(),
+        entry
+            .get("credential_source")
+            .cloned()
+            .unwrap_or(nul.clone()),
+    );
+    // The pinned rotation member and its turn (issue #210): the
+    // dispatch's own fields, surfaced verbatim — `agent` names the
+    // member whose credentials funded the run, `turn` its rotation
+    // sequence position. Both null on an unpinned run — the pre-#210
+    // logs carry neither, and those runs serialise exactly as before.
+    r.insert("agent".into(), or_falsy(entry.get("agent"), nul.clone()));
+    r.insert(
+        "turn".into(),
+        entry.get("turn").cloned().unwrap_or(nul.clone()),
+    );
+    // The runner fleet (issue #184): the run's own dispatch-side
+    // record of the fleet it resolved onto — the start record's
+    // top-level `runner`, else `attrs.runner` (the trace span's routed
+    // spelling). Null when the record named neither: the pre-#208
+    // logs serialise exactly as before.
+    r.insert("runner".into(), entry_runner(entry));
     r.insert("queued_ts".into(), nul.clone());
     r.insert("queued_iso".into(), nul.clone());
     r.insert("queue_position".into(), nul.clone());
@@ -597,6 +659,7 @@ fn new_run(entry: &Value) -> Value {
     );
     r.insert("exits".into(), Value::Array(vec![]));
     r.insert("model_retries".into(), Value::Array(vec![]));
+    r.insert("quota_retries".into(), Value::Array(vec![]));
     r.insert("session".into(), nul.clone());
     r.insert("exit_code".into(), nul.clone());
     r.insert("exit_ts".into(), nul.clone());
@@ -611,6 +674,20 @@ fn new_run(entry: &Value) -> Value {
     r.insert("flagged".into(), nul.clone());
     r.insert("elapsed_s".into(), nul);
     Value::Object(r)
+}
+
+/// The record's runner-fleet stamp (issue #184): the fleet name as the
+/// start record carries it — a top-level `runner` (the daemon line's
+/// spelling) first, else `attrs.runner` (the trace span's routed
+/// spelling). A falsy top-level stamp falls through to the routed one,
+/// so a blank name is no fleet and the pre-#208 record is exactly null.
+fn entry_runner(entry: &Value) -> Value {
+    let routed = entry
+        .get("attrs")
+        .and_then(|attrs| attrs.get("runner"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    or_falsy(entry.get("runner"), routed)
 }
 
 fn run_sort_ts(run: &Value) -> f64 {
@@ -741,6 +818,7 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
     r.insert("models".into(), Value::Array(vec![]));
     r.insert("models_tried".into(), Value::Array(vec![]));
     r.insert("model_retries".into(), Value::Array(vec![]));
+    r.insert("quota_retries".into(), Value::Array(vec![]));
     r.insert("exits".into(), Value::Array(vec![]));
     r.insert("queued_ts".into(), nul.clone());
     r.insert("queued_iso".into(), nul.clone());
@@ -777,6 +855,22 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
     r.insert(
         "stage".into(),
         entry.get("stage").cloned().unwrap_or(nul.clone()),
+    );
+    // The run's origin (issue #289) — same dedicated-discriminator
+    // rule as `new_run`: `run_type` passes through only when the
+    // finish record carries it, null otherwise.
+    r.insert(
+        "run_type".into(),
+        entry.get("run_type").cloned().unwrap_or(nul.clone()),
+    );
+    // The run's credential source (issue #357) — same pass-through
+    // rule as `new_run`: the finish record's stamp wins when present.
+    r.insert(
+        "credential_source".into(),
+        entry
+            .get("credential_source")
+            .cloned()
+            .unwrap_or(nul.clone()),
     );
     r.insert("finished_ts".into(), num_or_null(ts));
     r.insert(
@@ -967,6 +1061,29 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                         "ts": entry.get("ts").cloned().unwrap_or(Value::Null),
                     }));
             }
+        } else if kind == Some("quota_wait") {
+            // The quota pause's own line (issue #158): the wait rides
+            // the paused run's row — the walk's exit evidence is
+            // `run_finished`'s checkpoint status, this span names the
+            // token, the window and the lineage number. An orphan
+            // finish (a never-started walk) opened the row above; the
+            // span pairs to it by run id exactly as the retries of a
+            // started chain do.
+            if let Some(ri) =
+                find_open_idx(&runs, ts, |r| veq(r.get("run_id"), entry.get("run_id")))
+            {
+                let o = runs[ri].as_object_mut().unwrap();
+                o.entry("quota_retries".to_string())
+                    .or_insert_with(|| Value::Array(vec![]))
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::json!({
+                        "token": entry.get("token").cloned().unwrap_or(Value::Null),
+                        "attempt": entry.get("attempt").cloned().unwrap_or(Value::Null),
+                        "wait_seconds": entry.get("wait_seconds").cloned().unwrap_or(Value::Null),
+                        "ts": entry.get("ts").cloned().unwrap_or(Value::Null),
+                    }));
+            }
         } else if kind == Some("agent_exit") {
             let want_repo = entry.get("repo").cloned().unwrap_or(Value::Null);
             let want_issue = entry.get("issue").cloned().unwrap_or(Value::Null);
@@ -980,6 +1097,8 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                     "exit_code": entry.get("exit_code").cloned().unwrap_or(Value::Null),
                     "duration_s": entry.get("duration_s").cloned().unwrap_or(Value::Null),
                     "session": entry.get("session").cloned().unwrap_or(Value::Null),
+                    "effort": entry.get("effort").cloned().unwrap_or(Value::Null),
+                    "advisor": entry.get("advisor").cloned().unwrap_or(Value::Null),
                     "ts": entry.get("ts").cloned().unwrap_or(Value::Null),
                 });
                 let o = runs[ri].as_object_mut().unwrap();
@@ -1062,6 +1181,22 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                         o.insert(
                             "model".into(),
                             entry.get("model").cloned().unwrap_or(Value::Null),
+                        );
+                    }
+                    // The producing step's resolved tuning (issue #213)
+                    // backfills the run row's headline, the model and
+                    // session's shape: what dispatched is legible on
+                    // every surface that shows the run.
+                    if truthy(entry.get("effort").unwrap_or(&Value::Null)) {
+                        o.insert(
+                            "effort".into(),
+                            entry.get("effort").cloned().unwrap_or(Value::Null),
+                        );
+                    }
+                    if truthy(entry.get("advisor").unwrap_or(&Value::Null)) {
+                        o.insert(
+                            "advisor".into(),
+                            entry.get("advisor").cloned().unwrap_or(Value::Null),
                         );
                     }
                     // The finish's own metadata (issue #117) backfills a
@@ -1300,6 +1435,7 @@ fn ledger_only_run(row: &Value) -> Value {
     r.insert("models".into(), Value::Array(vec![]));
     r.insert("models_tried".into(), Value::Array(models_tried));
     r.insert("model_retries".into(), Value::Array(vec![]));
+    r.insert("quota_retries".into(), Value::Array(vec![]));
     r.insert("exits".into(), Value::Array(vec![]));
     r.insert("queued_ts".into(), nul.clone());
     r.insert("queued_iso".into(), nul.clone());
@@ -1329,6 +1465,18 @@ fn ledger_only_run(row: &Value) -> Value {
     r.insert(
         "stage".into(),
         row.get("stage").cloned().unwrap_or(nul.clone()),
+    );
+    // The run's origin (issue #289): same dedicated-discriminator rule —
+    // passes through only when the ledger row carries it.
+    r.insert(
+        "run_type".into(),
+        row.get("run_type").cloned().unwrap_or(nul.clone()),
+    );
+    // The run's credential source (issue #357): same rule — the
+    // ledger row's stamp, null when the row carries none.
+    r.insert(
+        "credential_source".into(),
+        row.get("credential_source").cloned().unwrap_or(nul.clone()),
     );
     r.insert("finished_ts".into(), num_or_null(ts));
     r.insert(
@@ -1428,6 +1576,31 @@ pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<
             "owner": e.get("owner").cloned().unwrap_or(Value::Null),
             "action": e.get("action").cloned().unwrap_or(Value::Null),
             "delivery": e.get("delivery").cloned().unwrap_or(Value::Null),
+            // The queued pin, when the producer names one (issue #210):
+            // the member the event's turn is riding and the turn number
+            // — surfaced verbatim, null when the queued line carries
+            // neither (the pre-#210 logs serialise exactly as before).
+            "agent": e.get("agent").cloned().unwrap_or(Value::Null),
+            "turn": e.get("turn").cloned().unwrap_or(Value::Null),
+            // The resolved owner and runner (issues #126, #208): the
+            // queue's own record of who the run rides for and the
+            // fleet it resolved onto — null when the queue carried
+            // neither (the pre-#208 logs serialise exactly as before).
+            "owner": e.get("owner").cloned().unwrap_or(Value::Null),
+            "runner": e.get("runner").cloned().unwrap_or(Value::Null),
+            // The requested model (issue #190): the chain entry the
+            // planning edge resolved at enqueue — the run's own record
+            // of what was queued for it, decided then, never recomputed
+            // from live config on the fold. Null when the queue carried
+            // none (the pre-#190 logs serialise exactly as before).
+            "model": e.get("model").cloned().unwrap_or(Value::Null),
+            // The stage metadata (issue #200): the stage the dispatch
+            // enters and, when the record set it, the step its row
+            // is — the snapshot of a multi-stage line reports where
+            // in the pipeline each entry waits. Absent keys stay
+            // null: the pre-#200 logs serialise exactly as before.
+            "stage": e.get("stage").cloned().unwrap_or(Value::Null),
+            "step": e.get("step").cloned().unwrap_or(Value::Null),
             "position": e.get("queue_size").cloned().unwrap_or(Value::Null),
             "elapsed_s": match (ts, Some(now)) {
                 (Some(t), Some(n)) => serde_json::json!(round1((n - t).max(0.0))),
@@ -1666,6 +1839,25 @@ pub fn daemon_info(entries: &[Value], now: Option<f64>) -> Option<Value> {
     }))
 }
 
+/// The executed model of one run row (issue #190): the latest attempt's
+/// producing model the row's own `exits` carry — what executed, never
+/// what was requested (the run row spells the requested chain in its
+/// `models`). The newest exit wins; a run whose exits recorded no model
+/// (nothing produced yet, or ever) carries null.
+fn executed_model_of_run(run: &Value) -> Value {
+    run.get("exits")
+        .and_then(Value::as_array)
+        .and_then(|exits| {
+            exits.iter().rev().find_map(|exit| {
+                match exit.get("model").cloned().unwrap_or(Value::Null) {
+                    model if truthy(&model) => Some(model),
+                    _ => None,
+                }
+            })
+        })
+        .unwrap_or(Value::Null)
+}
+
 /// `repo#issue` -> in-flight run (pure run-state derivation).
 pub fn assignment_map(runs: &[Value], _now: Option<f64>) -> Value {
     let mut out = Map::new();
@@ -1687,6 +1879,24 @@ pub fn assignment_map(runs: &[Value], _now: Option<f64>) -> Value {
                     "action": run.get("action").cloned().unwrap_or(Value::Null),
                     "started_iso": run.get("started_iso").cloned().unwrap_or(Value::Null),
                     "elapsed_s": run.get("elapsed_s").cloned().unwrap_or(Value::Null),
+                    // The pinned ownership (issue #210): the member whose
+                    // credentials fund the in-flight run and the turn it
+                    // rode — the queue snapshot's own answer to "who is
+                    // next", never a guess off the queue's order.
+                    "agent": run.get("agent").cloned().unwrap_or(Value::Null),
+                    "turn": run.get("turn").cloned().unwrap_or(Value::Null),
+                    // The runner fleet (issue #184): the fleet the
+                    // in-flight run resolved onto, the run row's own
+                    // stamp — the map's answer to "which runner pool is
+                    // this run holding". Null on a fleet-less run (the
+                    // pre-#208 logs), so every existing row is additive.
+                    "runner": run.get("runner").cloned().unwrap_or(Value::Null),
+                    // The executed model (issue #190): the latest
+                    // attempt's producing model the run's own trace
+                    // carries (its exits) — the model attribution rides
+                    // the map, never a guess off the requested chain.
+                    // Null while no exit has recorded one.
+                    "model": executed_model_of_run(run),
                 }),
             );
         }
