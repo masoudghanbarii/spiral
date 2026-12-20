@@ -3153,7 +3153,6 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
- "libc",
  "spiral-core",
  "spiral-exec",
  "spiral-store",

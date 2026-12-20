@@ -18,7 +18,11 @@ pub fn acquire(home: &Path) -> LockResult {
     let lock_path = home.join(".instance.lock");
 
     // Try to create the lock file exclusively.
-    match File::options().write(true).create_new(true).open(&lock_path) {
+    match File::options()
+        .write(true)
+        .create_new(true)
+        .open(&lock_path)
+    {
         Ok(mut file) => {
             // We acquired it. Write our PID.
             let pid = process::id();
@@ -26,10 +30,7 @@ pub fn acquire(home: &Path) -> LockResult {
                 // Could not write PID; release and fail.
                 drop(file);
                 let _ = std::fs::remove_file(&lock_path);
-                return LockResult::Error(io::Error::new(
-                    io::ErrorKind::Other,
-                    "could not write PID to lock file",
-                ));
+                return LockResult::Error(io::Error::other("could not write PID to lock file"));
             }
             LockResult::Acquired(lock_path)
         }
@@ -41,21 +42,19 @@ pub fn acquire(home: &Path) -> LockResult {
                         if process_is_alive(pid_str) {
                             // Another instance is running.
                             return LockResult::Held(lock_path, pid_str);
-                        } else {
-                            // Stale lock. Remove and retry once.
-                            let _ = std::fs::remove_file(&lock_path);
-                            return acquire(home);
                         }
-                    } else {
-                        // Malformed lock file. Remove and retry.
+                        // Stale lock. Remove and retry once.
                         let _ = std::fs::remove_file(&lock_path);
                         return acquire(home);
                     }
+                    // Malformed lock file. Remove and retry.
+                    let _ = std::fs::remove_file(&lock_path);
+                    acquire(home)
                 }
                 Err(_) => {
                     // Cannot read lock file. Assume stale and remove.
                     let _ = std::fs::remove_file(&lock_path);
-                    return acquire(home);
+                    acquire(home)
                 }
             }
         }
@@ -78,8 +77,18 @@ pub fn release(home: &Path) {
 /// Check if a process is alive by attempting to send signal 0.
 #[cfg(unix)]
 fn process_is_alive(pid: u32) -> bool {
-    // Safety: signal 0 performs error checking without sending a signal.
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+    // `kill -0 <pid>` performs the error checking without sending a
+    // signal: exit 0 means the process exists. Spawning the system
+    // `kill` keeps this free of `unsafe` (and of the libc dependency);
+    // a spawn that cannot happen is read conservatively as "alive".
+    std::process::Command::new("kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(true)
 }
 
 #[cfg(not(unix))]

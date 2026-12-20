@@ -82,9 +82,10 @@ mod tests {
         init_token();
         let t = token();
         let msg = (t, "hello");
-        let validated = validate_message(msg);
-        assert!(validated.is_some());
-        assert_eq!(validated.unwrap().payload, "hello");
+        assert_eq!(
+            validate_message(msg).map(|validated| validated.payload),
+            Some("hello")
+        );
 
         let bad_msg = (t + 1, "world");
         assert!(validate_message(bad_msg).is_none());

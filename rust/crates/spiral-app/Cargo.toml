@@ -27,8 +27,6 @@ spiral-exec = { path = "../spiral-exec" }
 # headless tests drive the accessibility tree and need no GPU.
 egui = "=0.38.0"
 eframe = "=0.38.0"
-# Single-instance lock (issue #362): check if the holding process is alive.
-libc = "0.2"
 
 [dev-dependencies]
 egui_kittest = "=0.38.0"

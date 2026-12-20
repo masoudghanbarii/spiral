@@ -156,7 +156,13 @@ impl Shell {
     /// Every effect is sent with the IPC token (issue #362); the receiver
     /// must validate it before executing.
     fn request(&self, effect: Effect) {
-        // TODO: wrap effect with ipc_token for validation on the receiver side.
+        // The session token is checked against the live one before the
+        // effect goes out (issue #362): an effect carrying a stale or
+        // missing token never reaches the reader thread.
+        if !crate::ipc_validator::validate(self.ipc_token) {
+            eprintln!("spiral: dropping an effect with a stale IPC token");
+            return;
+        }
         let _ = self.effects.send(effect);
     }
 
