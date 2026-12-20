@@ -1738,6 +1738,13 @@ pub struct AppState {
     pub health: ReactorHealth,
     /// The newest `now` this session saw (unix seconds, from `Msg::Tick`).
     pub now: u64,
+    /// The async request supersession utility (issue #353): a monotonically
+    /// increasing counter that assigns generation tokens to outgoing requests
+    /// and checks whether a response's token is still the latest when it arrives.
+    /// Stale responses from superseded requests are discarded; loading indicators
+    /// are tied to the same generation token so that a superseded request's
+    /// completion does not leave a spinner stuck.
+    pub supersession: crate::supersession::RequestSupersession,
     /// The `now` of the last load-triggering tick; starts at `0`, so the
     /// first tick of a session (at 2 real seconds or later) loads.
     pub last_load: u64,
