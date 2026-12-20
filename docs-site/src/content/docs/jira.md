@@ -348,7 +348,7 @@ Tickets imported from GitHub keep their provenance:
 | `P2-normal` | Medium |
 | `P3-low` | Low |
 
-The original issue URL, state, open date, and label list are kept in each ticket's description footer.
+The original issue link, state, open date, and label list are kept in each ticket's description footer as a hyperlinked `Github Source: issue #<number>` line.
 
 ## Workflow — four lanes
 
@@ -398,3 +398,17 @@ The epic link is how you slice the backlog and `Next Up` lanes by category.
   auto-ready fast lane fires).
 - 36 bug-labeled issues are queued for import as `Bug` once that issue type is enabled in the project.
 - GitHub intake: 1,841 issues; 24 duplicate title groups collapse to 1,817 unique tickets.
+
+### Standard cross-reference
+
+Every GitHub-mirrored Jira ticket keeps a hyperlinked source line in its description footer, with the issue number as the link text — never a bare URL:
+
+```markdown
+Github Source: [issue #133](https://github.com/masoudghanbarii/spiral/issues/133)
+```
+
+The matching GitHub issue carries the reverse link:
+
+```markdown
+**Jira:** [SPR-82](https://spiralfactory.atlassian.net/browse/SPR-82)
+```
