@@ -1258,17 +1258,23 @@ pub fn block_header(block: &crate::transcript::Block) -> Option<String> {
 /// The Run tab's one catch-up request (ADR-0001 A4): read the shown run
 /// from its current offset, when the tab is open, something is selected
 /// and the shown run is known. The one effect the fold asks for, per
-/// [`Msg::SetTab`] and after a detail refresh.
-fn run_effect(state: &AppState) -> Vec<Effect> {
+/// [`Msg::SetTab`] and after a detail refresh. The request takes the
+/// tail stream's next supersession token (issue #353), so a tail answer
+/// that a newer tail has superseded is discarded.
+fn run_effect(state: &mut AppState) -> Vec<Effect> {
     if state.tab != InspectorTab::Run {
         return Vec::new();
     }
     match (&state.selected, state.run.run) {
-        (Some(item), Some(run)) => vec![Effect::TailRunLog {
-            item: item.clone(),
-            run,
-            offset: state.run.tail_offset,
-        }],
+        (Some(item), Some(run)) => {
+            let token = state.loads.tail.begin();
+            vec![Effect::TailRunLog {
+                token,
+                item: item.clone(),
+                run,
+                offset: state.run.tail_offset,
+            }]
+        }
         _ => Vec::new(),
     }
 }
@@ -1711,6 +1717,46 @@ pub struct PipelinesView {
     pub loops: Vec<LiveLoop>,
 }
 
+/// The app's per-stream supersession counters (issue #353): one
+/// [`RequestSupersession`] per load stream, so a slow answer on one stream
+/// can never discard (or settle) another stream's request. Each counter
+/// hands out generation tokens for its stream's outgoing requests; the fold
+/// checks an arriving answer's token against the counter before writing any
+/// state, and the stream's loading indicator reads the same counter.
+///
+/// A single counter for all streams would be wrong: `is_latest` compares
+/// against the counter's newest token regardless of stream, so a health
+/// refresh would supersede an in-flight items load (and vice versa) even
+/// though the two never race each other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadState {
+    /// The fleet list ([`Effect::LoadItems`]).
+    pub items: crate::supersession::RequestSupersession,
+    /// The reactor health ([`Effect::LoadHealth`]).
+    pub health: crate::supersession::RequestSupersession,
+    /// The selected item's detail ([`Effect::LoadDetail`]).
+    pub detail: crate::supersession::RequestSupersession,
+    /// The factory view ([`Effect::LoadFactory`]).
+    pub factory: crate::supersession::RequestSupersession,
+    /// The trigger rules ([`Effect::LoadTriggers`]).
+    pub triggers: crate::supersession::RequestSupersession,
+    /// The run log's tail ([`Effect::TailRunLog`]).
+    pub tail: crate::supersession::RequestSupersession,
+}
+
+impl Default for LoadState {
+    fn default() -> Self {
+        Self {
+            items: crate::supersession::RequestSupersession::new(),
+            health: crate::supersession::RequestSupersession::new(),
+            detail: crate::supersession::RequestSupersession::new(),
+            factory: crate::supersession::RequestSupersession::new(),
+            triggers: crate::supersession::RequestSupersession::new(),
+            tail: crate::supersession::RequestSupersession::new(),
+        }
+    }
+}
+
 /// Everything the app window shows (ADR-0001 A1 → A2). The pure fold of
 /// all messages this session received; the fold [`update`] owns.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1738,13 +1784,13 @@ pub struct AppState {
     pub health: ReactorHealth,
     /// The newest `now` this session saw (unix seconds, from `Msg::Tick`).
     pub now: u64,
-    /// The async request supersession utility (issue #353): a monotonically
-    /// increasing counter that assigns generation tokens to outgoing requests
-    /// and checks whether a response's token is still the latest when it arrives.
-    /// Stale responses from superseded requests are discarded; loading indicators
-    /// are tied to the same generation token so that a superseded request's
-    /// completion does not leave a spinner stuck.
-    pub supersession: crate::supersession::RequestSupersession,
+    /// The per-stream async request supersession counters (issue #353):
+    /// one [`RequestSupersession`] per load stream, each assigning generation
+    /// tokens to that stream's outgoing requests and checking whether an
+    /// answer's token is still the latest when it arrives. Stale answers are
+    /// discarded; the loading indicator reads from the same counters, so a
+    /// superseded request's completion never leaves a spinner stuck.
+    pub loads: LoadState,
     /// The `now` of the last load-triggering tick; starts at `0`, so the
     /// first tick of a session (at 2 real seconds or later) loads.
     pub last_load: u64,
@@ -1834,10 +1880,13 @@ pub struct AppState {
 /// the load effects with the loaded messages.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
-    /// `Effect::LoadItems` finished: the folded work items, in store order.
-    ItemsLoaded(Vec<ItemView>),
-    /// `Effect::LoadHealth` finished: the reactor health.
-    HealthLoaded(ReactorHealth),
+    /// `Effect::LoadItems` finished: the folded work items, in store
+    /// order — tagged with the token the request went out with, so a
+    /// stale answer (issue #353) never overwrites a newer one.
+    ItemsLoaded(crate::supersession::Request<Vec<ItemView>>),
+    /// `Effect::LoadHealth` finished: the reactor health, tagged with
+    /// its request's token (issue #353).
+    HealthLoaded(crate::supersession::Request<ReactorHealth>),
     /// `Effect::LoadItems` or `Effect::LoadHealth` could not read the
     /// trace store (issue #192): the failure's one-line words. The fold
     /// keeps the cached items and health exactly as they were — a
@@ -1870,10 +1919,11 @@ pub enum Msg {
     SelectPrevious,
     /// `Effect::LoadDetail` finished ([A3], issue #28): the selected
     /// item's `ItemDetail` — its fold, timeline, scorecards and latest
-    /// verdict's criteria. Boxed to keep the message enum's size at the
-    /// small variants' (the detail is a few hundred bytes; clippy's
-    /// `large_enum_variant`).
-    DetailLoaded(Box<ItemDetail>),
+    /// verdict's criteria — tagged with its request's token (issue
+    /// #353), so a stale answer never overwrites a newer one. Boxed to
+    /// keep the message enum's size at the small variants' (the detail
+    /// is a few hundred bytes; clippy's `large_enum_variant`).
+    DetailLoaded(crate::supersession::Request<Box<ItemDetail>>),
     /// The operator clicked a timeline row ([A3], issue #28): fold or
     /// unfold the row's `attrs` JSON. `String` is the row's span id.
     ToggleRowExpanded(String),
@@ -1894,9 +1944,10 @@ pub enum Msg {
     /// the block's `RunView::run_block_id`.
     ToggleRunBlockExpanded(u64),
     /// `Effect::TailRunLog` finished ([A4], issue #30): the run log's
-    /// new lines for the run it was asked for. The fold parses the
-    /// lines, appends the blocks and records the new offset.
-    RunTailLoaded(RunTail),
+    /// new lines for the run it was asked for, tagged with the request's
+    /// token (issue #353). The fold parses the lines, appends the
+    /// blocks and records the new offset.
+    RunTailLoaded(crate::supersession::Request<RunTail>),
     /// `Effect::FailureLog` finished (issue #193): the anchored window
     /// of the failed run's log. The fold installs it into the run view
     /// and auto-opens the panel on the first slice of a failed run;
@@ -1943,12 +1994,14 @@ pub enum Msg {
     ShowScreen(Screen),
     /// `Effect::LoadFactory` finished ([A6], issue #39): the factory
     /// view, or the validation errors when the factory files could not
-    /// be read or parsed.
-    FactoryLoaded(Result<FactoryView, String>),
+    /// be read or parsed — tagged with the request's token (issue
+    /// #353).
+    FactoryLoaded(crate::supersession::Request<Result<FactoryView, String>>),
     // -- Trigger rules (issue #131) ----------------------------------------
     /// `Effect::LoadTriggers` finished: the rules view, or the read
-    /// error the screen shows.
-    TriggersLoaded(Result<TriggersView, String>),
+    /// error the screen shows — tagged with the request's token (issue
+    /// #353).
+    TriggersLoaded(crate::supersession::Request<Result<TriggersView, String>>),
     /// `Effect::LoadMergeGate` finished (issue #235): the tripwire's
     /// view, or the read error the screen shows.
     MergeGateLoaded(Result<MergeGateView, String>),
@@ -2064,27 +2117,36 @@ pub enum Msg {
 
 /// One request from the core to the app's background reader thread
 /// (ADR-0001 A1). Effects are requests to re-read the trace store; their
-/// answers come back as messages.
+/// answers come back as messages. The load effects carry a generation
+/// token (issue #353): the fold's [`LoadState`](crate::app::LoadState)
+/// counter hands it out when the effect goes out, the worker echoes it in
+/// the answer, and the fold discards the answer when a newer request has
+/// superseded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// Re-read the store: every item, folded.
-    LoadItems,
-    /// Re-read the store: the reactor health.
-    LoadHealth,
+    /// Re-read the store: every item, folded. Carries the request's
+    /// supersession token (issue #353).
+    LoadItems(u64),
+    /// Re-read the store: the reactor health. Carries the request's
+    /// supersession token (issue #353).
+    LoadHealth(u64),
     /// Read the store: one work item's spans, folded into its
     /// [`ItemDetail`], answered with `Msg::DetailLoaded` ([A3], issue
     /// #28). Carrying the item is why an effect stopped being `Copy`.
-    LoadDetail(ItemRef),
+    /// The `u64` is the request's supersession token (issue #353).
+    LoadDetail(u64, ItemRef),
     /// Read the factory definition files and the whole trace store
     /// ([A6], issue #39): `load_factory` in spiral-store for the
     /// factory, then [`factory_view`] over every item's spans and
     /// scorecards, answered with `Msg::FactoryLoaded` — the view, or the
-    /// validation errors when the files do not read or parse.
-    LoadFactory,
+    /// validation errors when the files do not read or parse. The `u64`
+    /// is the request's supersession token (issue #353).
+    LoadFactory(u64),
     /// Re-read the trigger artifact (issue #131): the rules table, the
     /// handoff pointers and the counts, answered with
-    /// `Msg::TriggersLoaded`.
-    LoadTriggers,
+    /// `Msg::TriggersLoaded`. The `u64` is the request's supersession
+    /// token (issue #353).
+    LoadTriggers(u64),
     /// Read the merge-gate view (issue #235): the committed mode and
     /// rules of the checkout's factory, the glob-gap warnings, and the
     /// gate's recorded outcomes off the traces, answered with
@@ -2129,8 +2191,12 @@ pub enum Effect {
     ForceStart { item: ItemRef },
     /// Read the latest run's log from `offset`: `find_run_log` and
     /// `tail_lines` in spiral-store ([A4], issue #30), answered with
-    /// `Msg::RunTailLoaded`. At most [`TAIL_MAX_BYTES`] per read.
+    /// `Msg::RunTailLoaded`. At most [`TAIL_MAX_BYTES`] per read. The
+    /// `token` is the request's supersession token (issue #353): the
+    /// fold discards the answer when a newer tail has superseded it.
     TailRunLog {
+        /// The request's supersession token (issue #353).
+        token: u64,
         /// The item whose run log to read.
         item: ItemRef,
         /// The run whose log to read.
@@ -2610,19 +2676,28 @@ fn onboarding_leave(state: &mut AppState, choices: bool) -> Vec<Effect> {
 /// health untouched and raises the warning toast.
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
-        Msg::ItemsLoaded(items) => {
+        Msg::ItemsLoaded(request) => {
+            // The token check (issue #353): an answer whose request has
+            // been superseded by a newer one writes nothing — not the
+            // list, not the re-read decision below.
+            if !state.loads.items.is_latest(request.token) {
+                return Vec::new();
+            }
+            state.loads.items.settle();
             // The fold may have seen a newer run for the inspected item
             // since its detail loaded ([A4]: the Run tab shows the
             // *latest* run): re-read the so the tab can move on. A trace
             // that lost a run (an emptied file) also re-reads.
             let mut effects = Vec::new();
             if let (Some(selected), Some(detail)) = (&state.selected, &state.detail) {
-                let newer = items
+                let newer = request
+                    .value
                     .iter()
                     .find(|view| view.item.as_ref() == Some(selected))
                     .is_some_and(|view| view.runs.last() != detail.view.runs.last());
                 if newer {
-                    effects.push(Effect::LoadDetail(selected.clone()));
+                    let token = state.loads.detail.begin();
+                    effects.push(Effect::LoadDetail(token, selected.clone()));
                 }
             }
             // Selection integrity (issue #214): a load is live-availability
@@ -2634,11 +2709,16 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // The retargeting the pits describe — a poll replacing a
             // picked choice with what is live right now — cannot happen
             // from here; only `Msg::SetRepo` rewrites the choice.
-            state.items = items;
+            state.items = request.value;
             effects
         }
-        Msg::HealthLoaded(health) => {
-            state.health = health;
+        Msg::HealthLoaded(request) => {
+            // Stale health answers are discarded (issue #353).
+            if !state.loads.health.is_latest(request.token) {
+                return Vec::new();
+            }
+            state.loads.health.settle();
+            state.health = request.value;
             Vec::new()
         }
         Msg::RefreshFailed(reason) => {
@@ -2660,7 +2740,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 state.selected = Some(item.clone());
                 // A new subject starts its own run view (ADR-0001 A4).
                 state.run = RunView::default();
-                vec![Effect::LoadDetail(item)]
+                let token = state.loads.detail.begin();
+                vec![Effect::LoadDetail(token, item)]
             } else {
                 Vec::new()
             }
@@ -2721,8 +2802,15 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             moved_selection(state, &before);
             effects
         }
-        Msg::DetailLoaded(boxed_detail) => {
-            let detail = *boxed_detail;
+        Msg::DetailLoaded(request) => {
+            // The token check (issue #353): a detail answer that a newer
+            // selection or re-read has superseded writes nothing — not
+            // the detail, not the run view, not the expanded rows.
+            if !state.loads.detail.is_latest(request.token) {
+                return Vec::new();
+            }
+            state.loads.detail.settle();
+            let detail = *request.value;
             // The shown run is the (new) subject's latest run; a refreshed
             // detail that moved the run starts the transcript over, a same
             // run's keeps its blocks and tail offset (ADR-0001 A4).
@@ -2800,7 +2888,16 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             Vec::new()
         }
-        Msg::RunTailLoaded(tail) => fold_run_tail(state, tail),
+        Msg::RunTailLoaded(request) => {
+            // The token check (issue #353): a tail answer that a newer
+            // tail has superseded writes nothing — not the transcript,
+            // not the offset, not the snapshot.
+            if !state.loads.tail.is_latest(request.token) {
+                return Vec::new();
+            }
+            state.loads.tail.settle();
+            fold_run_tail(state, request.value)
+        }
         Msg::FailureLogLoaded(slice) => fold_failure_log(state, *slice),
         Msg::FailureLogToggle => {
             state.run.failure_open = !state.run.failure_open;
@@ -2915,32 +3012,62 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::ShowScreen(screen) => show_screen(state, screen),
-        Msg::FactoryLoaded(Ok(view)) => {
-            // A fresh view replaces everything the screen holds; last
-            // time's validation errors, if any, go with it.
-            state.factory = Some(view);
-            state.factory_errors = None;
-            Vec::new()
-        }
-        Msg::FactoryLoaded(Err(errors)) => {
-            // The factory files do not read or parse: the screen shows
-            // the validation errors instead of a view.
-            state.factory = None;
-            state.factory_errors = Some(errors);
-            Vec::new()
-        }
-        Msg::TriggersLoaded(Ok(view)) => {
-            // A fresh view replaces everything the screen holds.
-            state.triggers = Some(view);
-            Vec::new()
-        }
-        Msg::TriggersLoaded(Err(_)) => {
-            // The artifact does not read: the screen shows the hint
-            // (run `spiral triggers up`) instead of a view — keep the
-            // last good view so a transient read failure does not blank
-            // the screen.
-            Vec::new()
-        }
+        Msg::FactoryLoaded(request) => match request.value {
+            Ok(view) => {
+                // The token check (issue #353): a factory answer that a
+                // newer re-read has superseded writes nothing — not the
+                // view, not the error slot.
+                if !state.loads.factory.is_latest(request.token) {
+                    return Vec::new();
+                }
+                state.loads.factory.settle();
+                // A fresh view replaces everything the screen holds; last
+                // time's validation errors, if any, go with it.
+                state.factory = Some(view);
+                state.factory_errors = None;
+                Vec::new()
+            }
+            Err(errors) => {
+                // The token check (issue #353): the error is a write
+                // like any other — a stale one is discarded whole.
+                if !state.loads.factory.is_latest(request.token) {
+                    return Vec::new();
+                }
+                state.loads.factory.settle();
+                // The factory files do not read or parse: the screen shows
+                // the validation errors instead of a view.
+                state.factory = None;
+                state.factory_errors = Some(errors);
+                Vec::new()
+            }
+        },
+        Msg::TriggersLoaded(request) => match request.value {
+            Ok(view) => {
+                // The token check (issue #353): a stale rules answer
+                // writes nothing.
+                if !state.loads.triggers.is_latest(request.token) {
+                    return Vec::new();
+                }
+                state.loads.triggers.settle();
+                // A fresh view replaces everything the screen holds.
+                state.triggers = Some(view);
+                Vec::new()
+            }
+            Err(_) => {
+                // The token check (issue #353): settling happens for the
+                // latest answer even when it carries an error, so the
+                // stream's loading indicator clears on it.
+                if !state.loads.triggers.is_latest(request.token) {
+                    return Vec::new();
+                }
+                state.loads.triggers.settle();
+                // The artifact does not read: the screen shows the hint
+                // (run `spiral triggers up`) instead of a view — keep the
+                // last good view so a transient read failure does not blank
+                // the screen.
+                Vec::new()
+            }
+        },
         Msg::MergeGateLoaded(Ok(view)) => {
             // A fresh view replaces everything the screen holds.
             state.merge_gate = Some(view);
@@ -3080,7 +3207,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     text,
                     since: state.now,
                 });
-                vec![Effect::LoadTriggers]
+                let token = state.loads.triggers.begin();
+                vec![Effect::LoadTriggers(token)]
             }
             Err(text) => {
                 state.toast = Some(Toast {
@@ -3199,7 +3327,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 // The span landed in the store: ask for the item's
                 // detail re-read now, so the button's queued state (and
                 // the trace's force-start record) show right away.
-                vec![Effect::LoadDetail(item)]
+                let token = state.loads.detail.begin();
+                vec![Effect::LoadDetail(token, item)]
             }
             Err(text) => {
                 // The errored press: the pulse clears — the button is
@@ -3383,7 +3512,14 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             if now >= state.last_load + LOAD_INTERVAL_SECONDS {
                 state.last_load = now;
-                effects.extend([Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]);
+                // Each stream's request carries its own token (issue
+                // #353): a slow answer on one stream is superseded only
+                // by that stream's next request, never by another's.
+                effects.extend([
+                    Effect::LoadItems(state.loads.items.begin()),
+                    Effect::LoadHealth(state.loads.health.begin()),
+                    Effect::LoadTriggers(state.loads.triggers.begin()),
+                ]);
                 // The factory screen refreshes with the rest ([A6],
                 // issue #39): its view folds the whole trace store, so
                 // it re-reads on the same cadence. The triggers screen
@@ -3393,7 +3529,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 // backend reads, so it must be loaded wherever an
                 // inspector may paint.
                 if state.screen == Screen::Factory {
-                    effects.push(Effect::LoadFactory);
+                    let token = state.loads.factory.begin();
+                    effects.push(Effect::LoadFactory(token));
                 }
                 // The pipelines screen refreshes with the rest
                 // (issue #206): its live loops run on their own and the
@@ -3441,7 +3578,9 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 if let Some(item) = state.selected.clone() {
                     if let Some(run) = state.run.run {
                         state.run.last_tail = now;
+                        let token = state.loads.tail.begin();
                         effects.push(Effect::TailRunLog {
+                            token,
                             item,
                             run,
                             offset: state.run.tail_offset,
@@ -3535,10 +3674,16 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
             // health, the trigger rules (they feed the manual-run
             // row's visibility wherever the inspector paints, issue
             // #141) and, when one is open, the selected item's detail.
+            // Each request takes its stream's next token (issue #353).
             "refresh" => {
-                let mut effects = vec![Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers];
+                let mut effects = vec![
+                    Effect::LoadItems(state.loads.items.begin()),
+                    Effect::LoadHealth(state.loads.health.begin()),
+                    Effect::LoadTriggers(state.loads.triggers.begin()),
+                ];
                 if let Some(item) = &state.selected {
-                    effects.push(Effect::LoadDetail(item.clone()));
+                    let token = state.loads.detail.begin();
+                    effects.push(Effect::LoadDetail(token, item.clone()));
                 }
                 // The pipelines screen refreshes with the rest
                 // (issue #206): its live loops run on their own.
@@ -3574,13 +3719,16 @@ fn close_palette(state: &mut AppState) {
 /// and the two `show_*` commands both fold. Entering the factory asks
 /// for a fresh [`FactoryView`] — the screen paints only what a load
 /// told it; leaving needs nothing, the work items keep loading on their
-/// own cadence.
+/// own cadence. Each request carries its stream's next token (issue
+/// #353), so an answer that a newer re-read has superseded is dropped.
 fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
     state.screen = screen;
     if screen == Screen::Factory {
-        vec![Effect::LoadFactory]
+        let token = state.loads.factory.begin();
+        vec![Effect::LoadFactory(token)]
     } else if screen == Screen::Triggers {
-        vec![Effect::LoadTriggers]
+        let token = state.loads.triggers.begin();
+        vec![Effect::LoadTriggers(token)]
     } else if screen == Screen::MergeGate {
         vec![Effect::LoadMergeGate]
     } else if screen == Screen::Dora {
@@ -3681,13 +3829,18 @@ fn run_finished_in(detail: Option<&ItemDetail>, run: u64) -> bool {
 
 /// The effect a selection step owes ([A3]): when the step moved the
 /// selection, the new subject's detail; when it stopped at an end (or the
-/// step could not move at all), nothing.
-fn selection_effect(state: &AppState, before: &Option<ItemRef>) -> Vec<Effect> {
+/// step could not move at all), nothing. The detail request carries the
+/// stream's next token (issue #353), so rapid stepping through the list
+/// cannot have an old subject's detail land over a new one's.
+fn selection_effect(state: &mut AppState, before: &Option<ItemRef>) -> Vec<Effect> {
     if &state.selected == before {
         Vec::new()
     } else {
         match &state.selected {
-            Some(selected) => vec![Effect::LoadDetail(selected.clone())],
+            Some(selected) => {
+                let token = state.loads.detail.begin();
+                vec![Effect::LoadDetail(token, selected.clone())]
+            }
             None => Vec::new(),
         }
     }
@@ -3922,6 +4075,7 @@ mod tests {
     use super::*;
     use crate::experiment::ExperimentStatus;
     use crate::span::span_id;
+    use crate::supersession::Request;
     use serde_json::json;
 
     /// The pipelines tests' definition documents: the valid one parses
@@ -4003,24 +4157,34 @@ mod tests {
     fn load_messages_replace_their_slice_of_state() {
         let mut state = AppState::default();
 
-        // `ItemsLoaded` replaces the whole list.
+        // `ItemsLoaded` replaces the whole list — the answer carries the
+        // items stream's next token, as the worker would have echoed
+        // (issue #353).
+        let token = state.loads.items.begin();
         let effects = update(
             &mut state,
-            Msg::ItemsLoaded(vec![ItemView {
-                item: Some(item("masoudghanbarii/spiral#24")),
-                ..Default::default()
-            }]),
+            Msg::ItemsLoaded(Request::new(
+                token,
+                vec![ItemView {
+                    item: Some(item("masoudghanbarii/spiral#24")),
+                    ..Default::default()
+                }],
+            )),
         );
         assert!(effects.is_empty());
         assert_eq!(state.items.len(), 1);
 
         // `HealthLoaded` replaces the health.
+        let token = state.loads.health.begin();
         let effects = update(
             &mut state,
-            Msg::HealthLoaded(ReactorHealth {
-                last_ingest_ts: Some("2026-12-01T10:00:00Z".into()),
-                stream: StreamHealth::Up,
-            }),
+            Msg::HealthLoaded(Request::new(
+                token,
+                ReactorHealth {
+                    last_ingest_ts: Some("2026-12-01T10:00:00Z".into()),
+                    stream: StreamHealth::Up,
+                },
+            )),
         );
         assert!(effects.is_empty());
         assert_eq!(state.health.stream.word(), "up");
@@ -4035,10 +4199,11 @@ mod tests {
         let mut state = AppState::default();
         let item = item("masoudghanbarii/spiral#11");
 
-        // Selecting an item asks for its detail …
+        // Selecting an item asks for its detail — with the detail
+        // stream's next token (issue #353).
         assert_eq!(
             update(&mut state, Msg::Select(item.clone())),
-            vec![Effect::LoadDetail(item.clone())]
+            vec![Effect::LoadDetail(state.loads.detail.latest_token().unwrap(), item.clone())]
         );
         assert_eq!(state.selected, Some(item.clone()));
 
@@ -4062,9 +4227,9 @@ mod tests {
         assert_eq!(
             update(&mut state, Msg::Tick(1_800_000_000)),
             vec![
-                Effect::LoadItems,
-                Effect::LoadHealth,
-                Effect::LoadTriggers,
+                Effect::LoadItems(0),
+                Effect::LoadHealth(0),
+                Effect::LoadTriggers(0),
                 Effect::LoadUserState,
             ]
         );
@@ -4080,9 +4245,9 @@ mod tests {
         assert_eq!(
             update(&mut state, Msg::Tick(1_800_000_000 + 31)),
             vec![
-                Effect::LoadItems,
-                Effect::LoadHealth,
-                Effect::LoadTriggers,
+                Effect::LoadItems(1),
+                Effect::LoadHealth(1),
+                Effect::LoadTriggers(1),
                 Effect::LoadUserState,
             ]
         );
@@ -4099,15 +4264,24 @@ mod tests {
         // Two whole seconds: both load effects, in this order.
         assert_eq!(
             update(&mut state, Msg::Tick(2)),
-            vec![Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
+            vec![
+                Effect::LoadItems(0),
+                Effect::LoadHealth(0),
+                Effect::LoadTriggers(0)
+            ]
         );
         // …and the next tick inside the window is quiet again.
         assert_eq!(update(&mut state, Msg::Tick(3)), Vec::<Effect>::new());
 
-        // Two more seconds: loads again, then quiet.
+        // Two more seconds: loads again, then quiet — each load's token is
+        // the stream's next one (issue #353).
         assert_eq!(
             update(&mut state, Msg::Tick(4)),
-            vec![Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
+            vec![
+                Effect::LoadItems(1),
+                Effect::LoadHealth(1),
+                Effect::LoadTriggers(1)
+            ]
         );
         assert_eq!(update(&mut state, Msg::Tick(5)), Vec::<Effect>::new());
     }
@@ -4372,15 +4546,17 @@ mod tests {
         // `acme` item, and the user's choice stands. No poll and no
         // fold rewrites it (issue #214).
         let items = vec![view("a/spiral#11", Some(ItemState::Building), TS)];
-        update(&mut state, Msg::ItemsLoaded(items));
+        let msg = Msg::ItemsLoaded(Request::new(state.loads.items.begin(), items));
+        update(&mut state, msg);
         assert_eq!(state.filter.repo.as_deref(), Some("acme"));
         assert!(state.known_repos.contains("acme"));
         // The reconnect arrives the same way: the old choice still
         // holds, and a live `acme` row is back.
-        update(
-            &mut state,
-            Msg::ItemsLoaded(vec![view("b/acme#3", Some(ItemState::Building), TS)]),
-        );
+        let msg = Msg::ItemsLoaded(Request::new(
+            state.loads.items.begin(),
+            vec![view("b/acme#3", Some(ItemState::Building), TS)],
+        ));
+        update(&mut state, msg);
         assert_eq!(state.filter.repo.as_deref(), Some("acme"));
         assert!(state.known_repos.contains("acme"));
     }
@@ -5049,17 +5225,17 @@ mod tests {
         // Next from nothing: it enters the list at its first …
         assert_eq!(
             update(&mut state, Msg::SelectNext),
-            vec![Effect::LoadDetail(item("r/x#3"))]
+            vec![Effect::LoadDetail(state.loads.detail.latest_token().unwrap(), item("r/x#3"))]
         );
         // … every step through the list asks for the new subject's
-        // detail …
+        // detail — each with the stream's next token (issue #353) …
         assert_eq!(
             update(&mut state, Msg::SelectNext),
-            vec![Effect::LoadDetail(item("r/x#2"))]
+            vec![Effect::LoadDetail(state.loads.detail.latest_token().unwrap(), item("r/x#2"))]
         );
         assert_eq!(
             update(&mut state, Msg::SelectNext),
-            vec![Effect::LoadDetail(item("r/x#1"))]
+            vec![Effect::LoadDetail(state.loads.detail.latest_token().unwrap(), item("r/x#1"))]
         );
         // … and a step that cannot move — the list's far end here — asks
         // for nothing.
@@ -5069,7 +5245,7 @@ mod tests {
         // selecting it asks, and re-selecting it a moment later does not.
         assert_eq!(
             update(&mut state, Msg::Select(item("r/x#2"))),
-            vec![Effect::LoadDetail(item("r/x#2"))]
+            vec![Effect::LoadDetail(state.loads.detail.latest_token().unwrap(), item("r/x#2"))]
         );
         assert!(update(&mut state, Msg::Select(item("r/x#2"))).is_empty());
     }
@@ -5083,9 +5259,13 @@ mod tests {
         assert!(state.expanded.contains("row-a"));
 
         // … and the new detail collapses every row again.
+        let token = state.loads.detail.begin();
         assert!(update(
             &mut state,
-            Msg::DetailLoaded(Box::new(detail(&item("r/x#1"), &[])))
+            Msg::DetailLoaded(Request::new(
+                token,
+                Box::new(detail(&item("r/x#1"), &[]))
+            ))
         )
         .is_empty());
         assert!(state.expanded.is_empty());
@@ -5306,6 +5486,24 @@ mod tests {
         }
     }
 
+    /// The tail message the worker's answer for `subject`'s run would
+    /// carry: wrapped in a `Request` with the tail stream's next token
+    /// (issue #353).
+    fn run_tail_msg(
+        state: &mut AppState,
+        item: &ItemRef,
+        run: u64,
+        found: bool,
+        lines: &[&str],
+        offset: u64,
+    ) -> Msg {
+        let token = state.loads.tail.begin();
+        Msg::RunTailLoaded(Request::new(
+            token,
+            run_tail(item, run, found, lines, offset),
+        ))
+    }
+
     /// A state selected on `item`, its detail naming run 11's fold and
     /// nothing else, with the Run tab open — the shape a live tail test
     /// needs.
@@ -5357,7 +5555,13 @@ mod tests {
         let effects = update(&mut state, Msg::Select(other.clone()));
 
         // ... and the new subject starts over, following, without blocks.
-        assert_eq!(effects, vec![Effect::LoadDetail(other.clone())]);
+        assert_eq!(
+            effects,
+            vec![Effect::LoadDetail(
+                state.loads.detail.latest_token().unwrap(),
+                other.clone()
+            )]
+        );
         assert_eq!(state.run, RunView::default());
         assert_eq!(state.tab, InspectorTab::Detail, "the tab survives the move");
     }
@@ -5377,7 +5581,11 @@ mod tests {
             &other,
             &[sp_run("2026-12-02T09:00:00Z", Some(12), json!({}))],
         );
-        let effects = update(&mut state, Msg::DetailLoaded(Box::new(detail)));
+        let token = state.loads.detail.begin();
+        let effects = update(
+            &mut state,
+            Msg::DetailLoaded(Request::new(token, Box::new(detail))),
+        );
         assert_eq!(state.run.run, Some(12));
         assert!(state.run.blocks.is_empty());
         assert!(!state.run.follow, "the operator's follow stays");
@@ -5386,10 +5594,13 @@ mod tests {
             "the Run tab is closed: no catch-up tail"
         );
 
-        // … and with the tab open, that same path asks for the tail.
+        // … and with the tab open, that same path asks for the tail. The
+        // tail counter has not issued anything yet, so the fold starts
+        // it at zero.
         assert_eq!(
             update(&mut state, Msg::SetTab(InspectorTab::Run)),
             vec![Effect::TailRunLog {
+                token: 0,
                 item: other.clone(),
                 run: 12,
                 offset: 0
@@ -5404,6 +5615,7 @@ mod tests {
         assert_eq!(
             update(&mut state, Msg::SetTab(InspectorTab::Run)),
             vec![Effect::TailRunLog {
+                token: state.loads.tail.latest_token().unwrap(),
                 item: subject.clone(),
                 run: 11,
                 offset: 0
@@ -5427,10 +5639,11 @@ mod tests {
         assert_eq!(
             effects,
             [
-                Effect::LoadItems,
-                Effect::LoadHealth,
-                Effect::LoadTriggers,
+                Effect::LoadItems(0),
+                Effect::LoadHealth(0),
+                Effect::LoadTriggers(0),
                 Effect::TailRunLog {
+                    token: 0,
                     item: subject.clone(),
                     run: 11,
                     offset: 0
@@ -5444,6 +5657,7 @@ mod tests {
         assert_eq!(
             update(&mut state, Msg::Tick(3)),
             vec![Effect::TailRunLog {
+                token: 1,
                 item: subject.clone(),
                 run: 11,
                 offset: 0
@@ -5451,15 +5665,19 @@ mod tests {
         );
 
         // Two seconds later: both load effects, tail resuming the run.
+        // The item counter has issued three tokens by now (the two
+        // earlier loads and this one); the health and rules counters
+        // have issued two each.
         state.run.tail_offset = 4096;
         let effects = update(&mut state, Msg::Tick(5));
         assert_eq!(
             effects,
             [
-                Effect::LoadItems,
-                Effect::LoadHealth,
-                Effect::LoadTriggers,
+                Effect::LoadItems(state.loads.items.latest_token().unwrap()),
+                Effect::LoadHealth(1),
+                Effect::LoadTriggers(1),
                 Effect::TailRunLog {
+                    token: 2,
                     item: subject.clone(),
                     run: 11,
                     offset: 4096
@@ -5471,9 +5689,9 @@ mod tests {
     #[test]
     fn the_run_tab_tails_nothing_when_item_or_tab_or_run_is_missing() {
         let (mut state, _subject) = run_state();
+        state.run.last_tail = 0;
 
         // The tab is closed: no tail effect.
-        state.run.last_tail = 0;
         assert_eq!(
             update(&mut state, Msg::Tick(10)).len(),
             3,
@@ -5486,7 +5704,7 @@ mod tests {
         let effects = update(&mut state, Msg::Tick(20));
         assert!(matches!(
             effects.as_slice(),
-            [Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
+            [Effect::LoadItems(_), Effect::LoadHealth(_), Effect::LoadTriggers(_)]
         ));
 
         // No known run (a trace without runs): nothing to tail. The
@@ -5498,9 +5716,9 @@ mod tests {
         assert!(matches!(
             effects.as_slice(),
             [
-                Effect::LoadItems,
-                Effect::LoadHealth,
-                Effect::LoadTriggers,
+                Effect::LoadItems(_),
+                Effect::LoadHealth(_),
+                Effect::LoadTriggers(_),
                 Effect::LoadUserState
             ]
         ));
@@ -5512,20 +5730,18 @@ mod tests {
         state.tab = InspectorTab::Run;
 
         // The worker found the log and read two lines.
-        assert!(update(
+        let msg = run_tail_msg(
             &mut state,
-            Msg::RunTailLoaded(run_tail(
-                &subject,
-                11,
-                true,
-                &[
-                    r#"{"type":"tool_use","tool":"bash","text":"ls"}"#,
-                    "plain line"
-                ],
-                4321
-            ))
-        )
-        .is_empty());
+            &subject,
+            11,
+            true,
+            &[
+                r#"{"type":"tool_use","tool":"bash","text":"ls"}"#,
+                "plain line"
+            ],
+            4321,
+        );
+        assert!(update(&mut state, msg).is_empty());
         assert!(state.run.found);
         assert_eq!(state.run.blocks.len(), 2, "the tool line and the text line");
         assert_eq!(state.run.blocks[0].title, "bash");
@@ -5534,19 +5750,15 @@ mod tests {
 
         // The next tail answers only for the latest run; another run's
         // answer is stale and touches nothing.
-        let stale = update(
-            &mut state,
-            Msg::RunTailLoaded(run_tail(&subject, 9, true, &["old run"], 999)),
-        );
+        let stale = run_tail_msg(&mut state, &subject, 9, true, &["old run"], 999);
+        let stale = update(&mut state, stale);
         assert!(stale.is_empty());
         assert_eq!(state.run.tail_offset, 4321);
         assert_eq!(state.run.blocks.len(), 2);
 
         // A "no log" answer after a found one keeps what the viewer has.
-        update(
-            &mut state,
-            Msg::RunTailLoaded(run_tail(&subject, 11, false, &[], 4321)),
-        );
+        let msg = run_tail_msg(&mut state, &subject, 11, false, &[], 4321);
+        update(&mut state, msg);
         assert!(state.run.found);
         assert_eq!(state.run.blocks.len(), 2);
     }
@@ -5555,10 +5767,8 @@ mod tests {
     fn a_tail_for_another_subject_is_dropped() {
         let (mut state, _subject) = run_state();
         let other = item("masoudghanbarii/spiral#99");
-        update(
-            &mut state,
-            Msg::RunTailLoaded(run_tail(&other, 11, true, &["not mine"], 7)),
-        );
+        let msg = run_tail_msg(&mut state, &other, 11, true, &["not mine"], 7);
+        update(&mut state, msg);
         assert!(!state.run.found);
         assert!(state.run.blocks.is_empty());
     }
@@ -5573,16 +5783,15 @@ mod tests {
         let lines: Vec<String> = (0..2005)
             .map(|i| format!(r#"{{"type":"step","text":"line {i}"}}"#))
             .collect();
-        let effects = update(
+        let msg = run_tail_msg(
             &mut state,
-            Msg::RunTailLoaded(run_tail(
-                &subject,
-                11,
-                true,
-                &lines.iter().map(String::as_str).collect::<Vec<_>>(),
-                8080,
-            )),
+            &subject,
+            11,
+            true,
+            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+            8080,
         );
+        let effects = update(&mut state, msg);
         assert!(effects.is_empty());
         assert_eq!(state.run.blocks.len(), MAX_TRANSCRIPT_BLOCKS);
         assert_eq!(state.run.blocks[0].body, "line 5");
@@ -5593,10 +5802,8 @@ mod tests {
         assert_eq!(state.run.tail_offset, 8080);
 
         // A second catch-up read extends the cap with stable identities.
-        update(
-            &mut state,
-            Msg::RunTailLoaded(run_tail(&subject, 11, true, &["one more"], 9000)),
-        );
+        let msg = run_tail_msg(&mut state, &subject, 11, true, &["one more"], 9000);
+        update(&mut state, msg);
         assert_eq!(state.run.blocks.len(), MAX_TRANSCRIPT_BLOCKS);
         assert_eq!(state.run.dropped, 6);
         assert_eq!(
@@ -5615,10 +5822,14 @@ mod tests {
         // the Run tab can follow it.
         let mut fresh = state.items[0].clone();
         fresh.runs = vec![11, 12];
-        let effects = update(&mut state, Msg::ItemsLoaded(vec![fresh]));
+        let token = state.loads.items.begin();
+        let effects = update(&mut state, Msg::ItemsLoaded(Request::new(token, vec![fresh])));
         assert_eq!(
             effects,
-            vec![Effect::LoadDetail(subject.clone())],
+            vec![Effect::LoadDetail(
+                state.loads.detail.latest_token().unwrap(),
+                subject.clone()
+            )],
             "the run list grew, the detail reloads"
         );
 
@@ -5629,7 +5840,8 @@ mod tests {
             runs: vec![11],
             ..Default::default()
         }];
-        let same = update(&mut state, Msg::ItemsLoaded(unchanged));
+        let token = state.loads.items.begin();
+        let same = update(&mut state, Msg::ItemsLoaded(Request::new(token, unchanged)));
         assert!(same.is_empty(), "no reload while the run list is unchanged");
     }
 
@@ -5682,7 +5894,8 @@ mod tests {
             runs: vec![12],
             ..Default::default()
         }];
-        update(&mut state, Msg::ItemsLoaded(fresh));
+        let msg = Msg::ItemsLoaded(Request::new(state.loads.items.begin(), fresh));
+        update(&mut state, msg);
         assert_eq!(state.items.len(), 1);
         assert_eq!(state.items[0].runs, vec![12], "the fresh load lands");
     }
@@ -5703,7 +5916,8 @@ mod tests {
                 sp_run("2026-12-01T10:00:00Z", Some(12), json!({})),
             ],
         );
-        update(&mut state, Msg::DetailLoaded(Box::new(detail)));
+        let token = state.loads.detail.begin();
+        update(&mut state, Msg::DetailLoaded(Request::new(token, Box::new(detail))));
         assert_eq!(state.run.run, Some(12));
         assert!(state.run.blocks.is_empty());
         assert_eq!(state.run.tail_offset, 0);
@@ -6064,7 +6278,11 @@ mod tests {
         assert!(state.selected.is_none());
         assert_eq!(
             run_first(&mut state, "refresh"),
-            vec![Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
+            vec![
+                Effect::LoadItems(state.loads.items.latest_token().unwrap()),
+                Effect::LoadHealth(state.loads.health.latest_token().unwrap()),
+                Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap())
+            ]
         );
 
         // With one selected, its detail reloads with them.
@@ -6072,10 +6290,13 @@ mod tests {
         assert_eq!(
             run_first(&mut state, "refresh"),
             vec![
-                Effect::LoadItems,
-                Effect::LoadHealth,
-                Effect::LoadTriggers,
-                Effect::LoadDetail(subject),
+                Effect::LoadItems(state.loads.items.latest_token().unwrap()),
+                Effect::LoadHealth(state.loads.health.latest_token().unwrap()),
+                Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap()),
+                Effect::LoadDetail(
+                    state.loads.detail.latest_token().unwrap(),
+                    subject,
+                ),
             ]
         );
     }
@@ -6536,22 +6757,30 @@ mod tests {
         // Entering the factory asks for its view…
         assert_eq!(
             update(&mut state, Msg::ShowScreen(Screen::Factory)),
-            vec![Effect::LoadFactory]
+            vec![Effect::LoadFactory(state.loads.factory.latest_token().unwrap())]
         );
         assert_eq!(state.screen, Screen::Factory);
 
         // … a load with a view installs it …
         let view = factory_view(&test_factory(), &[], &[]);
+        let token = state.loads.factory.begin();
         assert_eq!(
-            update(&mut state, Msg::FactoryLoaded(Ok(view.clone()))),
+            update(
+                &mut state,
+                Msg::FactoryLoaded(Request::new(token, Ok(view.clone())))
+            ),
             Vec::<Effect>::new()
         );
         assert_eq!(state.factory, Some(view));
 
         // … or the validation errors, which take the view away.
+        let token = state.loads.factory.begin();
         update(
             &mut state,
-            Msg::FactoryLoaded(Err("factory.toml: unknown key `surprise`".into())),
+            Msg::FactoryLoaded(Request::new(
+                token,
+                Err("factory.toml: unknown key `surprise`".into()),
+            )),
         );
         assert_eq!(state.factory, None);
         assert_eq!(
@@ -6559,15 +6788,17 @@ mod tests {
             Some("factory.toml: unknown key `surprise`")
         );
 
-        // The ticks refresh the factory with the rest.
+        // The ticks refresh the factory with the rest. The factory
+        // counter has issued three tokens by now: the screen entry, the
+        // view answer, and the error answer.
         let effects = update(&mut state, Msg::Tick(2));
         assert_eq!(
             effects,
             [
-                Effect::LoadItems,
-                Effect::LoadHealth,
-                Effect::LoadTriggers,
-                Effect::LoadFactory
+                Effect::LoadItems(0),
+                Effect::LoadHealth(0),
+                Effect::LoadTriggers(0),
+                Effect::LoadFactory(state.loads.factory.latest_token().unwrap())
             ]
         );
 
@@ -6579,7 +6810,11 @@ mod tests {
         assert_eq!(state.screen, Screen::WorkItems);
         assert_eq!(
             update(&mut state, Msg::Tick(4)),
-            [Effect::LoadItems, Effect::LoadHealth, Effect::LoadTriggers]
+            [
+                Effect::LoadItems(state.loads.items.latest_token().unwrap()),
+                Effect::LoadHealth(state.loads.health.latest_token().unwrap()),
+                Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap())
+            ]
         );
     }
 
@@ -6592,7 +6827,10 @@ mod tests {
         let effects = run_first(&mut state, "factory");
         assert_eq!(state.screen, Screen::Factory);
         assert!(!state.palette.open);
-        assert_eq!(effects, vec![Effect::LoadFactory]);
+        assert_eq!(
+            effects,
+            vec![Effect::LoadFactory(state.loads.factory.latest_token().unwrap())]
+        );
 
         // `show_work_items` switches back and asks for nothing.
         let effects = run_first(&mut state, "work items");
@@ -7095,10 +7333,18 @@ mod tests {
         // The screen switch asks for the read (the navigation path).
         let effects = update(&mut state, Msg::ShowScreen(Screen::Triggers));
         assert_eq!(state.screen, Screen::Triggers);
-        assert_eq!(effects, vec![Effect::LoadTriggers]);
+        assert_eq!(
+            effects,
+            vec![Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap())]
+        );
 
         // The read answer installs the view.
-        assert!(update(&mut state, Msg::TriggersLoaded(Ok(triggers_view()))).is_empty());
+        let token = state.loads.triggers.begin();
+        assert!(update(
+            &mut state,
+            Msg::TriggersLoaded(Request::new(token, Ok(triggers_view())))
+        )
+        .is_empty());
         assert_eq!(state.triggers, Some(triggers_view()));
 
         // The draft editing is a plain replace.
@@ -7140,7 +7386,10 @@ mod tests {
             &mut state,
             Msg::TriggersWritten(Ok("Created trigger on-merge".into())),
         );
-        assert_eq!(effects, vec![Effect::LoadTriggers]);
+        assert_eq!(
+            effects,
+            vec![Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap())]
+        );
         assert!(state.toast.as_ref().is_some_and(|toast| toast.ok));
 
         // An invalid draft stays on the form with the reason's toast.
@@ -7213,7 +7462,7 @@ mod tests {
         update(&mut state, Msg::Tick(0));
         let effects = update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS + 1));
         assert!(
-            effects.contains(&Effect::LoadTriggers),
+            effects.contains(&Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap())),
             "the tick re-reads the rules view"
         );
     }
@@ -7457,7 +7706,11 @@ mod tests {
         };
         let detail = detail(&subject, &spans);
 
-        update(&mut state, Msg::DetailLoaded(Box::new(detail)));
+        let msg = Msg::DetailLoaded(Request::new(
+            state.loads.detail.begin(),
+            Box::new(detail),
+        ));
+        update(&mut state, msg);
 
         assert_eq!(
             state.run.activity,
@@ -7487,15 +7740,176 @@ mod tests {
             ..AppState::default()
         };
 
-        update(
-            &mut state,
-            Msg::DetailLoaded(Box::new(detail(&subject, &spans))),
-        );
+        let msg = Msg::DetailLoaded(Request::new(
+            state.loads.detail.begin(),
+            Box::new(detail(&subject, &spans)),
+        ));
+        update(&mut state, msg);
 
         assert_eq!(state.run.activity, crate::turn_activity::Activity::Active);
         assert!(
             state.run.activity.spinning(),
             "a genuinely live turn keeps its spinner"
+        );
+    }
+
+    /// Pitfall one (issue #353): a slow answer that lands after a newer
+    /// request must not overwrite the newer data. The items stream
+    /// answers twice — the second request's answer arrives first, then
+    /// the stale one; the stale answer is discarded whole.
+    #[test]
+    fn a_stale_answer_never_overwrites_the_newer_one() {
+        let mut state = AppState::default();
+        // The tick issues the first items request.
+        update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS));
+        let stale_token = state.loads.items.latest_token().unwrap();
+
+        // A second request goes out (e.g. the operator refreshed): the
+        // stale answer's token is no longer the latest.
+        update(&mut state, Msg::Tick(2 * LOAD_INTERVAL_SECONDS));
+        let fresh_token = state.loads.items.latest_token().unwrap();
+        assert!(
+            fresh_token > stale_token,
+            "the refresh re-issued the items request"
+        );
+
+        // The newer answer lands first and installs the fresh fleet.
+        let fresh = Msg::ItemsLoaded(Request::new(
+            fresh_token,
+            vec![view("spiral/fresh#1", None, "2026-12-01T09:00:00Z")],
+        ));
+        assert!(update(&mut state, fresh).is_empty());
+        assert_eq!(
+            state.items.len(),
+            1,
+            "the fresh fleet landed"
+        );
+
+        // The stale answer arrives late: the fold discards it — no
+        // overwrite, no settle (a stale answer never clears a spinner).
+        let stale = Msg::ItemsLoaded(Request::new(
+            stale_token,
+            vec![view("spiral/stale#2", None, "2026-12-01T08:00:00Z")],
+        ));
+        assert!(update(&mut state, stale).is_empty());
+        assert_eq!(
+            state.items.len(),
+            1,
+            "the stale fleet never lands"
+        );
+        assert!(
+            !state.loads.items.loading(),
+            "the latest answer settled the spinner"
+        );
+    }
+
+    /// Pitfall two (issue #353): the loading indicator stays on while a
+    /// newer request is in flight and clears only when the *latest*
+    /// request completes — and the error path settles too, so a failed
+    /// load never strands the spinner.
+    #[test]
+    fn the_spinner_clears_only_on_the_latest_settle() {
+        let mut state = AppState::default();
+        update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS));
+        let stale = state.loads.health.latest_token().unwrap();
+
+        // A second request goes out: the first answer is now stale.
+        update(&mut state, Msg::Tick(2 * LOAD_INTERVAL_SECONDS));
+        let latest = state.loads.health.latest_token().unwrap();
+        assert!(latest > stale, "the tick re-issued the health request");
+
+        // The latest request is in flight: the spinner is on.
+        assert!(
+            state.loads.health.loading(),
+            "the in-flight request keeps the spinner up"
+        );
+
+        // The stale answer lands: the spinner must NOT clear — a newer
+        // request is still in flight.
+        let stale_msg = Msg::HealthLoaded(Request::new(stale, ReactorHealth::default()));
+        assert!(update(&mut state, stale_msg).is_empty());
+        assert!(
+            state.loads.health.loading(),
+            "a stale answer never settles the health stream"
+        );
+
+        // The latest answer lands: the spinner clears.
+        let latest_msg = Msg::HealthLoaded(Request::new(latest, ReactorHealth::default()));
+        assert!(update(&mut state, latest_msg).is_empty());
+        assert!(!state.loads.health.loading(), "the latest answer settled");
+    }
+
+    /// Pitfall three (issue #353): every secondary write behind a load
+    /// answer is guarded too — the factory error flags and the triggers
+    /// view must not be written by a stale answer.
+    #[test]
+    fn a_stale_answer_writes_no_secondary_state() {
+        let mut state = AppState::default();
+
+        // The factory stream: a stale Ok answer must not install its
+        // view, and a stale Err answer must not set the error flags.
+        update(&mut state, Msg::ShowScreen(Screen::Factory));
+        let stale = state.loads.factory.latest_token().unwrap();
+        update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS));
+        let fresh = state.loads.factory.latest_token().unwrap();
+        assert!(
+            fresh > stale,
+            "the tick re-read the factory view"
+        );
+
+        // Fresh answer first: installs, clears the error.
+        let ok = Msg::FactoryLoaded(Request::new(
+            fresh,
+            Ok(FactoryView {
+                version: String::new(),
+                modes: Vec::new(),
+                budgets: Budgets {
+                    retries_per_item: 0,
+                    run_minutes: 0,
+                    runs_per_hour: 0,
+                    cooldown_seconds: 0,
+                    max_pending: 0,
+                    script_seconds: 0,
+                    script_operations: 0,
+                    command_deadline_seconds: 0,
+                    max_artifact_inflated_bytes: 0,
+                },
+                metrics: fleet_metrics(&[]),
+                by_factory: Vec::new(),
+                experiments: Vec::new(),
+                signatures: Vec::new(),
+            }),
+        ));
+        assert!(update(&mut state, ok).is_empty());
+
+        // The stale error arrives late: the error flags stay clear.
+        let err = Msg::FactoryLoaded(Request::new(stale, Err("stale read failed".into())));
+        assert!(update(&mut state, err).is_empty());
+        assert!(
+            state.factory_errors.is_none(),
+            "a stale error never lands on the error flags"
+        );
+
+        // The triggers stream: a stale Ok answer must not install the
+        // view, and a stale Err answer must not set the error.
+        update(&mut state, Msg::ShowScreen(Screen::Triggers));
+        let t_stale = state.loads.triggers.latest_token().unwrap();
+        update(&mut state, Msg::Tick(2 * LOAD_INTERVAL_SECONDS));
+        let t_fresh = state.loads.triggers.latest_token().unwrap();
+        assert!(
+            t_fresh > t_stale,
+            "the tick re-read the triggers view"
+        );
+
+        let ok = Msg::TriggersLoaded(Request::new(t_fresh, Ok(triggers_view())));
+        assert!(update(&mut state, ok).is_empty());
+        assert_eq!(state.triggers, Some(triggers_view()));
+
+        let err = Msg::TriggersLoaded(Request::new(t_stale, Err("stale read failed".into())));
+        assert!(update(&mut state, err).is_empty());
+        assert!(
+            state.triggers.is_some(),
+            "a stale triggers error never blanks the view"
         );
     }
 }

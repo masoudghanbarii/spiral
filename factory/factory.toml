@@ -917,25 +917,29 @@ reviewers = []
 # subsystem — the probe layer's parse/unwrap paths, the CLI's JSON-line
 # rendering and their contract tests, captured with `verify quality
 # capture --root . --allow-raise`; every other limit is untouched.
-
+# Ratchet (#353): panicking_calls 5520 -> 5554 for the request
+# supersession utility and its regression tests — the utility module's
+# test helpers and the tokenized fold sites' test fixtures, captured
+# with `verify quality capture --root .. --allow-raise`; every other
+# limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 63
-since = "2026-12-20T00:45:42Z"
+since = "2026-12-20T02:53:01Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5520
-since = "2026-12-20T00:45:42Z"
+limit = 5554
+since = "2026-12-20T02:53:01Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-20T00:45:42Z"
+since = "2026-12-20T02:53:01Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-20T00:45:42Z"
+since = "2026-12-20T02:53:01Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

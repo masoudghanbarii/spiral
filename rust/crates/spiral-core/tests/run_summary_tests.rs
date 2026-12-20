@@ -94,20 +94,26 @@ fn state_with(spans: Vec<Span>) -> AppState {
 
 /// A tail answer: run 11's log found, three transcript lines carrying
 /// real step text, the reader's resume offset, and the snapshot the
-/// caller observed.
-fn tail(snapshot: Snapshot, offset: u64) -> RunTail {
-    RunTail {
-        item: item(),
-        run: 11,
-        found: true,
-        lines: vec![
-            r#"{"type":"step","text":"line 1"}"#.to_string(),
-            r#"{"type":"step","text":"line 2"}"#.to_string(),
-            r#"{"type":"step","text":"line 3"}"#.to_string(),
-        ],
-        offset,
-        snapshot,
-    }
+/// caller observed. The answer carries the state's tail stream's next
+/// token (issue #353) — the fresh `Request`, as the worker would have
+/// echoed. The token is issued on the very state the answer folds into,
+/// so the fold's supersession check sees it as the latest.
+fn tail(state: &mut AppState, snapshot: Snapshot, offset: u64) -> Msg {
+    Msg::RunTailLoaded(spiral_core::supersession::Request::new(
+        state.loads.tail.begin(),
+        RunTail {
+            item: item(),
+            run: 11,
+            found: true,
+            lines: vec![
+                r#"{"type":"step","text":"line 1"}"#.to_string(),
+                r#"{"type":"step","text":"line 2"}"#.to_string(),
+                r#"{"type":"step","text":"line 3"}"#.to_string(),
+            ],
+            offset,
+            snapshot,
+        },
+    ))
 }
 
 #[test]
@@ -122,10 +128,8 @@ fn a_live_run_never_gates_the_stream() {
         json!({ "model": "claude-3" }),
     )];
     let mut state = state_with(spans);
-    let effects = update(
-        &mut state,
-        Msg::RunTailLoaded(tail(Snapshot::absent(), 120)),
-    );
+    let msg = tail(&mut state, Snapshot::absent(), 120);
+    let effects = update(&mut state, msg);
     assert_eq!(state.run.snapshot, None, "a live run derives no status");
     assert_eq!(state.run.blocks.len(), 3, "the live stream never gates");
     assert!(effects.is_empty());
@@ -139,10 +143,8 @@ fn a_pending_snapshot_withholds_the_partial_replay() {
     // lines. Folding them must install none of them — the partial copy
     // would flicker away and be refilled, which is exactly the bug.
     let mut state = state_with(spans_finished());
-    let effects = update(
-        &mut state,
-        Msg::RunTailLoaded(tail(Snapshot::observed(true, false), 120)),
-    );
+    let msg = tail(&mut state, Snapshot::observed(true, false), 120);
+    let effects = update(&mut state, msg);
     assert_eq!(state.run.snapshot, Some(SnapshotStatus::Pending));
     assert!(
         state.run.blocks.is_empty(),
@@ -152,10 +154,8 @@ fn a_pending_snapshot_withholds_the_partial_replay() {
 
     // Every later tail while still pending: the answer stays withheld
     // and only the resume offset advances.
-    let effects = update(
-        &mut state,
-        Msg::RunTailLoaded(tail(Snapshot::observed(true, false), 800)),
-    );
+    let msg = tail(&mut state, Snapshot::observed(true, false), 800);
+    let effects = update(&mut state, msg);
     assert_eq!(state.run.snapshot, Some(SnapshotStatus::Pending));
     assert!(state.run.blocks.is_empty());
     assert_eq!(state.run.tail_offset, 800);
@@ -164,16 +164,15 @@ fn a_pending_snapshot_withholds_the_partial_replay() {
     // A tail answer with no stamp yet (the mirror landed after the
     // stamp pass — or an un-migrated store): unknown consumed reads as
     // not-consumed, so nothing is shown either.
-    let _ = update(
+    let msg = tail(
         &mut state,
-        Msg::RunTailLoaded(tail(
-            Snapshot {
-                present: true,
-                consumed: None,
-            },
-            900,
-        )),
+        Snapshot {
+            present: true,
+            consumed: None,
+        },
+        900,
     );
+    let _ = update(&mut state, msg);
     assert_eq!(state.run.snapshot, Some(SnapshotStatus::Pending));
     assert!(state.run.blocks.is_empty());
 }
@@ -183,10 +182,8 @@ fn an_unavailable_snapshot_says_so_and_shows_nothing() {
     // The run finished but no mirror ever landed: the graceful message,
     // never a pretend-empty transcript, never a partial replay.
     let mut state = state_with(spans_finished());
-    let _ = update(
-        &mut state,
-        Msg::RunTailLoaded(tail(Snapshot::absent(), 120)),
-    );
+    let msg = tail(&mut state, Snapshot::absent(), 120);
+    let _ = update(&mut state, msg);
     assert_eq!(state.run.snapshot, Some(SnapshotStatus::Unavailable));
     assert!(state.run.blocks.is_empty());
     assert_eq!(state.run.tail_offset, 120);
@@ -200,31 +197,26 @@ fn a_completed_snapshot_releases_the_final_summary_after_a_refetch() {
     // truth and every block lands.
     let mut state = state_with(spans_finished());
     state.run.tail_offset = 90;
-    let effects = update(
-        &mut state,
-        Msg::RunTailLoaded(tail(Snapshot::observed(true, true), 150)),
-    );
+    let msg = tail(&mut state, Snapshot::observed(true, true), 150);
+    let effects = update(&mut state, msg);
     assert_eq!(state.run.snapshot, Some(SnapshotStatus::Complete));
     assert!(
         state.run.blocks.is_empty(),
         "the release refetches; it does not trust the withheld reads"
     );
     assert_eq!(state.run.tail_offset, 0);
+    let Effect::TailRunLog { token, .. } = effects[0] else {
+        panic!("the refetch asks for the log");
+    };
     assert_eq!(
-        effects,
-        vec![Effect::TailRunLog {
-            item: item(),
-            run: 11,
-            offset: 0,
-        }],
+        token,
+        state.loads.tail.latest_token().expect("a token was issued"),
         "the one-shot refetch asks the worker for the whole log"
     );
 
     // The refetched tail answers: the blocks land, whole.
-    let effects = update(
-        &mut state,
-        Msg::RunTailLoaded(tail(Snapshot::observed(true, true), 150)),
-    );
+    let msg = tail(&mut state, Snapshot::observed(true, true), 150);
+    let effects = update(&mut state, msg);
     assert_eq!(state.run.blocks.len(), 3);
     assert!(effects.is_empty());
     assert_eq!(state.run.tail_offset, 150);
@@ -234,10 +226,8 @@ fn a_completed_snapshot_releases_the_final_summary_after_a_refetch() {
     let mut state = state_with(spans_finished());
     state.run.blocks = Vec::new();
     state.run.tail_offset = 0;
-    let _ = update(
-        &mut state,
-        Msg::RunTailLoaded(tail(Snapshot::observed(true, true), 150)),
-    );
+    let msg = tail(&mut state, Snapshot::observed(true, true), 150);
+    let _ = update(&mut state, msg);
     assert_eq!(state.run.blocks.len(), 3);
     assert_eq!(state.run.tail_offset, 150);
 }

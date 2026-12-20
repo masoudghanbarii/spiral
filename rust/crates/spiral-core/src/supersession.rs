@@ -16,7 +16,7 @@
 //! # Usage
 //!
 //! ```ignore
-//! use spiral_core::supersession::RequestSupersession;
+//! use spiral_core::supersession::{Request, RequestSupersession};
 //!
 //! let mut supersession = RequestSupersession::new();
 //!
@@ -24,55 +24,115 @@
 //! let token = supersession.begin();
 //! send_request(token);
 //!
-//! // When a response arrives:
-//! fn on_response(token: u64, data: MyData, supersession: &RequestSupersession) {
-//!     if supersession.is_latest(token) {
-//!         // Apply data to state
+//! // When a response arrives, wrapped in its ticket:
+//! fn on_response(answer: Request<MyData>, supersession: &RequestSupersession) {
+//!     if supersession.is_latest(answer.token) {
+//!         // Apply answer.value to state, then:
+//!         supersession.settle();
 //!     }
 //!     // If not latest, discard
 //! }
+//!
+//! // The loading indicator reads from the same counter:
+//! if supersession.loading() {
+//!     show_spinner();
+//! }
 //! ```
 
-/// A monotonically increasing counter for async request supersession.
+/// A monotonically increasing counter for async request supersession,
+/// tracking whether a response is still the latest and whether a request is
+/// in flight (so a loading indicator never gets stuck).
 ///
-/// Each call to [`begin`](Self::begin) increments the counter and returns the current
-/// token. The caller stores this token alongside the request. When the response arrives,
-/// [`is_latest`](Self::is_latest) checks whether the token is still the most recent one
-/// issued; if not, the response should be discarded.
-#[derive(Debug, Clone)]
+/// Each call to [`begin`](Self::begin) increments the counter and returns the
+/// current token, marking the request as in flight. When the response arrives,
+/// [`is_latest`](Self::is_latest) checks whether the token is still the most
+/// recent one issued; if so, [`settle`](Self::settle) clears the in-flight
+/// marker, and [`loading`](Self::loading) reports whether any request is still
+/// outstanding. If the response is stale, it is discarded without touching
+/// state.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestSupersession {
     next_token: u64,
+    answered: bool,
+}
+
+/// A worker's answer to a request, tagged with the token the fold's
+/// [`RequestSupersession::begin`](crate::supersession::RequestSupersession::begin)
+/// handed out when the request went out. The fold checks the token before
+/// applying `value`, so a stale answer never overwrites fresh data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request<T> {
+    /// The generation token the request went out with.
+    pub token: u64,
+    /// The answer the worker returned.
+    pub value: T,
+}
+
+impl<T> Request<T> {
+    /// Wrap an answer with the token it belongs to.
+    pub fn new(token: u64, value: T) -> Self {
+        Self { token, value }
+    }
+}
+
+impl Default for RequestSupersession {
+    /// A fresh counter with nothing in flight: `new()`'s exact value.
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RequestSupersession {
-    /// Create a new supersession counter starting at zero.
+    /// Create a new supersession counter starting at zero, with nothing in
+    /// flight: `loading()` is `false` until the first [`begin`](Self::begin).
     pub fn new() -> Self {
-        Self { next_token: 0 }
+        Self {
+            next_token: 0,
+            answered: true,
+        }
     }
 
-    /// Begin a new request: increment the counter and return the current token.
+    /// Begin a new request: increment the counter, return the current token
+    /// and mark the request in flight (`loading()` turns `true`).
     ///
-    /// The returned token can be used to check whether the request's response is still
-    /// the latest one when it arrives.
+    /// The returned token can be used to check whether the request's response
+    /// is still the latest one when it arrives.
     pub fn begin(&mut self) -> u64 {
         let token = self.next_token;
         self.next_token += 1;
+        self.answered = false;
         token
     }
 
     /// Check whether a given token is still the latest issued.
     ///
-    /// Returns `true` if the token is the most recent one (i.e., no newer request has
-    /// been initiated since). Returns `false` if the token has been superseded by a
-    /// newer request.
+    /// Returns `true` if the token is the most recent one (i.e., no newer
+    /// request has been initiated since). Returns `false` if the token has
+    /// been superseded by a newer request.
     pub fn is_latest(&self, token: u64) -> bool {
-        token == self.next_token - 1
+        self.next_token > 0 && token == self.next_token - 1
     }
-}
 
-impl Default for RequestSupersession {
-    fn default() -> Self {
-        Self::new()
+    /// The token the fold's next [`begin`](Self::begin) will hand out —
+    /// the newest one so far, minus one. Exposed for tests that pin the
+    /// token an answer or effect must carry.
+    pub fn latest_token(&self) -> Option<u64> {
+        self.next_token.checked_sub(1)
+    }
+
+    /// Whether a request is still in flight: `true` from the first
+    /// [`begin`](Self::begin) until its answer — the latest one — settles.
+    ///
+    /// This is the loading indicator's single source of truth: a stale
+    /// answer never touches it, and the newest answer clears it.
+    pub fn loading(&self) -> bool {
+        !self.answered
+    }
+
+    /// Mark the latest request as answered: the in-flight flag clears and
+    /// [`loading`](Self::loading) goes `false`.
+    pub fn settle(&mut self) {
+        self.answered = true;
     }
 }
 
@@ -84,6 +144,11 @@ mod tests {
     fn test_new_starts_at_zero() {
         let s = RequestSupersession::new();
         assert_eq!(s.next_token, 0);
+    }
+
+    #[test]
+    fn test_default_equals_new() {
+        assert_eq!(RequestSupersession::default(), RequestSupersession::new());
     }
 
     #[test]
@@ -129,18 +194,16 @@ mod tests {
         // Simulate a request that is superseded, then verify that the loading indicator
         // is not stuck after the newer request completes.
         let mut s = RequestSupersession::new();
-        let mut loading = false;
 
         // Request 1 starts.
         let token1 = s.begin();
-        loading = true;
 
         // Request 2 starts (supersedes request 1).
         let token2 = s.begin();
 
         // Request 2 completes.
         if s.is_latest(token2) {
-            loading = false; // Clear loading flag.
+            s.settle();
         }
 
         // Request 1 completes (superseded).
@@ -150,7 +213,7 @@ mod tests {
         }
 
         // Loading should be false (cleared by request 2).
-        assert!(!loading);
+        assert!(!s.loading());
     }
 
     #[test]

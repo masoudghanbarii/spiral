@@ -13,6 +13,7 @@ use spiral_core::app::{
 };
 use spiral_core::serde_json::json;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
+use spiral_core::supersession::Request;
 
 const REF: &str = "masoudghanbarii/spiral#193";
 const LOG_A: &str = "20261216T093000Z-run11-spiral-i193.log";
@@ -45,6 +46,12 @@ fn fresh_state() -> AppState {
         detail: None,
         ..AppState::default()
     }
+}
+
+/// The detail answer the fold guards by token (issue #353): the current
+/// stream token carries the detail in.
+fn detail_msg(state: &mut AppState, value: spiral_core::app::ItemDetail) -> Msg {
+    Msg::DetailLoaded(Request::new(state.loads.detail.begin(), Box::new(value)))
 }
 
 /// A failed item's detail: run 11 named a log, then its action failed.
@@ -90,7 +97,8 @@ fn slice(name: &str, found: bool, before: bool) -> FailureSlice {
 #[test]
 fn a_failed_detail_asks_for_the_named_log_once() {
     let mut state = fresh_state();
-    let effects = update(&mut state, Msg::DetailLoaded(Box::new(failed_detail())));
+    let msg = detail_msg(&mut state, failed_detail());
+    let effects = update(&mut state, msg);
     let asked: Vec<&Effect> = effects
         .iter()
         .filter(|effect| matches!(effect, Effect::FailureLog { .. }))
@@ -129,7 +137,8 @@ fn a_parked_panel_arrives_folded_and_a_moving_item_asks_nothing() {
             sp("2026-12-16T09:40:00Z", "parked", None, json!({})),
         ],
     );
-    let effects = update(&mut state, Msg::DetailLoaded(Box::new(parked_detail)));
+    let msg = detail_msg(&mut state, parked_detail);
+    let effects = update(&mut state, msg);
     assert!(
         effects
             .iter()
@@ -157,7 +166,8 @@ fn a_parked_panel_arrives_folded_and_a_moving_item_asks_nothing() {
             json!({}),
         )],
     );
-    let effects = update(&mut state, Msg::DetailLoaded(Box::new(plain_detail)));
+    let msg = detail_msg(&mut state, plain_detail);
+    let effects = update(&mut state, msg);
     assert!(
         effects
             .iter()
@@ -172,7 +182,8 @@ fn a_parked_panel_arrives_folded_and_a_moving_item_asks_nothing() {
 #[test]
 fn a_failed_panels_first_slice_auto_opens_and_a_same_name_refresh_stays_put() {
     let mut state = fresh_state();
-    let _ = update(&mut state, Msg::DetailLoaded(Box::new(failed_detail())));
+    let msg = detail_msg(&mut state, failed_detail());
+    let _ = update(&mut state, msg);
     update(
         &mut state,
         Msg::FailureLogLoaded(Box::new(slice(LOG_A, true, true))),
@@ -200,7 +211,8 @@ fn a_failed_panels_first_slice_auto_opens_and_a_same_name_refresh_stays_put() {
 
     // …then the detail refreshes with the same name: no second ask
     // (the show window survives), no refetch effect.
-    let effects = update(&mut state, Msg::DetailLoaded(Box::new(failed_detail())));
+    let msg = detail_msg(&mut state, failed_detail());
+    let effects = update(&mut state, msg);
     assert!(
         effects
             .iter()
@@ -215,7 +227,8 @@ fn a_failed_panels_first_slice_auto_opens_and_a_same_name_refresh_stays_put() {
 #[test]
 fn a_missing_log_answer_installs_and_stops_the_refetch_loop() {
     let mut state = fresh_state();
-    let _ = update(&mut state, Msg::DetailLoaded(Box::new(failed_detail())));
+    let msg = detail_msg(&mut state, failed_detail());
+    let _ = update(&mut state, msg);
     update(
         &mut state,
         Msg::FailureLogLoaded(Box::new(slice(LOG_A, false, false))),
@@ -223,7 +236,8 @@ fn a_missing_log_answer_installs_and_stops_the_refetch_loop() {
     let installed = state.run.failure.as_ref().expect("the answer installs");
     assert!(!installed.found, "the panel knows the log is gone");
     assert_eq!(installed.name, LOG_A);
-    let effects = update(&mut state, Msg::DetailLoaded(Box::new(failed_detail())));
+    let msg = detail_msg(&mut state, failed_detail());
+    let effects = update(&mut state, msg);
     assert!(
         effects
             .iter()
@@ -237,7 +251,8 @@ fn a_missing_log_answer_installs_and_stops_the_refetch_loop() {
 #[test]
 fn another_items_answer_is_dropped() {
     let mut state = fresh_state();
-    let _ = update(&mut state, Msg::DetailLoaded(Box::new(failed_detail())));
+    let msg = detail_msg(&mut state, failed_detail());
+    let _ = update(&mut state, msg);
     let other = FailureSlice {
         item: ItemRef::parse("masoudghanbarii/spiral#99").expect("the other item"),
         ..slice(LOG_A, true, false)
@@ -248,7 +263,8 @@ fn another_items_answer_is_dropped() {
         "a foreign subject's answer never installs"
     );
     // And the fold still owes this subject its own read.
-    let effects = update(&mut state, Msg::DetailLoaded(Box::new(failed_detail())));
+    let msg = detail_msg(&mut state, failed_detail());
+    let effects = update(&mut state, msg);
     assert!(
         effects
             .iter()
@@ -262,7 +278,8 @@ fn another_items_answer_is_dropped() {
 #[test]
 fn the_toggle_flips_and_a_page_back_at_the_head_asks_nothing() {
     let mut state = fresh_state();
-    let _ = update(&mut state, Msg::DetailLoaded(Box::new(failed_detail())));
+    let msg = detail_msg(&mut state, failed_detail());
+    let _ = update(&mut state, msg);
     update(
         &mut state,
         Msg::FailureLogLoaded(Box::new(slice(LOG_A, true, false))),
@@ -296,7 +313,8 @@ fn a_moved_run_resets_the_failure_panel_with_the_run_view() {
         },
         ..AppState::default()
     };
-    let _ = update(&mut state, Msg::DetailLoaded(Box::new(failed_detail())));
+    let msg = detail_msg(&mut state, failed_detail());
+    let _ = update(&mut state, msg);
     update(
         &mut state,
         Msg::FailureLogLoaded(Box::new(slice(LOG_A, true, false))),
@@ -328,7 +346,8 @@ fn a_moved_run_resets_the_failure_panel_with_the_run_view() {
             ),
         ],
     );
-    let _ = update(&mut state, Msg::DetailLoaded(Box::new(next_detail)));
+    let msg = detail_msg(&mut state, next_detail);
+    let _ = update(&mut state, msg);
     assert_eq!(
         state.run.run,
         Some(12),

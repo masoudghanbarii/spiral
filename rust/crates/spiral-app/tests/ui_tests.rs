@@ -23,9 +23,9 @@ use spiral_core::trigger_engine::{EventKind, HandoffPointer, TriggerAction, Trig
 use spiral_core::{
     app::{
         detail, factory_view, glyph, update, AppState, Effect, FactoryView, Filter, InspectorTab,
-        MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PaletteState, PipelinesView,
-        ReactorHealth, RunTail, RunView, Screen, Settings, StateGroup, StreamHealth, Toast,
-        TriggerDraft, TriggersCounts, TriggersView,
+        LoadState, MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PaletteState,
+        PipelinesView, ReactorHealth, RunTail, RunView, Screen, Settings, StateGroup,
+        StreamHealth, Toast, TriggerDraft, TriggersCounts, TriggersView,
     },
     dora::{DoraReport, DoraRow},
     factory::Factory,
@@ -147,6 +147,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         trigger_draft: TriggerDraft::default(),
         toast: None,
         force_start_sent: None,
+        loads: LoadState::default(),
     }
 }
 
@@ -876,16 +877,20 @@ fn a_pending_finished_run_paints_the_stored_summary_and_never_the_transcript() {
         run: Some(11),
         ..RunView::default()
     };
+    let token = state.loads.tail.begin();
     let _ = update(
         &mut state,
-        Msg::RunTailLoaded(RunTail {
-            item: item(REF),
-            run: 11,
-            found: true,
-            lines: vec![r#"{"type":"step","text":"ls -la"}"#.to_string()],
-            offset: 120,
-            snapshot: spiral_core::run_summary::Snapshot::observed(true, false),
-        }),
+        Msg::RunTailLoaded(spiral_core::supersession::Request::new(
+            token,
+            RunTail {
+                item: item(REF),
+                run: 11,
+                found: true,
+                lines: vec![r#"{"type":"step","text":"ls -la"}"#.to_string()],
+                offset: 120,
+                snapshot: spiral_core::run_summary::Snapshot::observed(true, false),
+            },
+        )),
     );
     assert_eq!(
         state.run.snapshot,
@@ -930,16 +935,20 @@ fn an_unavailable_snapshot_says_the_snapshot_never_landed() {
         run: Some(11),
         ..RunView::default()
     };
+    let token = state.loads.tail.begin();
     let _ = update(
         &mut state,
-        Msg::RunTailLoaded(RunTail {
-            item: item(REF),
-            run: 11,
-            found: true,
-            lines: vec![r#"{"type":"step","text":"ls -la"}"#.to_string()],
-            offset: 120,
-            snapshot: spiral_core::run_summary::Snapshot::absent(),
-        }),
+        Msg::RunTailLoaded(spiral_core::supersession::Request::new(
+            token,
+            RunTail {
+                item: item(REF),
+                run: 11,
+                found: true,
+                lines: vec![r#"{"type":"step","text":"ls -la"}"#.to_string()],
+                offset: 120,
+                snapshot: spiral_core::run_summary::Snapshot::absent(),
+            },
+        )),
     );
     let harness = harness(state);
     harness.get_by_label_contains("No archived summary for this run");
@@ -1067,16 +1076,20 @@ fn the_run_view_stays_under_the_two_thousand_block_cap() {
         .map(|i| format!(r#"{{"type":"step","text":"line {i}"}}"#))
         .collect();
     let mut state = state_with_run(Vec::new(), true);
+    let token = state.loads.tail.begin();
     let effects = update(
         &mut state,
-        Msg::RunTailLoaded(RunTail {
-            item: item(REF),
-            run: 11,
-            found: true,
-            lines,
-            offset: 90_000,
-            snapshot: spiral_core::run_summary::Snapshot::absent(),
-        }),
+        Msg::RunTailLoaded(spiral_core::supersession::Request::new(
+            token,
+            RunTail {
+                item: item(REF),
+                run: 11,
+                found: true,
+                lines,
+                offset: 90_000,
+                snapshot: spiral_core::run_summary::Snapshot::absent(),
+            },
+        )),
     );
     assert!(effects.is_empty());
     assert_eq!(
@@ -1535,10 +1548,12 @@ fn a_broken_factory_shows_its_validation_errors() {
     )
     .expect("the broken factory.toml writes");
 
-    let msg = worker::load_factory_view(&root, &root);
+    let msg = worker::load_factory_view(&root, &root, 0);
     let errors = match msg {
-        Msg::FactoryLoaded(Err(errors)) => errors,
-        Msg::FactoryLoaded(Ok(_)) => panic!("a broken factory.toml must not load"),
+        Msg::FactoryLoaded(request) => match request.value {
+            Ok(_) => panic!("a broken factory.toml must not load"),
+            Err(errors) => errors,
+        },
         _ => panic!("the worker answers FactoryLoaded"),
     };
     assert!(!errors.is_empty(), "the load answers at least one error");
@@ -1676,7 +1691,14 @@ fn clicking_triggers_in_the_sidebar_switches_the_screen() {
     // factory screen's test walks).
     let mut state = state_with(three_items(), None);
     update(&mut state, Msg::ShowScreen(Screen::Triggers));
-    update(&mut state, Msg::TriggersLoaded(Ok(triggers_view())));
+    let token = state.loads.triggers.begin();
+    update(
+        &mut state,
+        Msg::TriggersLoaded(spiral_core::supersession::Request::new(
+            token,
+            Ok(triggers_view()),
+        )),
+    );
     let view = harness(state);
     view.get_by_label("Trigger rules");
     view.get_by_label("on-merge");

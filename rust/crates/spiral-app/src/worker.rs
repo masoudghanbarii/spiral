@@ -51,12 +51,18 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
     let gh = GhCli::default();
     while let Ok(effect) = effects.recv() {
         match effect {
-            Effect::LoadItems => match load_items(&home) {
+            // Each load effect carries the request's supersession token
+            // (issue #353); every answer echoes it back so the fold can
+            // tell a stale answer from the latest one.
+            Effect::LoadItems(token) => match load_items(&home) {
                 // A read that answers (an empty fleet included)
                 // refreshes the fold; a failed read keeps the cached
-                // list and warns (issue #192).
+                // list and warns (issue #192) — and a failed read never
+                // answers the token, so the spinner keeps turning.
                 Some(items) => {
-                    let _ = out.send(Msg::ItemsLoaded(items));
+                    let _ = out.send(Msg::ItemsLoaded(spiral_core::supersession::Request::new(
+                        token, items,
+                    )));
                 }
                 None => {
                     let _ = out.send(Msg::RefreshFailed(
@@ -64,9 +70,11 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     ));
                 }
             },
-            Effect::LoadHealth => match load_health(&home) {
+            Effect::LoadHealth(token) => match load_health(&home) {
                 Some(health) => {
-                    let _ = out.send(Msg::HealthLoaded(health));
+                    let _ = out.send(Msg::HealthLoaded(spiral_core::supersession::Request::new(
+                        token, health,
+                    )));
                 }
                 None => {
                     let _ = out.send(Msg::RefreshFailed(
@@ -74,20 +82,25 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     ));
                 }
             },
-            Effect::LoadDetail(item) => {
-                let _ = out.send(Msg::DetailLoaded(Box::new(load_detail(&home, &item))));
+            Effect::LoadDetail(token, item) => {
+                let _ = out.send(Msg::DetailLoaded(
+                    spiral_core::supersession::Request::new(token, Box::new(load_detail(&home, &item))),
+                ));
             }
             // The factory view ([A6], issue #39): the factory files
             // under the repo root (the checkout the app runs in), the
             // whole trace store beside them.
-            Effect::LoadFactory => {
-                let _ = out.send(load_factory_view(&home, Path::new(".")));
+            Effect::LoadFactory(token) => {
+                let _ = out.send(load_factory_view(&home, Path::new("."), token));
             }
             // The trigger rules (issue #131): reads answer the screen's
             // view; the create/delete write only the rules table and
             // answer the toast's words both ways.
-            Effect::LoadTriggers => {
-                let _ = out.send(Msg::TriggersLoaded(read_triggers(&home)));
+            Effect::LoadTriggers(token) => {
+                let _ = out.send(Msg::TriggersLoaded(spiral_core::supersession::Request::new(
+                    token,
+                    read_triggers(&home),
+                )));
             }
             // The merge-gate view (issue #235): mode, rules, warnings
             // and recorded outcomes off the traces — reads only, like
@@ -124,8 +137,16 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             Effect::DeletePipeline(name) => {
                 let _ = out.send(Msg::PipelinesWritten(delete_pipeline(&home, &name)));
             }
-            Effect::TailRunLog { item, run, offset } => {
-                let _ = out.send(Msg::RunTailLoaded(tail_run_log(&home, &item, run, offset)));
+            Effect::TailRunLog {
+                token,
+                item,
+                run,
+                offset,
+            } => {
+                let _ = out.send(Msg::RunTailLoaded(spiral_core::supersession::Request::new(
+                    token,
+                    tail_run_log(&home, &item, run, offset),
+                )));
             }
             // The failure panel's anchored window (issue #193): resolve
             // the bare name the fold recorded through `find_log_by_name`
@@ -510,14 +531,19 @@ fn load_detail(home: &Path, item: &ItemRef) -> ItemDetail {
 /// `factory_view`, answering [`Msg::FactoryLoaded`] both ways — the
 /// view, or the validation errors (as one text, the errors joined) the
 /// screen shows when the files are missing or do not parse. Every
-/// failure stays an answer, never a panic.
-pub fn load_factory_view(home: &Path, repo_root: &Path) -> Msg {
+/// failure stays an answer, never a panic. The answer carries the
+/// request's supersession token (`token`, issue #353).
+pub fn load_factory_view(home: &Path, repo_root: &Path, token: u64) -> Msg {
+    use spiral_core::supersession::Request;
     let factory = match load_factory(repo_root) {
         Ok((factory, _invariants, _version)) => factory,
-        Err(errors) => return Msg::FactoryLoaded(Err(errors.to_string())),
+        Err(errors) => return Msg::FactoryLoaded(Request::new(token, Err(errors.to_string()))),
     };
     let (spans, cards) = read_all_spans(home);
-    Msg::FactoryLoaded(Ok(factory_view(&factory, &spans, &cards)))
+    Msg::FactoryLoaded(Request::new(
+        token,
+        Ok(factory_view(&factory, &spans, &cards)),
+    ))
 }
 
 /// The merge-gate view read (issue #235), the worker side of
