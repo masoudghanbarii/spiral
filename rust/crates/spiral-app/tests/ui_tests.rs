@@ -2882,20 +2882,30 @@ fn collapse_state_survives_a_restart_by_semantic_keys() {
 
 #[test]
 fn exactly_one_indicator_during_planning() {
-    use spiral_app::indicator_ownership::{indicator_owner, should_render_indicator, IndicatorOwner};
+    use spiral_app::indicator_ownership::{
+        indicator_owner, should_render_indicator, IndicatorOwner,
+    };
 
     // The planning state should have exactly one owner: the plan-row widget.
     let owner = indicator_owner(ItemState::Planning);
     assert_eq!(owner, IndicatorOwner::PlanRow);
 
     // Only the plan-row component should render the indicator.
-    assert!(should_render_indicator(IndicatorOwner::PlanRow, ItemState::Planning));
-    assert!(!should_render_indicator(IndicatorOwner::StatusBadge, ItemState::Planning));
+    assert!(should_render_indicator(
+        IndicatorOwner::PlanRow,
+        ItemState::Planning
+    ));
+    assert!(!should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Planning
+    ));
 }
 
 #[test]
 fn no_duplicate_indicators_with_multiple_observers() {
-    use spiral_app::indicator_ownership::{indicator_owner, should_render_indicator, IndicatorOwner};
+    use spiral_app::indicator_ownership::{
+        indicator_owner, should_render_indicator, IndicatorOwner,
+    };
 
     // During building, the status badge owns the indicator.
     let owner = indicator_owner(ItemState::Building);
@@ -2903,39 +2913,83 @@ fn no_duplicate_indicators_with_multiple_observers() {
 
     // Only one component (status badge) should render, even if multiple
     // observers query the state.
-    assert!(should_render_indicator(IndicatorOwner::StatusBadge, ItemState::Building));
-    assert!(!should_render_indicator(IndicatorOwner::PlanRow, ItemState::Building));
+    assert!(should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Building
+    ));
+    assert!(!should_render_indicator(
+        IndicatorOwner::PlanRow,
+        ItemState::Building
+    ));
 
     // Same for verifying.
     let owner = indicator_owner(ItemState::Verifying);
     assert_eq!(owner, IndicatorOwner::StatusBadge);
 
-    assert!(should_render_indicator(IndicatorOwner::StatusBadge, ItemState::Verifying));
-    assert!(!should_render_indicator(IndicatorOwner::PlanRow, ItemState::Verifying));
+    assert!(should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Verifying
+    ));
+    assert!(!should_render_indicator(
+        IndicatorOwner::PlanRow,
+        ItemState::Verifying
+    ));
 }
 
 #[test]
 fn clean_ownership_transfer_on_state_transitions() {
-    use spiral_app::indicator_ownership::{indicator_owner, should_render_indicator, IndicatorOwner};
+    use spiral_app::indicator_ownership::{
+        indicator_owner, should_render_indicator, IndicatorOwner,
+    };
 
     // Transition: Planning → Building
     // The ownership should transfer from plan-row to status badge.
-    assert_eq!(indicator_owner(ItemState::Planning), IndicatorOwner::PlanRow);
-    assert!(should_render_indicator(IndicatorOwner::PlanRow, ItemState::Planning));
-    assert!(!should_render_indicator(IndicatorOwner::StatusBadge, ItemState::Planning));
+    assert_eq!(
+        indicator_owner(ItemState::Planning),
+        IndicatorOwner::PlanRow
+    );
+    assert!(should_render_indicator(
+        IndicatorOwner::PlanRow,
+        ItemState::Planning
+    ));
+    assert!(!should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Planning
+    ));
 
-    assert_eq!(indicator_owner(ItemState::Building), IndicatorOwner::StatusBadge);
-    assert!(should_render_indicator(IndicatorOwner::StatusBadge, ItemState::Building));
-    assert!(!should_render_indicator(IndicatorOwner::PlanRow, ItemState::Building));
+    assert_eq!(
+        indicator_owner(ItemState::Building),
+        IndicatorOwner::StatusBadge
+    );
+    assert!(should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Building
+    ));
+    assert!(!should_render_indicator(
+        IndicatorOwner::PlanRow,
+        ItemState::Building
+    ));
 
     // Transition: Building → Verifying
     // Ownership stays with status badge.
-    assert_eq!(indicator_owner(ItemState::Verifying), IndicatorOwner::StatusBadge);
-    assert!(should_render_indicator(IndicatorOwner::StatusBadge, ItemState::Verifying));
+    assert_eq!(
+        indicator_owner(ItemState::Verifying),
+        IndicatorOwner::StatusBadge
+    );
+    assert!(should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Verifying
+    ));
 
     // Transition: Verifying → Merged (settled state)
     // No indicator should be rendered.
     assert_eq!(indicator_owner(ItemState::Merged), IndicatorOwner::None);
-    assert!(!should_render_indicator(IndicatorOwner::StatusBadge, ItemState::Merged));
-    assert!(!should_render_indicator(IndicatorOwner::PlanRow, ItemState::Merged));
+    assert!(!should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Merged
+    ));
+    assert!(!should_render_indicator(
+        IndicatorOwner::PlanRow,
+        ItemState::Merged
+    ));
 }

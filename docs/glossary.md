@@ -25,6 +25,7 @@ serialisation (`snake_case`) and the issue reports all share.
 | --- | --- | --- |
 | Seen | An event about the item arrived; nothing has been queued yet. | `event_seen` |
 | Queued | The intake admitted the item and the runner has not picked it up. | queued job |
+| Planning | The item is in its planning phase: the agent is preparing its approach before building begins. | preparing plan, drafting |
 | Building | A run is working on the item in its workspace. | in progress, in-flight |
 | Verifying | The change's pull request is verified (CI and the verifier). | verified pending, checking |
 | ReviewPending | The human review gate (issue #129): verification passed, the merge waits for a live approval. | review pending, awaiting review |
