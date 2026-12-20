@@ -76,7 +76,8 @@ Issue types first.
 - [ ] **Documentation ships with the implementation** — every implementation must include a document change.
   A feature shipped without its ADR and its entry on the
   [features page](https://masoudghanbarii.github.io/spiral/features/) is not completely delivered.
-- [ ] **The work is merged to `master`** and the ticket moves to `Done`.
+- [ ] **The work is merged to `master`**, the ticket moves to `Done`, and the corresponding GitHub issue is
+  marked as closed.
 
 An implementation that passes tests but has no documentation update is still open, not delivered.
 Tickets imported from GitHub carry this checklist in their description.
