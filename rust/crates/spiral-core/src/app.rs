@@ -1728,7 +1728,7 @@ pub struct PipelinesView {
 /// against the counter's newest token regardless of stream, so a health
 /// refresh would supersede an in-flight items load (and vice versa) even
 /// though the two never race each other.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LoadState {
     /// The fleet list ([`Effect::LoadItems`]).
     pub items: crate::supersession::RequestSupersession,
@@ -1742,19 +1742,6 @@ pub struct LoadState {
     pub triggers: crate::supersession::RequestSupersession,
     /// The run log's tail ([`Effect::TailRunLog`]).
     pub tail: crate::supersession::RequestSupersession,
-}
-
-impl Default for LoadState {
-    fn default() -> Self {
-        Self {
-            items: crate::supersession::RequestSupersession::new(),
-            health: crate::supersession::RequestSupersession::new(),
-            detail: crate::supersession::RequestSupersession::new(),
-            factory: crate::supersession::RequestSupersession::new(),
-            triggers: crate::supersession::RequestSupersession::new(),
-            tail: crate::supersession::RequestSupersession::new(),
-        }
-    }
 }
 
 /// Everything the app window shows (ADR-0001 A1 → A2). The pure fold of
@@ -4203,7 +4190,10 @@ mod tests {
         // stream's next token (issue #353).
         assert_eq!(
             update(&mut state, Msg::Select(item.clone())),
-            vec![Effect::LoadDetail(state.loads.detail.latest_token().unwrap(), item.clone())]
+            vec![Effect::LoadDetail(
+                state.loads.detail.latest_token().unwrap(),
+                item.clone()
+            )]
         );
         assert_eq!(state.selected, Some(item.clone()));
 
@@ -5225,17 +5215,26 @@ mod tests {
         // Next from nothing: it enters the list at its first …
         assert_eq!(
             update(&mut state, Msg::SelectNext),
-            vec![Effect::LoadDetail(state.loads.detail.latest_token().unwrap(), item("r/x#3"))]
+            vec![Effect::LoadDetail(
+                state.loads.detail.latest_token().unwrap(),
+                item("r/x#3")
+            )]
         );
         // … every step through the list asks for the new subject's
         // detail — each with the stream's next token (issue #353) …
         assert_eq!(
             update(&mut state, Msg::SelectNext),
-            vec![Effect::LoadDetail(state.loads.detail.latest_token().unwrap(), item("r/x#2"))]
+            vec![Effect::LoadDetail(
+                state.loads.detail.latest_token().unwrap(),
+                item("r/x#2")
+            )]
         );
         assert_eq!(
             update(&mut state, Msg::SelectNext),
-            vec![Effect::LoadDetail(state.loads.detail.latest_token().unwrap(), item("r/x#1"))]
+            vec![Effect::LoadDetail(
+                state.loads.detail.latest_token().unwrap(),
+                item("r/x#1")
+            )]
         );
         // … and a step that cannot move — the list's far end here — asks
         // for nothing.
@@ -5245,7 +5244,10 @@ mod tests {
         // selecting it asks, and re-selecting it a moment later does not.
         assert_eq!(
             update(&mut state, Msg::Select(item("r/x#2"))),
-            vec![Effect::LoadDetail(state.loads.detail.latest_token().unwrap(), item("r/x#2"))]
+            vec![Effect::LoadDetail(
+                state.loads.detail.latest_token().unwrap(),
+                item("r/x#2")
+            )]
         );
         assert!(update(&mut state, Msg::Select(item("r/x#2"))).is_empty());
     }
@@ -5262,10 +5264,7 @@ mod tests {
         let token = state.loads.detail.begin();
         assert!(update(
             &mut state,
-            Msg::DetailLoaded(Request::new(
-                token,
-                Box::new(detail(&item("r/x#1"), &[]))
-            ))
+            Msg::DetailLoaded(Request::new(token, Box::new(detail(&item("r/x#1"), &[]))))
         )
         .is_empty());
         assert!(state.expanded.is_empty());
@@ -5704,7 +5703,11 @@ mod tests {
         let effects = update(&mut state, Msg::Tick(20));
         assert!(matches!(
             effects.as_slice(),
-            [Effect::LoadItems(_), Effect::LoadHealth(_), Effect::LoadTriggers(_)]
+            [
+                Effect::LoadItems(_),
+                Effect::LoadHealth(_),
+                Effect::LoadTriggers(_)
+            ]
         ));
 
         // No known run (a trace without runs): nothing to tail. The
@@ -5737,7 +5740,7 @@ mod tests {
             true,
             &[
                 r#"{"type":"tool_use","tool":"bash","text":"ls"}"#,
-                "plain line"
+                "plain line",
             ],
             4321,
         );
@@ -5823,7 +5826,10 @@ mod tests {
         let mut fresh = state.items[0].clone();
         fresh.runs = vec![11, 12];
         let token = state.loads.items.begin();
-        let effects = update(&mut state, Msg::ItemsLoaded(Request::new(token, vec![fresh])));
+        let effects = update(
+            &mut state,
+            Msg::ItemsLoaded(Request::new(token, vec![fresh])),
+        );
         assert_eq!(
             effects,
             vec![Effect::LoadDetail(
@@ -5917,7 +5923,10 @@ mod tests {
             ],
         );
         let token = state.loads.detail.begin();
-        update(&mut state, Msg::DetailLoaded(Request::new(token, Box::new(detail))));
+        update(
+            &mut state,
+            Msg::DetailLoaded(Request::new(token, Box::new(detail))),
+        );
         assert_eq!(state.run.run, Some(12));
         assert!(state.run.blocks.is_empty());
         assert_eq!(state.run.tail_offset, 0);
@@ -6293,10 +6302,7 @@ mod tests {
                 Effect::LoadItems(state.loads.items.latest_token().unwrap()),
                 Effect::LoadHealth(state.loads.health.latest_token().unwrap()),
                 Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap()),
-                Effect::LoadDetail(
-                    state.loads.detail.latest_token().unwrap(),
-                    subject,
-                ),
+                Effect::LoadDetail(state.loads.detail.latest_token().unwrap(), subject),
             ]
         );
     }
@@ -6757,7 +6763,9 @@ mod tests {
         // Entering the factory asks for its view…
         assert_eq!(
             update(&mut state, Msg::ShowScreen(Screen::Factory)),
-            vec![Effect::LoadFactory(state.loads.factory.latest_token().unwrap())]
+            vec![Effect::LoadFactory(
+                state.loads.factory.latest_token().unwrap()
+            )]
         );
         assert_eq!(state.screen, Screen::Factory);
 
@@ -6829,7 +6837,9 @@ mod tests {
         assert!(!state.palette.open);
         assert_eq!(
             effects,
-            vec![Effect::LoadFactory(state.loads.factory.latest_token().unwrap())]
+            vec![Effect::LoadFactory(
+                state.loads.factory.latest_token().unwrap()
+            )]
         );
 
         // `show_work_items` switches back and asks for nothing.
@@ -7335,7 +7345,9 @@ mod tests {
         assert_eq!(state.screen, Screen::Triggers);
         assert_eq!(
             effects,
-            vec![Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap())]
+            vec![Effect::LoadTriggers(
+                state.loads.triggers.latest_token().unwrap()
+            )]
         );
 
         // The read answer installs the view.
@@ -7388,7 +7400,9 @@ mod tests {
         );
         assert_eq!(
             effects,
-            vec![Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap())]
+            vec![Effect::LoadTriggers(
+                state.loads.triggers.latest_token().unwrap()
+            )]
         );
         assert!(state.toast.as_ref().is_some_and(|toast| toast.ok));
 
@@ -7462,7 +7476,9 @@ mod tests {
         update(&mut state, Msg::Tick(0));
         let effects = update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS + 1));
         assert!(
-            effects.contains(&Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap())),
+            effects.contains(&Effect::LoadTriggers(
+                state.loads.triggers.latest_token().unwrap()
+            )),
             "the tick re-reads the rules view"
         );
     }
@@ -7706,10 +7722,7 @@ mod tests {
         };
         let detail = detail(&subject, &spans);
 
-        let msg = Msg::DetailLoaded(Request::new(
-            state.loads.detail.begin(),
-            Box::new(detail),
-        ));
+        let msg = Msg::DetailLoaded(Request::new(state.loads.detail.begin(), Box::new(detail)));
         update(&mut state, msg);
 
         assert_eq!(
@@ -7779,11 +7792,7 @@ mod tests {
             vec![view("spiral/fresh#1", None, "2026-12-01T09:00:00Z")],
         ));
         assert!(update(&mut state, fresh).is_empty());
-        assert_eq!(
-            state.items.len(),
-            1,
-            "the fresh fleet landed"
-        );
+        assert_eq!(state.items.len(), 1, "the fresh fleet landed");
 
         // The stale answer arrives late: the fold discards it — no
         // overwrite, no settle (a stale answer never clears a spinner).
@@ -7792,11 +7801,7 @@ mod tests {
             vec![view("spiral/stale#2", None, "2026-12-01T08:00:00Z")],
         ));
         assert!(update(&mut state, stale).is_empty());
-        assert_eq!(
-            state.items.len(),
-            1,
-            "the stale fleet never lands"
-        );
+        assert_eq!(state.items.len(), 1, "the stale fleet never lands");
         assert!(
             !state.loads.items.loading(),
             "the latest answer settled the spinner"
@@ -7852,10 +7857,7 @@ mod tests {
         let stale = state.loads.factory.latest_token().unwrap();
         update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS));
         let fresh = state.loads.factory.latest_token().unwrap();
-        assert!(
-            fresh > stale,
-            "the tick re-read the factory view"
-        );
+        assert!(fresh > stale, "the tick re-read the factory view");
 
         // Fresh answer first: installs, clears the error.
         let ok = Msg::FactoryLoaded(Request::new(
@@ -7896,10 +7898,7 @@ mod tests {
         let t_stale = state.loads.triggers.latest_token().unwrap();
         update(&mut state, Msg::Tick(2 * LOAD_INTERVAL_SECONDS));
         let t_fresh = state.loads.triggers.latest_token().unwrap();
-        assert!(
-            t_fresh > t_stale,
-            "the tick re-read the triggers view"
-        );
+        assert!(t_fresh > t_stale, "the tick re-read the triggers view");
 
         let ok = Msg::TriggersLoaded(Request::new(t_fresh, Ok(triggers_view())));
         assert!(update(&mut state, ok).is_empty());

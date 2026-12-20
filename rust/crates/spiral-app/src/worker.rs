@@ -83,9 +83,10 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                 }
             },
             Effect::LoadDetail(token, item) => {
-                let _ = out.send(Msg::DetailLoaded(
-                    spiral_core::supersession::Request::new(token, Box::new(load_detail(&home, &item))),
-                ));
+                let _ = out.send(Msg::DetailLoaded(spiral_core::supersession::Request::new(
+                    token,
+                    Box::new(load_detail(&home, &item)),
+                )));
             }
             // The factory view ([A6], issue #39): the factory files
             // under the repo root (the checkout the app runs in), the
@@ -97,10 +98,9 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // view; the create/delete write only the rules table and
             // answer the toast's words both ways.
             Effect::LoadTriggers(token) => {
-                let _ = out.send(Msg::TriggersLoaded(spiral_core::supersession::Request::new(
-                    token,
-                    read_triggers(&home),
-                )));
+                let _ = out.send(Msg::TriggersLoaded(
+                    spiral_core::supersession::Request::new(token, read_triggers(&home)),
+                ));
             }
             // The merge-gate view (issue #235): mode, rules, warnings
             // and recorded outcomes off the traces — reads only, like

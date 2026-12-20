@@ -24,8 +24,8 @@ use spiral_core::{
     app::{
         detail, factory_view, glyph, update, AppState, Effect, FactoryView, Filter, InspectorTab,
         LoadState, MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PaletteState,
-        PipelinesView, ReactorHealth, RunTail, RunView, Screen, Settings, StateGroup,
-        StreamHealth, Toast, TriggerDraft, TriggersCounts, TriggersView,
+        PipelinesView, ReactorHealth, RunTail, RunView, Screen, Settings, StateGroup, StreamHealth,
+        Toast, TriggerDraft, TriggersCounts, TriggersView,
     },
     dora::{DoraReport, DoraRow},
     factory::Factory,
