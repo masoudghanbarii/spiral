@@ -59,18 +59,16 @@ pub fn auth_headers(provider: &Provider) -> Result<Vec<(String, String)>, String
     match &provider.auth {
         ProviderAuth::None => Ok(Vec::new()),
         ProviderAuth::Bearer { env } => {
-            let token = std::env::var(env).map_err(|_| {
-                format!("provider {:?}: env var {env} is not set", provider.name)
-            })?;
+            let token = std::env::var(env)
+                .map_err(|_| format!("provider {:?}: env var {env} is not set", provider.name))?;
             Ok(vec![(
                 "Authorization".to_string(),
                 format!("Bearer {token}"),
             )])
         }
         ProviderAuth::ApiKey { header, env } => {
-            let token = std::env::var(env).map_err(|_| {
-                format!("provider {:?}: env var {env} is not set", provider.name)
-            })?;
+            let token = std::env::var(env)
+                .map_err(|_| format!("provider {:?}: env var {env} is not set", provider.name))?;
             Ok(vec![(header.clone(), token)])
         }
     }
@@ -104,7 +102,11 @@ impl ProbeOutcome {
     fn failed(provider: &Provider, error: impl Into<String>) -> Self {
         let error = error.into();
         ProbeOutcome {
-            listing: Some(ProviderListing::failed(provider.name.clone(), error.clone(), 0)),
+            listing: Some(ProviderListing::failed(
+                provider.name.clone(),
+                error.clone(),
+                0,
+            )),
             error: Some(error),
         }
     }
@@ -188,7 +190,9 @@ fn parse_tags_listing(provider: &Provider, body: &str) -> Result<ProviderListing
         discovered.push(DiscoveredModel {
             provider: provider.name.clone(),
             id: name.to_string(),
-            context_length: match model.get("parameter_size").and_then(serde_json::Value::as_str)
+            context_length: match model
+                .get("parameter_size")
+                .and_then(serde_json::Value::as_str)
             {
                 Some(size) => match hint_from_parameter_size(size) {
                     Some(hint) => spiral_core::capabilities::Presence::Value(hint),
@@ -280,10 +284,7 @@ mod tests {
     #[test]
     fn the_listing_endpoints_join_the_dialects() {
         let p = local("llamacpp", "http://127.0.0.1:8080");
-        assert_eq!(
-            listing_endpoint(&p),
-            "http://127.0.0.1:8080/api/tags"
-        );
+        assert_eq!(listing_endpoint(&p), "http://127.0.0.1:8080/api/tags");
         let trailing = local("llamacpp", "http://127.0.0.1:8080/");
         assert_eq!(
             listing_endpoint(&trailing),
@@ -298,7 +299,8 @@ mod tests {
 
     #[test]
     fn a_local_probe_parses_the_tags_dialect() {
-        let body = r#"{"models":[{"name":"qwen4","parameter_size":"7.8B"},{"name":"llama3.2:1b"}]}"#;
+        let body =
+            r#"{"models":[{"name":"qwen4","parameter_size":"7.8B"},{"name":"llama3.2:1b"}]}"#;
         let transport = FakeHttpTransport::new().with_script(vec![Ok(HttpResponse {
             status: 200,
             body: body.to_string(),
@@ -392,7 +394,10 @@ mod tests {
         let requests = transport.requests();
         assert_eq!(
             requests[0].headers,
-            vec![("Authorization".to_string(), "Bearer secret-token".to_string())]
+            vec![(
+                "Authorization".to_string(),
+                "Bearer secret-token".to_string()
+            )]
         );
         std::env::remove_var("SPIRAL_TEST_BEARER_352");
     }

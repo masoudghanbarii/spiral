@@ -1805,8 +1805,10 @@ fn the_tracker_table_round_trips_and_the_absent_one_exports_nothing() {
 /// A factory body with the `[[providers]]` table appended after
 /// `[models]`.
 fn providers_factory(providers: &str) -> String {
-    factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
-        .replace("[models]\nchain = [\"m1\", \"m2\"]", &format!("[models]\nchain = [\"m1\", \"m2\"]\n{providers}"))
+    factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+        "[models]\nchain = [\"m1\", \"m2\"]",
+        &format!("[models]\nchain = [\"m1\", \"m2\"]\n{providers}"),
+    )
 }
 
 const PROVIDERS_OK: &str = "\
@@ -1821,14 +1823,22 @@ fn the_providers_table_parses_and_round_trips() {
     let local = &factory.providers[0];
     assert_eq!(local.name, "llamacpp");
     assert_eq!(local.url, "http://127.0.0.1:8080");
-    assert!(matches!(local.kind, spiral_core::model_discovery::ProviderKind::Local));
+    assert!(matches!(
+        local.kind,
+        spiral_core::model_discovery::ProviderKind::Local
+    ));
     assert_eq!(local.auth, spiral_core::model_discovery::ProviderAuth::None);
     let remote = &factory.providers[1];
     assert_eq!(remote.name, "openai");
-    assert!(matches!(remote.kind, spiral_core::model_discovery::ProviderKind::Remote));
+    assert!(matches!(
+        remote.kind,
+        spiral_core::model_discovery::ProviderKind::Remote
+    ));
     assert_eq!(
         remote.auth,
-        spiral_core::model_discovery::ProviderAuth::Bearer { env: "OPENAI_API_KEY".into() }
+        spiral_core::model_discovery::ProviderAuth::Bearer {
+            env: "OPENAI_API_KEY".into()
+        }
     );
     // Round-trip: export and re-parse, the providers survive.
     let back = parse_factory(&export(&factory));

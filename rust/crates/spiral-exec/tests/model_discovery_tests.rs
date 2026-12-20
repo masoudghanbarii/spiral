@@ -95,9 +95,7 @@ fn a_probe_feeds_the_cache_and_the_fallback_ordering() {
     let ordered = ordered_models(&plan, &listings);
     assert_eq!(ordered.len(), 3);
     // The two vouched-for models lead, the unknown one trails.
-    assert_eq!(
-        ordered[0], "llamacpp/llama3:70b-instruct-q4"
-    );
+    assert_eq!(ordered[0], "llamacpp/llama3:70b-instruct-q4");
     assert_eq!(ordered[2], "llamacpp/ghost-model");
     // Deprioritized, not dropped: the plan survives.
     assert!(ordered.contains(&"llamacpp/ghost-model".to_string()));
@@ -131,7 +129,9 @@ fn a_config_change_invalidates_the_cached_listing_immediately() {
         content_type: "application/json".to_string(),
     })]);
     let provider = local("llamacpp", "http://127.0.0.1:8080");
-    let listing = probe(&provider, &transport, 500).listing.expect("a listing");
+    let listing = probe(&provider, &transport, 500)
+        .listing
+        .expect("a listing");
 
     let mut cache = ModelDiscoveryCache::new();
     cache.set(&provider, listing);
@@ -155,7 +155,9 @@ fn a_connection_event_drops_the_listing_at_once() {
         content_type: "application/json".to_string(),
     })]);
     let provider = local("llamacpp", "http://127.0.0.1:8080");
-    let listing = probe(&provider, &transport, 500).listing.expect("a listing");
+    let listing = probe(&provider, &transport, 500)
+        .listing
+        .expect("a listing");
 
     let mut cache = ModelDiscoveryCache::new();
     cache.set(&provider, listing);

@@ -206,7 +206,11 @@ impl ProviderListing {
     /// A listing that answered: `models` served, `probed_at` the probe's
     /// clock.
     #[must_use]
-    pub fn ok(provider: impl Into<String>, models: Vec<DiscoveredModel>, probed_at: u64) -> ProviderListing {
+    pub fn ok(
+        provider: impl Into<String>,
+        models: Vec<DiscoveredModel>,
+        probed_at: u64,
+    ) -> ProviderListing {
         ProviderListing {
             provider: provider.into(),
             reachable: true,
@@ -219,7 +223,11 @@ impl ProviderListing {
     /// A listing that failed: unreachable, no models, the transport's
     /// error text.
     #[must_use]
-    pub fn failed(provider: impl Into<String>, error: impl Into<String>, probed_at: u64) -> ProviderListing {
+    pub fn failed(
+        provider: impl Into<String>,
+        error: impl Into<String>,
+        probed_at: u64,
+    ) -> ProviderListing {
         ProviderListing {
             provider: provider.into(),
             reachable: false,
@@ -484,7 +492,11 @@ pub fn order_plan_by_liveness(
     plan: &[PlanEntry],
     listings: &BTreeMap<String, ProviderListing>,
 ) -> Vec<PlanEntry> {
-    if plan.len() <= 1 || plan.iter().any(|e| e.origin == crate::model_fallback::Origin::Explicit) {
+    if plan.len() <= 1
+        || plan
+            .iter()
+            .any(|e| e.origin == crate::model_fallback::Origin::Explicit)
+    {
         return plan.to_vec();
     }
     let (live, unknown): (Vec<&PlanEntry>, Vec<&PlanEntry>) = plan
@@ -560,12 +572,18 @@ mod tests {
         assert_eq!(split_ref("qwen4:32b"), None); // no owner part
         assert_eq!(split_ref("/leading-slash"), None); // empty provider
         assert_eq!(split_ref("trailing/"), None); // empty model
-        assert_eq!(split_ref("  spaced/ref  "), Some(("spaced".into(), "ref".into())));
+        assert_eq!(
+            split_ref("  spaced/ref  "),
+            Some(("spaced".into(), "ref".into()))
+        );
     }
 
     #[test]
     fn model_part_never_truncates() {
-        assert_eq!(model_part("vendor/namespace/model@2025"), "namespace/model@2025");
+        assert_eq!(
+            model_part("vendor/namespace/model@2025"),
+            "namespace/model@2025"
+        );
         assert_eq!(model_part("a/b:c/d:e"), "b:c/d:e");
         assert_eq!(model_part("bare"), "bare");
     }
@@ -641,7 +659,10 @@ mod tests {
         assert!(cache.is_fresh(&p, 400, 600)); // 300s old, 600s TTL
         assert!(!cache.is_fresh(&p, 800, 600)); // 700s old > TTL
         let missing = provider("other", "http://127.0.0.1:9");
-        assert!(!cache.is_fresh(&missing, 100, 0), "a missing entry is stale");
+        assert!(
+            !cache.is_fresh(&missing, 100, 0),
+            "a missing entry is stale"
+        );
     }
 
     // ---------------------------------------------------- fallback filter
@@ -654,10 +675,7 @@ mod tests {
             entry("dead/model-c"),
         ];
         let mut listings = BTreeMap::new();
-        listings.insert(
-            "live".to_string(),
-            listing("live", &["model-b"], 100),
-        );
+        listings.insert("live".to_string(), listing("live", &["model-b"], 100));
         let ordered = order_plan_by_liveness(&plan, &listings);
         let texts: Vec<&str> = ordered.iter().map(|e| e.model.as_str()).collect();
         assert_eq!(texts, vec!["live/model-b", "dead/model-a", "dead/model-c"]);
@@ -689,7 +707,10 @@ mod tests {
             liveness_of(&entry("p/ns/model"), &listings),
             Liveness::Unknown
         );
-        assert_eq!(liveness_of(&entry("bare-model"), &listings), Liveness::Unknown);
+        assert_eq!(
+            liveness_of(&entry("bare-model"), &listings),
+            Liveness::Unknown
+        );
     }
 
     #[test]
@@ -761,12 +782,12 @@ probe_interval_secs = 60
         let a = provider("alpha", "http://127.0.0.1:1");
         let b = provider("beta", "http://127.0.0.1:2");
         cache.set(&a, listing("alpha", &["model-a"], 100));
-        cache.set(&b, ProviderListing::failed("beta", "connection refused", 100));
+        cache.set(
+            &b,
+            ProviderListing::failed("beta", "connection refused", 100),
+        );
         let listings = cache.valid_listings(&[a, b]);
         assert_eq!(listings.len(), 2);
         assert!(!listings["beta"].reachable);
     }
 }
-
-
-

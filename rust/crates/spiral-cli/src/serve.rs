@@ -8553,11 +8553,11 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         // dashboard's provider-status view — reachability, model count
         // and last probe time for every factory.toml provider.
         ("GET", "/api/providers") => resource_route("providers"),
-        ("GET", "/api/dora") => resource_route("dora"),             // issue #239
+        ("GET", "/api/dora") => resource_route("dora"), // issue #239
         ("GET", "/api/integrations") => resource_route("integrations"), // issue #209
-        ("GET", "/api/sessions") => resource_route("sessions"),     // issue #149
-        ("GET", "/api/batch") => resource_route("batch"),           // issue #264
-        ("GET", "/api/pipelines") => resource_route("pipelines"),   // issue #206
+        ("GET", "/api/sessions") => resource_route("sessions"), // issue #149
+        ("GET", "/api/batch") => resource_route("batch"), // issue #264
+        ("GET", "/api/pipelines") => resource_route("pipelines"), // issue #206
         // The user-state store (issue #297): one identity's persisted
         // map, read whole (an `?ns=` filter narrows the answer, never
         // the credential).

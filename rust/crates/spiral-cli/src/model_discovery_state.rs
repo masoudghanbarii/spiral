@@ -54,10 +54,7 @@ pub fn on_connection_closed(provider: &str) {
 
 /// The cache's current length (the providers with a live entry).
 pub fn cached_provider_count() -> usize {
-    cache()
-        .lock()
-        .map(|cache| cache.len())
-        .unwrap_or(0)
+    cache().lock().map(|cache| cache.len()).unwrap_or(0)
 }
 
 /// The API surface's write hook (issue #352): one probe's answer into
