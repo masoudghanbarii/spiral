@@ -2066,6 +2066,56 @@ pub fn workitems_payload(home: &str) -> Value {
     })
 }
 
+/// GET /api/health (issue #362) — the readiness probe: not "the process
+/// is up" but "the backend is serving". The probe is the trace store's
+/// openability and readability ([`TraceStore::open`] creates the
+/// directories; the batch read walks `traces/` and propagates a
+/// listing failure): 200 `ok` when both pass, 503 with the cause when
+/// either fails. Never crashes the server on bad data.
+fn api_health(options: &Options) -> Vec<u8> {
+    let home = resolve_home(options);
+    let payload = match std::panic::catch_unwind(|| health_payload(&home)) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({
+            "status": "degraded",
+            "error": "RuntimeError: health probe panicked",
+        }),
+    };
+    let (code, body) = if payload.get("status").and_then(Value::as_str) == Some("ok") {
+        (200, payload)
+    } else {
+        (503, payload)
+    };
+    send(
+        code,
+        body.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The health probe's answer (issue #362): the store's open + the
+/// batch read in one shot. The read is the real check — the open alone
+/// only proves the directories exist, and a `traces/` that cannot be
+/// listed means the dashboard cannot serve its data either.
+fn health_payload(home: &Path) -> Value {
+    let store = match TraceStore::open(home) {
+        Ok(store) => store,
+        Err(e) => {
+            return serde_json::json!({
+                "status": "degraded",
+                "error": format!("trace store: {e}").chars().take(200).collect::<String>(),
+            })
+        }
+    };
+    match store.read_all_items() {
+        Ok(_) => serde_json::json!({"status": "ok"}),
+        Err(e) => serde_json::json!({
+            "status": "degraded",
+            "error": format!("trace store listing: {e}").chars().take(200).collect::<String>(),
+        }),
+    }
+}
+
 /// GET /api/scorecards (ADR-0001 F7, issue #17) — never crash the server
 /// on bad data.
 fn api_scorecards(options: &Options) -> Vec<u8> {
@@ -8455,7 +8505,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 38] = [
+pub const DASHBOARD_SCOPES: [&str; 39] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -8535,6 +8585,10 @@ pub const DASHBOARD_SCOPES: [&str; 38] = [
     // reads the provider-status view — reachability, model count and
     // last probe time — over the factory.toml provider list.
     "read:providers",
+    // The readiness probe (issue #362): the console's health widget
+    // reads the trace store's readiness; the route is permission-mapped
+    // (not ungated) so the route-matrix test keeps one source of truth.
+    "read:health",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -8590,6 +8644,12 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/scorecards") => resource_route("scorecards"),
         ("GET", "/api/experiments") => resource_route("experiments"),
         ("GET", "/api/metrics") => resource_route("metrics"),
+        // The readiness probe (issue #362) is infrastructure, like the
+        // static pages' and the metrics scrape's ungated reads — but it
+        // is permission-mapped anyway so the route-matrix test keeps
+        // one source of truth: a scoped credential sees it, and an
+        // unconfigured dashboard (no token) serves it ungated as usual.
+        ("GET", "/api/health") => resource_route("health"),
         ("GET", "/api/stage_history") => resource_route("stage_history"),
         ("GET", "/api/hooks") => resource_route("hooks"),
         ("GET", "/api/memory") => resource_route("memory"), // issue #342
@@ -8681,6 +8741,30 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                 }
                 // The review decision route (issue #129): one write
                 // resource, item-less (the body names the item).
+                // Issue #362: the corrupted-item delete (issue #334) is
+                // the same resource the corrupted-items read names —
+                // one diagnostic resource's write.
+                if path == "/api/corrupted_items/delete" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "corrupted_items",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // Issue #362: the error-slot clear/reset (issue #334) is
+                // the same resource the error-slots read names — one
+                // diagnostic resource's write.
+                if path == "/api/error_slots/clear" || path == "/api/error_slots/reset" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "error_slots",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 if path == "/api/reviews" {
                     return Some(RoutePermission {
                         action: "write",
@@ -8892,6 +8976,26 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
             }
             if method != "GET" {
                 return None;
+            }
+            // Issue #362: the corrupted-item and error-slot diagnostic
+            // reads (issue #334) — one diagnostic resource's read each.
+            if path == "/api/corrupted_items" {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "corrupted_items",
+                    item: None,
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            if path == "/api/error_slots" {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "error_slots",
+                    item: None,
+                    stream: false,
+                    field_scope: false,
+                });
             }
             // The log retrieval route of issue #124: the run
             // transcripts of one work item (a `?run=` query picks one).
@@ -9997,6 +10101,11 @@ fn handle_conn(
         api_experiments(options)
     } else if path == "/api/metrics" {
         api_metrics(options, &query)
+    } else if path == "/api/health" {
+        // The readiness probe (issue #362): the trace store's open and
+        // the batch read in one answer — 200 when serving is possible,
+        // 503 with the cause when it is not.
+        api_health(options)
     } else if path == "/api/stage_history" {
         api_stage_history(options, &query)
     } else if path == "/api/hooks" {
