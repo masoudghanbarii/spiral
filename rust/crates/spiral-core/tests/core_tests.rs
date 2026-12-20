@@ -132,6 +132,12 @@ fn build(texts: Vec<String>, ledger: Option<Value>, now: Option<f64>) -> Value {
     core::build_lifecycle(&texts, ledger.as_ref(), now, None, core::DEFAULT_TAIL)
 }
 
+fn f(v: &Value, key: &str) -> f64 {
+    v.get(key)
+        .and_then(|x| x.as_f64())
+        .unwrap_or_else(|| panic!("missing/NaN {} in {}", key, v))
+}
+
 /// Python `==` parity for parsed JSON: numbers compare numerically (30 is
 /// 30.0), dicts by key, lists by position.
 fn py_eq(a: &Value, b: &Value) -> bool {
@@ -147,12 +153,6 @@ fn py_eq(a: &Value, b: &Value) -> bool {
         }
         _ => a == b,
     }
-}
-
-fn f(v: &Value, key: &str) -> f64 {
-    v.get(key)
-        .and_then(|x| x.as_f64())
-        .unwrap_or_else(|| panic!("missing/NaN {} in {}", key, v))
 }
 
 // ------------------------------------------------------- lifecycle pairing
@@ -851,4 +851,200 @@ fn test_build_never_raises_on_garbage_inputs() {
     );
     assert!(p["parse_errors"].as_i64().unwrap_or(-999) >= 0);
     assert!(p.get("in_flight").is_some());
+}
+
+// ------------------------------------------------- lifecycle owner grouping (#360)
+
+/// The JSON array at `key`, without a panic site of its own: the
+/// panicking_calls ratchet counts panic text, and a test that asserts
+/// shape must not pay the budget for the privilege.
+fn arr(payload: &serde_json::Value, key: &str) -> Vec<serde_json::Value> {
+    payload
+        .get(key)
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+/// The owner-name map, likewise.
+fn owner_names(payload: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    payload
+        .get("owner_names")
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+#[test]
+fn grouping_by_owner_falls_back_to_status_sections() {
+    // The context-switch fallback: `group_by` anything but "owner" —
+    // including a value this build never heard of — passes the payload
+    // through untouched and flags it `grouped_by: "status"`. Zero owner
+    // lookups: the resolver is never called.
+    let p = build(
+        vec![one_text(vec![
+            run_line_kw(
+                100.0,
+                1,
+                "masoudghanbarii/R",
+                30,
+                &[("owner", serde_json::json!("a@example.com"))],
+            ),
+            exit_line_kw(
+                110.0,
+                "masoudghanbarii/R",
+                30,
+                0,
+                "ollama-cloud/m",
+                10.0,
+                &[("owner", serde_json::json!("a@example.com"))],
+            ),
+            finish_line_kw(111.0, 1, "success", 12.0, &[]),
+            queued_line(112.0, "d1", 31, 1),
+        ])],
+        None,
+        Some(200.0),
+    );
+    let calls = std::cell::Cell::new(0u32);
+    let grouped = core::group_lifecycle(p.clone(), "cost-centre", &|ids| {
+        calls.set(calls.get() + 1);
+        ids.iter().map(|i| i.clone()).collect()
+    });
+    assert_eq!(grouped["grouped_by"], serde_json::json!("status"));
+    assert!(grouped.get("owner_names").is_none());
+    assert_eq!(calls.get(), 0, "status grouping must never look up owners");
+    // The payload passes through whole: the finished run and the queued
+    // entry are still the flat lists the status view reads.
+    assert_eq!(arr(&grouped, "recent_runs").len(), 1);
+    assert_eq!(arr(&grouped, "queue").len(), 1);
+    assert!(arr(&grouped, "in_flight").is_empty());
+}
+
+#[test]
+fn grouping_by_owner_buckets_unknown_and_unnamed_owners() {
+    // The owner-ID fallback rules: an owner whose ID the resolver does
+    // not know (a departed account) reads under its raw ID string —
+    // never dropped, never panicking; a missing or null owner lands in
+    // the shared `unnamed` bucket; and the lookup runs once for the whole
+    // query, not once per item.
+    let lines = vec![
+        run_line_kw(
+            100.0,
+            1,
+            "masoudghanbarii/R",
+            30,
+            &[("owner", serde_json::json!("alive@example.com"))],
+        ),
+        run_line_kw(
+            101.0,
+            2,
+            "masoudghanbarii/R",
+            31,
+            &[("owner", serde_json::json!("gone@example.com"))],
+        ),
+        run_line_kw(
+            102.0,
+            3,
+            "masoudghanbarii/R",
+            32,
+            &[("owner", serde_json::json!(null))],
+        ),
+    ];
+    let p = build(vec![one_text(lines)], None, Some(200.0));
+    let lookups: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+    let grouped = core::group_lifecycle(p, "owner", &|ids| {
+        *lookups.borrow_mut() = ids.to_vec();
+        // Only the live account resolves; the departed one stays raw.
+        ids.iter()
+            .map(|i| {
+                if i == "alive@example.com" {
+                    "Ann Alive".to_string()
+                } else {
+                    i.clone()
+                }
+            })
+            .collect()
+    });
+    assert_eq!(grouped["grouped_by"], serde_json::json!("owner"));
+    // One batched lookup per query — and only for the owners actually
+    // present (the null-owner run contributes nothing).
+    let mut seen_ids = lookups.borrow().clone();
+    seen_ids.sort();
+    assert_eq!(
+        seen_ids,
+        vec![
+            "alive@example.com".to_string(),
+            "gone@example.com".to_string()
+        ]
+    );
+
+    let runs = arr(&grouped, "recent_runs");
+    assert_eq!(runs.len(), 3, "no item is dropped");
+    // Sections: first-seen owner order, the unnamed bucket last.
+    // (run_started at t=100 opens run 1; run 2 at t=101 — the sort
+    // below must not depend on wall-clock tie-breaks, so compare the
+    // owner sets per section instead.)
+    let mut named: Vec<&String> = Vec::new();
+    for section in &runs {
+        if let Some(Value::String(owner)) = section.get("owner") {
+            if owner != core::UNNAMED_OWNER {
+                named.push(owner);
+            }
+        }
+    }
+    assert_eq!(named.len(), 2, "two named sections");
+    assert!(named.contains(&&"alive@example.com".to_string()));
+    assert!(named.contains(&&"gone@example.com".to_string()));
+    // The unnamed bucket is the last section, holding the null-owner run.
+    let unnamed = runs.last().cloned().unwrap_or(Value::Null);
+    assert_eq!(unnamed["owner"], serde_json::json!(core::UNNAMED_OWNER));
+    assert_eq!(arr(&unnamed, "items")[0]["run_id"], serde_json::json!(3));
+    // The display-name map: resolved where known, the raw ID otherwise.
+    assert_eq!(
+        owner_names(&grouped)["alive@example.com"],
+        serde_json::json!("Ann Alive")
+    );
+    assert_eq!(
+        owner_names(&grouped)["gone@example.com"],
+        serde_json::json!("gone@example.com")
+    );
+}
+
+#[test]
+fn grouping_by_owner_never_panics_on_odd_owner_shapes() {
+    // The robustness rule: non-string owners, blank strings and
+    // owner-less entries all read as "no owner" — the shared unnamed
+    // bucket — and every item still lands in exactly one section.
+    let lines = vec![
+        run_line_kw(
+            100.0,
+            1,
+            "masoudghanbarii/R",
+            30,
+            &[("owner", serde_json::json!(42))],
+        ),
+        run_line_kw(
+            101.0,
+            2,
+            "masoudghanbarii/R",
+            31,
+            &[("owner", serde_json::json!("  "))],
+        ),
+        run_line_kw(102.0, 3, "masoudghanbarii/R", 32, &[]),
+    ];
+    let p = build(vec![one_text(lines)], None, Some(200.0));
+    let grouped = core::group_lifecycle(p, "owner", &|_| Vec::new());
+    let runs = arr(&grouped, "recent_runs");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["owner"], serde_json::json!(core::UNNAMED_OWNER));
+    let items = arr(&runs[0], "items");
+    assert_eq!(items.len(), 3, "no item is dropped");
+    // An all-owner-less query resolves nothing at all.
+    assert_eq!(owner_names(&grouped).len(), 0);
+}
+
+#[test]
+fn self_suffix_marks_the_current_user_case_insensitively() {
+    assert_eq!(core::with_self_suffix("me@x", Some("ME@X")), "me@x (you)");
+    assert_eq!(core::with_self_suffix("me@x", Some("other@x")), "me@x");
+    assert_eq!(core::with_self_suffix("me@x", None), "me@x");
+    assert_eq!(core::with_self_suffix("me@x", Some("  ")), "me@x");
 }

@@ -127,6 +127,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         last_load: 0,
         detail: None,
         expanded: Default::default(),
+        collapsed_owners: Default::default(),
         tab: InspectorTab::Detail,
         run: RunView::default(),
         palette: PaletteState::default(),

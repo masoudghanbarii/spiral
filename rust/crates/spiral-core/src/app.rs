@@ -171,6 +171,10 @@ pub struct Filter {
     /// Case-insensitive substring match against the item reference
     /// (`owner/repo#12`); the empty query (the default) matches all.
     pub query: String,
+    /// Only items of this owner email (issue #360); `None` shows every
+    /// owner. The owner-grouped view's single-owner filter: the sidebar's
+    /// owner rows set it, "All owners" clears it.
+    pub owner: Option<String>,
 }
 
 impl Filter {
@@ -199,6 +203,15 @@ impl Filter {
             };
             let haystack = item.to_string().to_lowercase();
             if !haystack.contains(&self.query.to_lowercase()) {
+                return false;
+            }
+        }
+        // The owner filter (issue #360): an item with no owner only
+        // passes when no owner is chosen — same rule the repo filter
+        // gives items whose identity the fold lost.
+        if let Some(owner) = &self.owner {
+            let in_owner = view.owner.as_deref() == Some(owner.as_str());
+            if !in_owner {
                 return false;
             }
         }
@@ -272,6 +285,66 @@ pub fn fleet(items: &[ItemView]) -> Vec<FleetRow> {
         }
     }
     rows.sort_by(|a, b| a.repo.cmp(&b.repo));
+    rows
+}
+
+/// One sidebar row of the owner-grouped fleet view (issue #360): an
+/// owner email and how many of its items sit in each group. The unnamed
+/// bucket (items with no owner at all) rides as the empty string, last —
+/// the same order the server's owner sections use.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OwnerFleetRow {
+    /// The owner email; the empty string is the unnamed bucket.
+    pub owner: String,
+    /// Items currently building or verifying (`●`).
+    pub running: usize,
+    /// Items seen or queued (`○`).
+    pub waiting: usize,
+    /// Items failed, parked or rolled back (`⚡`).
+    pub attention: usize,
+    /// Every item of the owner, all groups and stateless ones included.
+    pub total: usize,
+}
+
+/// The fleet grouped by owner (issue #360): one [`OwnerFleetRow`] per
+/// owner email, named owners in first-appearance order and the unnamed
+/// bucket last. Pure: takes data and returns data.
+#[must_use]
+pub fn fleet_by_owner(items: &[ItemView]) -> Vec<OwnerFleetRow> {
+    fn record(row: &mut OwnerFleetRow, view: &ItemView) {
+        row.total += 1;
+        if let Some(state) = view.state {
+            match group_of(state) {
+                StateGroup::Running => row.running += 1,
+                StateGroup::Waiting => row.waiting += 1,
+                StateGroup::Done => {}
+                StateGroup::Attention => row.attention += 1,
+            }
+        }
+    }
+
+    let mut rows: Vec<OwnerFleetRow> = Vec::new();
+    for view in items {
+        if view.item.is_none() {
+            continue;
+        }
+        // The shared bucket: items with no owner identity at all.
+        let owner = view.owner.clone().unwrap_or_default();
+        match rows.iter().position(|row| row.owner == owner) {
+            Some(index) => record(&mut rows[index], view),
+            None => {
+                let mut row = OwnerFleetRow {
+                    owner,
+                    ..OwnerFleetRow::default()
+                };
+                record(&mut row, view);
+                rows.push(row);
+            }
+        }
+    }
+    // Named owners in first-appearance order; the unnamed bucket sinks to
+    // the end without disturbing that order.
+    rows.sort_by_key(|row| row.owner.is_empty());
     rows
 }
 
@@ -1362,6 +1435,11 @@ pub struct AppState {
     /// span id (ADR-0001 A3's row click). A new detail or a cleared
     /// selection collapses them all again.
     pub expanded: HashSet<String>,
+    /// The owner sections the owner-grouped work items panel currently
+    /// shows collapsed (issue #360). A section's absence from this set
+    /// means it is open; the set survives the filter, so toggling the
+    /// owner filter does not reset the operator's folding.
+    pub collapsed_owners: HashSet<String>,
     /// The inspector's active tab (ADR-0001 A4, issue #30): the trace
     /// detail of [A3] or the latest run's transcript.
     pub tab: InspectorTab,
@@ -1429,6 +1507,16 @@ pub enum Msg {
     SetRepo(Option<String>),
     /// The operator toggled a group on (or off with `None`).
     SetGroup(Option<StateGroup>),
+    /// The operator toggled the owner filter on (or off with `None`,
+    /// the "All owners" row) — issue #360.
+    SetOwner(Option<String>),
+    /// The operator switched the fleet view's grouping (issue #360):
+    /// status sections per repo, or owner sections. The choice is the
+    /// persisted [`Settings::group_by`] preference.
+    SetGroupBy(GroupBy),
+    /// The operator toggled an owner section's folding in the
+    /// owner-grouped work items panel (issue #360).
+    ToggleOwnerSection(String),
     /// The operator typed in the search field.
     SetQuery(String),
     /// The operator pressed the down arrow (ADR-0001 A2): move the
@@ -1787,6 +1875,52 @@ impl CursorStyle {
     }
 }
 
+/// The lifecycle view's grouping (issue #360): the key the fleet screen
+/// organises its sections by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GroupBy {
+    /// The payload's native shape: sections per lifecycle status.
+    #[default]
+    Status,
+    /// Owner sections, resolved through the account directory; the
+    /// server falls back to status when the param is missing or unknown.
+    Owner,
+}
+
+impl GroupBy {
+    /// The two options, in the segmented control's walk order.
+    pub const ALL: [GroupBy; 2] = [GroupBy::Status, GroupBy::Owner];
+
+    /// The wire value the lifecycle API speaks (`group_by` param).
+    #[must_use]
+    pub fn as_param(self) -> &'static str {
+        match self {
+            GroupBy::Status => "status",
+            GroupBy::Owner => "owner",
+        }
+    }
+
+    /// The wire value back to the enum; anything unrecognised — including
+    /// a stored file this build has never heard of — reads as status,
+    /// the safe grouping (issue #360's load-fallback rule).
+    #[must_use]
+    pub fn from_param(text: &str) -> GroupBy {
+        match text {
+            "owner" => GroupBy::Owner,
+            _ => GroupBy::Status,
+        }
+    }
+
+    /// The word the segmented control names one by.
+    #[must_use]
+    pub fn title(self) -> &'static str {
+        match self {
+            GroupBy::Status => "Status",
+            GroupBy::Owner => "Owner",
+        }
+    }
+}
+
 /// The whole first-run onboarding flow's live state (design system D6,
 /// issue #50): the screen on show, the choices made so far and the two
 /// background answers the screens wait for. The issue's shape — `step`,
@@ -1880,6 +2014,11 @@ pub struct Settings {
     /// reads the same file as its pre-run validation's request.
     #[serde(default)]
     pub model_efforts: BTreeMap<String, String>,
+    /// The lifecycle view's grouping (issue #360). A stored value this
+    /// build does not know reads as [`GroupBy::Status`] on load — the
+    /// grouping preference can never break the fleet screen.
+    #[serde(default)]
+    pub group_by: GroupBy,
 }
 
 /// The Ready screen's checklist (issue #50): the choices made, one line
@@ -2060,6 +2199,22 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::SetGroup(group) => {
             state.filter.group = group;
+            Vec::new()
+        }
+        Msg::SetOwner(owner) => {
+            state.filter.owner = owner;
+            Vec::new()
+        }
+        Msg::SetGroupBy(group) => {
+            // The persisted grouping preference (issue #360): the shell
+            // writes the settings file when it folds this.
+            state.settings.group_by = group;
+            return vec![Effect::SaveSettings(state.settings.clone())];
+        }
+        Msg::ToggleOwnerSection(owner) => {
+            if !state.collapsed_owners.remove(&owner) {
+                state.collapsed_owners.insert(owner);
+            }
             Vec::new()
         }
         Msg::SetQuery(query) => {
@@ -2484,6 +2639,14 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::SettingsLoaded(settings) => {
+            // The grouping preference (issue #360) is validated at the
+            // fold's edge: an unknown stored value reads as the status
+            // grouping, so a settings file written by a newer build can
+            // never break this one's fleet screen.
+            let settings = Settings {
+                group_by: settings.group_by,
+                ..settings
+            };
             // The settings decide the window's first view (issue #50):
             // a first launch folds into the onboarding flow and asks for
             // the shells read at once; any later launch clears the flow
@@ -3497,6 +3660,7 @@ mod tests {
                 repo: Some("spiral".into()),
                 group: Some(StateGroup::Waiting),
                 query: "#12".into(),
+                owner: None,
             }
         );
         // And they clear, one by one.
@@ -5637,6 +5801,7 @@ mod tests {
                     project: Some(std::path::PathBuf::from("~/spiral")),
                     shell_integration: true,
                     model_efforts: BTreeMap::new(),
+                    group_by: GroupBy::Status,
                 })]
         );
         assert_eq!(state.onboarding, None, "the flow is closed");

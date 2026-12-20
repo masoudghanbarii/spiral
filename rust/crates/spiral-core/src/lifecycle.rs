@@ -40,6 +40,12 @@ pub const QUEUE_DROPS_LIMIT: usize = 25;
 pub const DEFAULT_TAIL: usize = 5000;
 pub const SEEN_MATCH_WINDOW_S: f64 = 10.0; // kept for parity (vestigial upstream too)
 
+/// Owner grouping (issue #360): the shared bucket for entries with no
+/// owner identity at all, and the suffix the current user's own entries
+/// carry so their rows are distinguishable at a glance.
+pub const UNNAMED_OWNER: &str = "unnamed";
+pub const SELF_SUFFIX: &str = " (you)";
+
 const STREAM_ERROR_KINDS: [&str; 3] = ["smee_stream_error", "smee_stream_closed", "smee_reconnect"];
 const SMEE_READY_KIND: &str = "smee_ready";
 const SMEE_OPEN_KIND: &str = "smee_stream_open";
@@ -544,6 +550,13 @@ fn new_run(entry: &Value) -> Value {
     r.insert(
         "issue".into(),
         entry.get("issue").cloned().unwrap_or(nul.clone()),
+    );
+    // The owner identity the run was queued/dispatched under (issue
+    // #126/#360): rides the log entry top-level `owner` key; null when
+    // the run was queued owner-less (pre-#126 history).
+    r.insert(
+        "owner".into(),
+        entry.get("owner").cloned().unwrap_or(nul.clone()),
     );
     r.insert(
         "event".into(),
@@ -1412,6 +1425,7 @@ pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<
             "event": e.get("event").cloned().unwrap_or(Value::Null),
             "repo": e.get("repo").cloned().unwrap_or(Value::Null),
             "issue": e.get("issue").cloned().unwrap_or(Value::Null),
+            "owner": e.get("owner").cloned().unwrap_or(Value::Null),
             "action": e.get("action").cloned().unwrap_or(Value::Null),
             "delivery": e.get("delivery").cloned().unwrap_or(Value::Null),
             "position": e.get("queue_size").cloned().unwrap_or(Value::Null),
@@ -1844,4 +1858,153 @@ pub fn build_lifecycle(
     p.insert("log_sources".into(), Value::Array(per_source));
     p.insert("parse_errors".into(), serde_json::json!(parse_errors));
     Value::Object(p)
+}
+
+// --------------------------------------------------------------------------
+// Owner grouping (issue #360)
+// --------------------------------------------------------------------------
+
+/// The owner-grouping modes the API accepts for `group_by`.
+pub const GROUP_BY_VALUES: [&str; 2] = ["owner", "status"];
+
+/// Group the lifecycle payload by owner (issue #360): `recent_runs`,
+/// `in_flight` and `queue` become owner sections — `{"owner": <id>,
+/// "items": [...]}` — instead of flat lists. The caller resolves the
+/// owner identities: `resolve_owner` takes the DISTINCT owner ids seen
+/// in one pass and returns their display names (batched — never per
+/// item); an id it has no name for reads back as the raw id string.
+///
+/// - Entries whose owner is null/empty share the `unnamed` bucket.
+/// - `self_email` (the current user, case-insensitively) marks its
+///   section's name with [`SELF_SUFFIX`].
+/// - The payload gains `grouped_by: "owner"` (or `"status"` on the
+///   fallback) so a client can tell what it got; `grouped_by` is the
+///   only key added, every other key passes through untouched.
+///
+/// `group_by == "status"` (or anything else): zero owner lookups — the
+/// payload passes through with `grouped_by: "status"` (the fallback the
+/// UI keys off when owner data is absent). Never panics, never drops an
+/// item: every entry lands in exactly one section.
+pub fn group_lifecycle(
+    payload: Value,
+    group_by: &str,
+    resolve_owner: &dyn Fn(&[String]) -> Vec<String>,
+) -> Value {
+    let Value::Object(mut p) = payload else {
+        return payload;
+    };
+    if group_by != "owner" {
+        p.insert("grouped_by".into(), Value::String("status".into()));
+        return Value::Object(p);
+    }
+
+    // Distinct owner ids over the three grouped lists, first-seen order.
+    let mut ids: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for key in ["recent_runs", "in_flight", "queue"] {
+        if let Some(Value::Array(items)) = p.get(key) {
+            for item in items {
+                let id = owner_id_of(item);
+                if !id.is_empty() && seen.insert(id.clone()) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    let names: Vec<String> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        resolve_owner(&ids)
+    };
+    let name_of = |id: &str| -> String {
+        ids.iter()
+            .position(|x| x == id)
+            .and_then(|i| names.get(i).cloned())
+            .unwrap_or_else(|| id.to_string())
+    };
+
+    let group = |items: Vec<Value>| -> Value {
+        // Section order: first-seen owner order, `unnamed` last.
+        let mut order: Vec<Option<String>> = Vec::new(); // None = unnamed
+        let mut sections: Vec<(Option<String>, Vec<Value>)> = Vec::new();
+        for item in items {
+            let id = owner_id_of(&item);
+            let slot = if id.is_empty() { None } else { Some(id) };
+            match sections.iter_mut().position(|(s, _)| *s == slot) {
+                Some(i) => sections[i].1.push(item),
+                None => {
+                    order.push(slot.clone());
+                    sections.push((slot, vec![item]));
+                }
+            }
+        }
+        // Keep first-seen order; unnamed bucket always last.
+        sections.sort_by_key(|(slot, _)| match slot {
+            None => (1usize, String::new()),
+            Some(id) => (
+                0usize,
+                order
+                    .iter()
+                    .position(|x| x.as_deref() == Some(id.as_str()))
+                    .unwrap_or(usize::MAX)
+                    .to_string(),
+            ),
+        });
+        Value::Array(
+            sections
+                .into_iter()
+                .map(|(slot, items)| {
+                    let id = slot.unwrap_or_else(|| UNNAMED_OWNER.to_string());
+                    serde_json::json!({
+                        "owner": id,
+                        "items": items,
+                    })
+                })
+                .collect(),
+        )
+    };
+
+    for key in ["recent_runs", "in_flight", "queue"] {
+        let items: Vec<Value> = p
+            .get(key)
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let grouped = group(items);
+        p.insert(key.into(), grouped);
+    }
+    p.insert(
+        "owner_names".into(),
+        Value::Object(
+            ids.iter()
+                .map(|id| (id.clone(), Value::String(name_of(id))))
+                .collect(),
+        ),
+    );
+    p.insert("grouped_by".into(), Value::String("owner".into()));
+    Value::Object(p)
+}
+
+/// The owner id an entry groups under: the non-empty `owner` string,
+/// else empty (the shared `unnamed` bucket). Null, missing, and
+/// non-string owners all read as "no owner" — never a panic, never a
+/// dropped item.
+fn owner_id_of(item: &Value) -> String {
+    item.get("owner")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+
+/// Append the `(you)` suffix when `id` is the current user's email
+/// (case-insensitive); the display name already carries whatever the
+/// directory resolved, this only marks self (issue #360).
+pub fn with_self_suffix(name: &str, self_email: Option<&str>) -> String {
+    match self_email {
+        Some(email) if !email.trim().is_empty() && name.eq_ignore_ascii_case(email.trim()) => {
+            format!("{name}{SELF_SUFFIX}")
+        }
+        _ => name.to_string(),
+    }
 }

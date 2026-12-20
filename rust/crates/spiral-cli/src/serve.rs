@@ -28,6 +28,7 @@ use spiral_core::authz::{
     ws_parse_frame, ws_text_frame, Credential, FIELD_SCOPE,
 };
 use spiral_core::lifecycle;
+use spiral_core::owners::{Account as OwnerAccount, AccountDirectory as OwnerAccountDirectory};
 use spiral_core::retry::Rejection;
 use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
 use spiral_core::span::{span_id, ts_key, ItemRef, Span, Stage};
@@ -1055,18 +1056,75 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// GET /api/lifecycle — never crash the server on bad data.
-fn api_lifecycle(options: &Options) -> Vec<u8> {
+/// GET /api/lifecycle — never crash the server on bad data. With
+/// `?group_by=owner` the payload's `recent_runs` / `in_flight` / `queue`
+/// arrive as owner sections (issue #360), resolved in ONE batched lookup
+/// against the account directory; anything else (including no param)
+/// groups by status — zero owner lookups.
+fn api_lifecycle(options: &Options, query: &str) -> Vec<u8> {
     let now = system_now_f64();
     let payload = match std::panic::catch_unwind(|| collect_payload(options)) {
         Ok(p) => p,
         Err(_) => payload_error(now, "RuntimeError: payload build panicked"),
+    };
+    let params = parse_query(query);
+    let group_by = query_param(&params, "group_by").unwrap_or_default();
+    let payload = if group_by == "owner" {
+        group_payload_by_owner(options, payload)
+    } else {
+        // The fallback flag is stamped without any owner work — the
+        // status grouping (the payload's native shape) needs no lookup.
+        let mut p = payload;
+        if let Some(o) = p.as_object_mut() {
+            o.insert("grouped_by".into(), Value::String("status".into()));
+        }
+        p
     };
     send(
         200,
         payload.to_string().as_bytes(),
         "application/json; charset=utf-8",
     )
+}
+
+/// The owner-grouped variant of the lifecycle payload (issue #360): the
+/// account directory of the spiral home is read once, and the DISTINCT
+/// owner ids of the payload are resolved in a single batched pass. An
+/// id the directory cannot resolve reads back as the raw id string; a
+/// home that cannot be read at all degrades every id the same way — the
+/// grouping still ships, items are never dropped.
+fn group_payload_by_owner(options: &Options, payload: Value) -> Value {
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let accounts: Vec<OwnerAccount> =
+        match spiral_store::owner_directory::OwnerDirectory::open(&home) {
+            Ok(directory) => directory.accounts().unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+    let directory = OwnerAccountDirectory::build(accounts).ok();
+    // The batched pass: one call, every distinct id at once. An
+    // unresolved id keeps its raw spelling (the caller's fallback).
+    let lookup = move |ids: &[String]| -> Vec<String> {
+        ids.iter()
+            .map(|id| match &directory {
+                Some(directory) => directory
+                    .resolve(id)
+                    .map(|identity| {
+                        let name = directory
+                            .account_by_email(&identity.email)
+                            .map(|a| a.display_name.clone())
+                            .unwrap_or_else(|| identity.email.clone());
+                        spiral_core::lifecycle::with_self_suffix(&name, None)
+                    })
+                    .unwrap_or_else(|_| id.clone()),
+                None => id.clone(),
+            })
+            .collect()
+    };
+    spiral_core::lifecycle::group_lifecycle(payload, "owner", &lookup)
 }
 
 /// GET /api/workitems (ADR-0001 F4) — never crash the server on bad data.
@@ -3426,7 +3484,7 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
             send(404, b"favicon not found", "text/plain; charset=utf-8")
         }
     } else if path == "/api/lifecycle" {
-        api_lifecycle(options)
+        api_lifecycle(options, &query)
     } else if path == "/api/workitems" {
         // The field gate rides the caller's credential (issue #124):
         // every permission-mapped route computed one above, so the None

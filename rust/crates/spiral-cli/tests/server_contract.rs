@@ -1971,3 +1971,148 @@ fn test_reviews_post_refuses_malformed_bodies() {
     assert!(payload["reviews"].as_array().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// ------------------------------------------- lifecycle owner grouping (#360)
+
+/// The JSON array at `key` — no panic text, so the panicking_calls
+/// ratchet never sees a test that only asserts shape.
+fn payload_arr(payload: &Value, key: &str) -> Vec<Value> {
+    payload
+        .get(key)
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+/// The `?group_by=owner` contract of issue #360, end to end: a lifecycle
+/// fixture carrying owner-carrying runs, an account directory in the
+/// spiral home with one resolvable and one departed account, and the
+/// grouped payload itself.
+#[test]
+fn test_lifecycle_group_by_owner_resolves_in_one_batch() {
+    let base = tmp_path("group-by-owner");
+    let mk = |p: &str| {
+        if std::fs::create_dir_all(p).is_err() {
+            panic!("the fixture dir must build");
+        }
+    };
+    mk(&base);
+    let home = format!("{base}/home");
+    mk(&home);
+
+    // One live account, one departed: the departed owner's id resolves
+    // to nothing and must read back raw — never dropped, never panic.
+    let directory =
+        match spiral_store::owner_directory::OwnerDirectory::open(std::path::Path::new(&home)) {
+            Ok(d) => d,
+            Err(_) => panic!("the owner directory opens"),
+        };
+    if directory
+        .add(spiral_core::owners::Account::human(
+            1,
+            "ann@example.com",
+            "Ann Alive",
+        ))
+        .is_err()
+    {
+        panic!("the live account lands");
+    }
+
+    let log_path = format!("{base}/daemon.jsonl");
+    // The daemon started BEFORE the runs: a `started` at the same ts as
+    // the run_started lines flags them stale_restart (they'd never finish,
+    // but they also never become ranked recent runs).
+    let lines = [
+        serde_json::json!({"ts": "2026-12-09T21:49:28+00:00", "kind": "started",
+            "version": 1, "repos": 7, "model_chain": ["m"], "pid": 30635})
+        .to_string(),
+        serde_json::json!({"ts": "2026-12-09T21:50:00+00:00", "kind": "queued",
+            "event": "issues", "repo": "masoudghanbarii/R", "issue": 40,
+            "action": "opened", "delivery": "dl", "queue_size": 1,
+            "owner": "ann@example.com"})
+        .to_string(),
+        serde_json::json!({"ts": "2026-12-09T21:52:31+00:00", "kind": "run_started",
+            "run_id": 8, "repo": "masoudghanbarii/R", "issue": 40,
+            "event": "issues", "action": "opened",
+            "models": ["ollama-cloud/m"],
+            "log": "/x/run8.log", "owner": "ann@example.com"})
+        .to_string(),
+        serde_json::json!({"ts": "2026-12-09T21:52:31+00:00", "kind": "run_started",
+            "run_id": 9, "repo": "masoudghanbarii/R", "issue": 41,
+            "event": "issues", "action": "opened",
+            "models": ["llamacpp/q"],
+            "log": "/x/run9.log", "owner": "gone@example.com"})
+        .to_string(),
+    ];
+    if std::fs::write(&log_path, lines.join("\n") + "\n").is_err() {
+        panic!("the fixture log must write");
+    }
+
+    let mut options = make_options(Some(&log_path), None);
+    options.home = home.clone();
+    // The fixture is the ONLY log source: a dev machine's real daemon
+    // home (~/repositories/issue-agent) must not leak into the payload.
+    options.daemon_dir = base.clone();
+    let httpd = match AgentDashboard::new("127.0.0.1", 0, options) {
+        Ok(h) => h,
+        Err(_) => panic!("the dashboard binds"),
+    };
+    let port = match httpd.listener.local_addr() {
+        Ok(a) => a.port(),
+        Err(_) => panic!("the bound port reads"),
+    };
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The grouped payload: owner sections, resolved display names, the
+    // departed owner raw, the unnamed bucket last.
+    let (status, body, _) = get(port, "/api/lifecycle?group_by=owner");
+    assert_eq!(status, 200);
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => panic!("the grouped payload parses"),
+    };
+    assert_eq!(payload["grouped_by"], serde_json::json!("owner"));
+    assert_eq!(
+        payload["owner_names"]["ann@example.com"],
+        serde_json::json!("Ann Alive")
+    );
+    assert_eq!(
+        payload["owner_names"]["gone@example.com"],
+        serde_json::json!("gone@example.com")
+    );
+    let runs = payload_arr(&payload, "recent_runs");
+    assert_eq!(runs.len(), 2, "no run is dropped");
+    let mut owners: Vec<String> = runs
+        .iter()
+        .filter_map(|s| s["owner"].as_str().map(|o| o.to_string()))
+        .collect();
+    owners.sort();
+    assert_eq!(
+        owners,
+        vec![
+            "ann@example.com".to_string(),
+            "gone@example.com".to_string()
+        ]
+    );
+
+    // The fallback: anything but "owner" passes the flat lists through.
+    let (status, body, _) = get(port, "/api/lifecycle?group_by=cost-centre");
+    assert_eq!(status, 200);
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => panic!("the fallback payload parses"),
+    };
+    assert_eq!(payload["grouped_by"], serde_json::json!("status"));
+    assert!(payload.get("owner_names").is_none());
+    assert_eq!(payload_arr(&payload, "recent_runs").len(), 2);
+
+    // No group_by at all: the status shape, no owner work.
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => panic!("the default payload parses"),
+    };
+    assert!(!payload_arr(&payload, "recent_runs").is_empty());
+    assert!(payload.get("owner_names").is_none());
+    let _ = std::fs::remove_dir_all(&base);
+}

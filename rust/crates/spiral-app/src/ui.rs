@@ -16,10 +16,10 @@
 use egui::{Align, Area, Button, CentralPanel, Id, OpenUrl, Order, Panel, ScrollArea, Ui};
 
 use spiral_core::app::{
-    block_body_view, block_header, commands, criterion_line, fleet, format_rate, github_url, glyph,
-    group_header, omitted_lines_note, palette_matches, relative_time, row_line, run_heading,
-    scorecard_line, verdict_line, visible, AppState, FleetRow, InspectorTab, ItemDetail, Msg,
-    Screen, StateGroup, TriggerDraft,
+    block_body_view, block_header, commands, criterion_line, fleet, fleet_by_owner, format_rate,
+    github_url, glyph, group_header, omitted_lines_note, palette_matches, relative_time, row_line,
+    run_heading, scorecard_line, verdict_line, visible, AppState, FleetRow, GroupBy, InspectorTab,
+    ItemDetail, Msg, OwnerFleetRow, Screen, StateGroup, TriggerDraft,
 };
 use spiral_core::experiment::ExperimentStatus;
 use spiral_core::run_summary::SnapshotStatus;
@@ -244,24 +244,59 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     let mut msgs = Vec::new();
 
     ui.heading("Fleet");
-    let rows = fleet(&state.items);
 
-    if ui
-        .selectable_label(state.filter.repo.is_none(), "All repos")
-        .clicked()
-    {
-        msgs.push(Msg::SetRepo(None));
-    }
-
-    for row in &rows {
-        let current = state.filter.repo.as_deref() == Some(row.repo.as_str());
-        if ui.selectable_label(current, row_label(row)).clicked() {
-            msgs.push(Msg::SetRepo(Some(row.repo.clone())));
+    // The grouping switch (issue #360): status rows per repo, or owner
+    // sections. The choice persists through `Settings::group_by` and is
+    // validated on load; the fold lives in `spiral_core::app`.
+    ui.horizontal(|ui| {
+        for group in GroupBy::ALL {
+            let on = state.settings.group_by == group;
+            if ui.selectable_label(on, group.title()).clicked() && !on {
+                // The persisted preference: the shell writes it through
+                // `Effect::SaveSettings` when it folds this message.
+                msgs.push(Msg::SetGroupBy(group));
+            }
         }
-    }
+    });
+    ui.add_space(4.0);
 
-    if rows.is_empty() {
-        ui.label("No repos loaded yet.");
+    match state.settings.group_by {
+        GroupBy::Status => {
+            let rows = fleet(&state.items);
+            if ui
+                .selectable_label(state.filter.repo.is_none(), "All repos")
+                .clicked()
+            {
+                msgs.push(Msg::SetRepo(None));
+            }
+            for row in &rows {
+                let current = state.filter.repo.as_deref() == Some(row.repo.as_str());
+                if ui.selectable_label(current, row_label(row)).clicked() {
+                    msgs.push(Msg::SetRepo(Some(row.repo.clone())));
+                }
+            }
+            if rows.is_empty() {
+                ui.label("No repos loaded yet.");
+            }
+        }
+        GroupBy::Owner => {
+            let rows = fleet_by_owner(&state.items);
+            if ui
+                .selectable_label(state.filter.owner.is_none(), "All owners")
+                .clicked()
+            {
+                msgs.push(Msg::SetOwner(None));
+            }
+            for row in &rows {
+                let current = state.filter.owner.as_deref() == Some(row.owner.as_str());
+                if ui.selectable_label(current, owner_row_label(row)).clicked() {
+                    msgs.push(Msg::SetOwner(Some(row.owner.clone())));
+                }
+            }
+            if rows.is_empty() {
+                ui.label("No owners loaded yet.");
+            }
+        }
     }
 
     // The screens ([A6], issue #39): the Factory and Triggers entries
@@ -284,6 +319,30 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     msgs
+}
+
+/// One owner sidebar row's text (issue #360): the owner's most urgent
+/// group's glyph, the owner (the empty-string bucket reads "unnamed"),
+/// its per-group counts and its total.
+fn owner_row_label(row: &OwnerFleetRow) -> String {
+    let glyph = if row.attention > 0 {
+        StateGroup::Attention.glyph()
+    } else if row.running > 0 {
+        StateGroup::Running.glyph()
+    } else if row.waiting > 0 {
+        StateGroup::Waiting.glyph()
+    } else {
+        StateGroup::Done.glyph()
+    };
+    let name = if row.owner.is_empty() {
+        "unnamed"
+    } else {
+        &row.owner
+    };
+    format!(
+        "{glyph} {name} · {} running · {} waiting · {} attention · {} total",
+        row.running, row.waiting, row.attention, row.total
+    )
 }
 
 /// One sidebar row's text (ADR-0001 A2): the repo's most urgent glyph
@@ -677,20 +736,59 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         return msgs;
     }
 
+    // The grouping (issue #360): with the owner grouping the rows arrive
+    // under collapsible owner sections — the same order the sidebar's
+    // owner rows use, first appearance, unnamed bucket last. The status
+    // grouping (the default) paints the flat list it always did.
+    let grouped_by_owner = state.settings.group_by == GroupBy::Owner;
+    let owned_rows: Vec<ItemView> = rows.iter().map(|view| (*view).clone()).collect();
+    let owner_rows: Vec<OwnerFleetRow> = if grouped_by_owner {
+        fleet_by_owner(&owned_rows)
+    } else {
+        Vec::new()
+    };
     ScrollArea::vertical().show(ui, |ui| {
-        for view in rows {
-            // The store drops folds that lost their identity already;
-            // this is just paint-side care.
-            let Some(item) = &view.item else { continue };
-            let selected = state.selected.as_ref() == Some(item);
-            let response = ui.selectable_label(selected, row_text(view, state));
-            if response.clicked() {
-                msgs.push(Msg::Select(item.clone()));
+        if grouped_by_owner {
+            for row in &owner_rows {
+                let open = !state.collapsed_owners.contains(&row.owner);
+                let label = owner_row_label(row);
+                let mut section_msgs: Vec<Msg> = Vec::new();
+                let response =
+                    egui::CollapsingHeader::new(label)
+                        .default_open(open)
+                        .show(ui, |ui| {
+                            for view in &owned_rows {
+                                if view.owner.as_deref().unwrap_or("") == row.owner.as_str() {
+                                    paint_item_row(state, ui, view, &mut section_msgs);
+                                }
+                            }
+                        });
+                if response.header_response.clicked() {
+                    section_msgs.push(Msg::ToggleOwnerSection(row.owner.clone()));
+                }
+                msgs.extend(section_msgs);
+            }
+        } else {
+            for view in &rows {
+                paint_item_row(state, ui, view, &mut msgs);
             }
         }
     });
 
     msgs
+}
+
+/// One central item row (ADR-0001 A2, issue #360): glyph, item
+/// reference, state, run count, retry count and the relative age of the
+/// last activity. Clicking forwards `Msg::Select`. The store drops folds
+/// that lost their identity already; this is just paint-side care.
+fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec<Msg>) {
+    let Some(item) = &view.item else { return };
+    let selected = state.selected.as_ref() == Some(item);
+    let response = ui.selectable_label(selected, row_text(view, state));
+    if response.clicked() {
+        msgs.push(Msg::Select(item.clone()));
+    }
 }
 
 /// One central row's whole text (ADR-0001 A2): glyph, item reference,
