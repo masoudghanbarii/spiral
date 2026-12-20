@@ -16,6 +16,20 @@
 //! fallback. A definition that loads not, or a chain that does not
 //! resolve, prints `{"ok": false, "errors": [...]}` and exits 2 (the
 //! `factory check` shape), so tooling reads one shape everywhere.
+//!
+//! `spiral models providers` (issue #352) is the same shape over the
+//! factory.toml provider list: each `[[providers]]` entry probed live
+//! through the real HTTP transport, printed as one JSON line with its
+//! reachability, model count, discovered ids and last probe time:
+//!
+//!   {"ok": true, "providers": [{"name": "local", "url": ...,
+//!    "kind": "local", "reachable": true, "model_count": 3,
+//!    "models": ["qwen3:8b", ...], "probed_at": 1765..., "error": null}]}
+//!
+//! A provider that fails probes still answers its row with
+//! `reachable: false` and the error's words — the dead endpoint is
+//! reported, never dropped. The exit code stays 0: a dead provider is
+//! a fact the operator reads, not a failure of this command.
 
 use serde_json::{json, Value};
 use spiral_store::factory_files::load_factory;
@@ -25,6 +39,7 @@ use std::path::Path;
 pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("plan") => plan(&args[1..]),
+        Some("providers") => providers(&args[1..]),
         Some(other) => {
             eprintln!(
                 "spiral: unrecognized subcommand: models {other}\n\n{}",
@@ -33,7 +48,10 @@ pub fn run(args: &[String]) -> i32 {
             2
         }
         None => {
-            eprintln!("spiral: expected `models plan`\n\n{}", crate::serve::USAGE);
+            eprintln!(
+                "spiral: expected `models plan` or `models providers`\n\n{}",
+                crate::serve::USAGE
+            );
             2
         }
     }
@@ -127,5 +145,158 @@ fn plan_body(root: &Path, explicit: Option<&str>) -> i32 {
             json(json!({"ok": false, "errors": e.errors}));
             2
         }
+    }
+}
+
+/// One `models providers` over `--root <dir>` (default: the current
+/// directory); a flag problem exits 2 before any load.
+fn providers(flags: &[String]) -> i32 {
+    let mut root = String::from(".");
+    let mut i = 0;
+    while i < flags.len() {
+        match flags[i].as_str() {
+            "--root" => {
+                i += 1;
+                match flags.get(i) {
+                    Some(value) => root = value.clone(),
+                    None => {
+                        eprintln!("spiral: --root requires a value");
+                        return 2;
+                    }
+                }
+            }
+            other => match other.strip_prefix("--root=") {
+                Some(value) => root = value.to_string(),
+                None => {
+                    eprintln!("spiral: unrecognized flag: {other}");
+                    return 2;
+                }
+            },
+        }
+        i += 1;
+    }
+    providers_body(Path::new(&root))
+}
+
+/// The real body, split for the tests: the probed provider list as one
+/// JSON line, exit 0 — a dead provider is a fact, not a failure of this
+/// command. A definition that loads not prints `{"ok": false,
+/// "errors"}`, exit 2 (the same shape `plan` answers).
+fn providers_body(root: &Path) -> i32 {
+    let json = |value: Value| println!("{value}");
+    let (factory, _, _version) = match load_factory(root) {
+        Ok((factory, _, version)) => (factory, (), version),
+        Err(e) => {
+            json(json!({"ok": false, "errors": e.errors}));
+            return 2;
+        }
+    };
+    if factory.providers.is_empty() {
+        json(json!({"ok": true, "providers": []}));
+        return 0;
+    }
+    let transport = spiral_exec::sandbox_http::CurlTransport;
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let rows: Vec<Value> = factory
+        .providers
+        .iter()
+        .map(|provider| {
+            let outcome = spiral_exec::model_discovery::probe(provider, &transport, now_secs);
+            let listing = outcome.listing.unwrap_or_else(|| {
+                spiral_core::model_discovery::ProviderListing::failed(
+                    provider.name.clone(),
+                    outcome.error.unwrap_or_else(|| "probe failed".into()),
+                    now_secs,
+                )
+            });
+            json!({
+                "name": provider.name,
+                "url": provider.url,
+                "kind": match provider.kind {
+                    spiral_core::model_discovery::ProviderKind::Local => "local",
+                    spiral_core::model_discovery::ProviderKind::Remote => "remote",
+                },
+                "reachable": listing.reachable,
+                "model_count": listing.models.len(),
+                "models": listing.ids(),
+                "probed_at": listing.probed_at,
+                "error": listing.error,
+            })
+        })
+        .collect();
+    json(json!({"ok": true, "providers": rows}));
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_factory(dir: &Path, body: &str) {
+        let factory_dir = dir.join("factory");
+        std::fs::create_dir_all(&factory_dir).unwrap();
+        std::fs::write(factory_dir.join("factory.toml"), body).unwrap();
+        std::fs::write(
+            factory_dir.join("invariants.toml"),
+            "schema = 1\n\n[ceilings]\nretries_per_item = 5\nrun_minutes = 60\nruns_per_hour = 10\nimprove_max_open = 5\n\n[frozen]\npaths = []\n",
+        )
+        .unwrap();
+    }
+
+    /// A definition without a `[[providers]]` table: the discovery read
+    /// answers the empty list, exit 0 — nothing to probe.
+    #[test]
+    fn the_empty_provider_list_answers_the_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        write_factory(
+            dir.path(),
+            "schema = 1\ntrusted_authors = [\"a@spiral.dev\"]\n\
+             [modes]\nverify = \"on\"\nrelease = \"shadow\"\nrollback = \"shadow\"\n\
+             improve = \"shadow\"\nintake = \"off\"\n\
+             [promotion]\nafter = 5\n\
+             [budgets]\nretries_per_item = 3\nrun_minutes = 60\nruns_per_hour = 10\n\
+             [models]\nchain = [\"m1\"]\n\
+             [release]\nquiet_minutes = 60\n[watch]\nminutes = 10\n\
+             [improve]\nmax_open = 3\ntrial_items = 10\n\
+             [frozen]\npaths = [\".github/workflows/**\", \"factory/invariants.toml\"]\n\
+             [[target]]\nrepo = \"octo/solo\"\ndefault_branch = \"main\"\n\
+             release = \"tag\"\ncd = false\n",
+        );
+        // providers_body prints to stdout; the exit code is the
+        // contract the serve API mirrors — the line shape is asserted
+        // through the JSON the caller prints, not captured here.
+        assert_eq!(providers_body(dir.path()), 0);
+    }
+
+    /// A definition that loads not: the `{"ok": false, "errors"}` shape
+    /// and exit 2, the same posture `plan` answers.
+    #[test]
+    fn a_definition_that_loads_not_exits_2() {
+        let dir = tempfile::tempdir().unwrap();
+        let factory_dir = dir.path().join("factory");
+        std::fs::create_dir_all(&factory_dir).unwrap();
+        std::fs::write(factory_dir.join("factory.toml"), "not = [valid").unwrap();
+        std::fs::write(
+            factory_dir.join("invariants.toml"),
+            "schema = 1\n\n[ceilings]\nretries_per_item = 5\nrun_minutes = 60\nruns_per_hour = 10\nimprove_max_open = 5\n\n[frozen]\npaths = []\n",
+        )
+        .unwrap();
+        assert_eq!(providers_body(dir.path()), 2);
+    }
+
+    /// The flag parser: `--root` without a value exits 2 before any
+    /// load.
+    #[test]
+    fn a_root_without_a_value_exits_2() {
+        assert_eq!(providers(&["--root".to_string()]), 2);
+    }
+
+    /// An unrecognized flag exits 2.
+    #[test]
+    fn an_unknown_flag_exits_2() {
+        assert_eq!(providers(&["--nope".to_string()]), 2);
     }
 }

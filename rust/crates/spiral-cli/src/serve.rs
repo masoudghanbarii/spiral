@@ -2893,6 +2893,101 @@ fn api_factory_outcomes_list(options: &Options, query: &str) -> Vec<u8> {
     )
 }
 
+// ------------------------------------------------ provider discovery API (#352)
+
+/// GET /api/providers (issue #352) — the provider-status view: every
+/// `[[providers]]` entry of the checkout's factory.toml, probed live
+/// through the real HTTP transport for its reachability and model
+/// count. Fail-soft like every read here: a definition that loads not
+/// answers the error envelope with an empty list, never a 500 and
+/// never a panic past the HTTP surface.
+fn api_providers(options: &Options) -> Vec<u8> {
+    let home = resolve_home(options);
+    let payload = match std::panic::catch_unwind(|| providers_payload(&home)) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({
+            "providers": [],
+            "error": "RuntimeError: provider discovery read panicked",
+        }),
+    };
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The GET /api/providers read (fail-soft, issue #352): the factory's
+/// provider list, each probed through [`spiral_exec::sandbox_http::CurlTransport`]
+/// — a real HTTP call per provider, the house transport rule. The
+/// probe answers populate the process-wide discovery cache
+/// ([`crate::model_discovery_state`]), so the dashboard's provider
+/// status and the fallback chain's liveness view read the same
+/// listings. A provider that fails probes still answers its row with
+/// `reachable: false` and the error's words — the dashboard shows the
+/// dead endpoint, never drops it.
+fn providers_payload(home: &std::path::Path) -> Value {
+    let on_error = |message: String| {
+        serde_json::json!({
+            "providers": [],
+            "error": message.chars().take(200).collect::<String>(),
+        })
+    };
+    // The loadable definition: the `[[providers]]` table as the
+    // operator wrote it. A definition that loads not (or no checkout
+    // at all) answers the error envelope with an empty list — the
+    // same posture as every other factory read here.
+    let _ = home;
+    let providers = match spiral_store::factory_files::load_factory(std::path::Path::new(".")) {
+        Ok((factory, _, _version)) => factory.providers,
+        Err(e) => {
+            return on_error(format!(
+                "the factory.toml under the checkout root loads not: {}",
+                e.errors.join("; ")
+            ))
+        }
+    };
+    if providers.is_empty() {
+        return serde_json::json!({"providers": []});
+    }
+    let transport = spiral_exec::sandbox_http::CurlTransport;
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let rows: Vec<Value> = providers
+        .iter()
+        .map(|provider| {
+            let outcome = spiral_exec::model_discovery::probe(provider, &transport, now_secs);
+            let listing = outcome.listing.unwrap_or_else(|| {
+                spiral_core::model_discovery::ProviderListing::failed(
+                    provider.name.clone(),
+                    outcome.error.unwrap_or_else(|| "probe failed".into()),
+                    now_secs,
+                )
+            });
+            // The probe's answer lands in the process-wide cache: the
+            // API surface and the fallback chain's liveness view read
+            // the same listings.
+            crate::model_discovery_state::record_probe(provider, listing.clone());
+            serde_json::json!({
+                "name": provider.name,
+                "url": provider.url,
+                "kind": match provider.kind {
+                    spiral_core::model_discovery::ProviderKind::Local => "local",
+                    spiral_core::model_discovery::ProviderKind::Remote => "remote",
+                },
+                "reachable": listing.reachable,
+                "model_count": listing.models.len(),
+                "models": listing.ids(),
+                "probed_at": listing.probed_at,
+                "error": listing.error,
+            })
+        })
+        .collect();
+    serde_json::json!({"providers": rows})
+}
+
 // -------------------------------------------------- stage-action API (#188)
 
 /// The move scopes a credential presents for the stage-action routes
@@ -8303,7 +8398,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 37] = [
+pub const DASHBOARD_SCOPES: [&str; 38] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -8379,6 +8474,10 @@ pub const DASHBOARD_SCOPES: [&str; 37] = [
     // lifecycle's operations run through the factory write resource.
     "read:factory",
     "write:factory",
+    // The model provider discovery console (issue #352): the dashboard
+    // reads the provider-status view — reachability, model count and
+    // last probe time — over the factory.toml provider list.
+    "read:providers",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -8450,6 +8549,10 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/manifest") => resource_route("manifest"),
         ("GET", "/api/merge_gate") => resource_route("merge_gate"), // issue #235
         ("GET", "/api/scheduling") => resource_route("scheduling"), // issue #242
+        // The model provider discovery's read (issue #352): the
+        // dashboard's provider-status view — reachability, model count
+        // and last probe time for every factory.toml provider.
+        ("GET", "/api/providers") => resource_route("providers"),
         ("GET", "/api/dora") => resource_route("dora"),             // issue #239
         ("GET", "/api/integrations") => resource_route("integrations"), // issue #209
         ("GET", "/api/sessions") => resource_route("sessions"),     // issue #149
@@ -9853,6 +9956,11 @@ fn handle_conn(
         api_merge_gate(options) // issue #235
     } else if path == "/api/scheduling" {
         api_scheduling(options) // issue #242
+    } else if path == "/api/providers" {
+        // The provider-status view (issue #352): every configured
+        // factory.toml provider, probed live for its reachability and
+        // model count.
+        api_providers(options)
     } else if path == "/api/dora" {
         api_dora(options, &query) // issue #239
     } else if path == "/api/integrations" {

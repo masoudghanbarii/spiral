@@ -52,6 +52,7 @@ timeline{font-size:11px}
 <h2>Pipeline board</h2><div class="panel" id="board"></div>
 <h2>Archived work items</h2><div class="panel" id="archived"></div>
 <h2>Pipelines</h2><div class="panel" id="pipelines"></div>
+<h2>Model providers</h2><div class="panel" id="providers"></div>
 <div id="stageBox" class="panel" style="display:none;margin-top:6px" role="dialog" aria-modal="true"
 aria-labelledby="stageTitle" aria-describedby="stageMeta" tabindex="-1">
 <div><b id="stageTitle"></b> <span class="dim" id="stageMeta"></span>
@@ -657,6 +658,35 @@ const now=Math.floor(Date.now()/1000);
 const loopGroups=await Promise.all(defs.map(function(p){return fetch('/api/pipelines/'+encodeURIComponent(p.name)+'/status?now='+now,{cache:'no-store'}).then(function(r){return r.ok?r.json():{loops:[]};});}));
 renderPipelines(list,loopGroups);}catch(e){document.getElementById('pipelines').innerHTML=
 '<span class="dim">pipelines fetch failed: '+esc(String(e))+'</span>';}}
+// The provider-status view (issue #352): every configured model
+// provider's live state — reachability, model count and last probe
+// time — read from the providers endpoint, which probes each provider
+// through the real HTTP transport. A dead provider renders as a fact,
+// not a blank panel: the row stays, its pill goes red and the probe's
+// error words name why. Polling rides the same cadence as the other
+// panels; the server probes on read, so the page's poll is the probe.
+function renderProviders(d){const el=document.getElementById('providers');
+if(d.error){el.innerHTML='<span class="dim">provider discovery failed — '+esc(d.error)+'</span>';return;}
+const rows=d.providers||[];
+if(!rows.length){el.innerHTML='<span class="dim">no providers configured — add [[providers]] to factory/factory.toml</span>';return;}
+el.innerHTML='<table><tr><th>provider</th><th>url</th><th>kind</th><th>reachable</th><th>models</th><th>last probe</th></tr>'+
+rows.map(function(p){
+ const reach=p.reachable?pill('ok','up'):pill('bad','down');
+ const models=p.model_count==null?'—':(esc(p.model_count)+((p.models||[]).length?' <span class="dim">'+esc(p.models.join(', '))+'</span>':''));
+ const probe=p.probed_at==null?'—':fmtAgo(p.probed_at)+' <span class="dim">('+esc(new Date(p.probed_at*1000).toISOString().replace('T',' ').slice(0,19))+')</span>';
+ return '<tr><td><code>'+esc(p.name||'?')+'</code></td><td class="dim"><code>'+esc(p.url||'—')+'</code></td><td>'+esc(p.kind||'—')+'</td><td>'+reach+'</td><td>'+models+'</td><td>'+probe+(p.error?' <span class="bad">'+esc(p.error)+'</span>':'')+'</td></tr>';}).join('')+'</table>'+
+'<div class="dim" style="padding:6px 8px 0">'+esc(rows.length)+' provider(s) · reachability and model count are live probes (GET /api/providers) · the fallback chain reads the same listings</div>';}
+// The relative age of a unix-seconds timestamp — the same `shortIso`
+// family, but for the cache's raw seconds the probe layer stamps.
+function fmtAgo(secs){const ago=Math.max(0,Math.floor(Date.now()/1000)-Number(secs||0));
+if(ago<60)return ago+'s ago';
+if(ago<3600)return Math.floor(ago/60)+'m ago';
+if(ago<86400)return Math.floor(ago/3600)+'h ago';
+return Math.floor(ago/86400)+'d ago';}
+async function pollProviders(){try{const res=await fetch('/api/providers',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+renderProviders(await res.json());}catch(e){document.getElementById('providers').innerHTML=
+'<span class="dim">providers fetch failed: '+esc(String(e))+'</span>';}}
 poll();
 pollItems();setInterval(pollItems,5000);
 initStageEvents();
@@ -667,5 +697,6 @@ initArchiveEvents();
 pollScorecards();setInterval(pollScorecards,5000);
 pollMetrics();setInterval(pollMetrics,5000);
 pollPipelines();setInterval(pollPipelines,5000);
+pollProviders();setInterval(pollProviders,10000);
 </script></body></html>
 """#;

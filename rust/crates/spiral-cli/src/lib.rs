@@ -28,6 +28,7 @@ pub mod ingest;
 pub mod intake;
 pub mod metrics;
 pub mod migrate;
+pub mod model_discovery_state;
 pub mod models;
 pub mod notify;
 pub mod observe;
