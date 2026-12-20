@@ -1602,6 +1602,12 @@ pub struct Factory {
     /// factory needs no edit.
     #[serde(default, skip_serializing_if = "AgentSettings::is_absent")]
     pub agent: AgentSettings,
+    /// The `[[providers]]` table (issue #352): the model providers the
+    /// discovery subsystem probes for live model listings. Absent is no
+    /// providers — discovery simply has nothing to discover, and every
+    /// existing factory needs no edit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<crate::model_discovery::Provider>,
 }
 
 impl Factory {
@@ -2064,6 +2070,35 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
              [\"provider/model\"])"
                 .into(),
         );
+    }
+
+    // The discovery providers (issue #352): unique names, non-empty
+    // URLs — a duplicate name would silently shadow another provider's
+    // cache entry, and a blank URL could never be probed.
+    let mut seen_providers: Vec<&str> = Vec::new();
+    for provider in &factory.providers {
+        if provider.name.is_empty() {
+            errors.push(
+                "factory.toml: providers[].name must not be empty (e.g. \
+                 [[providers]] name = \"llamacpp\")"
+                    .to_string(),
+            );
+        } else if seen_providers.contains(&provider.name.as_str()) {
+            errors.push(format!(
+                "factory.toml: providers name {:?} is declared twice — names key the \
+                 discovery cache and must be unique",
+                provider.name
+            ));
+        } else {
+            seen_providers.push(&provider.name);
+        }
+        if provider.url.trim().is_empty() {
+            errors.push(format!(
+                "factory.toml: providers[{}].url is empty — the probe endpoint must be a \
+                 non-empty URL (e.g. url = \"http://127.0.0.1:8080\")",
+                provider.name
+            ));
+        }
     }
 
     // The requested efforts (issue #105): every key must name a chain

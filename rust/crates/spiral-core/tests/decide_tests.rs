@@ -70,6 +70,7 @@ fn empty_factory() -> Factory {
     Factory {
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
+        providers: Vec::new(),
         merge_policy: Default::default(),
         pipeline: Default::default(),
         switch: Default::default(),

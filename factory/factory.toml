@@ -53,6 +53,26 @@ command_deadline_seconds = 300
 chain = ["ollama-cloud/glm-5.3-flash:cloud", "llamacpp/qwen4"]
 routes = { ollama-cloud = "subscription", llamacpp = "byok" }
 
+# issue #352: the model providers discovery probes for live model
+# listings. Each `[[providers]]` entry names an endpoint: `kind = "local"`
+# queries the tags dialect (`/api/tags`, ollama/llama.cpp-style local
+# inference servers), `kind = "remote"` the models dialect (`/v1/models`,
+# OpenAI-compatible hosted APIs). `auth` presents the credential from the
+# named environment variable (`type = "bearer"` sends
+# `Authorization: Bearer <token>`, `type = "api-key"` sends
+# `<header>: <token>`). Absent the table there are no providers — the
+# discovery cache stays empty and every run dispatches the chain exactly
+# as before.
+[[providers]]
+name = "llamacpp"
+url = "http://127.0.0.1:8080"
+kind = "local"
+
+[[providers]]
+name = "ollama-cloud"
+url = "https://ollama.com"
+kind = "remote"
+
 [release]
 quiet_minutes = 60
 

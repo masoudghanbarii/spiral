@@ -448,6 +448,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
     spiral_core::factory::Factory {
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
+        providers: Vec::new(),
         merge_policy: Default::default(),
         pipeline: Default::default(),
         switch: Default::default(),
