@@ -13,7 +13,7 @@ description: How Spiral work is tracked in Jira — project SPR, the proposed Gi
 <figure class="jira-flow">
 <svg class="jf-svg" viewBox="0 0 900 590" role="img" aria-labelledby="jf-wow-title jf-wow-desc" xmlns="http://www.w3.org/2000/svg">
   <title id="jf-wow-title">Proposed ways of working: watcher to GitHub issue, Jira prioritization, issue-agent delivery, and status writeback</title>
-  <desc id="jf-wow-desc">Five stages in two rows. Row one: spiral-watcher files a public GitHub issue; the GitHub issue and a full-context Jira ticket stay in sync; the product owner prioritizes and marks Ready in Jira, which sets the agent-ready label and rank on GitHub. Row two: issue-agent runs only agent-ready issues in rank order, and the pull request, CI and merge flow writes status back to Jira and comments on the public issue.</desc>
+  <desc id="jf-wow-desc">Five stages in two rows. Row one: spiral-watcher files a public GitHub issue; the GitHub issue and a full-context Jira ticket stay in sync; the product owner prioritizes and marks Ready in Jira, while a fast lane can auto-ready low-risk tickets, setting the agent-ready label and rank on GitHub. Row two: issue-agent consumes agent-ready issues in rank order with a bounded pool of parallel workers, and the pull request, CI and merge flow writes status back to Jira and comments on the public issue.</desc>
   <defs>
     <marker id="jf-a-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="jf-arrowhead"/></marker>
     <marker id="jf-a-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="jf-arrowhead jf-arrowhead-accent"/></marker>
@@ -49,7 +49,7 @@ description: How Spiral work is tracked in Jira — project SPR, the proposed Gi
     <line class="jf-line" x1="635" y1="126" x2="864" y2="126"/>
     <text class="jf-text" x="635" y="154">• full-context mirror</text>
     <text class="jf-text" x="635" y="178">• PO: priority · rank · Ready</text>
-    <text class="jf-text" x="635" y="202">• PO comments sync via bot</text>
+    <text class="jf-text" x="635" y="202">• auto-ready fast lane (low-risk)</text>
     <text class="jf-text" x="635" y="226">• Ready + rank → GH label</text>
     <text class="jf-muted" x="635" y="262">context stays in GH</text>
   </g>
@@ -65,10 +65,10 @@ description: How Spiral work is tracked in Jira — project SPR, the proposed Gi
     <text class="jf-title" x="33" y="383">4 · issue-agent</text>
     <text class="jf-sub" x="33" y="403">EXECUTION GATE</text>
     <line class="jf-line" x1="33" y1="416" x2="402" y2="416"/>
-    <text class="jf-text" x="33" y="444">• queues only GH issues labelled agent-ready</text>
-    <text class="jf-text" x="33" y="470">• picks highest Jira rank first</text>
-    <text class="jf-text" x="33" y="496">• ignores the triage backlog — no FIFO flood</text>
-    <text class="jf-text" x="33" y="522">• isolated worktree run</text>
+    <text class="jf-text" x="33" y="444">• consumes agent-ready issues in Jira rank order</text>
+    <text class="jf-text" x="33" y="470">• bounded parallel workers (WIP limit)</text>
+    <text class="jf-text" x="33" y="496">• isolated worktree per issue</text>
+    <text class="jf-text" x="33" y="522">• ignores the triage backlog — no FIFO flood</text>
   </g>
 
   <g>
@@ -98,17 +98,25 @@ description: How Spiral work is tracked in Jira — project SPR, the proposed Gi
 2. **GitHub ↔ Jira stay in sync.** The bridge mirrors full context into Jira (title, body, labels,
    comments, PR links). The PO works in Jira; comments made there are posted back on the public
    issue by a bot, so the conversation stays public.
-3. **Jira sets the gate.** When the PO ranks a ticket and moves it to Ready, the bridge writes the
-   priority/rank and the `agent-ready` label onto the GitHub issue.
-4. **issue-agent executes only ready work.** It queues issues carrying `agent-ready`, highest Jira
-   rank first, and runs in an isolated worktree.
+3. **Jira sets the gate, with a fast lane.** When the PO ranks a ticket and moves it to Ready, the
+   bridge writes the priority/rank and the `agent-ready` label onto the GitHub issue. Low-risk,
+   well-scoped tickets can enter through an auto-ready fast lane (from the auto-triage rollout,
+   staged silent → draft → auto), while the PO keeps priority, rank, and veto over everything.
+4. **issue-agent executes ready work in parallel.** It consumes issues carrying `agent-ready`,
+   highest Jira rank first, across a bounded pool of parallel workers (WIP limit) with an isolated
+   worktree per issue — removing the single-worker/PO-handoff bottleneck without a FIFO flood.
 5. **Delivery writes back.** PR/CI/merge updates the public issue and writes `In Progress` →
    `Done`, the PR link, and comments back to Jira. The issue closes only when completely shipped.
+
+**Throughput.** The slow path is intentionally not a single serial queue: the PO's Ready label is
+not required one ticket at a time for trusted low-risk work, and a single issue-agent process is
+not the concurrency limit. Parallel workers still respect Jira rank, the WIP limit bounds CI load,
+and the rank from the PO is what decides what starts next.
 
 | Concern | Owner | Sync direction |
 |---|---|---|
 | Issue content, public discussion, history, PR/CI | **GitHub** | canonical; mirrored into Jira |
-| Priority, rank, sprint, epic, Ready decision | **Jira** | pushed to GitHub as `agent-ready` + rank |
+| Priority, rank, sprint, epic, Ready decision | **Jira** | pushed to GitHub as `agent-ready` + rank (manual Ready + auto-ready fast lane for low-risk work) |
 | PO comments in Jira | **Jira → GitHub** | bridge bot posts on the public issue |
 | Execution status, PR links, Done | **GitHub → Jira** | issue-agent writes back |
 | Reopen event | **Both** | syncs to the other side (see Figure 2) |
