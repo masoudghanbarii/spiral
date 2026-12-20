@@ -167,6 +167,10 @@ reviewers = []
 # per-kind byte-range index module and its store regressions add 23
 # more panicking calls (fixtures and verdicts only); every other limit
 # is untouched.
+# issue #163: the ratchet moves for the config diff/merge — the
+# defaults-vs-local comparison module and its end-to-end regressions
+# add 42 panicking calls (test fixtures and verdicts only); every
+# other limit is untouched.
 # issue #128: the ratchet moves for the workspace template machinery —
 # the manifest/registry/setup-store models, the init orchestration and
 # the `spiral template` / `spiral workspace` contracts add 85 panicking
@@ -188,8 +192,8 @@ limit = 36
 since = "2026-12-14T07:39:43Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2476
-since = "2026-12-14T08:48:02Z"
+limit = 2518
+since = "2026-12-20T21:32:38Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
