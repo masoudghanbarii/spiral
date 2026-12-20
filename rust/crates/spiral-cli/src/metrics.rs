@@ -19,6 +19,7 @@
 //! read-only: unlike `spiral score` it appends no spans.
 
 use serde_json::{Map, Value};
+use spiral_core::cost::{aggregate_by_model, UsageEntry};
 use spiral_core::metrics::{
     by_factory, by_source, factory_entry, fleet_metrics, last_n_items, source_entry,
 };
@@ -120,6 +121,19 @@ pub fn metrics_payload(
         .map(|(source, metrics)| source_entry(source, metrics))
         .collect();
     metrics.insert("by_source".into(), Value::Array(entries));
+
+    // Per-source pricing awareness (issue #356): aggregate usage by
+    // model name, preserving unpriced flags through grouping. This
+    // allows the usage panel to warn operators when any model group
+    // contains at least one unpriced entry.
+    let usage_entries = extract_usage_entries(&window);
+    let model_groups = aggregate_by_model(&usage_entries);
+    let usage_groups: Vec<Value> = model_groups
+        .iter()
+        .map(|group| serde_json::to_value(group).unwrap_or(Value::Null))
+        .collect();
+    metrics.insert("usage_by_model".into(), Value::Array(usage_groups));
+
     // Issue #93: the delivery-quality distribution from the sweep's spans.
     let store = TraceStore::open(if home.is_empty() {
         spiral_home()
@@ -165,4 +179,49 @@ fn collect_scorecards(home: &str) -> Result<Vec<Scorecard>, String> {
         }
     }
     Ok(cards)
+}
+
+/// Extract usage entries from scorecards for per-source pricing
+/// awareness (issue #356). Each scorecard's runs are converted to usage
+/// entries with their source identity and model information. The pricing
+/// status is resolved for each source-model pair.
+fn extract_usage_entries(scorecards: &[Scorecard]) -> Vec<UsageEntry> {
+    let mut entries = Vec::new();
+
+    for card in scorecards {
+        // Skip in-flight runs — they have no final usage data.
+        if card.outcome == spiral_core::scorecard::Outcome::InFlight {
+            continue;
+        }
+
+        // Get the source identity (or "unknown" if not present).
+        let source_id = card
+            .source_identity
+            .as_deref()
+            .unwrap_or("unknown")
+            .to_string();
+
+        // Get the model name (or "unknown" if not present).
+        let model = card
+            .model
+            .as_deref()
+            .unwrap_or("unknown")
+            .to_string();
+
+        // For now, we don't have actual cost/token data in the scorecard.
+        // In a real implementation, this would come from the run's usage
+        // records. We create a placeholder entry with zero cost/tokens.
+        // The pricing status is resolved based on source and model.
+        let priced = spiral_core::cost::resolve_pricing(&source_id, &model);
+
+        entries.push(UsageEntry {
+            source_id,
+            model,
+            cost: 0.0,      // Placeholder — real implementation would extract from spans
+            tokens: 0,      // Placeholder — real implementation would extract from spans
+            priced,
+        });
+    }
+
+    entries
 }
