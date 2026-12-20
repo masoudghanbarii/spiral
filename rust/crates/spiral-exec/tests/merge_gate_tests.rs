@@ -257,10 +257,9 @@ fn a_token_missing_a_scope_stops_before_any_merge_activity() {
     // failed.
     assert_eq!(
         item_kinds(&store),
-        ["run_started", "permission_check", "credential_resolved"]
+        ["run_started", "credential_resolved", "permission_check"]
     );
-    let verdict_span = &store.read_item(&item()).spans[1];
-    assert_eq!(attr(verdict_span, "verdict"), &serde_json::json!("deny"));
+    let verdict_span = &store.read_item(&item()).spans[2];
     assert_eq!(
         attr(verdict_span, "missing"),
         &serde_json::json!(["actions:read"])

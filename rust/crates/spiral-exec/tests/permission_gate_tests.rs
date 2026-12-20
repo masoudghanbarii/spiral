@@ -260,7 +260,7 @@ fn a_denied_run_attempts_nothing_and_names_the_path_to_enable() {
     // the gate verdict rides the item's trace, the finish is failed.
     assert_eq!(
         item_kinds(&store),
-        ["permission_denied", "run_started", "credential_resolved"]
+        ["run_started", "credential_resolved", "permission_denied"]
     );
     let spans = store.read_item(&item()).spans;
     let denied = spans
@@ -435,9 +435,9 @@ fn a_factory_with_no_manifest_runs_exactly_as_before() {
         kinds,
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
-            "credential_resolved",
             "agent_exit"
         ]
     );

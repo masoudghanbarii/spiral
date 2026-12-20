@@ -313,10 +313,10 @@ fn a_success_runs_one_attempt_and_reports_done() {
     assert_eq!(
         item_kinds(&store),
         [
-            "context_assembled",
-            "skill_decision",
             "run_started",
             "credential_resolved",
+            "context_assembled",
+            "skill_decision",
             "agent_exit"
         ]
     );
@@ -783,10 +783,10 @@ fn a_failed_attempt_falls_back_to_the_next_chain_entry() {
     assert_eq!(
         item_kinds(&store),
         [
-            "context_assembled",
-            "skill_decision",
             "run_started",
             "credential_resolved",
+            "context_assembled",
+            "skill_decision",
             "agent_exit",
             "model_retry",
             "context_assembled",
@@ -1374,10 +1374,10 @@ fn the_last_attempt_killed_at_its_limit_is_interrupted() {
     assert_eq!(
         item_kinds(&store),
         [
-            "skill_decision",
             "run_started",
-            "context_assembled",
             "credential_resolved",
+            "skill_decision",
+            "context_assembled",
             "agent_exit",
             "model_retry"
         ]
@@ -1863,10 +1863,10 @@ fn a_zero_exit_with_no_commits_fails_as_an_empty_run() {
     assert_eq!(
         item_kinds(&store),
         [
-            "context_assembled",
-            "skill_decision",
             "run_started",
             "credential_resolved",
+            "context_assembled",
+            "skill_decision",
             "agent_exit",
             "empty_run"
         ]
@@ -2019,10 +2019,10 @@ fn an_unreadable_worktree_fails_open() {
     assert_eq!(
         item_kinds(&store),
         [
-            "context_assembled",
-            "skill_decision",
             "run_started",
             "credential_resolved",
+            "context_assembled",
+            "skill_decision",
             "agent_exit"
         ],
         "no gate span on an unreadable worktree"
@@ -2099,10 +2099,10 @@ fn an_oversized_changeset_fails_before_anything_could_publish() {
     assert_eq!(
         item_kinds(&store),
         [
-            "context_assembled",
-            "skill_decision",
             "run_started",
             "credential_resolved",
+            "context_assembled",
+            "skill_decision",
             "agent_exit",
             "diff_size_exceeded"
         ]
@@ -2240,10 +2240,10 @@ fn an_excluded_lock_churn_never_fails_the_run() {
     assert_eq!(
         item_kinds(&store),
         [
-            "context_assembled",
-            "skill_decision",
             "run_started",
             "credential_resolved",
+            "context_assembled",
+            "skill_decision",
             "agent_exit"
         ],
         "no gate span: the counted source work is 150 lines, well under"
@@ -2508,10 +2508,10 @@ fn a_cosmetic_diff_is_rejected_by_the_anti_churn_gate() {
     assert_eq!(
         item_kinds(&store),
         [
-            "context_assembled",
-            "skill_decision",
             "run_started",
             "credential_resolved",
+            "context_assembled",
+            "skill_decision",
             "agent_exit",
             "anti_churn"
         ]
@@ -2587,10 +2587,10 @@ fn a_substantive_diff_runs_and_is_accepted() {
     assert_eq!(
         item_kinds(&store),
         [
-            "context_assembled",
-            "skill_decision",
             "run_started",
             "credential_resolved",
+            "context_assembled",
+            "skill_decision",
             "agent_exit"
         ],
         "no gate span on an accepted diff"
@@ -4715,10 +4715,10 @@ fn a_factory_without_the_policy_runs_the_pre_203_shape() {
     assert_eq!(
         item_kinds(&store),
         [
-            "context_assembled",
-            "skill_decision",
             "run_started",
             "credential_resolved",
+            "context_assembled",
+            "skill_decision",
             "agent_exit"
         ],
         "no attribution span behind a policy-less factory"
