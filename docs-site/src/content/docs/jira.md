@@ -274,7 +274,7 @@ Every ticket carries one **category** — in its epic link and as an uppercase p
 
 ## Categories
 
-Ten primary categories, four secondary ones. Each is an epic in the backlog.
+Fifteen categories. Each is an epic in the backlog.
 
 Examples marked `#N` are GitHub intake issues that will carry that prefix once imported; `SPR-N` examples are
 already in Jira.
@@ -295,6 +295,7 @@ already in Jira.
 | `[FLEET]` | Fleet | Multi-host, SSH, pairing, relay, placement | `[FLEET] Multi-host fleet placement with resource-aware scheduling` (`#1207`) |
 | `[ORCHESTRATION]` | Orchestration | Subagents, delegation, agent-to-agent messaging, memory/skills, intake/triage | `[ORCHESTRATION] Named subagent definitions with per-type model` (`#999`) |
 | `[CLI & DOCS]` | CLI & Docs | `spiral-cli`, YAML/factory config, docs, ADRs, design system | `[CLI & DOCS] Load and validate factory.toml` (`SPR-9`) |
+| `[INVESTIGATION]` | Investigation | Research, spikes, root-cause analysis, forensic audits, diagnostics before implementation | `Investigation` (`SPR-1799`) |
 
 ## Choosing a category
 
@@ -379,6 +380,11 @@ Rules:
     explaining what is missing; it never sits in a half-done state.
 - The PO never hand-moves tickets an agent is executing; the PO's lever is ranking and the
   `Next Up` gate, plus the reopen flow above.
+- **Investigation tickets are exempt from Jira ↔ GitHub sync.** Tickets under the `Investigation`
+  epic (`SPR-1799`) live in Jira without requiring a GitHub issue or `gh-<number>` label. The bridge
+  must not create, arm, label, transition, close, or comment on their GitHub side in either
+  direction. A Jira Investigation ticket may later gain a corresponding GitHub issue, but not
+  necessarily at creation; that link is not managed by the automatic sync.
 
 The epic link is how you slice the backlog and `Next Up` lanes by category.
 
@@ -392,7 +398,7 @@ The epic link is how you slice the backlog and `Next Up` lanes by category.
 
 ## Current inventory
 
-- 14 category epics: `SPR-14` through `SPR-27`, one per category.
+- 15 category epics: `SPR-14` through `SPR-27`, plus `Investigation` (`SPR-1799`).
 - 1,781 Stories imported from GitHub (`SPR-4`–`SPR-13` and `SPR-28` onward). Closed GitHub issues are
   `Done`; open issues are `Backlog` (they reach `Next Up` only when the PO ranks them or the
   auto-ready fast lane fires).
