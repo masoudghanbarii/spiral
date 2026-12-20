@@ -13,7 +13,7 @@ description: How Spiral work is tracked in Jira — project SPR, the proposed Gi
 <figure class="jira-flow">
 <svg class="jf-svg" viewBox="0 0 900 590" role="img" aria-labelledby="jf-wow-title jf-wow-desc" xmlns="http://www.w3.org/2000/svg">
   <title id="jf-wow-title">Proposed ways of working: watcher to GitHub issue, Jira prioritization, issue-agent delivery, and status writeback</title>
-  <desc id="jf-wow-desc">Five stages in two rows. Row one: spiral-watcher files a public GitHub issue; the GitHub issue and a full-context Jira ticket stay in sync; the product owner prioritizes and marks Ready in Jira, while a fast lane can auto-ready low-risk tickets, setting the agent-ready label and rank on GitHub. Row two: issue-agent consumes agent-ready issues in rank order with a bounded pool of parallel workers, and the pull request, CI and merge flow writes status back to Jira and comments on the public issue.</desc>
+  <desc id="jf-wow-desc">Five stages in two rows. Row one: spiral-watcher files a public GitHub issue; the GitHub issue and a full-context Jira ticket stay in sync; the product owner prioritizes and marks Ready in Jira, while a fast lane can auto-ready low-risk tickets, setting the agent-ready label and rank on GitHub. Row two: issue-agent consumes agent-ready issues from the Next Up lane one at a time in rank order, and the pull request, CI and merge flow writes status back to Jira and comments on the public issue.</desc>
   <defs>
     <marker id="jf-a-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="jf-arrowhead"/></marker>
     <marker id="jf-a-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="jf-arrowhead jf-arrowhead-accent"/></marker>
@@ -25,7 +25,7 @@ description: How Spiral work is tracked in Jira — project SPR, the proposed Gi
     <text class="jf-sub" x="33" y="113">DISCOVERY</text>
     <line class="jf-line" x1="33" y1="126" x2="262" y2="126"/>
     <text class="jf-text" x="33" y="154">• scans tracked repos</text>
-    <text class="jf-text" x="33" y="178">• files public GitHub issue</text>
+    <text class="jf-text" x="33" y="178">• files GH issue + Jira mirror</text>
     <text class="jf-text" x="33" y="202">• labels: watcher, triage</text>
     <text class="jf-text" x="33" y="226">• not runnable yet</text>
   </g>
@@ -65,8 +65,8 @@ description: How Spiral work is tracked in Jira — project SPR, the proposed Gi
     <text class="jf-title" x="33" y="383">4 · issue-agent</text>
     <text class="jf-sub" x="33" y="403">EXECUTION GATE</text>
     <line class="jf-line" x1="33" y1="416" x2="402" y2="416"/>
-    <text class="jf-text" x="33" y="444">• consumes agent-ready issues in Jira rank order</text>
-    <text class="jf-text" x="33" y="470">• bounded parallel workers (WIP limit)</text>
+    <text class="jf-text" x="33" y="444">• picks Next Up only · rank order</text>
+    <text class="jf-text" x="33" y="470">• one ticket at a time, serially</text>
     <text class="jf-text" x="33" y="496">• isolated worktree per issue</text>
     <text class="jf-text" x="33" y="522">• ignores the triage backlog — no FIFO flood</text>
   </g>
@@ -94,7 +94,17 @@ description: How Spiral work is tracked in Jira — project SPR, the proposed Gi
 </figure>
 
 1. **spiral-watcher files a public issue.** A finding becomes a GitHub issue with `watcher` and
-   `triage` labels — visible to everyone, but not yet runnable by issue-agent.
+   `triage` labels — visible to everyone, but not yet runnable by issue-agent. The watcher is
+   **Jira-taxonomy aware**: at creation time it (or the bridge, in the same step) classifies the
+   finding and files the mirrored Jira ticket correctly —
+   - one category chosen by the seam the change lands in (see [Choosing a category](#choosing-a-category)),
+     carried as the `[CATEGORY]` summary prefix;
+   - the right issue type — `Story` for new work, `Bug` for broken behaviour;
+   - the ticket linked under the correct category **epic**;
+   - `github` + `gh-<number>` provenance labels and the priority mapped from the GitHub labels.
+
+   A ticket created without a valid category, type, or epic link is itself flagged as drift and
+   repaired by the reconcile sweep — the backlog never accumulates mis-filed tickets.
 2. **GitHub ↔ Jira stay in sync.** The bridge mirrors full context into Jira (title, body, labels,
    comments, PR links). The PO works in Jira; comments made there are posted back on the public
    issue by a bot, so the conversation stays public.
@@ -102,16 +112,22 @@ description: How Spiral work is tracked in Jira — project SPR, the proposed Gi
    bridge writes the priority/rank and the `agent-ready` label onto the GitHub issue. Low-risk,
    well-scoped tickets can enter through an auto-ready fast lane (from the auto-triage rollout,
    staged silent → draft → auto), while the PO keeps priority, rank, and veto over everything.
-4. **issue-agent executes ready work in parallel.** It consumes issues carrying `agent-ready`,
-   highest Jira rank first, across a bounded pool of parallel workers (WIP limit) with an isolated
-   worktree per issue — removing the single-worker/PO-handoff bottleneck without a FIFO flood.
+4. **issue-agent executes ready work one ticket at a time.** It consumes issues carrying
+   `agent-ready` — **only from the `Next Up` lane, never from the backlog** — highest Jira rank
+   first, **serially: one ticket in flight at a time**, exactly as it works today, with an isolated
+   worktree per issue. issue-agent also **owns the lane transitions**: it moves the ticket to
+   `In Progress` when it starts, and moves it to `Done` only when the
+   [Definition of Done](#definition-of-done) checklist is fully met — only then does it pick the
+   next ticket.
 5. **Delivery writes back.** PR/CI/merge updates the public issue and writes `In Progress` →
    `Done`, the PR link, and comments back to Jira. The issue closes only when completely shipped.
 
-**Throughput.** The slow path is intentionally not a single serial queue: the PO's Ready label is
-not required one ticket at a time for trusted low-risk work, and a single issue-agent process is
-not the concurrency limit. Parallel workers still respect Jira rank, the WIP limit bounds CI load,
-and the rank from the PO is what decides what starts next.
+**Throughput.** The slow path is intentionally serial: issue-agent works **one ticket at a time**,
+highest rank first, and only after a ticket reaches `Done` does it pick the next one. What keeps
+this fast is not parallelism but the gates ahead of it — the auto-ready fast lane keeps `Next Up`
+stocked, and a clean `Done` writeback frees the agent immediately for the next ticket. If the PO
+ever wants more throughput, the lever is adding issue-agent capacity (one process per lane slice),
+not batching work into an unordered flood.
 
 | Concern | Owner | Sync direction |
 |---|---|---|
@@ -120,6 +136,32 @@ and the rank from the PO is what decides what starts next.
 | PO comments in Jira | **Jira → GitHub** | bridge bot posts on the public issue |
 | Execution status, PR links, Done | **GitHub → Jira** | issue-agent writes back |
 | Reopen event | **Both** | syncs to the other side (see Figure 2) |
+
+## Keeping GitHub and Jira in sync — drift is a bug, not a state
+
+The two systems are critical to each other's correctness, so the bridge is designed so that drift
+**cannot persist silently**:
+
+1. **Single-writer rule per field.** Each field has exactly one owner (table above). Writes only ever
+   flow from the owner to the mirror, so two systems never fight over the same field.
+2. **Durable event queue.** Every sync action is an event persisted before it is applied, retried
+   with backoff until acknowledged. A crash, rate limit, or outage delays sync — it never loses it.
+3. **Idempotent writes.** Every operation is keyed by the issue↔ticket pair plus a change id, so
+   replays after retries or redeploys never duplicate comments, labels, or transitions.
+4. **Continuous reconcile sweep.** A periodic full-scan diffs every GitHub issue against its Jira
+   mirror — state, labels, status, epic link, priority/rank. Any mismatch: (a) emits a **drift
+   alert**, and (b) is auto-repaired from the field owner's side. GitHub always wins for content;
+   Jira always wins for priority/epic.
+5. **Immutable link.** The `gh-<number>` ↔ `SPR-<n>` mapping is stored on both sides and verified on
+   every sweep. A missing or duplicated mirror is itself a drift alert.
+6. **Startup catch-up.** On boot the bridge replays the event log and runs one reconcile sweep, so
+   downtime can never leave permanent drift.
+7. **No acting on stale state.** If an issue↔ticket pair is flagged out of sync (or drift is older
+   than a small grace window), issue-agent **refuses to pick it up** until the sweep repairs it —
+   the agent never works from a mirror that is known to be wrong.
+
+A drift alert unresolved beyond the grace window escalates to the PO. Sync health itself is the
+first thing the bridge monitors.
 
 ## Reopening after an incident — Jira ↔ GitHub sync
 
@@ -168,7 +210,7 @@ and the rank from the PO is what decides what starts next.
     <rect class="jf-card jf-card-private" x="485" y="300" width="400" height="125" rx="10"/>
     <text class="jf-title" x="503" y="334">Trigger B — Jira reopen</text>
     <text class="jf-sub jf-sub-private" x="503" y="354">PRIVATE SIDE</text>
-    <text class="jf-text" x="503" y="384">PO or team moves Done → To Do</text>
+    <text class="jf-text" x="503" y="384">PO or team moves Done → Next Up</text>
     <text class="jf-text" x="503" y="410">ticket stays linked to #N</text>
   </g>
 
@@ -196,7 +238,7 @@ and the rank from the PO is what decides what starts next.
     <rect class="jf-card jf-card-public" x="15" y="666" width="870" height="150" rx="10"/>
     <text class="jf-title" x="450" y="700" text-anchor="middle">Both sides reopened · gate re-armed</text>
     <text class="jf-text" x="38" y="732">GitHub #N: reopened · triage label · public discussion active</text>
-    <text class="jf-text" x="38" y="758">Jira SPR-N: To Do (reopened) · PO re-ranks, marks Ready → agent-ready</text>
+    <text class="jf-text" x="38" y="758">Jira SPR-N: Next Up (reopened) · PO re-ranks, marks Ready → agent-ready</text>
     <text class="jf-text" x="38" y="784">issue-agent reworks the same issue → new PR → Done syncs both sides</text>
   </g>
 </svg>
@@ -208,7 +250,7 @@ and the rank from the PO is what decides what starts next.
 2. **An incident is found later.** A public reporter reopens the GitHub issue (Trigger A), or the
    PO/team moves the Jira ticket out of `Done` (Trigger B).
 3. **The bridge syncs the other side.** Jira reopen reopens the GitHub issue and restores its
-   public thread; GitHub reopen moves Jira back to `To Do` and notifies the PO.
+   public thread; GitHub reopen moves Jira back to `Next Up` and notifies the PO.
 4. **The gate re-arms.** Stale `agent-run`/`agent-ready` labels are cleared and the same
    issue/ticket link is kept. issue-agent does **not** auto-run: the PO re-ranks and moves the
    ticket to Ready again, then `agent-ready` lets issue-agent rework the same issue and sync the
@@ -308,12 +350,37 @@ Tickets imported from GitHub keep their provenance:
 
 The original issue URL, state, open date, and label list are kept in each ticket's description footer.
 
-## Workflow
+## Workflow — four lanes
 
-`To Do` → `In Progress` → `Done`.
+The board has four lanes:
 
-Backlog placement is the board's backlog; a ticket leaves it when it reaches `Done`. The epic link is how you
-slice the backlog by category.
+```text
+Backlog → Next Up → In Progress → Done
+```
+
+| Lane | Meaning | Who moves a ticket in |
+|---|---|---|
+| `Backlog` | Unprioritized intake, mirrored from GitHub. **Not visible to issue-agent.** | bridge (on import) / PO |
+| `Next Up` | PO-ranked, prioritized, ready for an agent. The **only** lane issue-agent may pick from. | PO (or auto-ready fast lane) |
+| `In Progress` | An issue-agent worker is actively on it (`agent-run` label set). | **issue-agent** |
+| `Done` | Shipped. Every [Definition of Done](#definition-of-done) checkbox passes. | **issue-agent** (writeback) |
+
+Rules:
+
+- **issue-agent picks from `Next Up` only.** It never pulls from the backlog — a backlog ticket has
+  no `agent-ready` label and no rank, and the picker ignores it (no FIFO flood).
+- **issue-agent works serially, one ticket at a time.** It takes the highest-ranked `Next Up`
+  ticket, finishes it to `Done`, and only then picks the next one — exactly as it runs today.
+- **issue-agent owns the lane transitions** between `Next Up` → `In Progress` → `Done`:
+  - moves the ticket to `In Progress` the moment it claims the issue;
+  - moves it to `Done` **only when every DoD criterion is met** — tests green, documentation and
+    features-page entry shipped, work merged to `master`, GitHub issue closed;
+  - if the DoD check fails after work starts, the ticket goes **back to `Next Up`** with a comment
+    explaining what is missing; it never sits in a half-done state.
+- The PO never hand-moves tickets an agent is executing; the PO's lever is ranking and the
+  `Next Up` gate, plus the reopen flow above.
+
+The epic link is how you slice the backlog and `Next Up` lanes by category.
 
 ## Filing checklist
 
@@ -327,6 +394,7 @@ slice the backlog by category.
 
 - 14 category epics: `SPR-14` through `SPR-27`, one per category.
 - 1,781 Stories imported from GitHub (`SPR-4`–`SPR-13` and `SPR-28` onward). Closed GitHub issues are
-  `Done`; open issues are `To Do`.
+  `Done`; open issues are `Backlog` (they reach `Next Up` only when the PO ranks them or the
+  auto-ready fast lane fires).
 - 36 bug-labeled issues are queued for import as `Bug` once that issue type is enabled in the project.
 - GitHub intake: 1,841 issues; 24 duplicate title groups collapse to 1,817 unique tickets.
