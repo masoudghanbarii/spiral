@@ -19,7 +19,7 @@ use spiral_exec::rotation::{
 use spiral_exec::runner::{run_one, JobQueue, RunOutcome, RunnerConfig};
 use spiral_store::trace::TraceStore;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -861,6 +861,7 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         delivery: Default::default(),
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
     }
 }
 

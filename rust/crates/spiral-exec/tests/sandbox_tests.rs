@@ -132,6 +132,7 @@ fn config() -> RunnerConfig {
         delivery: Default::default(),
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
     }
 }
 

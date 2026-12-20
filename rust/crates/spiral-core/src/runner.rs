@@ -1343,6 +1343,74 @@ pub fn empty_run_span(
 /// signature the gate, the fold and the analysis engine all spell.
 pub const EMPTY_RUN_REASON: &str = "empty-run";
 
+/// `credential_resolved` (issue #357): the credential a run resolved
+/// through, recorded once the run's lease is held — after the
+/// acquisition, so a refused lease (the revoked-credential refusal path)
+/// leaves the item's trail empty, exactly as before. Routed: `repo`/
+/// `issue` → item, `run` → run. `attrs` keep `source_kind` (the
+/// resolution's kind, the stable wire form) and `identifier` (the
+/// winning candidate's non-sensitive name) — never the secret value, by
+/// construction: the resolution's identifier is the credential's name,
+/// and the value never enters the trace. The span is the record the
+/// JSON API and the dashboard read the run's credential source from —
+/// including the ambient default, the case a run most needs spelled
+/// out.
+pub fn credential_resolved_span(
+    item: &ItemRef,
+    run: u64,
+    source_kind: &str,
+    identifier: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("source_kind".into(), json!(source_kind));
+    attrs.insert("identifier".into(), json!(identifier));
+    runner_span(
+        format!("credential_resolved:{}:{run}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "credential_resolved",
+        attrs,
+        factory_version,
+    )
+}
+
+/// `credential_divergence_warning` (issue #357): the factory's
+/// `credential_binding` names one credential and the resolution picked
+/// another — the binding diverges from the source that actually won.
+/// The warning is the visible record of the divergence: `attrs` keep
+/// `binding` (the name the definition pinned) and `source_kind` (the
+/// kind the resolution resolved to) — never either value. Routed:
+/// `repo`/`issue` → item, `run` → run. The ts is the id's discriminator:
+/// a binding that diverges on every run of the fleet spells its own
+/// span each time.
+pub fn credential_divergence_warning_span(
+    item: &ItemRef,
+    run: u64,
+    binding: &str,
+    source_kind: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("binding".into(), json!(binding));
+    attrs.insert("source_kind".into(), json!(source_kind));
+    runner_span(
+        format!(
+            "credential_divergence_warning:{}:{run}:{ts}",
+            item_key(item)
+        ),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "credential_divergence_warning",
+        attrs,
+        factory_version,
+    )
+}
+
 /// The agent's own stop mark (issue #217): the file the builder prompt
 /// names, `.spiral-status` in the run's worktree checkout root, whose
 /// trimmed content may read `split` (the agent delivered only its
@@ -2123,6 +2191,66 @@ mod tests {
         assert_eq!(span.attrs.get("exit_code").and_then(Value::as_i64), Some(1));
         assert_eq!(span.run, Some(12));
         assert_eq!(span.stage, Stage::Build);
+        span.validate().unwrap();
+    }
+
+    #[test]
+    fn credential_resolved_span_carries_the_source_and_never_the_value() {
+        let item = ItemRef::parse("octo/spiral#41").unwrap();
+        let span = credential_resolved_span(
+            &item,
+            12,
+            "environment_default",
+            "ambient",
+            "2026-12-10T21:00:00Z",
+            "v0.2.0",
+        );
+        assert_eq!(span.kind, "credential_resolved");
+        assert_eq!(span.stage, Stage::Build);
+        assert_eq!(span.source, "spiral");
+        assert_eq!(span.run, Some(12));
+        assert_eq!(span.item.as_ref(), Some(&item));
+        assert_eq!(
+            span.attrs.get("source_kind").and_then(Value::as_str),
+            Some("environment_default")
+        );
+        assert_eq!(
+            span.attrs.get("identifier").and_then(Value::as_str),
+            Some("ambient")
+        );
+        // The secret value never lands: the attrs carry the kind and the
+        // identifier only, and no attr holds credential material.
+        let rendered = serde_json::to_string(&span.attrs).unwrap();
+        assert!(!rendered.contains("value"));
+        assert!(!rendered.contains("secret"));
+        span.validate().unwrap();
+    }
+
+    #[test]
+    fn credential_divergence_warning_span_names_binding_and_source() {
+        let item = ItemRef::parse("octo/spiral#41").unwrap();
+        let span = credential_divergence_warning_span(
+            &item,
+            12,
+            "github-api",
+            "saved_secret",
+            "2026-12-10T21:00:00Z",
+            "v0.2.0",
+        );
+        assert_eq!(span.kind, "credential_divergence_warning");
+        assert_eq!(span.stage, Stage::Build);
+        assert_eq!(span.run, Some(12));
+        assert_eq!(
+            span.attrs.get("binding").and_then(Value::as_str),
+            Some("github-api")
+        );
+        assert_eq!(
+            span.attrs.get("source_kind").and_then(Value::as_str),
+            Some("saved_secret")
+        );
+        // The warning names the two spellings only — never either value.
+        let rendered = serde_json::to_string(&span.attrs).unwrap();
+        assert!(!rendered.contains("value"));
         span.validate().unwrap();
     }
 

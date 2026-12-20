@@ -117,6 +117,7 @@ fn config_with_merge(table: Option<&str>) -> RunnerConfig {
         delivery: Default::default(),
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
     }
 }
 
@@ -254,7 +255,10 @@ fn a_token_missing_a_scope_stops_before_any_merge_activity() {
     // The trail: the run's own record exists and is attributable —
     // the gate's deny verdict rides the item's trace, the finish is
     // failed.
-    assert_eq!(item_kinds(&store), ["run_started", "permission_check"]);
+    assert_eq!(
+        item_kinds(&store),
+        ["run_started", "permission_check", "credential_resolved"]
+    );
     let verdict_span = &store.read_item(&item()).spans[1];
     assert_eq!(attr(verdict_span, "verdict"), &serde_json::json!("deny"));
     assert_eq!(
@@ -493,6 +497,7 @@ fn a_factory_with_no_merge_table_runs_exactly_as_before() {
         [
             "agent_exit",
             "context_assembled",
+            "credential_resolved",
             "run_started",
             "skill_decision"
         ]

@@ -43,13 +43,19 @@ pub const LEDGER_KIND: &str = "ledger_run";
 /// discrete-agent-action record (file edit, command, tool call): by
 /// construction it is a build-stage event — it is emitted inside a run and
 /// carries that run's number — so it is classified `build`, not `intake`.
-const BUILD_KINDS: [&str; 6] = [
+/// `credential_resolved` and `credential_divergence_warning` (issue
+/// #357) join the list on the same rule: both are emitted inside a run,
+/// carry that run's number, and record what the run's credential
+/// resolved to — build-stage records, never intake.
+const BUILD_KINDS: [&str; 8] = [
     "run_started",
     "model_retry",
     "agent_exit",
     "run_finished",
     "run_elapsed_warning",
     "action_failed",
+    "credential_resolved",
+    "credential_divergence_warning",
 ];
 
 /// Keys never copied into `attrs`, at any nesting depth (ADR-0001 D12).

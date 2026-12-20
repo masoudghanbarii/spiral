@@ -455,7 +455,14 @@ fn backfill_run_metadata(o: &mut Map<String, Value>, src: &Value) {
     // ledger row that knows the run's origin types the run whose start
     // line pre-dates the discriminator — verbatim, never guessed from a
     // shared field.
-    for key in ["run_type", "automation", "stage", "agent", "turn"] {
+    for key in [
+        "run_type",
+        "automation",
+        "stage",
+        "agent",
+        "turn",
+        "credential_source",
+    ] {
         let set = o
             .get(key)
             .map(|v| {
@@ -597,6 +604,18 @@ fn new_run(entry: &Value) -> Value {
     r.insert(
         "run_type".into(),
         entry.get("run_type").cloned().unwrap_or(nul.clone()),
+    );
+    // The run's credential source (issue #357): which source kind
+    // funded the run — run_override | saved_secret |
+    // connected_account | environment_default, per the resolution
+    // contract. Passes through only when the run's own record carries
+    // it; null when it does not — the pure layer never guesses.
+    r.insert(
+        "credential_source".into(),
+        entry
+            .get("credential_source")
+            .cloned()
+            .unwrap_or(nul.clone()),
     );
     // The pinned rotation member and its turn (issue #210): the
     // dispatch's own fields, surfaced verbatim — `agent` names the
@@ -830,6 +849,15 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
     r.insert(
         "run_type".into(),
         entry.get("run_type").cloned().unwrap_or(nul.clone()),
+    );
+    // The run's credential source (issue #357) — same pass-through
+    // rule as `new_run`: the finish record's stamp wins when present.
+    r.insert(
+        "credential_source".into(),
+        entry
+            .get("credential_source")
+            .cloned()
+            .unwrap_or(nul.clone()),
     );
     r.insert("finished_ts".into(), num_or_null(ts));
     r.insert(
@@ -1430,6 +1458,12 @@ fn ledger_only_run(row: &Value) -> Value {
     r.insert(
         "run_type".into(),
         row.get("run_type").cloned().unwrap_or(nul.clone()),
+    );
+    // The run's credential source (issue #357): same rule — the
+    // ledger row's stamp, null when the row carries none.
+    r.insert(
+        "credential_source".into(),
+        row.get("credential_source").cloned().unwrap_or(nul.clone()),
     );
     r.insert("finished_ts".into(), num_or_null(ts));
     r.insert(

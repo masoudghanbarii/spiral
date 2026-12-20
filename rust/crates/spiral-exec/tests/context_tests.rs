@@ -126,6 +126,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         delivery: Default::default(),
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
     }
 }
 
@@ -265,9 +266,10 @@ fn the_agent_receives_the_envelope_file_and_the_dispatch_is_recorded() {
     assert_eq!(
         item_kinds(&store),
         [
-            "run_started",
             "context_assembled",
             "skill_decision",
+            "run_started",
+            "credential_resolved",
             "agent_exit"
         ]
     );
@@ -361,9 +363,10 @@ fn the_envelope_reflects_the_current_attempt_on_a_retry() {
     assert_eq!(
         item_kinds(&store),
         [
-            "run_started",
             "context_assembled",
             "skill_decision",
+            "run_started",
+            "credential_resolved",
             "agent_exit",
             "model_retry",
             "context_assembled",

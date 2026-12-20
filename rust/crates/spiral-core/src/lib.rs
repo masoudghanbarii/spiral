@@ -30,6 +30,7 @@ pub mod context;
 pub mod context_usage;
 pub mod contract;
 pub mod cost;
+pub mod credential_resolution;
 pub mod credential_scopes;
 pub mod credential_session;
 pub mod decide;

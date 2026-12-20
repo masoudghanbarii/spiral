@@ -831,6 +831,25 @@ fn build_runner_wiring<'a>(
             .filter(|target| !target.plugins.is_empty())
             .map(|target| (target.repo.clone(), target.plugins.clone()))
             .collect(),
+        // The credential bindings (issue #357): each target's resolved
+        // agent settings' `credential_binding` — the identifier the
+        // run's definition pins by name, keyed by `owner/repo` the same
+        // map `identity_targets` keys by. A factory whose targets name
+        // no binding carries an empty map — the run's resolution then
+        // walks the remaining sources (the saved secret, the connected
+        // account, the environment default), exactly the pre-#357
+        // dispatches.
+        credential_binding: factory
+            .target
+            .iter()
+            .filter_map(|target| {
+                factory
+                    .agent_settings(&target.repo)
+                    .credential_binding
+                    .as_deref()
+                    .map(|binding| (target.repo.clone(), binding.to_string()))
+            })
+            .collect(),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

@@ -282,6 +282,14 @@ pub struct AgentSettings {
     /// (the workspace is already checked out). `None` is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_repository_checkout: Option<bool>,
+    /// The credential binding the run names (issue #357): the
+    /// identifier the run's `run_override` resolution candidate carries
+    /// — the credential the run's definition pins by name, never its
+    /// value. `None` leaves the run to the remaining sources (the saved
+    /// secret, the connected account, the environment default), the
+    /// resolution contract's order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_binding: Option<String>,
     /// The agent's stored credential selections the runtime may attach
     /// (the secret store's selections) — the runtime data the
     /// definition never round-trips: `#[serde(skip)]` cannot parse from
@@ -303,6 +311,7 @@ impl AgentSettings {
             && self.run_context.is_none()
             && self.skip_setup_commands.is_none()
             && self.skip_repository_checkout.is_none()
+            && self.credential_binding.is_none()
     }
 
     /// One resolved block: the override's named fields win, the base's
@@ -329,6 +338,10 @@ impl AgentSettings {
             skip_repository_checkout: over
                 .skip_repository_checkout
                 .or(base.skip_repository_checkout),
+            credential_binding: over
+                .credential_binding
+                .clone()
+                .or_else(|| base.credential_binding.clone()),
             credentials,
         }
     }
@@ -1669,9 +1682,10 @@ impl Factory {
 /// with the config path the report names (`agent`, or a target's
 /// `target[0].agent`); collected, never first-fail. The timeout must be
 /// a positive duration, the thinking level must name the run vocabulary
-/// the effort levels carry, and the instructions must be non-empty —
-/// an empty block names nothing and reads as nothing, so it is a
-/// configuration error, never a silent no-op.
+/// the effort levels carry, the instructions must be non-empty, and the
+/// credential binding must be non-empty (issue #357) — an empty block
+/// names nothing and reads as nothing, so it is a configuration error,
+/// never a silent no-op.
 pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
     let mut errors = Vec::new();
     if let Some(timeout) = agent.timeout {
@@ -1701,6 +1715,14 @@ pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
             "factory.toml: {prefix}.additional_instructions is empty — name the \
              instructions or drop the field"
         ));
+    }
+    if let Some(binding) = agent.credential_binding.as_deref() {
+        if binding.trim().is_empty() {
+            errors.push(format!(
+                "factory.toml: {prefix}.credential_binding is empty — name the \
+                 credential binding or drop the field"
+            ));
+        }
     }
     errors
 }

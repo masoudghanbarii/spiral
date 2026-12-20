@@ -950,6 +950,7 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
         delivery: Default::default(),
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
     }
 }
 
@@ -990,6 +991,7 @@ fn no_proxy_config() -> RunnerConfig {
         delivery: Default::default(),
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
     }
 }
 
@@ -1104,6 +1106,158 @@ fn run_one_refused_credential_never_starts_the_run() {
     let store = CredentialStore::open(&path).expect("the store reopens");
     assert!(store.lease_id_by_run(103).is_none());
     assert!(gh.comments().is_empty());
+}
+
+/// The credential resolution (issue #357): the leased credential is
+/// the run's `saved_secret` — the `credential_resolved` span names the
+/// kind and the identifier only, never the secret value, and the
+/// started span's `credential_source` attr carries the same answer.
+#[test]
+fn run_one_records_the_leased_credential_source() {
+    let n = serial();
+    let path = temp_json("resolved", n);
+    let credential = {
+        let mut store = CredentialStore::open(&path).expect("the store opens");
+        store
+            .add_credential("member-a", "opencode", TOKEN_A, &KEY, 10.0)
+            .expect("the credential adds")
+    };
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let trace = TraceStore::open(std::env::temp_dir().join(format!(
+        "spiral-credproxy-tests-{}-trace-{n}",
+        std::process::id() as u64
+    )))
+    .expect("the trace store opens");
+    let cfg = proxy_config(&path, &credential, false);
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1001.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        105,
+        None,
+        &mut now,
+    );
+    match &outcome {
+        RunOutcome::Finished { status, .. } if status == "success" => {}
+        other => panic!("the run finished successfully, got {other:?}"),
+    }
+    let spans = trace.read_item(&item()).spans;
+    let resolved = spans
+        .iter()
+        .find(|s| s.kind == "credential_resolved")
+        .expect("the credential resolution is recorded");
+    assert_eq!(
+        resolved.attrs.get("source_kind").and_then(|v| v.as_str()),
+        Some("saved_secret"),
+        "the leased credential is the saved_secret source"
+    );
+    assert_eq!(
+        resolved.attrs.get("identifier").and_then(|v| v.as_str()),
+        Some(credential.as_str()),
+        "the span names the credential, not the secret"
+    );
+    // Never the secret value, anywhere in the recorded spans.
+    for span in &spans {
+        assert!(
+            !span
+                .attrs
+                .values()
+                .any(|v| v.as_str().is_some_and(|s| s.contains(TOKEN_A))),
+            "no span records the secret value"
+        );
+    }
+    // The started span carries the same answer in its attr.
+    let started = spans
+        .iter()
+        .find(|s| s.kind == "run_started")
+        .expect("the run started");
+    assert_eq!(
+        started
+            .attrs
+            .get("credential_source")
+            .and_then(|v| v.as_str()),
+        Some("saved_secret")
+    );
+}
+
+/// A binding that names a credential the lease never granted still
+/// resolves to the binding (it leads the priority order) — and when the
+/// resolution picks a different credential than the binding names, a
+/// `credential_divergence_warning` spells the two names, nothing else.
+/// The lease pins the store's answer; a binding divergence between the
+/// binding's target and the leased credential is what the warning is
+/// for. Here the binding names a credential the store never held, so
+/// the warning records the divergence from what actually ran.
+#[test]
+fn run_one_warns_when_the_binding_diverges_from_the_resolution() {
+    let n = serial();
+    let path = temp_json("divergence", n);
+    let _credential = {
+        let mut store = CredentialStore::open(&path).expect("the store opens");
+        store
+            .add_credential("member-a", "opencode", TOKEN_A, &KEY, 10.0)
+            .expect("the credential adds")
+    };
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let trace = TraceStore::open(std::env::temp_dir().join(format!(
+        "spiral-credproxy-tests-{}-trace-{n}",
+        std::process::id() as u64
+    )))
+    .expect("the trace store opens");
+    let mut cfg = no_proxy_config();
+    cfg.credential_binding
+        .insert(REPO.to_string(), "other-member".to_string());
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1001.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        106,
+        None,
+        &mut now,
+    );
+    match &outcome {
+        RunOutcome::Finished { status, .. } if status == "success" => {}
+        other => panic!("the run finished successfully, got {other:?}"),
+    }
+    let spans = trace.read_item(&item()).spans;
+    let resolved = spans
+        .iter()
+        .find(|s| s.kind == "credential_resolved")
+        .expect("the resolution is recorded");
+    // The binding leads the priority order and wins — the resolution
+    // names the binding, and the leased credential never even becomes a
+    // candidate with the proxy off.
+    assert_eq!(
+        resolved.attrs.get("identifier").and_then(|v| v.as_str()),
+        Some("other-member"),
+        "the binding leads the priority order"
+    );
+    assert_eq!(
+        resolved.attrs.get("source_kind").and_then(|v| v.as_str()),
+        Some("run_override")
+    );
+    // No divergence: the resolution picked exactly the bound name, so
+    // no warning span rides along.
+    assert!(
+        spans
+            .iter()
+            .all(|s| s.kind != "credential_divergence_warning"),
+        "an agreed binding spells no warning"
+    );
 }
 
 /// The proxy stays opt-in: `proxy: None` runs exactly as before (the

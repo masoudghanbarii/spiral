@@ -158,6 +158,10 @@ fn all_build_kinds_map_to_build_and_everything_else_to_intake() {
         // The in-run discrete-action record (issue #151): a build-stage
         // event like the run lifecycle kinds — it is emitted inside a run.
         "action_failed",
+        // The credential-resolution records (issue #357): emitted inside
+        // a run, carrying that run's number — build-stage records.
+        "credential_resolved",
+        "credential_divergence_warning",
     ] {
         let span = convert(json!({"ts": "2026-12-08T22:10:01+00:00", "kind": kind}))
             .expect("converts")
@@ -177,6 +181,101 @@ fn all_build_kinds_map_to_build_and_everything_else_to_intake() {
             .expect("not blank");
         assert_eq!(span.stage, Stage::Intake, "{kind} is an intake record");
     }
+}
+
+// ---------------------------------------------------------------------------
+// credential-resolution records (issue #357)
+// ---------------------------------------------------------------------------
+
+/// The credential-resolved record (issue #357): a run whose credential
+/// resolved through the ambient environment default. The span ingests
+/// with the resolution's kind and non-sensitive identifier only — the
+/// secret value is never a field of the record, and a `secret`-shaped
+/// key in the record is redacted at ingest like every other record.
+#[test]
+fn a_credential_resolved_record_ingests_with_its_source_and_never_a_secret() {
+    let span = convert(json!({
+        "ts": "2026-12-13T10:30:00+00:00",
+        "kind": "credential_resolved",
+        "repo": "masoudghanbarii/spiral",
+        "issue": 357,
+        "run_id": 11,
+        "source_kind": "environment_default",
+        "identifier": "ambient",
+    }))
+    .expect("converts")
+    .expect("not blank");
+
+    assert_eq!(span.kind, "credential_resolved");
+    assert_eq!(
+        span.stage,
+        Stage::Build,
+        "an in-run credential record is a build record"
+    );
+    assert_eq!(
+        span.item,
+        Some(ItemRef::parse("masoudghanbarii/spiral#357").unwrap())
+    );
+    assert_eq!(span.run, Some(11));
+    // The resolution's kind and identifier survive; the value never does.
+    assert_eq!(
+        span.attrs.get("source_kind").and_then(Value::as_str),
+        Some("environment_default")
+    );
+    assert_eq!(
+        span.attrs.get("identifier").and_then(Value::as_str),
+        Some("ambient")
+    );
+    // The redaction discipline: a `secret` key at any depth is gone, so
+    // even a malformed record that tried to carry one drops it.
+    let tainted = convert(json!({
+        "ts": "2026-12-13T10:30:00+00:00",
+        "kind": "credential_resolved",
+        "repo": "masoudghanbarii/spiral",
+        "issue": 357,
+        "run_id": 11,
+        "source_kind": "saved_secret",
+        "identifier": "secret-42",
+        "secret": "ghp_realtokenvalue",
+    }))
+    .expect("converts")
+    .expect("not blank");
+    assert!(tainted.attrs.get("secret").is_none());
+}
+
+/// The divergence-warning record (issue #357): the factory's
+/// `credential_binding` named one credential and the resolution picked
+/// another. The span ingests with both spellings — the binding's name
+/// and the resolved source kind — and no values.
+#[test]
+fn a_credential_divergence_warning_record_ingests_with_both_spellings() {
+    let span = convert(json!({
+        "ts": "2026-12-13T10:31:00+00:00",
+        "kind": "credential_divergence_warning",
+        "repo": "masoudghanbarii/spiral",
+        "issue": 357,
+        "run_id": 11,
+        "binding": "github-api",
+        "source_kind": "saved_secret",
+    }))
+    .expect("converts")
+    .expect("not blank");
+
+    assert_eq!(span.kind, "credential_divergence_warning");
+    assert_eq!(
+        span.stage,
+        Stage::Build,
+        "an in-run credential record is a build record"
+    );
+    assert_eq!(span.run, Some(11));
+    assert_eq!(
+        span.attrs.get("binding").and_then(Value::as_str),
+        Some("github-api")
+    );
+    assert_eq!(
+        span.attrs.get("source_kind").and_then(Value::as_str),
+        Some("saved_secret")
+    );
 }
 
 // ---------------------------------------------------------------------------

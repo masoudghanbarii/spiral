@@ -4486,3 +4486,120 @@ fn test_lifecycle_cancels_a_mid_turn_run() {
     );
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// -------------------------------------------- credential source (#357)
+
+/// The API carries the resolved credential source (issue #357): a run
+/// whose credential resolved from the environment default alone — the
+/// pre-#357 invisible case — shows `credential_source` on both the
+/// workitems card and the lifecycle's recent runs. The source is always
+/// shown: an ambient resolution reads no differently from a named one,
+/// and the secret value never rides the payload.
+#[test]
+fn test_workitems_and_lifecycle_carry_the_ambient_credential_source() {
+    let base = tmp_path("credential-source");
+    std::fs::create_dir_all(&base).unwrap();
+    let item = "masoudghanbarii/spiral#357";
+    // The daemon-log side: the run_started record carries the ambient
+    // credential source — the fold's run rows read it off the record.
+    let log_path = format!("{base}/daemon.jsonl");
+    let lines = [
+        serde_json::json!({"ts": "2026-12-15T09:00:00+00:00", "kind": "queued",
+            "event": "issues", "repo": "masoudghanbarii/spiral", "issue": 357,
+            "action": "opened", "delivery": "dl-357", "queue_size": 1})
+        .to_string(),
+        serde_json::json!({"ts": "2026-12-15T09:01:00+00:00", "kind": "run_started",
+            "run_id": 9, "repo": "masoudghanbarii/spiral", "issue": 357,
+            "event": "issues", "action": "opened",
+            "credential_source": "environment_default",
+            "models": ["llamacpp/q"],
+            "log": "/x/20261215T090100Z-run9-R-i357.log"})
+        .to_string(),
+    ];
+    std::fs::write(&log_path, lines.join("\n") + "\n").unwrap();
+
+    let home = format!("{base}/home");
+    {
+        // The trace-store side: the run's spans carry the same source,
+        // so the workitems card's fold reads it off the trace.
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&stage_span(
+                item,
+                Some(9),
+                "2026-12-15T09:00:00Z",
+                "queued",
+                Stage::Intake,
+                serde_json::json!({}),
+            ))
+            .unwrap();
+        store
+            .append(&stage_span(
+                item,
+                Some(9),
+                "2026-12-15T09:01:00Z",
+                "run_started",
+                Stage::Build,
+                serde_json::json!({"credential_source": "environment_default"}),
+            ))
+            .unwrap();
+    }
+
+    let mut options = make_options(Some(&log_path), None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The workitems card: the dedicated key, the machine spelling.
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let card = payload["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["item"] == serde_json::json!(item))
+        .cloned()
+        .expect("the item rides the board");
+    assert_eq!(
+        card["credential_source"],
+        serde_json::json!("environment_default"),
+        "the card's credential source: {card}"
+    );
+
+    // The lifecycle payload: the in-flight run's dedicated key, the
+    // same ambient source — never the secret value, never a shared
+    // field. (The run carries no exit, so it rides `in_flight` rather
+    // than `recent_runs` — the same row, same pass-through.)
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let run = payload["in_flight"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["run_id"] == serde_json::json!(9))
+        .cloned()
+        .expect("run 9 rides in_flight");
+    assert_eq!(
+        run["credential_source"],
+        serde_json::json!("environment_default"),
+        "the run's credential source: {run}"
+    );
+    // The ambient default is shown, never hidden: the key exists even
+    // though nothing overrode it.
+    assert!(
+        run.get("credential_source").is_some(),
+        "the source is always shown, even the ambient default: {run}"
+    );
+    // The secret never rides the payload — the card and the run row
+    // carry the kind, never a value.
+    let text = serde_json::to_string(&payload).unwrap();
+    assert!(
+        !text.contains("credential_secret") && !text.contains("GITHUB_TOKEN"),
+        "the payload carries the kind, never the secret: {text}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

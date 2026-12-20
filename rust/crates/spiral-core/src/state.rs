@@ -456,6 +456,18 @@ pub struct ItemView {
     /// it under the workspace-level default node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// The credential source the item's newest run resolved (issue
+    /// #357): `attrs.credential_source` of the newest `run_started` —
+    /// `run_override`, `saved_secret`, `connected_account` or
+    /// `environment_default`, the machine spellings the resolution
+    /// contract's kinds carry. The newest run wins: a later run's
+    /// resolution replaces the earlier one, so the card always names
+    /// the source the item's most recent run rode. `None` while no run
+    /// stamped one: a pre-#357 item serialises exactly as before — and
+    /// an ambient run stamps its resolution, so "no value" means a run
+    /// predates the contract, never a hidden default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_source: Option<String>,
     /// The task intent the item's newest fast-path resolution carried
     /// (issue #169): `attrs.intent` of the newest `fast_path_resolved`
     /// span — `health_check` or `informational`, the snake_case
@@ -676,6 +688,20 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         // unnamed default workspace).
         if let Some(workspace) = attr_str(&span.attrs, "workspace") {
             view.workspace = Some(workspace);
+        }
+
+        // The credential source (issue #357): the newest `run_started`
+        // stamps where its run's credential came from — `attrs.
+        // credential_source`, the machine spelling of the resolution's
+        // winning source kind. The newest run wins: a later run's
+        // resolution replaces the earlier one, so the card always names
+        // the source the item's most recent run rode. A stamp on any
+        // other kind is never read: the fold reads the run's own record,
+        // and an item with no stamped run simply carries none.
+        if span.kind == "run_started" {
+            if let Some(source) = attr_str(&span.attrs, "credential_source") {
+                view.credential_source = Some(source);
+            }
         }
 
         // The transition trace (issue #209): the state before this

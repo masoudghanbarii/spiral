@@ -94,8 +94,14 @@ return pill('warn','unknown');}
 // own origin. An unrecognised value renders no badge, never a wrong one.
 const RUN_TYPE_LABELS={schedule:'Scheduled',manual:'Manual',retry:'Retry',fallback:'Fallback'};
 function runTypeLabel(r){return RUN_TYPE_LABELS[String(r.run_type||'').toLowerCase()]||'';}
+// The credential source (issue #357): the source kind that funded the
+// run, always rendered when the run record carries one — the run's own
+// field is the only authority, null renders nothing.
+const CREDENTIAL_SOURCE_LABELS={run_override:'Run override',saved_secret:'Saved secret',connected_account:'Connected account',environment_default:'Environment default'};
+function credentialSourceLabel(r){return CREDENTIAL_SOURCE_LABELS[String(r.credential_source||'').toLowerCase()]||'';}
 function timeline(r){const parts=[];
 const rt=runTypeLabel(r);if(rt)parts.push(pill('',rt));
+const cs=credentialSourceLabel(r);if(cs)parts.push(pill('',cs));
 if(r.seen_iso)parts.push('seen '+shortIso(r.seen_iso));
 if(r.queued_iso)parts.push('queued'+(r.queue_position!=null?' #'+esc(r.queue_position):'')+' '+shortIso(r.queued_iso));
 if(r.started_iso)parts.push('<b>started</b> '+shortIso(r.started_iso));

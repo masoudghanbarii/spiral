@@ -922,6 +922,12 @@ reviewers = []
 # test helpers and the tokenized fold sites' test fixtures, captured
 # with `verify quality capture --root .. --allow-raise`; every other
 # limit is untouched.
+# Ratchet (#357): panicking_calls 5554 -> 5612 for the credential
+# source visibility pass — the resolution module and its contract
+# tests, the credential span builders and ingest tests, the runner's
+# resolution wiring, the API/dashboard tests seeding both payload
+# surfaces and their fixtures, captured with `verify quality capture
+# --root . --allow-raise`; every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -930,7 +936,7 @@ limit = 63
 since = "2026-12-20T02:53:01Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5554
+limit = 5612
 since = "2026-12-20T02:53:01Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

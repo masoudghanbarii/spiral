@@ -124,8 +124,39 @@ fn the_run_detail_badge_reads_the_dedicated_discriminator_only() {
     );
 }
 
-// ------------------------------------------------- the 404 terminal
+/// The credential-source pill (issue #357): the dashboard's run detail
+/// reads the dedicated `credential_source` key — never a shared field —
+/// and its labels are the four source kinds the resolution contract
+/// defines, spelled exactly as `CredentialSourceKind::as_str()` emits
+/// them. A run carrying no `credential_source` renders no pill.
+#[test]
+fn the_credential_source_pill_reads_the_dedicated_key_only() {
+    assert!(
+        PAGE.contains("function credentialSourceLabel(r){return CREDENTIAL_SOURCE_LABELS[String(r.credential_source||'').toLowerCase()]||'';}"),
+        "the pill resolves from the dedicated credential_source key alone"
+    );
+    // The four kinds are the resolution vocabulary's, in the machine
+    // spellings the trace's attribute carries.
+    for (machine, label) in [
+        ("run_override", "Run override"),
+        ("saved_secret", "Saved secret"),
+        ("connected_account", "Connected account"),
+        ("environment_default", "Environment default"),
+    ] {
+        let needle = format!("{machine}:'{}'", label);
+        assert!(
+            PAGE.contains(&needle),
+            "the page's label for {machine} must be {label}: {needle}"
+        );
+    }
+    // The pill rides the run's timeline, next to the run-type pill.
+    assert!(
+        PAGE.contains("const cs=credentialSourceLabel(r);if(cs)parts.push(pill('',cs));"),
+        "the credential-source pill rides the run's timeline"
+    );
+}
 
+// ------------------------------------------------- the 404 terminal
 /// The poll's 404 is terminal (issue #289): the response is answered
 /// the moment it arrives — no backoff wait, no rescheduled retry — and
 /// the not-found indication renders with alert semantics.
