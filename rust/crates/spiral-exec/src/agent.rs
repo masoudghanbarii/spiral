@@ -15,7 +15,11 @@
 
 use crate::github::wait_for;
 use serde_json::Value;
+use spiral_core::governance::DiffSummary;
+use spiral_test_timing::WallClock;
+use std::collections::BTreeMap;
 use std::io::{Read, Seek};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -97,7 +101,7 @@ pub struct AgentExit {
 /// not carry (issue #41): the run's identity for the agent's
 /// environment and the transcript. The runner loop sets it before each
 /// job through [`AgentRunner::set_builder_context`].
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuilderContext {
     /// The runner's run serial (1-based; the loop owns the counter).
     pub run: u64,
@@ -131,6 +135,69 @@ pub struct BuilderContext {
     /// keeps the env var unset — an envelope that could not be written
     /// is never a placeholder path.
     pub context_file: Option<String>,
+    /// The run's commit attribution env (issue #203): the author the
+    /// `[commit_attribution]` policy resolved the owner to, the
+    /// optional committer pair and the optional co-authored-by
+    /// trailer — `builder_env` maps them onto
+    /// `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL`,
+    /// `GIT_COMMITTER_NAME`/`GIT_COMMITTER_EMAIL` and
+    /// `SPIRAL_ATTRIBUTION_TRAILER`. `None` is the pre-#203 shape: no
+    /// identity env at all, the machine's git config as before.
+    pub attribution: Option<spiral_core::commit_attribution::CommitEnv>,
+    /// The run's base committer pair (issue #291), when the resolved
+    /// identity spells one distinct from its author: the builder
+    /// child's `GIT_COMMITTER_NAME`/`GIT_COMMITTER_EMAIL` — the
+    /// variant a worktree-local git config cannot spell (its
+    /// `user.*` keys name the author). The author pair and the
+    /// committer default live in the worktree config, written before
+    /// this context ever rides. `None` keeps the env unset — the
+    /// config's author pair is the committer's too.
+    pub identity_committer: Option<(String, String)>,
+    /// The run's one-command wall-clock deadline in seconds (issue
+    /// #285), from the factory `[budgets]` `command_deadline_seconds`
+    /// (already clamped to the attempt ceiling at the use site). The
+    /// agent reads it through `SPIRAL_COMMAND_TIMEOUT_SECONDS` so its
+    /// own `timeout` wraps agree with the guard's contract.
+    pub command_deadline_seconds: u64,
+}
+
+/// A context without the loop's values is still complete: every field
+/// an identity carries its zero or empty value — except the command
+/// deadline (issue #285), whose default is the guard's, because a
+/// zero-second deadline is not "immediate", it is a configuration
+/// error never shipped by accident.
+impl Default for BuilderContext {
+    fn default() -> Self {
+        BuilderContext {
+            run: 0,
+            repo: String::new(),
+            issue: 0,
+            event: String::new(),
+            action: String::new(),
+            log: String::new(),
+            marker: String::new(),
+            issue_url: None,
+            labels: Vec::new(),
+            context_file: None,
+            attribution: None,
+            identity_committer: None,
+            command_deadline_seconds: spiral_core::cmd_safety::DEFAULT_COMMAND_DEADLINE_SECS,
+        }
+    }
+}
+
+/// The step's resolved tuning (issue #213) one builder invocation
+/// carries as explicit parameters — never env vars and never settings
+/// files in the run's private home: `effort` is the applied
+/// reasoning-effort level's name (the catalog-proven one, `None` when
+/// none applies) and `advisor` the step's resolved advisor-model
+/// identifier. Every harness implementation maps them onto its own
+/// invocation surface; a value the surface cannot carry is the
+/// implementation's honesty to record, never to drop silently.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StepTuning<'a> {
+    pub effort: Option<&'a str>,
+    pub advisor: Option<&'a str>,
 }
 
 /// One agent model behind a trait (issue #29): the prompt in, the
@@ -149,6 +216,10 @@ pub trait AgentRunner {
     /// isolated worktree `worktree`, with the agent's own environment;
     /// the outcome is [`AgentExit`] whatever the code. Only a spawn
     /// failure errs.
+    ///
+    /// The resolved step tuning rides in [`StepTuning`] — one explicit
+    /// parameter per invocation, so a harness switch or a fallback
+    /// chain carries the same pair with it.
     fn run_build(
         &self,
         repo_dir: &std::path::Path,
@@ -156,6 +227,7 @@ pub trait AgentRunner {
         model: &str,
         prompt: &str,
         timeout_s: u64,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError>;
 
     /// The builder run's context — the run's identity and transcript —
@@ -173,6 +245,104 @@ pub trait AgentRunner {
     /// and the gate fails open: a run is never failed for a worktree
     /// its reader could not see. The default: never readable.
     fn worktree_commit_count(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<u64> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The run's base identity edge (issue #291): write the resolved
+    /// identity into the checkout's git config before the builder
+    /// spawns (`git config --local user.name`/`user.email` — the pair
+    /// every worktree of that checkout's commits reads: the author
+    /// pair, and the committer default where the block names no
+    /// distinct committer). A distinct committer pair does not fit the
+    /// config's `user.*` keys; it rides the child's `GIT_COMMITTER_*`
+    /// env off the [`BuilderContext`] instead. The default is the
+    /// unwired edge — the error the resolution's fail-closed posture
+    /// reports (a run whose configured identity could not be written
+    /// is denied, never left to an ambient commit).
+    fn write_worktree_identity(
+        &self,
+        repo_dir: &std::path::Path,
+        identity: &spiral_core::git_identity::GitIdentity,
+    ) -> Result<(), String> {
+        let _ = identity;
+        Err(format!(
+            "the agent runner's identity edge is unwired (repo_dir {})",
+            repo_dir.display()
+        ))
+    }
+
+    /// The commit-attribution step's read (issue #203): every commit
+    /// the run's worktree branches hold beyond the checkout's base,
+    /// each as the raw git metadata spells it — author name, author
+    /// email, committer email. The same branch walk
+    /// [`AgentRunner::worktree_commit_count`] makes; `None` when the
+    /// read fails (no worktree, no git) and the step fails open — a
+    /// run is never failed for commits its reader could not see, the
+    /// record rides the observed span instead. The default: never
+    /// readable.
+    fn worktree_commit_authors(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<Vec<spiral_core::commit_attribution::CommitAuthor>> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The five measures of the run's worktree diff (issue #180): the
+    /// file count, the added/removed lines, the new type declarations
+    /// and the net deleted test assertions — the anti-churn gate's
+    /// `DiffSummary`, read from git (`diff --numstat` for the counts,
+    /// a bounded `-U0` patch scan for the declarations and asserts).
+    /// `None` when the diff cannot be read — no worktree, no branches,
+    /// git missing — and the gate fails open: a run is never failed
+    /// for a worktree its reader could not see. The default: never
+    /// readable.
+    fn worktree_diff_summary(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<DiffSummary> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The per-path measure of the run's worktree diff (issue #243):
+    /// one [`ChangeRow`] per numstat row, added and deleted lines kept
+    /// apart — the diff-size guardrail's input, the paths and the
+    /// counts its count and its top-contributor read both come from.
+    /// `None` when the diff cannot be read — no worktree, no branches,
+    /// git missing — and the gate fails open, the same fail-open every
+    /// gate carries. The default: never readable.
+    fn worktree_numstat(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The run's primary worktree checkout on disk (issue #231): the
+    /// directory `git worktree list` names for the branch
+    /// `opencode/<worktree>` — the delivery playbook's format check
+    /// walks it, untracked files included. `None` when no worktree
+    /// carries the branch (or git could not say) — the step fails
+    /// open, the run is never failed for a checkout its reader could
+    /// not see. The default: never readable.
+    fn worktree_path(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<PathBuf> {
+        let _ = (repo_dir, worktree);
+        None
+    }
+
+    /// The run's worktree branch's head SHA (issue #231): what the
+    /// build's commits sit at, as `rev-parse` names the branch — the
+    /// SHA the recorded step outcomes stamp, so the delivery gate
+    /// scoped to a head SHA reads only this cycle's outcomes. `None`
+    /// when the branch cannot be read — fail open, as the gates do.
+    /// The default: never readable.
+    fn worktree_head_sha(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<String> {
         let _ = (repo_dir, worktree);
         None
     }
@@ -268,6 +438,44 @@ impl OpenCodeRunner {
 }
 
 impl AgentRunner for OpenCodeRunner {
+    /// The run's primary worktree checkout on disk (issue #231): the
+    /// directory `git worktree list` names for the branch
+    /// `opencode/<worktree>` — the delivery playbook's format check
+    /// walks it, untracked files included. The literal branch first;
+    /// a collision variant's checkout answers only when the literal
+    /// one has none. `None` fails the step open.
+    fn worktree_path(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<PathBuf> {
+        for branch in [
+            format!("refs/heads/opencode/{worktree}"),
+            self.worktree_branch(repo_dir, worktree)?,
+        ] {
+            for (path, listed) in Self::git_worktrees(repo_dir) {
+                if listed.as_deref() == Some(branch.as_str()) {
+                    return Some(PathBuf::from(path));
+                }
+            }
+        }
+        None
+    }
+
+    /// The run's worktree branch's head SHA (issue #231): what the
+    /// build's commits sit at, as `rev-parse` names the branch — the
+    /// SHA the recorded step outcomes stamp, so the delivery gate
+    /// scoped to a head SHA reads only this cycle's outcomes. `None`
+    /// when the branch cannot be read; fail open, as the gates do.
+    fn worktree_head_sha(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<String> {
+        let branch = self.worktree_branch(repo_dir, worktree)?;
+        let output = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", &branch])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (sha.len() == 40).then_some(sha)
+    }
+
     fn complete(&self, prompt: &str, model: &str, timeout_s: u64) -> Result<String, AgentError> {
         // A new empty temporary directory: the agent has no repository
         // and nothing to write over (issue #29).
@@ -313,7 +521,9 @@ impl AgentRunner for OpenCodeRunner {
         model: &str,
         prompt: &str,
         timeout_s: u64,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError> {
+        let StepTuning { effort, advisor } = tuning;
         let context = self.builder_context()?;
         // The transcript everything the child says lands in: the run log
         // under `<home>/runs`, the name the loop computed for its spans.
@@ -332,24 +542,63 @@ impl AgentRunner for OpenCodeRunner {
         use std::io::Write;
         writeln!(
             log,
-            "# run {} repo {} issue #{} event {} action {} model {}",
-            context.run, context.repo, context.issue, context.event, context.action, model
+            "# run {} repo {} issue #{} event {} action {} model {} effort {} advisor {}",
+            context.run,
+            context.repo,
+            context.issue,
+            context.event,
+            context.action,
+            model,
+            effort.unwrap_or("default"),
+            advisor.unwrap_or("none")
         )
         .map_err(|e| AgentError::Spawn(e.to_string()))?;
 
         // The daemon's builder command, `--auto` and an isolated
         // worktree; the prompt is the last argument. An empty chain
         // entry runs the builder's default model (no `-m`).
+        //
+        // The effort knob (issue #213): the step's applied level rides
+        // the `-m` argument as the harness's documented variant suffix
+        // (`provider/model#variant`) — an explicit parameter of the
+        // invocation line, not an env variable and never a settings
+        // file in the run's private home. Only a catalog-proven level
+        // arrives here (the runner's enforcement downgrades what the
+        // model cannot prove), and an empty chain entry — the builder's
+        // default model — carries no `-m` at all, so no level can ride
+        // it either. A harness that grew a dedicated effort flag would
+        // swap this spelling in one place.
+        let tuned_model = match effort {
+            Some(level) if !model.is_empty() => format!("{model}#{level}"),
+            _ => model.to_string(),
+        };
+        // The advisor model (issue #213) rides the prompt — the
+        // invocation's last argument — as an explicit directive the
+        // same command line carries: no env var, no settings file in
+        // the run's home, and the value survives a harness switch the
+        // way the effort parameter does, because the runner passes
+        // both on every attempt from the pipeline definition alone.
+        // (opencode carries no dedicated advisor flag today; when one
+        // appears, this spelling swaps for it in one place.)
+        let tuned_prompt = match advisor {
+            Some(id) => format!(
+                "{prompt}\n\nAdvisor model (the pipeline definition \
+                 named it for this step): `{id}`. Where the task calls \
+                 for a second opinion, consult it before committing a \
+                 change of direction."
+            ),
+            None => prompt.to_string(),
+        };
         let mut cmd = Command::new(&self.binary);
         cmd.args(["run", "--auto", "--archived", "--format", "json"])
             .arg("--worktree")
             .arg(worktree)
             .arg("--title")
             .arg(format!("agent {} #{}", context.repo, context.issue));
-        if !model.is_empty() {
-            cmd.arg("-m").arg(model);
+        if !tuned_model.is_empty() {
+            cmd.arg("-m").arg(&tuned_model);
         }
-        cmd.arg(prompt)
+        cmd.arg(tuned_prompt)
             .current_dir(repo_dir)
             .stdin(Stdio::null())
             .stdout(
@@ -383,7 +632,7 @@ impl AgentRunner for OpenCodeRunner {
                 let finished = wait_for(
                     Duration::from_secs(timeout_s),
                     &mut || child.try_wait().map(|status| status.is_some()),
-                    &mut |step| std::thread::sleep(step),
+                    &mut WallClock::new(),
                 )
                 .map_err(|e| AgentError::Spawn(e.to_string()))?;
                 if !finished {
@@ -445,6 +694,14 @@ impl AgentRunner for OpenCodeRunner {
         }
     }
 
+    fn write_worktree_identity(
+        &self,
+        repo_dir: &std::path::Path,
+        identity: &spiral_core::git_identity::GitIdentity,
+    ) -> Result<(), String> {
+        write_local_identity(repo_dir, identity)
+    }
+
     fn worktree_commit_count(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<u64> {
         // The base: what the checkout sits on now — the run's worktrees
         // forked from it. A checkout without commits (an unborn branch
@@ -481,6 +738,366 @@ impl AgentRunner for OpenCodeRunner {
         }
         Some(total)
     }
+
+    /// The run's observed commit identities (issue #203): per worktree
+    /// branch — the collision variants included — the commits beyond
+    /// the checkout's base with their raw git metadata (`git log`
+    /// `%an%x09%ae%x09%cn%x09%ce`), oldest first, the branch walk the
+    /// commit count makes. `None` on an unreadable piece: the
+    /// attribution step fails open, the same shape every gate's
+    /// unmeasured worktree takes.
+    fn worktree_commit_authors(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<Vec<spiral_core::commit_attribution::CommitAuthor>> {
+        let base = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
+        let branches = self.worktree_branches(repo_dir, worktree);
+        if branches.is_empty() {
+            // No worktree branch at all: the builder produced nothing.
+            return Some(Vec::new());
+        }
+        let mut authors = Vec::new();
+        for branch in branches {
+            let output = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "log",
+                    "--format=%an%x09%ae%x09%cn%x09%ce",
+                    &format!("{base}..{branch}"),
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let mut cells = line.splitn(4, '\t');
+                let author_name = cells.next()?;
+                let author_email = cells.next()?;
+                // The committer's name rides column three; the
+                // identity the record and the allowed set speak is
+                // only its email (column four). All four cells are
+                // consumed, so a row missing any is the malformed
+                // read the comment below admits.
+                let _committer_name = cells.next()?;
+                let committer_email = cells.next()?;
+                if author_name.trim().is_empty() || author_email.trim().is_empty() {
+                    // A malformed row is never a parse: the read is
+                    // honest about not reading.
+                    return None;
+                }
+                authors.push(spiral_core::commit_attribution::CommitAuthor::new(
+                    author_name,
+                    author_email,
+                    committer_email,
+                ));
+            }
+        }
+        Some(authors)
+    }
+
+    /// The run's measured diff (issue #180): per worktree branch — the
+    /// collision variants included, every branch counts its lines —
+    /// the numstat read gives the file and line counts, and a bounded
+    /// `-U0` patch scan the new type declarations and the net deleted
+    /// test assertions. The scan runs only while the summed totals sit
+    /// under the gate's megadiff ceiling: a branch whose totals alone
+    /// already decide `megadiff` never gets its huge patch read. Any
+    /// unreadable piece (no git, no branch, no parse) is `None` — the
+    /// gate fails open.
+    fn worktree_diff_summary(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<DiffSummary> {
+        let base = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
+        let branches = self.worktree_branches(repo_dir, worktree);
+        if branches.is_empty() {
+            // No worktree branch: an empty diff. The empty-run gate
+            // (issue #177) owns this shape; the anti-churn gate never
+            // sees it in a real run.
+            return Some(DiffSummary::default());
+        }
+        let mut summary = DiffSummary::default();
+        let mut added_asserts = 0_u64;
+        for branch in branches {
+            // The padding windows begin fresh per branch: a branch's
+            // last test never reaches into the next branch's patch.
+            let mut pending_window: Option<(u64, bool)> = None;
+            let mut branch_padding = 0_u64;
+            let numstat = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "diff",
+                    "--numstat",
+                    &format!("{base}..{branch}"),
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            for line in String::from_utf8_lossy(&numstat.stdout).lines() {
+                let mut columns = line.splitn(3, '\t');
+                let added = columns.next().unwrap_or("-");
+                let removed = columns.next().unwrap_or("-");
+                // A tab in the path's tail belongs to the name; the
+                // counts are the first two cells. A binary file reads
+                // `-` in both: it counts as a file, never lines.
+                match (added.parse::<u64>(), removed.parse::<u64>()) {
+                    (Ok(added), Ok(removed)) => {
+                        summary.files_changed += 1;
+                        summary.lines_added += added;
+                        summary.lines_removed += removed;
+                    }
+                    _ => summary.files_changed += 1,
+                }
+            }
+            // The patch scan, bounded: a branch whose summed totals
+            // already exceed the megadiff ceiling is decided by its
+            // counts alone — `megadiff` — and its huge patch is never
+            // read.
+            if summary.lines_changed() > spiral_core::governance::MAX_LINES_CHANGED {
+                continue;
+            }
+            let patch = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "diff",
+                    "-U0",
+                    &format!("{base}..{branch}"),
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            for line in String::from_utf8_lossy(&patch.stdout).lines() {
+                // The `-U0` headers (`+++ <path>` / `--- <path>`) are
+                // never content; a source line that begins with three
+                // markers and a space is misread rather than parsed —
+                // the heuristic's documented edge. Each file's header
+                // also closes the padding window: a test body never
+                // reaches across a file.
+                if line.starts_with("+++ ") || line == "+++" {
+                    flush_padding_window(&mut pending_window, &mut branch_padding);
+                    continue;
+                }
+                if line.starts_with("--- ") || line == "---" {
+                    flush_padding_window(&mut pending_window, &mut branch_padding);
+                    continue;
+                }
+                if line.starts_with("diff --git ") {
+                    flush_padding_window(&mut pending_window, &mut branch_padding);
+                    continue;
+                }
+                if let Some(rest) = line.strip_prefix('+') {
+                    // An added line: the declaration scan, and the
+                    // assert twin that offsets its own removal — a
+                    // moved test counts in both directions. The
+                    // padding scan opens a window on a test body's
+                    // first line and counts the window out unless a
+                    // behavior check lands inside it.
+                    if carried_test_assertion(rest) {
+                        added_asserts += 1;
+                    }
+                    if starts_test_definition(rest) {
+                        flush_padding_window(&mut pending_window, &mut branch_padding);
+                        pending_window = Some((1, carries_behavior_check(rest)));
+                    } else if let Some((lines, asserted)) = pending_window.as_mut() {
+                        *lines += 1;
+                        if carries_behavior_check(rest) {
+                            *asserted = true;
+                        }
+                        if *lines >= PADDING_WINDOW_LINES {
+                            flush_padding_window(&mut pending_window, &mut branch_padding);
+                        }
+                    }
+                    let text = rest.trim();
+                    let stripped = text.strip_prefix("pub ").unwrap_or(text);
+                    if starts_type_declaration(stripped) {
+                        summary.new_types += 1;
+                    }
+                } else if let Some(rest) = line.strip_prefix('-') {
+                    // A removed line: the coverage the diff took
+                    // away, counted down again above when the diff
+                    // moved the assert instead of deleting it.
+                    if carried_test_assertion(rest) {
+                        summary.removed_asserts += 1;
+                    }
+                }
+            }
+            // The patch is over: the last window counts as any other.
+            flush_padding_window(&mut pending_window, &mut branch_padding);
+            summary.padding_tests += branch_padding;
+        }
+        // A moved test's `#[test]` twin offsets its removal — only the
+        // net deletions are the coverage the diff took away.
+        summary.removed_asserts = summary.removed_asserts.saturating_sub(added_asserts);
+        Some(summary)
+    }
+
+    /// The run's per-path diff measure (issue #243): per worktree
+    /// branch — the collision variants included, every branch counts —
+    /// the `git diff --numstat` rows, merged additively per path the
+    /// way the commit count and the anti-churn summary merge. A
+    /// binary row (`-` in both counts) merges too, measuring `0/0` —
+    /// it counts a changed file, never lines. Any unreadable piece
+    /// (no git, no branch list, a failed read) is `None` — the gate
+    /// fails open.
+    fn worktree_numstat(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
+        let base = Command::new("git")
+            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
+        let branches = self.worktree_branches(repo_dir, worktree);
+        if branches.is_empty() {
+            // No worktree branch at all: the builder produced nothing —
+            // an empty changeset, no rows.
+            return Some(Vec::new());
+        }
+        let mut rows: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        for branch in branches {
+            let numstat = Command::new("git")
+                .args([
+                    "-C",
+                    &repo_dir.to_string_lossy(),
+                    "diff",
+                    "--numstat",
+                    &format!("{base}..{branch}"),
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            for line in String::from_utf8_lossy(&numstat.stdout).lines() {
+                // The numstat columns: `added`, `removed`, then the
+                // path (a tab in the path's tail belongs to the name;
+                // the counts are the first two cells). A binary file
+                // reads `-` in both counts: it merges too, measuring
+                // `0/0` — a changed file, never lines.
+                let mut columns = line.splitn(3, '\t');
+                let added = columns.next().unwrap_or("");
+                let removed = columns.next().unwrap_or("");
+                let path = columns.next().unwrap_or("").trim_end_matches('\r');
+                if path.is_empty() {
+                    // A pathless row carries nothing — never read.
+                    continue;
+                }
+                let entry = rows.entry(path.to_string()).or_insert((0, 0));
+                entry.0 += added.parse::<u64>().unwrap_or(0);
+                entry.1 += removed.parse::<u64>().unwrap_or(0);
+            }
+        }
+        Some(
+            rows.into_iter()
+                .map(
+                    |(path, (added, deleted))| spiral_core::diff_guard::ChangeRow {
+                        path,
+                        added,
+                        deleted,
+                    },
+                )
+                .collect(),
+        )
+    }
+}
+
+/// Whether one source line declares a new type (issue #180): the
+/// `struct`/`enum`/`trait`/`type` keywords at line start in
+/// definition position — a leading `pub ` already stripped by the
+/// caller. A line that merely uses a type never declares one; the
+/// heuristic the anti-churn gate's speculative rule reads.
+fn starts_type_declaration(text: &str) -> bool {
+    ["struct ", "enum ", "trait ", "type "]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
+
+/// Whether one source line opens a test body (issue #180, handoff 4):
+/// the test definitions the coverage-padding scan tracks — Rust's
+/// `#[test]` attributes and `test_*` functions, Python's `test_*`,
+/// Go's `TestXxx`. Helpers and non-test types never open one.
+fn starts_test_definition(text: &str) -> bool {
+    let text = text.trim().trim_start_matches("pub ").trim_start();
+    [
+        "#[test]",
+        "#[tokio::test]",
+        "fn test_",
+        "def test_",
+        "func Test",
+    ]
+    .iter()
+    .any(|needle| text.starts_with(needle))
+}
+
+/// Whether one source line carries a behavior check (issue #180,
+/// handoff 4): the assertion macros the padding scan reads as
+/// evidence a test verifies something. Deliberately narrower than
+/// [`carried_test_assertion`] — a `#[test]` attribute is a
+/// definition, not a verification — so a test that owns its
+/// attribute but asserts on nothing still reads as padding.
+fn carries_behavior_check(text: &str) -> bool {
+    [
+        "assert!",
+        "assert_eq!",
+        "assert_ne!",
+        "assert_matches!",
+        "assert(",
+        "assert_raises",
+        "assertRaises",
+        "panic!",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+/// The padding window a new test body gets to prove itself in
+/// (issue #180, handoff 4): a test whose first this-many added lines
+/// carry no behavior check is padding — a test written to satisfy a
+/// coverage number, not to verify behavior.
+const PADDING_WINDOW_LINES: u64 = 8;
+
+/// The padding window's flush (issue #180, handoff 4): an unasserted
+/// window counts one padded test, then the slot closes whether it
+/// counted or not.
+fn flush_padding_window(window: &mut Option<(u64, bool)>, padding: &mut u64) {
+    if let Some((_, asserted)) = window.take() {
+        if !asserted {
+            *padding += 1;
+        }
+    }
+}
+
+/// Whether one source line carries a test assertion or test
+/// scaffolding (issue #180): the assertion macros, the panics and the
+/// `#[test]` attributes — the coverage a run may not take away. The
+/// diff's net over moved-and-deleted lines is what the gate reads.
+fn carried_test_assertion(text: &str) -> bool {
+    [
+        "assert!",
+        "assert_eq!",
+        "assert_ne!",
+        "assert_matches!",
+        "panic!",
+        "#[test]",
+        "#[tokio::test]",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 impl OpenCodeRunner {
@@ -526,16 +1143,68 @@ impl OpenCodeRunner {
             .map(str::to_string)
             .collect()
     }
+
+    /// The run's worktree branch, git's full `refs/heads/` form: the
+    /// literal `opencode/<worktree>` when it exists, else the
+    /// lexicographically last collision variant — the run's work is
+    /// whichever branch the attempts left, and a named one beats an
+    /// unnamed doubt.
+    fn worktree_branch(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<String> {
+        let mut branches = self.worktree_branches(repo_dir, worktree);
+        branches.sort();
+        branches.pop()
+    }
+
+    /// `git worktree list --porcelain`'s blocks, one `(path, branch)`
+    /// pair per detached-or-not worktree; an unreadable list is an
+    /// empty one — the reader fails open.
+    fn git_worktrees(repo_dir: &std::path::Path) -> Vec<(String, Option<String>)> {
+        let Ok(output) = Command::new("git")
+            .args([
+                "-C",
+                &repo_dir.to_string_lossy(),
+                "worktree",
+                "list",
+                "--porcelain",
+            ])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        let mut blocks: Vec<(String, Option<String>)> = Vec::new();
+        let mut current: Option<(String, Option<String>)> = None;
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                if let Some(finished) = current.take() {
+                    blocks.push(finished);
+                }
+                current = Some((path.trim().to_string(), None));
+            } else if let Some(branch) = line.strip_prefix("branch ") {
+                if let Some(entry) = current.as_mut() {
+                    entry.1 = Some(branch.trim().to_string());
+                }
+            }
+        }
+        if let Some(finished) = current.take() {
+            blocks.push(finished);
+        }
+        blocks
+    }
 }
 
 /// The child's environment (issue #41): the run's identity the agent's
 /// `spiral report` needs (`SPIRAL_RUN_ID`, `SPIRAL_MODEL`,
-/// `SPIRAL_REPO`), the home (`SPIRAL_HOME`) and the marker
-/// (`SPIRAL_MARKER`); the origin's external issue URL and labels ride
-/// as `SPIRAL_ISSUE_URL` and `SPIRAL_ISSUE_LABELS` when the queued
-/// event carried them (issue #121) — unset otherwise, never a
-/// placeholder. `PATH` gains the binary's directory first, so a
-/// `local.toml` `opencode_path` can bring its own tools.
+/// `SPIRAL_REPO`), the home (`SPIRAL_HOME`), the marker
+/// (`SPIRAL_MARKER`) and the command deadline
+/// (`SPIRAL_COMMAND_TIMEOUT_SECONDS`, issue #285); the origin's
+/// external issue URL and labels ride as `SPIRAL_ISSUE_URL` and
+/// `SPIRAL_ISSUE_LABELS` when the queued event carried them (issue
+/// #121) — unset otherwise, never a placeholder. `PATH` gains the
+/// binary's directory first, so a `local.toml` `opencode_path` can
+/// bring its own tools.
 fn builder_env(
     cmd: &mut Command,
     model: &str,
@@ -547,7 +1216,14 @@ fn builder_env(
         .env("SPIRAL_MODEL", model)
         .env("SPIRAL_REPO", &context.repo)
         .env("SPIRAL_HOME", home)
-        .env("SPIRAL_MARKER", &context.marker);
+        .env("SPIRAL_MARKER", &context.marker)
+        // The one-command deadline the guard enforces (issue #285) — so
+        // the agent's own `timeout` wraps and the run's contract agree
+        // on one number, the factory's.
+        .env(
+            "SPIRAL_COMMAND_TIMEOUT_SECONDS",
+            context.command_deadline_seconds.to_string(),
+        );
     if let Some(url) = context
         .issue_url
         .as_deref()
@@ -568,6 +1244,33 @@ fn builder_env(
     {
         cmd.env("SPIRAL_AGENT_CONTEXT_FILE", path);
     }
+    // The run's base committer pair (issue #291): the identity variant
+    // the worktree's local git config cannot spell — a committer
+    // distinct from the author rides the env every `git commit` in the
+    // worktree reads. Set ahead of the attribution's env (issue #203):
+    // the run's explicit authorship policy overrides the base identity
+    // where both name the same variable.
+    if let Some((name, email)) = &context.identity_committer {
+        cmd.env("GIT_COMMITTER_NAME", name)
+            .env("GIT_COMMITTER_EMAIL", email);
+    }
+    // The commit attribution (issue #203): the identity env one
+    // `git commit` in the worktree reads — the author the policy
+    // resolved, the optional committer pair (unset keeps the
+    // machine's own git config as the committer) and the optional
+    // co-authored-by trailer the builder appends to its messages.
+    // None rides nothing: the pre-#203 shape, exactly.
+    if let Some(env) = &context.attribution {
+        cmd.env("GIT_AUTHOR_NAME", &env.author_name)
+            .env("GIT_AUTHOR_EMAIL", &env.author_email);
+        if let (Some(name), Some(email)) = (&env.committer_name, &env.committer_email) {
+            cmd.env("GIT_COMMITTER_NAME", name)
+                .env("GIT_COMMITTER_EMAIL", email);
+        }
+        if let Some(trailer) = &env.trailer {
+            cmd.env("SPIRAL_ATTRIBUTION_TRAILER", trailer);
+        }
+    }
     if let Some(dir) = std::path::Path::new(binary).parent() {
         if !dir.as_os_str().is_empty() && binary.contains(std::path::MAIN_SEPARATOR) {
             if let Some(path) = std::env::var_os("PATH") {
@@ -578,6 +1281,43 @@ fn builder_env(
             }
         }
     }
+}
+
+/// The identity write the edge performs (issue #291): `git config
+/// --local user.name`/`user.email` on the checkout — the pair every
+/// worktree of that checkout's commits reads, the author pair, and the
+/// committer's too wherever the block names no distinct committer
+/// (a distinct committer rides the child's `GIT_COMMITTER_*` env off
+/// the [`BuilderContext`]). Both keys before the builder spawns; the
+/// first failure is the caller's denial — never a half-set identity.
+fn write_local_identity(
+    repo_dir: &std::path::Path,
+    identity: &spiral_core::git_identity::GitIdentity,
+) -> Result<(), String> {
+    for (key, value) in [
+        ("user.name", identity.author_name.as_str()),
+        ("user.email", identity.author_email.as_str()),
+    ] {
+        let outcome = Command::new("git")
+            .args([
+                "-C",
+                &repo_dir.to_string_lossy(),
+                "config",
+                "--local",
+                key,
+                value,
+            ])
+            .output()
+            .map_err(|e| format!("git config --local {key} spawned not: {e}"))?;
+        if !outcome.status.success() {
+            return Err(format!(
+                "git config --local {key} failed ({}): {}",
+                outcome.status,
+                String::from_utf8_lossy(&outcome.stderr).trim()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Kill the child's process group: `kill -TERM -<pid>` (or `-KILL`),
@@ -638,30 +1378,60 @@ fn session_from_log(log_path: &std::path::Path) -> Option<String> {
     None
 }
 
+/// The most one child pipe contributes to the capture (issue #255's
+/// run-infra hardening): the reader keeps this many *trailing* bytes —
+/// the answer and the error tail live at the end of a stream, the same
+/// tail-read shape as the serve log tails — instead of reading to the
+/// end unbounded. A transcript longer than this was already not a
+/// usable answer; the cap only stops it from costing memory too.
+const CHILD_OUTPUT_CAP: usize = 1024 * 1024;
+
+/// Read `pipe` to the end, keeping at most `cap` trailing bytes. The
+/// window slides half a cap at a time once the buffer is full, so the
+/// copying stays amortised-O(1) per byte even for a child writing
+/// gigabytes — no quadratic drain per chunk.
+fn read_capped<R: std::io::Read>(mut pipe: R, cap: usize) -> Vec<u8> {
+    let mut tail: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                tail.extend_from_slice(&chunk[..n]);
+                if tail.len() >= cap + cap / 2 {
+                    let keep_from = tail.len() - cap;
+                    tail.drain(..keep_from);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if tail.len() > cap {
+        let keep_from = tail.len() - cap;
+        tail.drain(..keep_from);
+    }
+    tail
+}
+
 /// Wait for the child, kill it at `timeout_s`, and read the answer.
 fn run_child(mut child: std::process::Child, timeout_s: u64) -> Result<String, AgentError> {
-    let mut stdout_pipe = child.stdout.take().expect("stdout is piped");
+    let stdout_pipe = child.stdout.take().expect("stdout is piped");
     let stderr_pipe = child.stderr.take().expect("stderr is piped");
-    // The stream is read to the end from its own thread: an answer longer
-    // than the pipe would otherwise block the wait loop.
-    let stdout_reader = std::thread::spawn(move || {
-        let mut buffer = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buffer);
-        buffer
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut pipe = stderr_pipe;
-        let mut buffer = Vec::new();
-        let _ = pipe.read_to_end(&mut buffer);
-        buffer
-    });
+    // The stream is drained from its own thread — an answer longer than
+    // the pipe would otherwise block the wait loop — but the capture
+    // itself is bounded (issue #255's run-infra hardening): the reader
+    // keeps at most [`CHILD_OUTPUT_CAP`] trailing bytes per pipe instead
+    // of the previous read-to-end, so a runaway child writing gigabytes
+    // cannot balloon the memory while the wait loop runs.
+    let stdout_reader = std::thread::spawn(move || read_capped(stdout_pipe, CHILD_OUTPUT_CAP));
+    let stderr_reader = std::thread::spawn(move || read_capped(stderr_pipe, CHILD_OUTPUT_CAP));
     let timeout = Duration::from_secs(timeout_s);
     let finished = wait_for(
         timeout,
         &mut || child.try_wait().map(|status| status.is_some()),
-        // The shipped path sleeps for real; the fake never gets here in
-        // tests (no test spawns a process).
-        &mut |step| std::thread::sleep(step),
+        // The shipped path drives the wall clock; the fake never gets
+        // here in tests (no test spawns a process).
+        &mut WallClock::new(),
     )
     .map_err(|e| AgentError::Spawn(e.to_string()))?;
     if !finished {
@@ -728,6 +1498,13 @@ pub struct BuilderCall {
     pub worktree: String,
     /// The enforced limit, in seconds.
     pub timeout_s: u64,
+    /// The resolved reasoning effort the step ran at (issue #213),
+    /// `None` when none was — the record of what the harness would
+    /// have been sent.
+    pub effort: Option<String>,
+    /// The resolved advisor model the step named (issue #213), `None`
+    /// when none was.
+    pub advisor: Option<String>,
 }
 
 /// The in-memory [`AgentRunner`] (ADR-0001 D2): the tests' fake. Answers
@@ -755,6 +1532,53 @@ pub struct FakeAgentRunner {
     /// The count `worktree_commit_count` answers with (issue #177);
     /// `None` is the unreadable worktree the gate fails open on.
     worktree_commits: Option<u64>,
+    /// The summary `worktree_diff_summary` answers with (issue #180);
+    /// `None` is the unreadable diff the gate fails open on.
+    diff_summary: Option<DiffSummary>,
+    /// The rows `worktree_numstat` answers with (issue #243); `None`
+    /// is the unreadable diff the gate fails open on.
+    numstat: Option<Vec<spiral_core::diff_guard::ChangeRow>>,
+    /// The commits `worktree_commit_authors` answers with (issue #203);
+    /// `None` is the unreadable worktree the step fails open on.
+    worktree_authors: Option<Vec<spiral_core::commit_attribution::CommitAuthor>>,
+    /// The per-model kill evidence (`terminating_signal`, `terminator`)
+    /// the exit record carries (issue #217): the signal-death shape —
+    /// code `-1`, a signal, a terminator — a limit kill's `124`
+    /// sibling. Unconfigured models carry none.
+    build_kills: std::collections::BTreeMap<String, (Option<i32>, Option<String>)>,
+    /// The directory `worktree_path` answers with (issue #217): the
+    /// worktree checkout the status-file read lands in; `None` is the
+    /// unreadable worktree the read fails open on.
+    worktree_dir: Option<std::path::PathBuf>,
+    /// The per-worktree directories `worktree_path` answers with
+    /// (issue #160): a named worktree reads its own directory, so one
+    /// fake can carry a pausing worktree and a finishing one. The map
+    /// is consulted first; a name it does not carry falls through to
+    /// [`Self::worktree_dir`].
+    worktree_dirs: std::collections::BTreeMap<String, std::path::PathBuf>,
+    /// The per-model attempt transcripts (issue #158): text the
+    /// `run_build` appends to the attempt's transcript file (under
+    /// [`Self::runs_dir`], the name the context carries) and answers
+    /// with as the exit's `log` path — the file the runner's quota
+    /// probe reads its bounded tail from. Unconfigured models (and
+    /// every test before the feature) keep the inert `"fake-run.log"`
+    /// path the probe fails open on.
+    attempt_logs: std::collections::BTreeMap<String, String>,
+    /// The directory the attempt transcripts land in (issue #158);
+    /// `None` keeps the fake's inert log path.
+    runs_dir: Option<std::path::PathBuf>,
+    /// The git identities the [`AgentRunner::write_worktree_identity`]
+    /// edge (issue #291) recorded, in call order — the resolved spell
+    /// the runner handed the edge. Empty when no run wrote one.
+    identity_writes: std::cell::RefCell<Vec<spiral_core::git_identity::GitIdentity>>,
+    /// Whether an identity write was recorded before the current
+    /// builder call (issue #291): the order guard — the config write
+    /// rides ahead of the builder spawn, never behind.
+    identity_write_led_build: std::cell::Cell<bool>,
+    /// Whether the identity edge answers with a failure (issue #291):
+    /// the broken machine config write, the run must deny fail-closed,
+    /// never commit under an ambient stranger.
+    identity_write_fails: std::cell::Cell<bool>,
 }
 
 impl FakeAgentRunner {
@@ -767,6 +1591,25 @@ impl FakeAgentRunner {
     pub fn with_answer(mut self, model: &str, text: &str) -> Self {
         self.answers.insert(model.into(), text.into());
         self
+    }
+
+    /// Configure the identity edge (issue #291) to fail: the broken
+    /// `git config --local` write, the run deny path's sibling shape.
+    pub fn with_failing_identity_write(self) -> Self {
+        self.identity_write_fails.set(true);
+        self
+    }
+
+    /// The identities the write edge recorded, in call order (issue
+    /// #291).
+    pub fn identity_writes(&self) -> Vec<spiral_core::git_identity::GitIdentity> {
+        self.identity_writes.borrow().clone()
+    }
+
+    /// Whether an identity write preceded the builder's first call
+    /// (issue #291): the order guard.
+    pub fn identity_write_led_build(&self) -> bool {
+        self.identity_write_led_build.get()
     }
 
     /// Configure a failure of one model.
@@ -816,6 +1659,82 @@ impl FakeAgentRunner {
         self.worktree_commits = Some(count);
         self
     }
+
+    /// Configure the kill evidence of one model (issue #217): the
+    /// signal-death shape of an attempt's end — a code `-1`, the
+    /// terminating signal and the terminator (`"runner"` or
+    /// `"external"`). `124` via [`Self::with_build_exit`] simulates
+    /// the limit kill.
+    pub fn with_build_kill(mut self, model: &str, signal: i32, terminator: &str) -> Self {
+        self.build_kills
+            .insert(model.into(), (Some(signal), Some(terminator.into())));
+        self
+    }
+
+    /// Configure the directory `worktree_path` answers (issue #217):
+    /// the worktree checkout the status-file read reads.
+    pub fn with_worktree_path(mut self, path: &std::path::Path) -> Self {
+        self.worktree_dir = Some(path.to_path_buf());
+        self
+    }
+
+    /// Configure the directory one named worktree's status-file read
+    /// answers with (issue #160): the pause mark is a worktree's own,
+    /// so one fake can carry the pausing worktree and — in a later
+    /// run — the finishing one. The per-worktree map outranks the
+    /// global [`Self::with_worktree_path`].
+    pub fn with_worktree_mark_dir(mut self, worktree: &str, path: &std::path::Path) -> Self {
+        self.worktree_dirs
+            .insert(worktree.to_string(), path.to_path_buf());
+        self
+    }
+
+    /// Configure what `worktree_diff_summary` answers (issue #180):
+    /// the measured five-count `DiffSummary` the anti-churn gate's
+    /// `classify` reads. The default (unset) is `None` — the
+    /// unreadable diff the gate fails open on.
+    pub fn with_diff_summary(mut self, summary: DiffSummary) -> Self {
+        self.diff_summary = Some(summary);
+        self
+    }
+
+    /// Configure what `worktree_numstat` answers (issue #243): the
+    /// measured per-path rows the diff-size guardrail's `assess`
+    /// reads. The default (unset) is `None` — the unreadable diff the
+    /// gate fails open on.
+    pub fn with_numstat(mut self, rows: Vec<spiral_core::diff_guard::ChangeRow>) -> Self {
+        self.numstat = Some(rows);
+        self
+    }
+
+    /// Configure what `worktree_commit_authors` answers (issue #203):
+    /// the observed commit identities the attribution's `verify` reads.
+    /// The default (unset) is `None` — the unreadable worktree the
+    /// step fails open on. An empty vec is the no-commits worktree.
+    pub fn with_commit_authors(
+        mut self,
+        authors: Vec<spiral_core::commit_attribution::CommitAuthor>,
+    ) -> Self {
+        self.worktree_authors = Some(authors);
+        self
+    }
+    /// Configure the per-attempt transcript of one model (issue #158):
+    /// the text `run_build` appends to the attempt's transcript and
+    /// answers with as the exit's `log` path — a model whose exit is
+    /// non-zero and whose transcript names a quota makes the runner's
+    /// probe see it, exactly the production shape.
+    pub fn with_attempt_transcript(mut self, model: &str, text: &str) -> Self {
+        self.attempt_logs.insert(model.into(), text.into());
+        self
+    }
+
+    /// Configure the directory the attempt transcripts land in (issue
+    /// #158). Unset, the transcripts with [`Self::with_attempt_transcript`]
+    /// have nowhere to land and the exit keeps the inert log path.
+    pub fn with_runs_dir(mut self, path: &std::path::Path) -> Self {
+        self.runs_dir = Some(path.to_path_buf());
+        self
+    }
 }
 
 impl AgentRunner for FakeAgentRunner {
@@ -837,6 +1756,22 @@ impl AgentRunner for FakeAgentRunner {
         *self.pending_context.borrow_mut() = Some(context);
     }
 
+    fn write_worktree_identity(
+        &self,
+        _repo_dir: &std::path::Path,
+        identity: &spiral_core::git_identity::GitIdentity,
+    ) -> Result<(), String> {
+        // The failure knob (issue #291): the broken `git config
+        // --local` the real edge reports, the run's deny shape.
+        if self.identity_write_fails.get() {
+            return Err(
+                "git config --local user.name failed: the fake's broken config".to_string(),
+            );
+        }
+        self.identity_writes.borrow_mut().push(identity.clone());
+        Ok(())
+    }
+
     fn run_build(
         &self,
         repo_dir: &std::path::Path,
@@ -844,9 +1779,18 @@ impl AgentRunner for FakeAgentRunner {
         model: &str,
         prompt: &str,
         timeout_s: u64,
+        tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError> {
+        let StepTuning { effort, advisor } = tuning;
         self.build_calls.set(self.build_calls.get() + 1);
+        // The order guard (issue #291): an identity already written
+        // when the builder's first attempt rides means the config
+        // write led the spawn.
+        if !self.identity_writes.borrow().is_empty() {
+            self.identity_write_led_build.set(true);
+        }
         let context = self.pending_context.borrow_mut().take().unwrap_or_default();
+        let context_log = context.log.clone();
         self.builder_calls.borrow_mut().push(BuilderCall {
             context,
             model: model.into(),
@@ -854,22 +1798,92 @@ impl AgentRunner for FakeAgentRunner {
             repo_dir: repo_dir.to_string_lossy().into_owned(),
             worktree: worktree.into(),
             timeout_s,
+            // The resolved step tuning (issue #213), recorded verbatim —
+            // the evidence of what the harness would have been sent.
+            effort: effort.map(str::to_string),
+            advisor: advisor.map(str::to_string),
         });
         if let Some(error) = self.build_errors.get(model) {
             return Err(error.clone());
         }
+        // The attempt transcript (issue #158): a model configured with
+        // one appends its text to the transcript file under the
+        // configured runs dir — the same shape the production agent
+        // writes (`<home>/runs/<log>`, attempts appended) — and the
+        // exit's `log` carries the file's path, what the runner's
+        // quota probe reads its bounded tail from. A write that
+        // cannot land (or a model with nothing configured) keeps the
+        // inert path: fail-open, the probe reads nothing.
+        let mut log: String = "fake-run.log".into();
+        if let (Some(dir), Some(text)) = (self.runs_dir.as_ref(), self.attempt_logs.get(model)) {
+            let name = if context_log.is_empty() {
+                format!("fake-{model}.log")
+            } else {
+                context_log
+            };
+            let path = dir.join(name);
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let written = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
+            if written.is_ok() {
+                log = path.to_string_lossy().into_owned();
+            }
+        }
         let code = self.build_exits.get(model).copied().unwrap_or(0);
+        let (terminating_signal, terminator) =
+            self.build_kills.get(model).cloned().unwrap_or((None, None));
         Ok(AgentExit {
             code,
             session: (code == 0).then(|| format!("ses_fake-{model}")),
-            log: "fake-run.log".into(),
+            log,
             duration_s: 0.0,
-            ..Default::default()
+            terminating_signal,
+            terminator,
         })
     }
 
     fn worktree_commit_count(&self, _repo_dir: &std::path::Path, _worktree: &str) -> Option<u64> {
         self.worktree_commits
+    }
+
+    fn worktree_commit_authors(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+    ) -> Option<Vec<spiral_core::commit_attribution::CommitAuthor>> {
+        self.worktree_authors.clone()
+    }
+
+    fn worktree_path(
+        &self,
+        _repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<std::path::PathBuf> {
+        self.worktree_dirs
+            .get(worktree)
+            .cloned()
+            .or_else(|| self.worktree_dir.clone())
+    }
+
+    fn worktree_diff_summary(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+    ) -> Option<DiffSummary> {
+        self.diff_summary
+    }
+
+    fn worktree_numstat(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+    ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
+        self.numstat.clone()
     }
 }
 
@@ -893,6 +1907,9 @@ mod tests {
             issue_url: url,
             labels: labels.iter().map(|l| (*l).to_string()).collect(),
             context_file: None,
+            attribution: None,
+            identity_committer: None,
+            command_deadline_seconds: 300,
         }
     }
 
@@ -970,6 +1987,124 @@ mod tests {
         assert!(cmd
             .get_envs()
             .all(|(key, _)| key.to_string_lossy() != "SPIRAL_ISSUE_URL"));
+    }
+
+    /// The attribution env (issue #203): the context's resolved
+    /// `CommitEnv` rides as `GIT_AUTHOR_*`, the committer pair only
+    /// when the policy named one, the trailer only in trailer mode.
+    /// `None` rides nothing — the pre-#203 child env, exactly.
+    #[test]
+    fn env_carries_the_attribution_identity_when_resolved() {
+        let mut context = context(None, &[]);
+        context.attribution = Some(spiral_core::commit_attribution::CommitEnv {
+            author_name: "Ada Lovelace".into(),
+            author_email: "ada@example.com".into(),
+            committer_name: Some("OpenCode Builder".into()),
+            committer_email: Some("builder@spiral.local".into()),
+            trailer: None,
+        });
+        let mut cmd = Command::new("opencode");
+        builder_env(
+            &mut cmd,
+            "m",
+            "opencode",
+            &context,
+            std::path::Path::new("/home"),
+        );
+        let envs: std::collections::BTreeMap<String, String> = cmd
+            .get_envs()
+            .filter_map(|(key, value)| {
+                value.map(|v| {
+                    (
+                        key.to_string_lossy().into_owned(),
+                        v.to_string_lossy().into_owned(),
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(
+            envs.get("GIT_AUTHOR_NAME").map(String::as_str),
+            Some("Ada Lovelace")
+        );
+        assert_eq!(
+            envs.get("GIT_AUTHOR_EMAIL").map(String::as_str),
+            Some("ada@example.com")
+        );
+        assert_eq!(
+            envs.get("GIT_COMMITTER_NAME").map(String::as_str),
+            Some("OpenCode Builder")
+        );
+        assert_eq!(
+            envs.get("GIT_COMMITTER_EMAIL").map(String::as_str),
+            Some("builder@spiral.local")
+        );
+        assert_eq!(envs.get("SPIRAL_ATTRIBUTION_TRAILER"), None);
+    }
+
+    /// No attribution resolved: no git identity env at all (issue
+    /// #203) — the unset vars are the machine-config fallback, and the
+    /// trailer var is never a placeholder.
+    #[test]
+    fn env_leaves_the_identity_unset_without_a_resolution() {
+        {
+            let no_attribution = context(None, &[]);
+            let mut cmd = Command::new("opencode");
+            builder_env(
+                &mut cmd,
+                "m",
+                "opencode",
+                &no_attribution,
+                std::path::Path::new("/home"),
+            );
+            for key in [
+                "GIT_AUTHOR_NAME",
+                "GIT_AUTHOR_EMAIL",
+                "GIT_COMMITTER_NAME",
+                "GIT_COMMITTER_EMAIL",
+                "SPIRAL_ATTRIBUTION_TRAILER",
+            ] {
+                assert!(
+                    !cmd.get_envs()
+                        .any(|(name, _)| name.to_string_lossy() == key),
+                    "{key} was set"
+                );
+            }
+        }
+        // The trailer alone, no committer pair: still carried.
+        {
+            let mut trailer_only = context(None, &[]);
+            trailer_only.attribution = Some(spiral_core::commit_attribution::CommitEnv {
+                author_name: "Ada Lovelace".into(),
+                author_email: "ada@example.com".into(),
+                committer_name: None,
+                committer_email: None,
+                trailer: Some("Co-authored-by: Ada Lovelace <ada@example.com>".into()),
+            });
+            let mut cmd = Command::new("opencode");
+            builder_env(
+                &mut cmd,
+                "m",
+                "opencode",
+                &trailer_only,
+                std::path::Path::new("/home"),
+            );
+            let envs: std::collections::BTreeMap<String, String> = cmd
+                .get_envs()
+                .filter_map(|(key, value)| {
+                    value.map(|v| {
+                        (
+                            key.to_string_lossy().into_owned(),
+                            v.to_string_lossy().into_owned(),
+                        )
+                    })
+                })
+                .collect();
+            assert_eq!(envs.get("GIT_COMMITTER_NAME"), None);
+            assert_eq!(
+                envs.get("SPIRAL_ATTRIBUTION_TRAILER").map(String::as_str),
+                Some("Co-authored-by: Ada Lovelace <ada@example.com>")
+            );
+        }
     }
 
     // ------------------------------------------------ the empty-run
@@ -1093,5 +2228,460 @@ mod tests {
         let count = OpenCodeRunner::with_binary("opencode")
             .worktree_commit_count(&repo, "issue-41-251213120003");
         assert_eq!(count, Some(0));
+    }
+
+    // --------------------------------------------------- attribution
+    // ----------------------------------------- the git read (#203)
+
+    /// One commit on the worktree branch, with git identity env vars —
+    /// the env the attribution step applies (issue #203). The env vars
+    /// override the repo's configured identity: the author reads the
+    /// env, the committer falls back to the configured `user.*` when
+    /// only the author pair is set.
+    fn commit_in_worktree_with_env(repo: &std::path::Path, name: &str, envs: &[(&str, &str)]) {
+        let dir = repo.join("wt").join(name);
+        std::fs::create_dir_all(&dir).expect("the worktree checkout");
+        std::fs::write(dir.join("ship.txt"), format!("attributed {name}")).expect("the file");
+        let mut cmd = Command::new("git");
+        cmd.args(["add", "."]).current_dir(&dir);
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        let output = cmd.output().expect("git add runs");
+        assert!(
+            output.status.success(),
+            "git add: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut cmd = Command::new("git");
+        cmd.args(["commit", "-q", "-m", "the attributed work"])
+            .current_dir(&dir);
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        let output = cmd.output().expect("git commit runs");
+        assert!(
+            output.status.success(),
+            "git commit: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// The raw git metadata reads exactly what the env applied (issue
+    /// #203): the author pair set to the owner — the author rides the
+    /// env, the committer stays the machine's own git config. The
+    /// mechanic the owner-author mode rests on, proven against real
+    /// git.
+    #[test]
+    fn worktree_commit_authors_read_the_env_applied_metadata() {
+        let repo = git_repo("attribution-env");
+        add_worktree(&repo, "issue-203-251216000000");
+        commit_in_worktree_with_env(
+            &repo,
+            "issue-203-251216000000",
+            &[
+                ("GIT_AUTHOR_NAME", "Ada Lovelace"),
+                ("GIT_AUTHOR_EMAIL", "ada@example.com"),
+            ],
+        );
+        let authors = OpenCodeRunner::with_binary("opencode")
+            .worktree_commit_authors(&repo, "issue-203-251216000000")
+            .expect("the read");
+        assert_eq!(authors.len(), 1);
+        assert_eq!(authors[0].author_name, "Ada Lovelace");
+        assert_eq!(authors[0].author_email, "ada@example.com");
+        // The committer: no committer env set, the machine's own.
+        assert_eq!(authors[0].committer_email, "test@spiral.local");
+    }
+
+    /// A full identity pair (the policy's agent as committer) reads
+    /// through the same raw metadata (issue #203), and the branch walk
+    /// reads no worktree as the empty list — the shape verify's
+    /// trivial pass takes.
+    #[test]
+    fn worktree_commit_authors_read_both_identities_and_the_empty_worktree() {
+        let repo = git_repo("attribution-both");
+        add_worktree(&repo, "issue-203-251216000001");
+        commit_in_worktree_with_env(
+            &repo,
+            "issue-203-251216000001",
+            &[
+                ("GIT_AUTHOR_NAME", "Ada Lovelace"),
+                ("GIT_AUTHOR_EMAIL", "ada@example.com"),
+                ("GIT_COMMITTER_NAME", "OpenCode Builder"),
+                ("GIT_COMMITTER_EMAIL", "builder@spiral.local"),
+            ],
+        );
+        let authors = OpenCodeRunner::with_binary("opencode")
+            .worktree_commit_authors(&repo, "issue-203-251216000001")
+            .expect("the read");
+        assert_eq!(authors.len(), 1);
+        assert_eq!(authors[0].author_email, "ada@example.com");
+        assert_eq!(authors[0].committer_email, "builder@spiral.local");
+
+        // The untouched worktree: no commits, an empty read.
+        add_worktree(&repo, "issue-203-251216000002");
+        let none = OpenCodeRunner::with_binary("opencode")
+            .worktree_commit_authors(&repo, "issue-203-251216000002")
+            .expect("the read");
+        assert!(none.is_empty());
+    }
+
+    /// The committed trailer (issue #203): a commit whose message
+    /// carries the policy's `Co-authored-by:` line is the trailer
+    /// mode's record — the read proves the line lands in the raw
+    /// metadata beside the author.
+    #[test]
+    fn worktree_commit_authors_see_the_trailer_in_the_message() {
+        let repo = git_repo("attribution-trailer");
+        add_worktree(&repo, "issue-203-251216000003");
+        let dir = repo.join("wt").join("issue-203-251216000003");
+        std::fs::create_dir_all(&dir).expect("the worktree checkout");
+        std::fs::write(dir.join("ship.txt"), "trailer").expect("the file");
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(&["add", "."]);
+        run(&[
+            "commit",
+            "-q",
+            "-m",
+            "the work\n\nCo-authored-by: Ada Lovelace <ada@example.com>",
+        ]);
+        let message = {
+            let output = Command::new("git")
+                .args([
+                    "-C",
+                    &repo
+                        .join("wt")
+                        .join("issue-203-251216000003")
+                        .to_string_lossy(),
+                    "log",
+                    "-1",
+                    "--format=%B",
+                ])
+                .output()
+                .expect("git log runs");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        assert!(message.contains("Co-authored-by: Ada Lovelace <ada@example.com>"));
+    }
+
+    // ------------------------------------------------ the anti-churn
+    // -------------------------------------------- gate's git read (#180)
+
+    /// Overwrite one file in the worktree checkout and commit it — the
+    /// content is the change under test (issue #180). The fixture's
+    /// worktrees are created `--no-checkout` (the commit-count tests
+    /// read branches, not trees), so the index is seeded from HEAD
+    /// first: the commit keeps the branch's existing files — only the
+    /// written file is the change.
+    fn commit_content(repo: &std::path::Path, name: &str, rel: &str, content: &str) {
+        let dir = repo.join("wt").join(name);
+        commit_in(dir, rel, content);
+    }
+
+    /// Commit one file on `master` before the worktree branches — the
+    /// base content a worktree change modifies or deletes (issue #180).
+    /// The worktree diff reads `master..branch`, so a deleted line has
+    /// to sit in the base tree to be a deletion.
+    fn commit_on_master(repo: &std::path::Path, rel: &str, content: &str) {
+        let dir = repo.to_path_buf();
+        commit_in(dir, rel, content);
+    }
+
+    /// The commit worker behind the two fixtures: a `.git`-clean
+    /// staging of one file's content in one checkout, committed as
+    /// "the change".
+    fn commit_in(dir: std::path::PathBuf, rel: &str, content: &str) {
+        let file = dir.join(rel);
+        std::fs::create_dir_all(
+            file.parent()
+                .expect("the file's parent inside the checkout"),
+        )
+        .expect("the file's directory");
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        if dir.join(".git").is_dir() || dir.join(".git").is_file() {
+            run(&["reset", "--hard", "HEAD"]);
+        }
+        std::fs::write(&file, content).expect("the file's content");
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "the change"]);
+    }
+
+    /// A feature's diff measures its counts and its declarations: one
+    /// file, the added lines, two new types, no assertions touched
+    /// (issue #180).
+    #[test]
+    fn worktree_diff_summary_reads_the_numstat_and_the_declarations() {
+        const FEATURE: &str = "pub struct Ship;\npub enum Kind {\n    Alpha,\n}\nfn main() {}\n";
+        let repo = git_repo("diff-feature");
+        add_worktree(&repo, "issue-180-251214090000");
+        commit_content(&repo, "issue-180-251214090000", "src/ship.rs", FEATURE);
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090000");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 5,
+                lines_removed: 0,
+                new_types: 2,
+                removed_asserts: 0,
+                padding_tests: 0,
+            })
+        );
+    }
+
+    /// A diff that deletes a test's assertion lines carries them in
+    /// `removed_asserts` — the coverage the gate holds the line on
+    /// (issue #180). The test file sits in the base tree; the worktree
+    /// commit deletes the test block.
+    #[test]
+    fn worktree_diff_summary_counts_deleted_assertions() {
+        const WITH_TESTS: &str =
+            "pub struct Ship;\nfn main() {}\n#[test]\nfn t() {\n    assert_eq!(1 + 1, 2);\n}\n";
+        const WITHOUT_TESTS: &str = "pub struct Ship;\nfn main() {}\nfn helper() {}\n";
+        let repo = git_repo("diff-asserts");
+        commit_on_master(&repo, "src/t.rs", WITH_TESTS);
+        add_worktree(&repo, "issue-180-251214090001");
+        commit_content(&repo, "issue-180-251214090001", "src/t.rs", WITHOUT_TESTS);
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090001");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 1,
+                lines_removed: 4,
+                new_types: 0,
+                removed_asserts: 2,
+                padding_tests: 0,
+            })
+        );
+    }
+
+    /// A test the diff moved — the same assertion deleted here, added
+    /// there — nets zero: only real deletions are the coverage the
+    /// gate holds the line on (issue #180). The assertion sits in the
+    /// base tree; the worktree commit moves it to the bottom.
+    #[test]
+    fn worktree_diff_summary_nets_a_moved_assertion_to_zero() {
+        const BEFORE: &str = "pub struct Ship;\nassert_eq!(1 + 1, 2);\nfn main() {}\n";
+        const AFTER: &str = "pub struct Ship;\nfn main() {}\nassert_eq!(1 + 1, 2);\n";
+        let repo = git_repo("diff-moved");
+        commit_on_master(&repo, "src/t.rs", BEFORE);
+        add_worktree(&repo, "issue-180-251214090002");
+        commit_content(&repo, "issue-180-251214090002", "src/t.rs", AFTER);
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090002");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 1,
+                lines_removed: 1,
+                new_types: 0,
+                removed_asserts: 0,
+                padding_tests: 0,
+            })
+        );
+    }
+
+    /// A branch whose summed totals already stand above the megadiff
+    /// ceiling is decided by its counts alone — the huge patch is never
+    /// read, so its declarations stay zero (issue #180).
+    #[test]
+    fn worktree_diff_summary_skips_the_patch_scan_above_the_ceiling() {
+        let mut big = String::new();
+        for line in 0..1_600 {
+            big.push_str(&format!("pub const L{line}: usize = {line};\n"));
+        }
+        let repo = git_repo("diff-mega");
+        add_worktree(&repo, "issue-180-251214090003");
+        commit_content(&repo, "issue-180-251214090003", "src/big.rs", &big);
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090003");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 1_600,
+                lines_removed: 0,
+                new_types: 0,
+                removed_asserts: 0,
+                padding_tests: 0,
+            }),
+            "1 600 declarations in, but the patch scan never ran"
+        );
+    }
+
+    /// A test whose body asserts on nothing is padding (issue #180,
+    /// handoff 4): a new `fn test_` whose first window gains no
+    /// behavior check counts in `padding_tests`; a test whose assert
+    /// lands inside the same window does not. The fixture commits the
+    /// padded body first, then the verifying one.
+    #[test]
+    fn worktree_diff_summary_counts_padded_tests_and_skips_verified_ones() {
+        const PADDED: &str = concat!(
+            "#[test]\n",
+            "fn padding_padded() {\n",
+            "    let x = padding_add(1, 2);\n",
+            "    let y = padding_add(x, 3);\n",
+            "    let z = padding_add(y, 4);\n",
+            "    let w = padding_add(z, 5);\n",
+            "    let v = padding_add(w, 6);\n",
+            "    let u = padding_add(v, 7);\n",
+            "    let t = padding_add(u, 8);\n",
+            "}\n",
+        );
+        const REWRITE: &str = concat!(
+            "#[test]\n",
+            "fn padding_verified() {\n",
+            "    assert!(padding_add(1, 2) == 3);\n",
+            "}\n",
+        );
+        let repo = git_repo("diff-padding");
+        add_worktree(&repo, "issue-180-251214090003");
+        commit_content(
+            &repo,
+            "issue-180-251214090003",
+            "src/padding.rs",
+            &format!("fn padding_add(a: u64, b: u64) -> u64 {{ a + b }}\n{PADDED}"),
+        );
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090003");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 11,
+                lines_removed: 0,
+                new_types: 0,
+                removed_asserts: 0,
+                padding_tests: 1,
+            }),
+            "the window opened, carried eight check-free lines and closed padding"
+        );
+        // The rewrite: the padded body out, the verifying one in. The
+        // numstat reads the branch against master, so the second
+        // commit's tree measures whole — and the assert inside the
+        // window keeps the verified test out of the padding count.
+        commit_content(
+            &repo,
+            "issue-180-251214090003",
+            "src/padding.rs",
+            &format!("fn padding_add(a: u64, b: u64) -> u64 {{ a + b }}\n{REWRITE}"),
+        );
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090003");
+        assert_eq!(
+            summary,
+            Some(DiffSummary {
+                files_changed: 1,
+                lines_added: 5,
+                lines_removed: 0,
+                new_types: 0,
+                removed_asserts: 0,
+                padding_tests: 0,
+            }),
+            "the verified test is not padding"
+        );
+    }
+
+    /// No worktree branch is a measured empty diff; an unreadable
+    /// repository (no git) is `None` — the gate fails open (issue
+    /// #180).
+    #[test]
+    fn worktree_diff_summary_fails_open_without_a_repo() {
+        let repo = git_repo("diff-empty");
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&repo, "issue-180-251214090004");
+        assert_eq!(summary, Some(DiffSummary::default()));
+
+        let nowhere =
+            std::env::temp_dir().join(format!("spiral-agent-nowhere-{}", std::process::id()));
+        std::fs::create_dir_all(&nowhere).expect("the empty directory");
+        let summary = OpenCodeRunner::with_binary("opencode")
+            .worktree_diff_summary(&nowhere, "issue-180-251214090005");
+        assert_eq!(summary, None);
+    }
+
+    // ------------------------------------------------- the capped capture
+
+    /// Under the cap the capture is the stream, byte for byte (#255).
+    #[test]
+    fn read_capped_passes_a_small_stream_through() {
+        let out = read_capped(std::io::Cursor::new(b"hello world".to_vec()), 32);
+        assert_eq!(out, b"hello world");
+    }
+
+    /// Over the cap the capture keeps the trailing bytes — the answer
+    /// and the error tail live at the end — and never more than `cap`
+    /// (#255).
+    #[test]
+    fn read_capped_keeps_the_tail_and_stays_bounded() {
+        // A full period-256 ramp: the tail's last byte is 255.
+        let mut source = Vec::new();
+        for i in 0..(64 * 1024) {
+            source.push((i % 256) as u8);
+        }
+        let cap = 4096;
+        let out = read_capped(std::io::Cursor::new(source.clone()), cap);
+        assert_eq!(out.len(), cap, "exactly the cap survives");
+        assert_eq!(&out[..], &source[source.len() - cap..], "the tail matches");
+    }
+
+    /// A runaway child writing many caps' worth: the capture stays
+    /// bounded and still answers the *current* tail — the slide must
+    /// keep up with the stream, not freeze at one window (#255).
+    #[test]
+    fn read_capped_survives_a_runaway_stream() {
+        // 48 MiB of one repeating byte through the 1 MiB cap: bounded
+        // memory, amortised cost, the last bytes present.
+        struct Deluge;
+        impl std::io::Read for Deluge {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                buf.fill(7);
+                Ok(buf.len())
+            }
+        }
+        let out = read_capped(Deluge.take(48 * 1024 * 1024), CHILD_OUTPUT_CAP);
+        assert_eq!(out.len(), CHILD_OUTPUT_CAP);
+        assert!(out.iter().all(|byte| *byte == 7));
+    }
+
+    /// A mid-stream error ends the capture with what arrived — the
+    /// reader never spins (the old `read_to_end` had the same shape).
+    #[test]
+    fn read_capped_stops_on_the_stream_error() {
+        struct Broken;
+        impl std::io::Read for Broken {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("pipe gone"))
+            }
+        }
+        let out = read_capped(Broken, 128);
+        assert!(out.is_empty());
     }
 }

@@ -1,4 +1,5 @@
-//! `spiral factory diff` and `spiral factory merge` end-to-end
+//! `spiral factory config-diff` and `spiral factory config-merge`
+//! end-to-end
 //! (issue #163): the release's default configuration
 //! (`factory/factory.toml` under `--root`) against the user's local
 //! configuration (`$SPIRAL_HOME/local.toml`). The two regressions the
@@ -110,7 +111,7 @@ fn identical_documents_diff_clean_with_exit_zero() {
         &home,
         &[
             "factory",
-            "diff",
+            "config-diff",
             "--root",
             root.to_str().expect("utf-8 root"),
         ],
@@ -146,7 +147,7 @@ fn a_changed_default_value_is_one_changed_line_never_a_silent_surprise() {
         &home,
         &[
             "factory",
-            "diff",
+            "config-diff",
             "--root",
             root.to_str().expect("utf-8 root"),
         ],
@@ -184,7 +185,7 @@ fn a_dropped_default_is_a_removed_line_and_a_local_only_key_an_added_line() {
         &home,
         &[
             "factory",
-            "diff",
+            "config-diff",
             "--root",
             root.to_str().expect("utf-8 root"),
         ],
@@ -239,7 +240,7 @@ fn the_merge_preserves_every_local_value_on_top_of_the_defaults() {
         &home,
         &[
             "factory",
-            "merge",
+            "config-merge",
             "--root",
             root.to_str().expect("utf-8 root"),
         ],
@@ -334,7 +335,7 @@ fn a_missing_local_file_merges_to_pure_defaults() {
         &home,
         &[
             "factory",
-            "diff",
+            "config-diff",
             "--root",
             root.to_str().expect("utf-8 root"),
         ],
@@ -346,7 +347,7 @@ fn a_missing_local_file_merges_to_pure_defaults() {
         &home,
         &[
             "factory",
-            "merge",
+            "config-merge",
             "--root",
             root.to_str().expect("utf-8 root"),
         ],
@@ -382,7 +383,7 @@ fn a_type_flip_under_a_key_both_carry_is_a_changed_line() {
         &home,
         &[
             "factory",
-            "diff",
+            "config-diff",
             "--root",
             root.to_str().expect("utf-8 root"),
         ],
@@ -408,7 +409,7 @@ fn an_unparseable_local_document_fails_closed_with_a_named_error() {
         &home,
         &[
             "factory",
-            "diff",
+            "config-diff",
             "--root",
             root.to_str().expect("utf-8 root"),
         ],
@@ -432,7 +433,7 @@ fn an_unparseable_local_document_fails_closed_with_a_named_error() {
         &home,
         &[
             "factory",
-            "merge",
+            "config-merge",
             "--root",
             root.to_str().expect("utf-8 root"),
         ],
@@ -463,14 +464,14 @@ fn a_missing_factory_directory_fails_both_verbs_with_exit_two() {
     let root_str = root.to_str().expect("utf-8 root");
     let (code, report) = verdict_of(&spiral_with(
         &home,
-        &["factory", "diff", "--root", root_str],
+        &["factory", "config-diff", "--root", root_str],
     ));
     assert_eq!(code, 2, "no factory/ here: {report}");
     assert_eq!(report.get("ok").and_then(Value::as_bool), Some(false));
 
     let (code, report) = verdict_of(&spiral_with(
         &home,
-        &["factory", "merge", "--root", root_str],
+        &["factory", "config-merge", "--root", root_str],
     ));
     assert_eq!(code, 2, "{report}");
     assert_eq!(report.get("ok").and_then(Value::as_bool), Some(false));

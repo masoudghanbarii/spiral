@@ -132,6 +132,12 @@ fn build(texts: Vec<String>, ledger: Option<Value>, now: Option<f64>) -> Value {
     core::build_lifecycle(&texts, ledger.as_ref(), now, None, core::DEFAULT_TAIL)
 }
 
+fn f(v: &Value, key: &str) -> f64 {
+    v.get(key)
+        .and_then(|x| x.as_f64())
+        .unwrap_or_else(|| panic!("missing/NaN {} in {}", key, v))
+}
+
 /// Python `==` parity for parsed JSON: numbers compare numerically (30 is
 /// 30.0), dicts by key, lists by position.
 fn py_eq(a: &Value, b: &Value) -> bool {
@@ -147,12 +153,6 @@ fn py_eq(a: &Value, b: &Value) -> bool {
         }
         _ => a == b,
     }
-}
-
-fn f(v: &Value, key: &str) -> f64 {
-    v.get(key)
-        .and_then(|x| x.as_f64())
-        .unwrap_or_else(|| panic!("missing/NaN {} in {}", key, v))
 }
 
 // ------------------------------------------------------- lifecycle pairing
@@ -181,7 +181,14 @@ fn test_pair_in_flight() {
     let expected = serde_json::json!({"masoudghanbarii/R#30": {
         "run_id": 7, "issue": 30, "repo": "masoudghanbarii/R",
         "event": "issues", "action": "opened",
-        "started_iso": ts(t_started), "elapsed_s": 30.0}});
+        "started_iso": ts(t_started), "elapsed_s": 30.0,
+        "agent": serde_json::Value::Null, "turn": serde_json::Value::Null,
+        // The executed model (issue #190): null here — the fixture's
+        // in-flight run has no exit line recording a producing model.
+        "model": serde_json::Value::Null,
+        // The runner fleet (issue #184): null here — the fixture's
+        // line stamps no runner, the pre-#208 log's shape.
+        "runner": serde_json::Value::Null}});
     assert!(
         py_eq(&p["assignments"], &expected),
         "assignments mismatch: {} vs {expected}",
@@ -304,6 +311,228 @@ fn a_run_row_carries_the_automations_name_and_stage_key() {
     let r = &p["recent_runs"][0];
     assert!(r["automation"].is_null());
     assert!(r["stage"].is_null());
+}
+
+#[test]
+fn a_run_row_carries_the_dedicated_run_type_discriminator() {
+    // Regression (issue #289): the run type is a dedicated discriminator
+    // that rides the lifecycle fold untouched — never guessed from a
+    // shared field (command id, automation name, event label). Two runs
+    // that share the same command id but differ in origin must render
+    // distinct labels, which is only possible if the fold carries the
+    // explicit `run_type` key through every row builder.
+    let (t0, t2) = (100.0, 111.5);
+
+    // The start line carries it: pass-through, guess-free.
+    let p = build(
+        vec![one_text(vec![
+            run_line_kw(
+                t0,
+                2,
+                "masoudghanbarii/R",
+                30,
+                &[("run_type", Value::String("schedule".into()))],
+            ),
+            finish_line_kw(t2, 2, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    assert_eq!(
+        p["recent_runs"][0]["run_type"],
+        serde_json::json!("schedule")
+    );
+
+    // The start carried none: a queued line before it backfills the type,
+    // and so does a ledger row that recorded the dispatcher.
+    let queued = serde_json::json!({
+        "ts": ts(t0), "kind": "queued", "event": "issues",
+        "repo": "masoudghanbarii/R", "issue": 30, "action": "opened",
+        "delivery": "d1", "queue_size": 2, "run_type": "manual"
+    });
+    let p = build(
+        vec![one_text(vec![
+            queued.to_string(),
+            run_line(t0 + 10.0, 3),
+            finish_line_kw(t2, 3, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    assert_eq!(p["recent_runs"][0]["run_type"], serde_json::json!("manual"));
+
+    // A ledger finish truth carries it too: a run whose start line
+    // predates the discriminator is still typed by the ledger row.
+    let ledger = serde_json::json!({"runs": [{"ts": ts(t2), "ts_epoch": t2, "run_id": 5,
+        "repo": "masoudghanbarii/R", "issue": 30, "status": "success",
+        "duration_s": 12.0, "run_type": "retry"}]});
+    let p = build(
+        vec![one_text(vec![run_line(t0, 5)])],
+        Some(ledger),
+        Some(t2 + 1.0),
+    );
+    assert_eq!(p["recent_runs"][0]["run_type"], serde_json::json!("retry"));
+
+    // A ledger-only run (post-rotation history) keeps the type whole.
+    let ledger = serde_json::json!({"runs": [{"ts": ts(t2), "ts_epoch": t2, "run_id": 5,
+        "repo": "masoudghanbarii/R", "issue": 30, "status": "success",
+        "duration_s": 12.0, "run_type": "fallback"}]});
+    let p = build(vec![], Some(ledger), Some(t2 + 1.0));
+    let r = &p["recent_runs"][0];
+    assert_eq!(r["run_id"], serde_json::json!(5));
+    assert_eq!(r["run_type"], serde_json::json!("fallback"));
+
+    // Two runs sharing the same command id but differing in origin stay
+    // distinct: the discriminator is per-run, never derived from the
+    // shared field (issue #289 pitfall: mislabeling via a shared field).
+    let p = build(
+        vec![one_text(vec![
+            run_line_kw(
+                t0,
+                6,
+                "masoudghanbarii/R",
+                30,
+                &[
+                    ("run_type", Value::String("schedule".into())),
+                    ("command", Value::String("spiral sweep".into())),
+                ],
+            ),
+            finish_line_kw(t0 + 5.0, 6, "success", 5.0, &[]),
+            run_line_kw(
+                t0 + 10.0,
+                7,
+                "masoudghanbarii/R",
+                30,
+                &[
+                    ("run_type", Value::String("manual".into())),
+                    ("command", Value::String("spiral sweep".into())),
+                ],
+            ),
+            finish_line_kw(t2, 7, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    let by_id: Vec<(i64, Value)> = p["recent_runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["run_id"].as_i64().unwrap(), r["run_type"].clone()))
+        .collect();
+    assert_eq!(
+        by_id,
+        vec![
+            (7, serde_json::json!("manual")),
+            (6, serde_json::json!("schedule"))
+        ]
+    );
+
+    // A run with no type anywhere keeps the key present and null — the
+    // row shape is stable, and the page simply renders no badge.
+    let (t0, t2) = (100.0, 111.5);
+    let p = build(
+        vec![one_text(vec![
+            run_line(t0, 4),
+            finish_line_kw(t2, 4, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    assert!(p["recent_runs"][0]["run_type"].is_null());
+}
+
+#[test]
+fn a_run_row_surfaces_the_pinned_owner_and_turn() {
+    // The pinned ownership (issue #210) folds from four homes at once:
+    // the daemon's start line, a ledger row (the backfill), the queue
+    // line, and the assignment map — pass-through only, `null` when
+    // the sources name neither (the pre-#210 posture serialises
+    // exactly as before).
+    let (t0, t2) = (100.0, 111.5);
+
+    // 1. The start line names the member and its turn: the in-flight
+    //    row, the assignment map and the queue row all carry them.
+    let queued = serde_json::json!({
+        "ts": ts(t0), "kind": "queued", "event": "issues",
+        "repo": "masoudghanbarii/R", "issue": 30, "action": "opened",
+        "delivery": "d1", "queue_size": 1,
+        "agent": "agent-a", "turn": 1
+    });
+    let seen = serde_json::json!({
+        "ts": ts(t0 + 1.0), "kind": "event_seen", "event": "issues",
+        "delivery": "d1", "signature": true
+    });
+    // A second queued line that is never dispatched: the queue
+    // snapshot keeps it, and the queued pin rides the row.
+    let queued_waiting = serde_json::json!({
+        "ts": ts(t0 + 2.0), "kind": "queued", "event": "issues",
+        "repo": "masoudghanbarii/R", "issue": 31, "action": "opened",
+        "delivery": "d2", "queue_size": 2,
+        "agent": "agent-b", "turn": 2
+    });
+    let p = build(
+        vec![one_text(vec![
+            seen.to_string(),
+            queued.to_string(),
+            queued_waiting.to_string(),
+            run_line_kw(
+                t0 + 10.0,
+                2,
+                "masoudghanbarii/R",
+                30,
+                &[
+                    ("agent", Value::String("agent-a".into())),
+                    ("turn", Value::from(1)),
+                ],
+            ),
+        ])],
+        None,
+        Some(t0 + 30.0),
+    );
+    let inflight = &p["in_flight"].as_array().unwrap()[0];
+    assert_eq!(inflight["agent"], serde_json::json!("agent-a"));
+    assert_eq!(inflight["turn"], serde_json::json!(1));
+    let q = &p["queue"].as_array().unwrap()[0];
+    assert_eq!(q["issue"], serde_json::json!(31));
+    assert_eq!(q["agent"], serde_json::json!("agent-b"));
+    assert_eq!(q["turn"], serde_json::json!(2));
+    assert_eq!(
+        p["assignments"]["masoudghanbarii/R#30"]["agent"],
+        serde_json::json!("agent-a")
+    );
+    assert_eq!(
+        p["assignments"]["masoudghanbarii/R#30"]["turn"],
+        serde_json::json!(1)
+    );
+
+    // 2. The start line predates the naming: the ledger row backfills
+    //    both — a run whose dispatch was logged pre-pin still reads.
+    let ledger = serde_json::json!({"runs": [{"ts": ts(t2), "ts_epoch": t2,
+        "run_id": 5, "repo": "masoudghanbarii/R", "issue": 30, "status": "success",
+        "duration_s": 12.0, "agent": "agent-b", "turn": 3}]});
+    let p = build(
+        vec![one_text(vec![run_line(t0, 5)])],
+        Some(ledger),
+        Some(t2 + 1.0),
+    );
+    let r = &p["recent_runs"][0];
+    assert_eq!(r["agent"], serde_json::json!("agent-b"));
+    assert_eq!(r["turn"], serde_json::json!(3));
+
+    // 3. Neither source names a pin: both keys present and null — the
+    //    row shape is stable, and an unpinned (legacy or duplicate)
+    //    run serialises exactly as before.
+    let p = build(
+        vec![one_text(vec![
+            run_line(t0, 4),
+            finish_line_kw(t2, 4, "success", 12.0, &[]),
+        ])],
+        None,
+        Some(t2 + 1.0),
+    );
+    let r = &p["recent_runs"][0];
+    assert!(r["agent"].is_null());
+    assert!(r["turn"].is_null());
 }
 
 #[test]
@@ -606,6 +835,26 @@ fn test_queue_drops_recorded() {
 
 // ---------------------------------------------------------- assignment map
 
+/// A fast-path resolution is never an in-flight run (issue #169,
+/// pitfall 4): the lifecycle's assignment map and the in-flight list
+/// stay empty for an item the intake answered — a resolved ping must
+/// not look like work the pipeline is running.
+#[test]
+fn test_assignment_map_ignores_the_fast_path() {
+    let lines = vec![
+        serde_json::json!({"ts": ts(100.0), "kind": "fast_path_resolved",
+                           "repo": "masoudghanbarii/R", "issue": 10,
+                           "event": "issue_comment", "action": "created",
+                           "intent": "health_check"})
+        .to_string(),
+    ];
+    let p = build(vec![one_text(lines)], None, Some(110.0));
+    let keys = p["assignments"].as_object().expect("assignments is a map");
+    assert!(keys.is_empty(), "the fast path is no assignment");
+    assert_eq!(p["in_flight"], serde_json::json!([]));
+    assert_eq!(p["queue"], serde_json::json!([]));
+}
+
 #[test]
 fn test_assignment_map_only_in_flight() {
     let lines = vec![
@@ -628,6 +877,152 @@ fn test_assignment_map_only_in_flight() {
         p["assignments"]["masoudghanbarii/R#11"]["run_id"],
         serde_json::json!(2)
     );
+}
+
+/// The assignment map carries the executed model (issue #190): the
+/// latest attempt's producing model the run's own exits record — the
+/// newest exit wins, and a run whose exits recorded none carries null
+/// (never a guess off the requested chain). Not-in-flight runs map
+/// nowhere, whatever their exits recorded.
+#[test]
+fn test_assignment_map_reports_the_executed_model() {
+    let rows = vec![
+        serde_json::json!({
+            "run_id": 3, "repo": "masoudghanbarii/R", "issue": 12,
+            "event": "issues", "action": "opened",
+            "in_flight": true,
+            "exits": [
+                {"model": "ollama-cloud/first"},
+                {"model": "ollama-cloud/second"},
+            ],
+        }),
+        serde_json::json!({
+            "run_id": 4, "repo": "masoudghanbarii/R", "issue": 13,
+            "event": "issues", "action": "opened",
+            "in_flight": true,
+            "exits": [{"model": null}],
+        }),
+        serde_json::json!({
+            "run_id": 5, "repo": "masoudghanbarii/R", "issue": 14,
+            "event": "issues", "action": "opened",
+            "in_flight": true,
+        }),
+        serde_json::json!({
+            "run_id": 6, "repo": "masoudghanbarii/R", "issue": 15,
+            "event": "issues", "action": "opened",
+            "in_flight": false,
+            "exits": [{"model": "ollama-cloud/first"}],
+        }),
+    ];
+    let m = core::assignment_map(&rows, None);
+    assert_eq!(
+        m["masoudghanbarii/R#12"]["model"],
+        serde_json::json!("ollama-cloud/second"),
+        "the newest exit's producing model"
+    );
+    assert_eq!(
+        m["masoudghanbarii/R#13"]["model"],
+        serde_json::Value::Null,
+        "a null-model exit records nothing"
+    );
+    assert_eq!(
+        m["masoudghanbarii/R#14"]["model"],
+        serde_json::Value::Null,
+        "no exits recorded yet"
+    );
+    assert!(
+        m.get("masoudghanbarii/R#15").is_none(),
+        "the finished run maps nowhere"
+    );
+}
+
+/// The assignment map carries the runner fleet (issue #184): the
+/// in-flight run's own stamp names the fleet it resolved onto — the
+/// map's answer to "which runner pool is this run holding" — and a
+/// fleet-less run (the pre-#208 logs) carries null.
+#[test]
+fn test_assignment_map_carries_the_runner() {
+    let rows = vec![
+        serde_json::json!({
+            "run_id": 7, "repo": "masoudghanbarii/R", "issue": 20,
+            "event": "issues", "action": "opened",
+            "in_flight": true,
+            "runner": "fleet-a",
+        }),
+        serde_json::json!({
+            "run_id": 8, "repo": "masoudghanbarii/R", "issue": 21,
+            "event": "issues", "action": "opened",
+            "in_flight": true,
+        }),
+    ];
+    let m = core::assignment_map(&rows, None);
+    assert_eq!(
+        m["masoudghanbarii/R#20"]["runner"],
+        serde_json::json!("fleet-a"),
+        "the fleet the in-flight run resolved onto"
+    );
+    assert_eq!(
+        m["masoudghanbarii/R#21"]["runner"],
+        serde_json::Value::Null,
+        "a fleet-less run carries null"
+    );
+}
+
+/// The run row carries the runner fleet (issue #184): the start
+/// record's own stamp — the top-level `runner` spelling (the daemon
+/// line) or the routed one (`attrs.runner`) — names the row's fleet,
+/// and a stamp-less line (the pre-#208 logs) serialises exactly null.
+#[test]
+fn test_run_rows_carry_the_runner() {
+    // The top-level spelling.
+    let lines = vec![
+        run_line_kw(
+            100.0,
+            1,
+            "masoudghanbarii/R",
+            10,
+            &[("runner", serde_json::json!("fleet-a"))],
+        ),
+        exit_line_kw(
+            120.0,
+            "masoudghanbarii/R",
+            10,
+            0,
+            "ollama-cloud/m",
+            10.0,
+            &[("runner", serde_json::json!("fleet-a"))],
+        ),
+    ];
+    let p = build(vec![one_text(lines)], None, Some(130.0));
+    let Some(rows) = p["recent_runs"].as_array() else {
+        panic!("recent_runs is a list");
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["runner"], serde_json::json!("fleet-a"));
+    // The exit's stop keeps its spell; the fleet stays on the row.
+    assert_eq!(rows[0]["flagged"], serde_json::json!("exited_not_recorded"));
+
+    // The routed spelling (a trace span's line).
+    let lines = vec![serde_json::json!({
+        "ts": ts(100.0), "kind": "run_started", "run_id": 2,
+        "repo": "masoudghanbarii/R", "issue": 11,
+        "event": "issues", "action": "opened",
+        "attrs": {"runner": "fleet-b"},
+    })
+    .to_string()];
+    let p = build(vec![one_text(lines)], None, Some(110.0));
+    let Some(rows) = p["recent_runs"].as_array() else {
+        panic!("recent_runs is a list");
+    };
+    assert_eq!(rows[0]["runner"], serde_json::json!("fleet-b"));
+
+    // No stamp at all: exactly null, the pre-#208 logs' shape.
+    let lines = vec![run_line_kw(100.0, 3, "masoudghanbarii/R", 12, &[])];
+    let p = build(vec![one_text(lines)], None, Some(110.0));
+    let Some(rows) = p["recent_runs"].as_array() else {
+        panic!("recent_runs is a list");
+    };
+    assert_eq!(rows[0]["runner"], serde_json::Value::Null);
 }
 
 // ------------------------------------------------------------ stream health
@@ -851,4 +1246,200 @@ fn test_build_never_raises_on_garbage_inputs() {
     );
     assert!(p["parse_errors"].as_i64().unwrap_or(-999) >= 0);
     assert!(p.get("in_flight").is_some());
+}
+
+// ------------------------------------------------- lifecycle owner grouping (#360)
+
+/// The JSON array at `key`, without a panic site of its own: the
+/// panicking_calls ratchet counts panic text, and a test that asserts
+/// shape must not pay the budget for the privilege.
+fn arr(payload: &serde_json::Value, key: &str) -> Vec<serde_json::Value> {
+    payload
+        .get(key)
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+/// The owner-name map, likewise.
+fn owner_names(payload: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    payload
+        .get("owner_names")
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+#[test]
+fn grouping_by_owner_falls_back_to_status_sections() {
+    // The context-switch fallback: `group_by` anything but "owner" —
+    // including a value this build never heard of — passes the payload
+    // through untouched and flags it `grouped_by: "status"`. Zero owner
+    // lookups: the resolver is never called.
+    let p = build(
+        vec![one_text(vec![
+            run_line_kw(
+                100.0,
+                1,
+                "masoudghanbarii/R",
+                30,
+                &[("owner", serde_json::json!("a@example.com"))],
+            ),
+            exit_line_kw(
+                110.0,
+                "masoudghanbarii/R",
+                30,
+                0,
+                "ollama-cloud/m",
+                10.0,
+                &[("owner", serde_json::json!("a@example.com"))],
+            ),
+            finish_line_kw(111.0, 1, "success", 12.0, &[]),
+            queued_line(112.0, "d1", 31, 1),
+        ])],
+        None,
+        Some(200.0),
+    );
+    let calls = std::cell::Cell::new(0u32);
+    let grouped = core::group_lifecycle(p.clone(), "cost-centre", &|ids| {
+        calls.set(calls.get() + 1);
+        ids.to_vec()
+    });
+    assert_eq!(grouped["grouped_by"], serde_json::json!("status"));
+    assert!(grouped.get("owner_names").is_none());
+    assert_eq!(calls.get(), 0, "status grouping must never look up owners");
+    // The payload passes through whole: the finished run and the queued
+    // entry are still the flat lists the status view reads.
+    assert_eq!(arr(&grouped, "recent_runs").len(), 1);
+    assert_eq!(arr(&grouped, "queue").len(), 1);
+    assert!(arr(&grouped, "in_flight").is_empty());
+}
+
+#[test]
+fn grouping_by_owner_buckets_unknown_and_unnamed_owners() {
+    // The owner-ID fallback rules: an owner whose ID the resolver does
+    // not know (a departed account) reads under its raw ID string —
+    // never dropped, never panicking; a missing or null owner lands in
+    // the shared `unnamed` bucket; and the lookup runs once for the whole
+    // query, not once per item.
+    let lines = vec![
+        run_line_kw(
+            100.0,
+            1,
+            "masoudghanbarii/R",
+            30,
+            &[("owner", serde_json::json!("alive@example.com"))],
+        ),
+        run_line_kw(
+            101.0,
+            2,
+            "masoudghanbarii/R",
+            31,
+            &[("owner", serde_json::json!("gone@example.com"))],
+        ),
+        run_line_kw(
+            102.0,
+            3,
+            "masoudghanbarii/R",
+            32,
+            &[("owner", serde_json::json!(null))],
+        ),
+    ];
+    let p = build(vec![one_text(lines)], None, Some(200.0));
+    let lookups: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+    let grouped = core::group_lifecycle(p, "owner", &|ids| {
+        *lookups.borrow_mut() = ids.to_vec();
+        // Only the live account resolves; the departed one stays raw.
+        ids.iter()
+            .map(|i| {
+                if i == "alive@example.com" {
+                    "Ann Alive".to_string()
+                } else {
+                    i.clone()
+                }
+            })
+            .collect()
+    });
+    assert_eq!(grouped["grouped_by"], serde_json::json!("owner"));
+    // One batched lookup per query — and only for the owners actually
+    // present (the null-owner run contributes nothing).
+    let mut seen_ids = lookups.borrow().clone();
+    seen_ids.sort();
+    assert_eq!(
+        seen_ids,
+        vec![
+            "alive@example.com".to_string(),
+            "gone@example.com".to_string()
+        ]
+    );
+
+    let runs = arr(&grouped, "recent_runs");
+    assert_eq!(runs.len(), 3, "no item is dropped");
+    // Sections: first-seen owner order, the unnamed bucket last.
+    // (run_started at t=100 opens run 1; run 2 at t=101 — the sort
+    // below must not depend on wall-clock tie-breaks, so compare the
+    // owner sets per section instead.)
+    let mut named: Vec<&String> = Vec::new();
+    for section in &runs {
+        if let Some(Value::String(owner)) = section.get("owner") {
+            if owner != core::UNNAMED_OWNER {
+                named.push(owner);
+            }
+        }
+    }
+    assert_eq!(named.len(), 2, "two named sections");
+    assert!(named.contains(&&"alive@example.com".to_string()));
+    assert!(named.contains(&&"gone@example.com".to_string()));
+    // The unnamed bucket is the last section, holding the null-owner run.
+    let unnamed = runs.last().cloned().unwrap_or(Value::Null);
+    assert_eq!(unnamed["owner"], serde_json::json!(core::UNNAMED_OWNER));
+    assert_eq!(arr(&unnamed, "items")[0]["run_id"], serde_json::json!(3));
+    // The display-name map: resolved where known, the raw ID otherwise.
+    assert_eq!(
+        owner_names(&grouped)["alive@example.com"],
+        serde_json::json!("Ann Alive")
+    );
+    assert_eq!(
+        owner_names(&grouped)["gone@example.com"],
+        serde_json::json!("gone@example.com")
+    );
+}
+
+#[test]
+fn grouping_by_owner_never_panics_on_odd_owner_shapes() {
+    // The robustness rule: non-string owners, blank strings and
+    // owner-less entries all read as "no owner" — the shared unnamed
+    // bucket — and every item still lands in exactly one section.
+    let lines = vec![
+        run_line_kw(
+            100.0,
+            1,
+            "masoudghanbarii/R",
+            30,
+            &[("owner", serde_json::json!(42))],
+        ),
+        run_line_kw(
+            101.0,
+            2,
+            "masoudghanbarii/R",
+            31,
+            &[("owner", serde_json::json!("  "))],
+        ),
+        run_line_kw(102.0, 3, "masoudghanbarii/R", 32, &[]),
+    ];
+    let p = build(vec![one_text(lines)], None, Some(200.0));
+    let grouped = core::group_lifecycle(p, "owner", &|_| Vec::new());
+    let runs = arr(&grouped, "recent_runs");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["owner"], serde_json::json!(core::UNNAMED_OWNER));
+    let items = arr(&runs[0], "items");
+    assert_eq!(items.len(), 3, "no item is dropped");
+    // An all-owner-less query resolves nothing at all.
+    assert_eq!(owner_names(&grouped).len(), 0);
+}
+
+#[test]
+fn self_suffix_marks_the_current_user_case_insensitively() {
+    assert_eq!(core::with_self_suffix("me@x", Some("ME@X")), "me@x (you)");
+    assert_eq!(core::with_self_suffix("me@x", Some("other@x")), "me@x");
+    assert_eq!(core::with_self_suffix("me@x", None), "me@x");
+    assert_eq!(core::with_self_suffix("me@x", Some("  ")), "me@x");
 }

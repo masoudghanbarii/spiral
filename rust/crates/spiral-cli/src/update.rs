@@ -312,4 +312,72 @@ mod tests {
             "an outside layout is not an install home"
         );
     }
+
+    // ------------------------------------------ failure modes (issue #156)
+
+    /// The wrong layouts a stray binary can run from answer `None`, not a
+    /// fabricated home: an untagged version directory (the script never
+    /// creates one), a sibling directory that is not `versions`, and a
+    /// `versions` directory directly under the filesystem root — the
+    /// unsupported-platform analog of `spiral update`'s home detection.
+    #[test]
+    fn installed_home_refuses_the_wrong_layouts_instead_of_guessing() {
+        assert_eq!(
+            installed_home(Path::new("/Users/h/spiral-home/versions/0.1.1/bin/spiral")),
+            None,
+            "a version directory without its v-prefix is not an installed layout"
+        );
+        assert_eq!(
+            installed_home(Path::new("/Users/h/spiral-home/rel/v0.1.1/bin/spiral")),
+            None,
+            "the directory above the tag must be named versions"
+        );
+        assert_eq!(
+            installed_home(Path::new("/")),
+            None,
+            "not even a path is fabricated for a bare root"
+        );
+    }
+
+    /// Where the installer script is found — and where it is honestly
+    /// missing: outside a repo checkout, with no released script next to
+    /// the binary and no override, `install_script` answers `None` and
+    /// `run` reports the failure instead of executing nothing useful.
+    /// (The override branch is only asserted when the environment
+    /// actually carries one — tests never mutate process state.)
+    #[test]
+    fn install_script_is_none_when_nothing_could_run_and_the_override_honored() {
+        // The test binary runs from the crate checkout; the exe path
+        // here names a layout that never shipped a script next to it.
+        let exe = Path::new("/nonexistent/versions/v9.9.9/bin/spiral");
+        match std::env::var_os("SPIRAL_INSTALL_SCRIPT") {
+            // No override in the environment (the normal case): the
+            // crate checkout is no repo root (`scripts/` does not exist
+            // here), so nothing answers.
+            None => assert_eq!(install_script(exe), None),
+            // An override is honored verbatim, however unusable its path.
+            Some(override_path) => {
+                assert_eq!(install_script(exe), Some(PathBuf::from(override_path)))
+            }
+        }
+    }
+
+    /// The resolve step follows the `current` symlink: the resolved exe
+    /// is a canonical, absolute path to a file that exists — the shape
+    /// `installed_home` and `install_script` both lean on.
+    #[test]
+    fn resolved_exe_names_a_real_file_and_absorbs_symlinks() {
+        let resolved = resolved_exe().expect("the running test binary resolves");
+        assert!(
+            resolved.is_absolute(),
+            "canonical means absolute: {resolved:?}"
+        );
+        assert!(resolved.is_file(), "the resolved exe exists: {resolved:?}");
+        // Idempotence: re-resolving the already-canonical path changes
+        // nothing (the symlink hop is gone after the first resolve).
+        assert_eq!(
+            std::fs::canonicalize(&resolved).ok(),
+            Some(resolved.clone())
+        );
+    }
 }

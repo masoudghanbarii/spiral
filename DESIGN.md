@@ -51,6 +51,8 @@ Every `ItemState` variant (`spiral-core::state`) and its color:
 | Parked     | ⚡     | warning   |
 | Failed     | ⚡     | error     |
 | RolledBack | ⚡     | error     |
+| Interrupted | ⚡    | warning   |
+| Partial    | ○     | info      |
 
 ## Token reference — every token in `design/tokens.json` with its use
 

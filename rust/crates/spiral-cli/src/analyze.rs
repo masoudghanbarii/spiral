@@ -22,6 +22,7 @@
 //! `spiral run` reuses [`analyze_pass`] for its at-most-once-per-
 //! `every_hours` hook.
 
+use spiral_core::action_catalog::RunContext;
 use spiral_core::decide::{Action, Capability};
 use spiral_core::factory::Factory;
 use spiral_core::signatures::{self, AnalysisCounts, Proposal};
@@ -205,8 +206,12 @@ pub(crate) fn analyze_pass(
             &target_names,
         );
         // The model chain, first model first, one fallback after it —
-        // the verifier's rule; only an unusable answer hands over.
-        let chain: Vec<&String> = factory.models.chain.iter().take(2).collect();
+        // the verifier's rule; only an unusable answer hands over. The
+        // workspace's effective chain (issue #199): the committed
+        // switch source takes the head slot on the enrolled flag-on
+        // path.
+        let effective_chain = crate::run::effective_chain(factory);
+        let chain: Vec<&String> = effective_chain.iter().take(2).collect();
         let mut proposal: Option<Proposal> = None;
         for (n, model) in chain.iter().enumerate() {
             let last = n + 1 == chain.len();
@@ -281,15 +286,16 @@ pub(crate) fn analyze_pass(
         }
         match executor::execute(
             &action,
-            mode,
+            &RunContext::guarded(mode, crate::run::factory_scope(factory)),
             store,
             gh,
             agent,
             &CurlProber::new(),
             "",
-            &factory.models.chain,
+            &effective_chain,
             now,
             factory_version,
+            None,
         ) {
             Outcome::Done => counts.opened += 1,
             Outcome::Shadow => counts.shadow += 1,

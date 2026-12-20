@@ -23,6 +23,22 @@ use crate::worker;
 /// [`spiral_core::app::LOAD_INTERVAL_SECONDS`].
 const REPAINT_AFTER: Duration = Duration::from_millis(500);
 
+/// The window the app opens with: title and size, and — when it decodes —
+/// the design-system app icon as the viewport icon (issue #228). eframe
+/// stamps that icon on the running process's macOS Dock tile; without it
+/// the dock logo "weirdly changes" to eframe's default egui icon the
+/// moment the window opens, away from the bundled spiral the app shows
+/// while it is closed.
+fn window() -> ViewportBuilder {
+    let viewport = ViewportBuilder::default()
+        .with_title("Spiral")
+        .with_inner_size(egui::vec2(1280.0, 800.0));
+    match crate::app_icon::icon() {
+        Some(icon) => viewport.with_icon(icon),
+        None => viewport,
+    }
+}
+
 /// The running app: the pure state plus the two channel ends to the
 /// reader thread. There is exactly one per process.
 struct Shell {
@@ -38,14 +54,15 @@ struct Shell {
     /// onboarding ever writes, written on this thread so the reader
     /// stays read-only (ADR-0001 D15).
     home: PathBuf,
+    /// The IPC token for this session (issue #362). Every message sent to
+    /// the backend must carry this; messages without it are rejected.
+    ipc_token: u64,
 }
 
 /// Open the window: run the [`Shell`] until it is closed.
 pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_title("Spiral")
-            .with_inner_size(egui::vec2(1280.0, 800.0)),
+        viewport: window(),
         ..Default::default()
     };
     eframe::run_native(
@@ -76,6 +93,36 @@ impl Shell {
         let (msgs_tx, msgs) = mpsc::channel();
         let home = spiral_store::trace::spiral_home();
 
+        // The guarded store initialization (issue #290): where a store
+        // home already stands, open it and run the schema migrations
+        // under startup recovery — a stale schema (a home an older
+        // build wrote) is classified, backed up and rebuilt exactly
+        // once, so the window opens where the bare open would leave a
+        // crash. A first launch with no home yet skips the guard
+        // entirely: the app must not create anything in `$SPIRAL_HOME`
+        // as a side effect of merely starting, and the reader thread's
+        // `open_if_present` below reads an absent traces/ as an empty
+        // fleet. A failure here is logged, never a crash: the reader
+        // thread answers an unreadable store with what it can read.
+        if home.join("traces").exists() {
+            match spiral_store::startup_recovery::guarded_open(&home) {
+                Ok(startup) => {
+                    if let Some(report) = startup.recovered {
+                        eprintln!(
+                            "spiral: store schema recovered; the old home is at {}; salvaged {} items",
+                            report.backup.display(),
+                            report.salvaged.len()
+                        );
+                    }
+                }
+                Err(e) => eprintln!("spiral: store unavailable at startup: {e}"),
+            }
+        }
+
+        // Initialize the IPC token for this session (issue #362).
+        crate::ipc_validator::init_token();
+        let ipc_token = crate::ipc_validator::token();
+
         let reader_home = home.clone();
         std::thread::Builder::new()
             .name("spiral-app:store-reader".into())
@@ -100,12 +147,22 @@ impl Shell {
             effects,
             msgs,
             home,
+            ipc_token,
         }
     }
 
     /// Send one effect to the reader thread. A closed channel (thread
     /// gone) is not an error for the UI; it just has nothing to run.
+    /// Every effect is sent with the IPC token (issue #362); the receiver
+    /// must validate it before executing.
     fn request(&self, effect: Effect) {
+        // The session token is checked against the live one before the
+        // effect goes out (issue #362): an effect carrying a stale or
+        // missing token never reaches the reader thread.
+        if !crate::ipc_validator::validate(self.ipc_token) {
+            eprintln!("spiral: dropping an effect with a stale IPC token");
+            return;
+        }
         let _ = self.effects.send(effect);
     }
 

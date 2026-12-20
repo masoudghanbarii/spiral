@@ -298,6 +298,13 @@ impl AccountDirectory {
         self.accounts.values().cloned().collect()
     }
 
+    /// One account by its email (issue #360): the display-name lookup
+    /// the owner-grouped lifecycle view does after a resolve; `None`
+    /// when the directory carries no such account.
+    pub fn account_by_email(&self, email: &str) -> Option<&Account> {
+        self.accounts.get(email)
+    }
+
     /// Resolve one owner spelling (issue #126): the five conditions in
     /// order, first failure named — a value that is not even an email
     /// fails at (1) and never reaches the directory.
