@@ -35,6 +35,8 @@ use std::collections::BTreeMap;
 pub enum ItemState {
     Seen,
     Queued,
+    /// The planning phase: work is queued but the planner hasn't started yet.
+    Planning,
     Building,
     Verifying,
     /// The human review gate (issue #129): verification passed, the merge
@@ -87,6 +89,7 @@ impl ItemState {
         match self {
             ItemState::Seen => "seen",
             ItemState::Queued => "queued",
+            ItemState::Planning => "planning",
             ItemState::Building => "building",
             ItemState::Verifying => "verifying",
             ItemState::ReviewPending => "review_pending",
@@ -111,6 +114,7 @@ impl ItemState {
         let state = match name {
             "seen" => ItemState::Seen,
             "queued" => ItemState::Queued,
+            "planning" => ItemState::Planning,
             "building" => ItemState::Building,
             "verifying" => ItemState::Verifying,
             "review_pending" => ItemState::ReviewPending,
@@ -141,6 +145,7 @@ impl ItemState {
         match self {
             ItemState::Seen => "seen",
             ItemState::Queued => "queued",
+            ItemState::Planning => "planning",
             ItemState::Building => "building",
             ItemState::Verifying => "verifying",
             ItemState::ReviewPending => "review_pending",
@@ -165,6 +170,7 @@ impl ItemState {
         match word {
             "seen" => Some(ItemState::Seen),
             "queued" => Some(ItemState::Queued),
+            "planning" => Some(ItemState::Planning),
             "building" => Some(ItemState::Building),
             "verifying" => Some(ItemState::Verifying),
             "review_pending" => Some(ItemState::ReviewPending),

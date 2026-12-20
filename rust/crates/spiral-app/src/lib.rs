@@ -32,6 +32,9 @@ pub mod instance_lock;
 /// IPC sender validation (issue #362): token-based validation for the egui-to-backend
 /// bridge, ensuring every handler validates the sender before executing privileged ops.
 pub mod ipc_validator;
+/// Indicator ownership mechanism (issue #133): ensures exactly one
+/// component renders the loading indicator for each async state.
+pub mod indicator_ownership;
 /// The six first-run onboarding screens (issue #50): paint only — a
 /// `Vec<Msg>` out, never a state change here.
 pub mod onboarding;

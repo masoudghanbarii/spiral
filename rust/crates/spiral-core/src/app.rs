@@ -149,7 +149,7 @@ impl StateGroup {
 /// `ItemState` variant is a compile error here until it is placed.
 pub fn group_of(state: ItemState) -> StateGroup {
     match state {
-        ItemState::Building | ItemState::Verifying => StateGroup::Running,
+        ItemState::Planning | ItemState::Building | ItemState::Verifying => StateGroup::Running,
         // The review gate (issue #129): waiting on a human, not moving.
         // A split (issue #217) waits for the rest of the work the same
         // way — a partial run is not done and not failed. A checkpoint
@@ -4030,7 +4030,7 @@ fn step_selection(state: &mut AppState, direction: isize) {
 /// grow in the same commit.
 pub fn glyph(state: ItemState) -> &'static str {
     match state {
-        ItemState::Building | ItemState::Verifying => "●",
+        ItemState::Planning | ItemState::Building | ItemState::Verifying => "●",
         // A split (issue #217) waits for the rest of its work; a
         // checkpoint pause (issue #160) waits the review gate's wait —
         // on the human's answer.

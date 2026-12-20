@@ -184,7 +184,8 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
     match state {
         // ○ waiting to start
         ItemState::Seen | ItemState::Queued => t::TEXT_SOFT,
-        // ● the gold: something is moving
+        // ● the gold: something is moving (planning, building, verifying)
+        ItemState::Planning => t::GOLD_400,
         ItemState::Building => t::GOLD_400,
         ItemState::Verifying => t::INFO,
         // The review gate (issue #129): verification-adjacent, waiting

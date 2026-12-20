@@ -307,6 +307,7 @@ fn state_name(state: ItemState) -> &'static str {
     match state {
         ItemState::Seen => "seen",
         ItemState::Queued => "queued",
+        ItemState::Planning => "planning",
         ItemState::Building => "building",
         ItemState::Verifying => "verifying",
         ItemState::ReviewPending => "review_pending",
