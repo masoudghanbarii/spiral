@@ -68,6 +68,11 @@ pub mod merge_gate;
 pub mod merge_permissions;
 pub mod metrics;
 pub mod migrate;
+/// The pure half of the provider model discovery subsystem (issue
+/// #352): provider endpoint config, the discovery cache with
+/// event-driven invalidation, the opaque model identifier parser and
+/// the live-model ordering of a dispatch plan.
+pub mod model_discovery;
 pub mod model_fallback;
 pub mod model_resolver;
 pub mod notifications;
