@@ -484,7 +484,10 @@ mod tests {
         // Verify that the zero-cost entry alone would not trigger the flag
         let noop_only = vec![entries[3].clone()];
         let noop_groups = aggregate_by_model(&noop_only);
-        assert!(!noop_groups[0].unpriced, "zero-cost entry alone is not unpriced");
+        assert!(
+            !noop_groups[0].unpriced,
+            "zero-cost entry alone is not unpriced"
+        );
     }
 
     /// Test that resolve_pricing returns true for known sources and models,
@@ -527,7 +530,10 @@ mod tests {
 
         let groups = aggregate_by_model(&entries);
         assert_eq!(groups.len(), 1);
-        assert!(groups[0].unpriced, "group with multiple unpriced entries is unpriced");
+        assert!(
+            groups[0].unpriced,
+            "group with multiple unpriced entries is unpriced"
+        );
         assert_eq!(groups[0].entry_count, 2);
     }
 }

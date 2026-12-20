@@ -202,11 +202,7 @@ fn extract_usage_entries(scorecards: &[Scorecard]) -> Vec<UsageEntry> {
             .to_string();
 
         // Get the model name (or "unknown" if not present).
-        let model = card
-            .model
-            .as_deref()
-            .unwrap_or("unknown")
-            .to_string();
+        let model = card.model.as_deref().unwrap_or("unknown").to_string();
 
         // For now, we don't have actual cost/token data in the scorecard.
         // In a real implementation, this would come from the run's usage
@@ -217,8 +213,8 @@ fn extract_usage_entries(scorecards: &[Scorecard]) -> Vec<UsageEntry> {
         entries.push(UsageEntry {
             source_id,
             model,
-            cost: 0.0,      // Placeholder — real implementation would extract from spans
-            tokens: 0,      // Placeholder — real implementation would extract from spans
+            cost: 0.0, // Placeholder — real implementation would extract from spans
+            tokens: 0, // Placeholder — real implementation would extract from spans
             priced,
         });
     }
