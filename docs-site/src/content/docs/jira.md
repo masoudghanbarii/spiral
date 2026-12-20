@@ -219,7 +219,7 @@ first thing the bridge monitors.
     <text class="jf-title" x="450" y="514" text-anchor="middle">Reopen sync bridge</text>
     <text class="jf-sub" x="450" y="534" text-anchor="middle">BIDIRECTIONAL · SAME ISSUE LINK</text>
     <text class="jf-text" x="38" y="565">A · Jira reopen → GitHub #N reopened; public thread restored</text>
-    <text class="jf-text" x="38" y="590">B · GitHub reopen → Jira Done → To Do; PO notified</text>
+    <text class="jf-text" x="38" y="590">B · GitHub reopen → Jira Done → Backlog; PO notified</text>
     <text class="jf-text" x="38" y="615">both · clear stale agent-run/agent-ready; keep the link</text>
   </g>
 
@@ -238,7 +238,7 @@ first thing the bridge monitors.
     <rect class="jf-card jf-card-public" x="15" y="666" width="870" height="150" rx="10"/>
     <text class="jf-title" x="450" y="700" text-anchor="middle">Both sides reopened · gate re-armed</text>
     <text class="jf-text" x="38" y="732">GitHub #N: reopened · triage label · public discussion active</text>
-    <text class="jf-text" x="38" y="758">Jira SPR-N: Next Up (reopened) · PO re-ranks, marks Ready → agent-ready</text>
+    <text class="jf-text" x="38" y="758">Jira SPR-N: Backlog (reopened) · PO re-ranks, marks Ready → agent-ready</text>
     <text class="jf-text" x="38" y="784">issue-agent reworks the same issue → new PR → Done syncs both sides</text>
   </g>
 </svg>
@@ -250,7 +250,7 @@ first thing the bridge monitors.
 2. **An incident is found later.** A public reporter reopens the GitHub issue (Trigger A), or the
    PO/team moves the Jira ticket out of `Done` (Trigger B).
 3. **The bridge syncs the other side.** Jira reopen reopens the GitHub issue and restores its
-   public thread; GitHub reopen moves Jira back to `Next Up` and notifies the PO.
+   public thread; GitHub reopen moves Jira back to `Backlog` (the Ready gate re-arms — the PO re-ranks it) and notifies the PO.
 4. **The gate re-arms.** Stale `agent-run`/`agent-ready` labels are cleared and the same
    issue/ticket link is kept. issue-agent does **not** auto-run: the PO re-ranks and moves the
    ticket to Ready again, then `agent-ready` lets issue-agent rework the same issue and sync the
