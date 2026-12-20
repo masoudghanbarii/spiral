@@ -2905,7 +2905,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // The persisted grouping preference (issue #360): the shell
             // writes the settings file when it folds this.
             state.settings.group_by = group;
-            return vec![Effect::SaveSettings(state.settings.clone())];
+            vec![Effect::SaveSettings(state.settings.clone())]
         }
         Msg::ToggleOwnerSection(owner) => {
             if !state.collapsed_owners.remove(&owner) {

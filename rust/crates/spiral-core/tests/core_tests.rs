@@ -1301,7 +1301,7 @@ fn grouping_by_owner_falls_back_to_status_sections() {
     let calls = std::cell::Cell::new(0u32);
     let grouped = core::group_lifecycle(p.clone(), "cost-centre", &|ids| {
         calls.set(calls.get() + 1);
-        ids.iter().map(|i| i.clone()).collect()
+        ids.to_vec()
     });
     assert_eq!(grouped["grouped_by"], serde_json::json!("status"));
     assert!(grouped.get("owner_names").is_none());
