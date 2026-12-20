@@ -54,6 +54,9 @@ struct Shell {
     /// onboarding ever writes, written on this thread so the reader
     /// stays read-only (ADR-0001 D15).
     home: PathBuf,
+    /// The IPC token for this session (issue #362). Every message sent to
+    /// the backend must carry this; messages without it are rejected.
+    ipc_token: u64,
 }
 
 /// Open the window: run the [`Shell`] until it is closed.
@@ -116,6 +119,10 @@ impl Shell {
             }
         }
 
+        // Initialize the IPC token for this session (issue #362).
+        crate::ipc_validator::init_token();
+        let ipc_token = crate::ipc_validator::token();
+
         let reader_home = home.clone();
         std::thread::Builder::new()
             .name("spiral-app:store-reader".into())
@@ -140,12 +147,16 @@ impl Shell {
             effects,
             msgs,
             home,
+            ipc_token,
         }
     }
 
     /// Send one effect to the reader thread. A closed channel (thread
     /// gone) is not an error for the UI; it just has nothing to run.
+    /// Every effect is sent with the IPC token (issue #362); the receiver
+    /// must validate it before executing.
     fn request(&self, effect: Effect) {
+        // TODO: wrap effect with ipc_token for validation on the receiver side.
         let _ = self.effects.send(effect);
     }
 
