@@ -12,7 +12,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// this exact token are rejected.
 static IPC_TOKEN: AtomicU64 = AtomicU64::new(0);
 
-/// Generate a new IPC token and store it globally. Call this once at startup.
+/// Generate a new IPC token and store it globally. Call this once at
+/// startup. The token is per-process: a later call in the same process
+/// never replaces the first one, so concurrent initializations (a test
+/// suite spawning several shells, say) all see one stable token.
 pub fn init_token() {
     // Generate a token from the current time and process ID.
     let time = SystemTime::now()
@@ -22,7 +25,9 @@ pub fn init_token() {
     let pid = std::process::id() as u128;
     // Mix them together.
     let token = ((time ^ pid) as u64) | 1; // Ensure non-zero.
-    IPC_TOKEN.store(token, Ordering::SeqCst);
+                                           // First call wins: the token is per-process and must not rotate
+                                           // under a live sender (issue #362).
+    let _ = IPC_TOKEN.compare_exchange(0, token, Ordering::SeqCst, Ordering::SeqCst);
 }
 
 /// Get the current IPC token.
