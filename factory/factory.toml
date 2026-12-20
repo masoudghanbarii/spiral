@@ -933,23 +933,24 @@ reviewers = []
 # surfaces and their fixtures, captured with `verify quality capture
 # --root . --allow-raise`; every other limit is untouched.
 
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 63
-since = "2026-12-20T02:53:01Z"
+since = "2026-12-20T22:24:39Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
 limit = 5654
-since = "2026-12-20T21:32:38Z"
+since = "2026-12-20T22:24:39Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-20T02:53:01Z"
+since = "2026-12-20T22:24:39Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-20T02:53:01Z"
+since = "2026-12-20T22:24:39Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
