@@ -28,6 +28,7 @@ fn test_factory() -> Factory {
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
         providers: Vec::new(),
+        usage_windows: Vec::new(),
         merge_policy: Default::default(),
         pipeline: Default::default(),
         switch: Default::default(),

@@ -273,6 +273,7 @@ fn factory() -> Factory {
         max_simultaneous_runs: None,
         review_thresholds: None,
         providers: Vec::new(),
+        usage_windows: Vec::new(),
     }
 }
 
