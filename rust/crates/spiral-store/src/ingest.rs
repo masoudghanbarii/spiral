@@ -333,12 +333,12 @@ mod tests {
         )
         .expect("cursor");
 
-        let first = ingest_daemon(&store, &daemon_dir, "test").expect("first pass");
+        let first = ingest_daemon(&store, &daemon_dir, "test", None).expect("first pass");
         assert_eq!(first.read, 1, "bump must re-read from 0");
         assert_eq!(first.appended, 1, "the issue_closed span appends");
         assert_eq!(first.parse_errors, 0);
 
-        let second = ingest_daemon(&store, &daemon_dir, "test").expect("second pass");
+        let second = ingest_daemon(&store, &daemon_dir, "test", None).expect("second pass");
         assert_eq!(second.read, 0, "cursor consumed after the bump pass");
         assert_eq!(second.appended, 0, "idempotent");
 
