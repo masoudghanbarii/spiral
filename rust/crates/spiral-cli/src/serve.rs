@@ -3032,6 +3032,144 @@ fn api_providers(options: &Options) -> Vec<u8> {
     )
 }
 
+/// The GET /api/credits read (issue #1866): the credit ledger's
+/// account-level and per-window views, with assumptions for
+/// ambiguous-scope normalizations.
+fn api_credits(options: &Options, query: &str) -> Vec<u8> {
+    let home = resolve_home(options);
+    let payload = match std::panic::catch_unwind(|| credits_payload(&home, query)) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({
+            "credits": [],
+            "windows": [],
+            "account_view": {"active_count": 0, "expired_count": 0, "redeemed_count": 0, "active_amount": 0},
+            "error": "RuntimeError: credit ledger read panicked",
+        }),
+    };
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The credit ledger payload builder (issue #1866).
+fn credits_payload(home: &std::path::Path, _query: &str) -> Value {
+    use spiral_core::credits::{build_account_view, build_window_view, CreditScope};
+    use spiral_store::credit_ledger::CreditLedgerStore;
+
+    // Open the credit ledger store.
+    let ledger = match CreditLedgerStore::open(home.join("credits")) {
+        Ok(ledger) => ledger,
+        Err(e) => {
+            return serde_json::json!({
+                "credits": [],
+                "windows": [],
+                "account_view": {"active_count": 0, "expired_count": 0, "redeemed_count": 0, "active_amount": 0},
+                "error": format!("credit ledger open failed: {e}"),
+            });
+        }
+    };
+
+    // Read all credits from the ledger.
+    let entry = match ledger.read_all() {
+        Ok(entry) => entry,
+        Err(e) => {
+            return serde_json::json!({
+                "credits": [],
+                "windows": [],
+                "account_view": {"active_count": 0, "expired_count": 0, "redeemed_count": 0, "active_amount": 0},
+                "error": format!("credit ledger read failed: {e}"),
+            });
+        }
+    };
+
+    // Load the factory to get usage windows.
+    let (factory, _, _) = match spiral_store::factory_files::load_factory(home) {
+        Ok(f) => f,
+        Err(_) => {
+            // No factory loaded: answer with account view only.
+            let account_view = build_account_view(&entry.credits);
+            return serde_json::json!({
+                "credits": entry.credits,
+                "windows": [],
+                "account_view": {
+                    "active_count": account_view.aggregate.active_count,
+                    "expired_count": account_view.aggregate.expired_count,
+                    "redeemed_count": account_view.aggregate.redeemed_count,
+                    "active_amount": account_view.aggregate.active_amount,
+                },
+                "parse_errors": entry.parse_errors,
+            });
+        }
+    };
+
+    let _now = spiral_core::lifecycle::iso(Some(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0),
+    ))
+    .unwrap_or_default();
+
+    // Build the account view (sum of all credits, unchanged by filtering).
+    let account_view = build_account_view(&entry.credits);
+
+    // Build per-window views.
+    let mut window_views = Vec::new();
+    let mut assumptions = Vec::new();
+
+    for window in &factory.usage_windows.windows {
+        let view = build_window_view(&entry.credits, &window.id);
+        window_views.push(serde_json::json!({
+            "window_id": window.id,
+            "reset_cadence": window.reset_cadence,
+            "credits": view.credits,
+            "aggregate": {
+                "active_count": view.aggregate.active_count,
+                "expired_count": view.aggregate.expired_count,
+                "redeemed_count": view.aggregate.redeemed_count,
+                "active_amount": view.aggregate.active_amount,
+            },
+        }));
+    }
+
+    // Collect assumptions for ambiguous-scope normalizations (Test D).
+    for credit in &entry.credits {
+        match &credit.scope {
+            CreditScope::Window(window_id) => {
+                // Check if the window ID is recognized.
+                let known = factory.usage_windows.window_ids().contains(window_id);
+                if !known {
+                    assumptions.push(serde_json::json!({
+                        "credit_id": credit.id,
+                        "type": "unknown_window",
+                        "window_id": window_id,
+                        "message": format!("credit scope references unknown window '{window_id}', normalized to all-scope"),
+                    }));
+                }
+            }
+            CreditScope::All => {
+                // All-scope is the default, no assumption needed.
+            }
+        }
+    }
+
+    serde_json::json!({
+        "credits": entry.credits,
+        "windows": factory.usage_windows.windows,
+        "account_view": {
+            "active_count": account_view.aggregate.active_count,
+            "expired_count": account_view.aggregate.expired_count,
+            "redeemed_count": account_view.aggregate.redeemed_count,
+            "active_amount": account_view.aggregate.active_amount,
+        },
+        "window_views": window_views,
+        "assumptions": assumptions,
+        "parse_errors": entry.parse_errors,
+    })
+}
+
 /// The GET /api/providers read (fail-soft, issue #352): the factory's
 /// provider list, each probed through [`spiral_exec::sandbox_http::CurlTransport`]
 /// — a real HTTP call per provider, the house transport rule. The
@@ -10219,6 +10357,10 @@ fn handle_conn(
         // factory.toml provider, probed live for its reachability and
         // model count.
         api_providers(options)
+    } else if path == "/api/credits" {
+        // The credit ledger view (issue #1866): account-level and per-window
+        // folds, with assumptions for ambiguous-scope normalizations.
+        api_credits(options, &query)
     } else if path == "/api/dora" {
         api_dora(options, &query) // issue #239
     } else if path == "/api/integrations" {
