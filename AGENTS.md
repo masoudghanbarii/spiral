@@ -46,6 +46,14 @@ made it hard" is not an approval.
 - Human gates: **ADR approval, kit gallery baseline approval, and the final egui flip.**
   Everything else proceeds unattended and reports per phase.
 
+## Build prerequisites
+
+- **Full Xcode with the Metal toolchain.** GPUI's Apple backend compiles Metal shaders in
+  a build script; Command Line Tools alone fail with `unable to find utility "metal"`.
+- **The crate is its own workspace during coexistence.** Run cargo from
+  `rust/crates/spiral-gpui`; it joins `rust/Cargo.toml` at the Phase 4 egui flip
+  (see ADR-0002: egui and GPUI pin incompatible `unicode-properties` versions).
+
 ## Crate layout (`rust/crates/spiral-gpui`)
 
 ```
