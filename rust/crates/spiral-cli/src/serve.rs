@@ -44,6 +44,10 @@ use spiral_core::merge_gate;
 use spiral_core::owners::{Account as OwnerAccount, AccountDirectory as OwnerAccountDirectory};
 use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::retry::Rejection;
+use spiral_core::run_events::{
+    Acquired, DrainOutcome, RunEventHub, RunEventPipeline, RunStreamWriter, Transport,
+    EVENT_HEALTH_TICKS, EVENT_WATCH_POLL_MS, KIND_HEALTH, KIND_RESYNC, KIND_SPAN, KIND_STATE,
+};
 use spiral_core::scheduler::{self as scheduler, SchedItem, SchedulingConfig};
 use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
 use spiral_core::span::{span_id, ts_key, ItemRef, Span, Stage};
@@ -76,7 +80,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Once};
+use std::time::Duration;
 
 pub const DEFAULT_PORT: i64 = 8321;
 pub const LOOPBACK_HOSTS: [&str; 4] = ["", "127.0.0.1", "localhost", "::ffff:127.0.0.1"];
@@ -1339,6 +1345,11 @@ pub struct AgentDashboard {
     /// The bearer/session vault (issue #296): armed when the dashboard
     /// runs with `AGENT_DASHBOARD_AUTH_TOKEN`, inert otherwise.
     pub sessions: Arc<SessionVault>,
+    /// The run event hub (issue #2029): one bounded pipeline per streamed
+    /// work item, fed by the watcher and drained by the live streams.
+    pub events: Arc<RunEventHub>,
+    /// Boots the event watcher exactly once, on the first accept loop.
+    watch_once: Once,
 }
 
 /// The runner image registry's startup check (issue #282): read
@@ -1427,6 +1438,8 @@ impl AgentDashboard {
             retry_guard: Arc::new(RetryGuard::new()),
             error_slots: Arc::new(crate::error_slots::ErrorSlotRegistry::new()),
             sessions,
+            events: Arc::new(RunEventHub::new()),
+            watch_once: Once::new(),
         })
     }
 
@@ -1460,13 +1473,20 @@ impl AgentDashboard {
                     eprintln!("spiral serve: the janitor pruned {pruned} expired run slot(s)");
                 }
             });
+        // The run event watcher (issue #2029): boots once, publishes the
+        // tracked items' state-fold and span events to the live streams.
+        self.watch_once.call_once(|| {
+            let hub = Arc::clone(&self.events);
+            std::thread::spawn(move || run_event_watcher(hub));
+        });
         for stream in self.listener.incoming() {
             match stream {
                 Ok(s) => {
                     let opts = Arc::clone(&self.options);
                     let guard = Arc::clone(&self.retry_guard);
                     let sessions = Arc::clone(&self.sessions);
-                    std::thread::spawn(move || handle_conn(s, &opts, &guard, &sessions));
+                    let events = Arc::clone(&self.events);
+                    std::thread::spawn(move || handle_conn(s, &opts, &guard, &sessions, events));
                 }
                 Err(_) => continue,
             }
@@ -10001,6 +10021,7 @@ fn api_stream(
     credential: &RequestCredential,
     request: &Request,
     query: &str,
+    events: &Arc<RunEventHub>,
 ) -> Result<(), ()> {
     let params = parse_query(query);
     let item = query_param(&params, "item")
@@ -10068,6 +10089,29 @@ fn api_stream(
         .write_all(&ws_text_frame(&snapshot))
         .and_then(|_| stream.flush())
         .map_err(|_| ())?;
+    // The events mode (issue #2029): after the snapshot the connection
+    // registers on the item's run-event pipeline — replay from its
+    // acknowledged sequence, a resync marker when the ring cannot serve
+    // the reconnect floor, and then a writer thread streams ordered,
+    // boundary-flushed frames while the reader loop below keeps pongs
+    // and closes alive.
+    let events_mode = params
+        .iter()
+        .any(|(name, value)| name == "events" && !value.is_empty() && value != "0");
+    let mut shared = None;
+    if events_mode {
+        if let Some(item) = &item {
+            match stream_events_register(stream, events, credential, item, &params) {
+                Ok(EventsRegistration::Registered(socket)) => shared = Some(socket),
+                Ok(EventsRegistration::Dead) => return Ok(()),
+                Err(()) => return Ok(()),
+            }
+        }
+    }
+    let pong_socket = shared.clone();
+    // The reader-side liveness guard: when this loop returns (peer
+    // closed, close frame), the writer thread learns within one wake.
+    let _reader_alive = shared.map(StreamLiveness);
     // The connection loop: pings answer pongs, a close closes, text and
     // binary frames are accepted and ignored (the subscription was
     // fixed at upgrade time).
@@ -10091,13 +10135,257 @@ fn api_stream(
                 _ => None,
             };
             if let Some(bytes) = bytes {
-                stream
-                    .write_all(&bytes)
-                    .and_then(|_| stream.flush())
-                    .map_err(|_| ())?;
+                let wrote = match &pong_socket {
+                    // The events mode shares the socket with the writer
+                    // thread: pongs ride the same lock, frames never
+                    // interleave.
+                    Some(socket) => (|| -> std::io::Result<()> {
+                        let mut socket = socket
+                            .lock()
+                            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+                        socket.write_all(&bytes)?;
+                        socket.flush()?;
+                        Ok(())
+                    })()
+                    .is_ok(),
+                    None => stream
+                        .write_all(&bytes)
+                        .and_then(|_| stream.flush())
+                        .is_ok(),
+                };
+                if !wrote {
+                    return Ok(());
+                }
                 if frame.opcode == 0x8 {
                     return Ok(());
                 }
+            }
+        }
+    }
+}
+
+/// One connection's reader-loop liveness guard: dropping it (on any
+/// return path) marks the socket dead, so its writer thread stops
+/// parking forever on a peer that is gone.
+struct StreamLiveness(Arc<Mutex<TcpStream>>);
+
+impl Drop for StreamLiveness {
+    fn drop(&mut self) {
+        if let Ok(socket) = self.0.lock() {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// The socket transport of one live events connection (issue #2029):
+/// one [`run_events::Transport::write`] call carries one drained batch
+/// — the batch is broken into whole WebSocket frames and written
+/// back-to-back on the loop, and the boundary flush is one syscall
+/// after the last frame; intermediate frames are never awaited
+/// individually (the batching regression, criterion a).
+struct SocketTransport {
+    socket: Arc<Mutex<TcpStream>>,
+}
+
+impl Transport for SocketTransport {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        let mut socket = self
+            .socket
+            .lock()
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+        for line in bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let frame = ws_text_frame(&String::from_utf8_lossy(line));
+            socket.write_all(&frame)?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.socket
+            .lock()
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?
+            .flush()
+    }
+}
+
+/// Per-connection ids for the events mode's default sessions (a missing
+/// `?session=` gets a unique one: no takeover, no fencing).
+static EVENT_CONNECTION_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// What one events-mode registration produced.
+enum EventsRegistration {
+    /// Registered: the writer thread runs against this shared socket.
+    Registered(Arc<Mutex<TcpStream>>),
+    /// The socket died during the replay write; the connection is over.
+    Dead,
+}
+
+/// Register a stream on its item's pipeline (issue #2029): one replay
+/// or resync answer under the same lock the hello/snapshot wrote
+/// through, then the writer thread. `Err` says the registration never
+/// happened (the socket is gone).
+fn stream_events_register(
+    stream: &mut TcpStream,
+    events: &Arc<RunEventHub>,
+    _credential: &RequestCredential,
+    item: &str,
+    params: &[(String, String)],
+) -> Result<EventsRegistration, ()> {
+    let Ok(socket) = stream.try_clone() else {
+        return Err(());
+    };
+    let socket = Arc::new(Mutex::new(socket));
+    let session = params
+        .iter()
+        .find(|(name, _)| name == "session")
+        .map(|(_, value)| value.clone())
+        .filter(|session| !session.is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "conn-{}",
+                EVENT_CONNECTION_SEQ.fetch_add(1, Ordering::Relaxed)
+            )
+        });
+    let from_seq = params
+        .iter()
+        .find(|(name, _)| name == "seq")
+        .and_then(|(_, value)| value.parse::<u64>().ok());
+    let pipeline = events.pipeline_for(item);
+    let acquired = pipeline.acquire(&session, from_seq);
+    let (writer, frames) = match acquired {
+        Acquired::Active { writer, replay } => (
+            Some(writer),
+            replay.iter().map(|event| event.to_wire(item)).collect(),
+        ),
+        Acquired::Sync { writer, missed } => (
+            Some(writer),
+            vec![serde_json::json!({
+                "item": item,
+                "kind": KIND_RESYNC,
+                "boundary": true,
+                "payload": { "reason": "floor_out_of_range" },
+                "gap": { "from": missed.0, "upto": missed.1 },
+            })
+            .to_string()],
+        ),
+    };
+    if !frames.is_empty() {
+        let mut batch = Vec::new();
+        for frame in &frames {
+            batch.extend_from_slice(frame.as_bytes());
+            batch.push(b'\n');
+        }
+        let mut transport = SocketTransport {
+            socket: Arc::clone(&socket),
+        };
+        if transport.write(&batch).is_err() || transport.flush().is_err() {
+            return Ok(EventsRegistration::Dead);
+        }
+    }
+    if let Some(writer) = writer {
+        spawn_event_writer(pipeline, writer, &socket);
+    }
+    Ok(EventsRegistration::Registered(socket))
+}
+
+/// The writer thread of one live events connection: wake, drain, write —
+/// bounded batching, boundaries flushed, fences respected, and a dead
+/// peer or a closed stream ends the thread within one wake.
+fn spawn_event_writer(
+    pipeline: Arc<RunEventPipeline>,
+    mut writer: RunStreamWriter,
+    socket: &Arc<Mutex<TcpStream>>,
+) {
+    let socket = Arc::clone(socket);
+    std::thread::spawn(move || {
+        let mut transport = SocketTransport { socket };
+        loop {
+            pipeline.wait(Duration::from_millis(EVENT_WATCH_POLL_MS * 4));
+            match writer.drain(&mut transport) {
+                Ok(DrainOutcome::Sent { .. }) => continue,
+                Ok(DrainOutcome::Ended)
+                | Ok(DrainOutcome::Fenced)
+                | Ok(DrainOutcome::Disconnected) => return,
+                Err(_) => return,
+            }
+        }
+    });
+}
+
+/// The run event watcher (issue #2029): while at least one pipeline has
+/// subscribers, fold every tracked item's spans and publish the events —
+/// a state-fold transition as a boundary event, same-state span activity
+/// as a batchable event, and one health tick per [`EVENT_HEALTH_TICKS`]
+/// polls. The trace store is only ever read: ingestion stays
+/// append-only and unblocked.
+fn run_event_watcher(hub: Arc<RunEventHub>) {
+    let poll = Duration::from_millis(EVENT_WATCH_POLL_MS);
+    // Per-item last (state, last_ts) between polls: the watcher is one
+    // long-lived thread, so a local map carries the diff keys.
+    let mut previous: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    let mut ticks: u64 = 0;
+    loop {
+        std::thread::sleep(poll);
+        let pipelines = hub.pipelines();
+        if pipelines.is_empty() {
+            continue;
+        }
+        ticks += 1;
+        let store = match TraceStore::open(spiral_home()) {
+            Ok(store) => store,
+            Err(_) => continue,
+        };
+        let list = match store.list_items() {
+            Ok(list) => list,
+            Err(_) => continue,
+        };
+        let refs: HashMap<String, &ItemRef> =
+            list.iter().map(|item| (item.to_string(), item)).collect();
+        for pipeline in &pipelines {
+            if pipeline.closed() {
+                continue;
+            }
+            let item = pipeline.item().to_string();
+            let Some(entry) = refs.get(&item) else {
+                continue;
+            };
+            let trace = store.read_item(entry);
+            let view = state::fold(&trace.spans);
+            let state_text = view
+                .state
+                .and_then(|state| serde_json::to_value(state).ok())
+                .and_then(|value| value.as_str().map(str::to_string));
+            let was = previous
+                .insert(item.clone(), (state_text.clone(), view.last_ts.clone()))
+                .unwrap_or((None, None));
+            if was.0 != state_text {
+                pipeline.publish(
+                    KIND_STATE,
+                    serde_json::json!({
+                        "state": state_text,
+                        "previous": was.0,
+                        "last_ts": view.last_ts,
+                    }),
+                    true,
+                );
+            } else if was.1 != view.last_ts {
+                pipeline.publish(
+                    KIND_SPAN,
+                    serde_json::json!({ "last_ts": view.last_ts }),
+                    false,
+                );
+            }
+        }
+        if ticks.is_multiple_of(EVENT_HEALTH_TICKS) {
+            for pipeline in &pipelines {
+                let _ = pipeline.publish(
+                    KIND_HEALTH,
+                    serde_json::json!({ "health": "ok", "poll_ms": EVENT_WATCH_POLL_MS }),
+                    false,
+                );
             }
         }
     }
@@ -10154,6 +10442,7 @@ fn handle_conn(
     options: &Options,
     retry_guard: &RetryGuard,
     sessions: &SessionVault,
+    events: Arc<RunEventHub>,
 ) {
     // The request phase's deadline (issue #255): bounded per read — a
     // silent or dribbling client errors out of `parse_request` instead
@@ -10212,7 +10501,7 @@ fn handle_conn(
             // long-lived subscription, not a request (issue #255 keeps
             // the request-phase deadlines scoped to exactly that).
             let _ = stream.set_write_timeout(None);
-            let _ = api_stream(&mut stream, options, &resolved, &request, &query);
+            let _ = api_stream(&mut stream, options, &resolved, &request, &query, &events);
             return;
         }
         credential = Some(resolved);
