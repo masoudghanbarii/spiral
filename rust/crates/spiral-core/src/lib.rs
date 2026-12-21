@@ -16,6 +16,7 @@ pub mod cost;
 pub mod decide;
 pub mod defects;
 pub mod delivery;
+pub mod display;
 pub mod delivery_gaps;
 pub mod error_classification;
 pub mod experiment;
