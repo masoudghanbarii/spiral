@@ -16,10 +16,18 @@ use spiral_cli::serve::{AgentDashboard, Options, StartError};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 static TMP_N: AtomicUsize = AtomicUsize::new(0);
+
+/// The repository root (the checkout the tests run from): the factory
+/// root the serve gates read fleet declarations from, so a subscription
+/// fleet declared in `factory/factory.toml` resolves in tests.
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
 
 fn tmp_path(tag: &str) -> String {
     let n = TMP_N.fetch_add(1, Ordering::SeqCst);
@@ -46,6 +54,7 @@ fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
         daemon_dir_hint: String::new(),
         observability: String::new(),
         home: String::new(),
+        factory_root: String::new(),
     }
 }
 
@@ -1788,6 +1797,7 @@ fn header_split(buf: Vec<u8>) -> (u16, Vec<u8>, HashMap<String, String>) {
 fn retry_dashboard(home: String) -> (u16, ()) {
     let mut options = make_options(None, None);
     options.home = home.clone();
+    options.factory_root = repo_root().to_string_lossy().to_string();
     {
         let store = TraceStore::open(&home).unwrap();
         let item = "masoudghanbarii/spiral#115";
@@ -2223,6 +2233,62 @@ fn test_retry_refuses_bad_item_and_bad_body() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The subscription-runner flag gate on the retry route (issue #162):
+/// an item whose queued work named the subscription fleet is refused
+/// with the named `flag_off` denial while
+/// `SPIRAL_FLAG_SUBSCRIPTION_RUNNER` is off — the fleet declaration
+/// resolves through the factory root the options name, and the denial
+/// is the one every layer shares. The fixture carries the fleet on the
+/// `queued` span — the gate's own read — on a fresh home so the shared
+/// retry fixture keeps serving the general path.
+#[test]
+fn test_retry_refuses_a_subscription_item_while_the_flag_is_off() {
+    let home = tmp_path("retry-subscription-flag-off");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    options.factory_root = repo_root().to_string_lossy().to_string();
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let item = "masoudghanbarii/spiral#115";
+        for (ts, kind, attrs) in [
+            (
+                "2026-12-10T21:00:00Z",
+                "queued",
+                serde_json::json!({"runner": "subscription-agent"}),
+            ),
+            ("2026-12-10T21:30:00Z", "run_started", serde_json::json!({})),
+            (
+                "2026-12-10T21:40:00Z",
+                "run_finished",
+                serde_json::json!({"status": "failed"}),
+            ),
+        ] {
+            store
+                .append(&work_span(item, Some(51), ts, kind, attrs))
+                .unwrap();
+        }
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    // The flag is off by default in the test process (the env is never
+    // set); the gate reads it from the environment, so the assertion is
+    // only meaningful while it stays unset.
+    assert!(
+        std::env::var("SPIRAL_FLAG_SUBSCRIPTION_RUNNER").is_err(),
+        "the subscription flag must stay unset for the flag-off contract"
+    );
+    let (status, body, _) = post(port, RETRY_PATH, b"{}");
+    assert_eq!(status, 403);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("flag_off"));
+    assert!(payload["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("SPIRAL_FLAG_SUBSCRIPTION_RUNNER"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// The classification layer across the read routes (issue #282): a
 /// malformed item reference on the logs, trace, failure-log and chat
 /// routes answers the classified not-found with the stable
@@ -2477,6 +2543,7 @@ fn test_page_contract_lifecycle_buttons() {
 fn force_start_dashboard(home: String, with_trigger: bool) -> u16 {
     let mut options = make_options(None, None);
     options.home = home.clone();
+    options.factory_root = repo_root().to_string_lossy().to_string();
     {
         let store = TraceStore::open(&home).unwrap();
         let item = "masoudghanbarii/spiral#141";
@@ -2827,6 +2894,49 @@ fn test_force_start_route_permission() {
         permission.item.as_deref(),
         Some("masoudghanbarii/spiral#141")
     );
+}
+
+/// The subscription-runner flag gate on the force-start route
+/// (issue #162): an item whose queued work named the subscription fleet
+/// is refused with the named `flag_off` denial while
+/// `SPIRAL_FLAG_SUBSCRIPTION_RUNNER` is off. The fixture carries the
+/// fleet on a `queued` span — the gate's own read — and the factory
+/// root resolves the fleet declaration from the checkout.
+#[test]
+fn test_force_start_refuses_a_subscription_item_while_the_flag_is_off() {
+    let home = tmp_path("force-start-subscription-flag-off");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    options.factory_root = repo_root().to_string_lossy().to_string();
+    let item = "masoudghanbarii/spiral#141";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&work_span(
+                item,
+                None,
+                "2026-12-10T21:00:00Z",
+                "queued",
+                serde_json::json!({"runner": "subscription-agent"}),
+            ))
+            .unwrap();
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    assert!(
+        std::env::var("SPIRAL_FLAG_SUBSCRIPTION_RUNNER").is_err(),
+        "the subscription flag must stay unset for the flag-off contract"
+    );
+    let (status, body, _) = post(port, FORCE_START_PATH, b"{}");
+    assert_eq!(status, 403);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("flag_off"));
+    assert!(payload["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("SPIRAL_FLAG_SUBSCRIPTION_RUNNER"));
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 // ------------------------------------------------------------ reviews (#129)

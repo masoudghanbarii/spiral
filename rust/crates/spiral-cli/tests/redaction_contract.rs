@@ -113,6 +113,7 @@ fn start_server(home: &str) -> u16 {
         home: home.to_string(),
         observability: String::new(),
         auth_token: String::new(),
+        factory_root: String::new(),
     };
     let httpd = match AgentDashboard::new("127.0.0.1", 0, options) {
         Ok(httpd) => httpd,

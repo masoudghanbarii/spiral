@@ -2755,6 +2755,7 @@ fn fleet_wiring<'a>(
             name: "sec".to_string(),
             members: members.iter().map(|m| m.to_string()).collect(),
             max_concurrent: None,
+            subscription: false,
         },
     );
     let fleets = selection.fleets.clone();

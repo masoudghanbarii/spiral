@@ -37,6 +37,7 @@ fn make_options() -> Options {
         daemon_dir_hint: String::new(),
         observability: String::new(),
         home: String::new(),
+        factory_root: String::new(),
     }
 }
 

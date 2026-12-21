@@ -1171,6 +1171,41 @@ pub fn run_one(
     // span's attr is simply absent), never blocked.
     let base_branch = checkout_base_branch(repo_dir);
 
+    // The subscription-runner flag gate (issue #162): the dispatch
+    // layer resolves the canonical flag itself. When the job's resolved
+    // fleet dispatches through the owner's subscription and the flag is
+    // off, the run is denied here — before any credential lease, label
+    // or comment — with the one named `flag_off` denial every layer
+    // returns. A job whose fleet is not a subscription fleet (the
+    // pre-#162 posture) walks on unchanged.
+    let subscription_fleet = match (job.runner.as_deref(), config.runner_selection.as_ref()) {
+        (Some(runner), Some(selection)) => selection
+            .fleets
+            .get(runner)
+            .map(|fleet| fleet.subscription)
+            .unwrap_or(false),
+        _ => false,
+    };
+    if subscription_fleet && spiral_core::subscription_runner::require_flag_env().is_err() {
+        let ts = iso(Some(now())).unwrap_or_default();
+        append(
+            store,
+            &run_denied_span(
+                item,
+                run,
+                &ts,
+                &config.factory_version,
+                SUBSCRIPTION_FLAG_OFF_REASON,
+                job.owner.as_deref(),
+                spiral_core::subscription_runner::FLAG_OFF_REASON,
+            ),
+        );
+        return RunOutcome::Denied {
+            repo: repo_full,
+            reason: SUBSCRIPTION_FLAG_OFF_REASON.to_string(),
+        };
+    }
+
     // The commit attribution (issue #203): the [commit_attribution]
     // policy resolved once per run, against the account directory the
     // owner re-validation reads. The resolved env rides every builder
@@ -4242,6 +4277,13 @@ fn append(store: &TraceStore, span: &spiral_core::span::Span) {
 /// (issue #208): one code, on every span the check produces, so the
 /// repeated refusal carries one signature.
 pub const OWNER_UNRESOLVED_REASON: &str = "owner_unresolved";
+
+/// The stable reason the subscription-runner flag gate denies with
+/// (issue #162): the dispatch layer resolves the canonical flag itself
+/// and refuses a subscription fleet's job when it is off — one code on
+/// every span the check produces, so the repeated refusal carries one
+/// signature.
+pub const SUBSCRIPTION_FLAG_OFF_REASON: &str = "flag_off";
 
 /// The identity refusal's stable reason (issue #291): the configuration
 /// demanded a git identity (`fallback = "error"`) and the resolution

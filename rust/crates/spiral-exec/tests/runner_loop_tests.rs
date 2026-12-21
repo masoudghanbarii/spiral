@@ -4484,6 +4484,7 @@ fn wired_selection(
             name: fleet.to_string(),
             members: members.iter().map(|m| m.to_string()).collect(),
             max_concurrent: None,
+            subscription: false,
         },
     );
     selection

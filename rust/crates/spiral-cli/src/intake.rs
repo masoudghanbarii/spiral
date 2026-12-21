@@ -2383,6 +2383,39 @@ fn judge_signed(
                         job.owner.as_deref(),
                     ) {
                         Ok(resolution) => {
+                            // The subscription-runner flag gate
+                            // (issue #162): when the resolved fleet
+                            // dispatches through the owner's
+                            // subscription, the enqueue path refuses
+                            // the event here — before the job is ever
+                            // queued — with the one named `flag_off`
+                            // denial every layer returns. A non-
+                            // subscription fleet (the pre-#162
+                            // posture, `subscription: false`) walks
+                            // on unchanged.
+                            let resolved_fleet = wiring.selection.fleets.get(&resolution.runner);
+                            let subscription_fleet = resolved_fleet
+                                .map(|fleet| fleet.subscription)
+                                .unwrap_or(false);
+                            if subscription_fleet {
+                                if let Err(denial) =
+                                    spiral_core::subscription_runner::require_flag_env()
+                                {
+                                    state.record_seen(&webhook.delivery, epoch);
+                                    let mut span = skipped_span(
+                                        webhook,
+                                        SkipReason::SubscriptionRunnerFlagOff,
+                                        None,
+                                        &stamp(epoch),
+                                        version,
+                                    );
+                                    span.attrs.insert("fleet".into(), json!(resolution.runner));
+                                    span.attrs
+                                        .insert("access_reason".into(), json!(denial.code()));
+                                    append(store, &span);
+                                    return;
+                                }
+                            }
                             job.runner = Some(resolution.runner.clone());
                             runner_via = Some(resolution.source.as_str());
                         }

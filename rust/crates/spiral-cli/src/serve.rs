@@ -159,6 +159,12 @@ pub struct Options {
     /// constant time. Env-only by design: no CLI flag, so the token
     /// never lands in the process argv.
     pub auth_token: String,
+    /// The factory declarations' repo root (issue #162): the
+    /// subscription-runner flag gate reads the fleets this root
+    /// declares. Empty (the default) is the process' cwd, exactly
+    /// where the daemon runs from; an explicit value is the test seam
+    /// that points the gate at a checkout's root.
+    pub factory_root: String,
 }
 
 impl Options {
@@ -175,6 +181,7 @@ impl Options {
             home: String::new(),
             observability: String::new(),
             auth_token: String::new(),
+            factory_root: String::new(),
         }
     }
 }
@@ -212,6 +219,7 @@ pub fn load_options(
         home: env_get(env, "SPIRAL_HOME").unwrap_or_default(),
         observability: String::new(),
         auth_token: env_get(env, "AGENT_DASHBOARD_AUTH_TOKEN").unwrap_or_default(),
+        factory_root: String::new(),
     };
     opts.daemon_dir_hint = opts.daemon_dir.clone(); // Python: hint = args.daemon_dir
 
@@ -4743,6 +4751,66 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The subscription-runner flag gate of the run-control routes
+/// (issue #162): retry and force-start re-queue a run, but they are
+/// also the general path of every non-subscription item — a flag-off
+/// refusal here must only ever answer the subscription items, never
+/// regress the pre-#162 retry/force-start posture. The item's fleet is
+/// read the way the fold reads it ([`crate::state`]): the newest
+/// `attrs.runner` stamp on a `queued` or `run_started` span, resolved
+/// against the factory declarations of [`Options::factory_root`] (the
+/// cwd by default). A fleet that dispatches through the owner's
+/// subscription (`subscription: true`) with the flag off refuses with
+/// the one named `flag_off` denial every layer returns; every other
+/// item — and an item whose trace names no fleet, or a factory that
+/// cannot load (no declaration declares any subscription fleet) —
+/// walks on unchanged.
+fn subscription_flag_off_response(options: &Options, spans: &[Span]) -> Option<Vec<u8>> {
+    // The fleet the item's work resolves onto, newest stamp wins —
+    // the state fold's own read (state.rs: queued/run_started spans).
+    let mut runner: Option<&str> = None;
+    for span in spans {
+        if span.kind == "queued" || span.kind == "run_started" {
+            if let Some(name) = span.attrs.get("runner").and_then(|v| v.as_str()) {
+                if !name.is_empty() {
+                    runner = Some(name);
+                }
+            }
+        }
+    }
+    let runner = runner?;
+    // The declarations the runner's pass reads: a factory that cannot
+    // load declares no fleet at all, so nothing can be a subscription
+    // fleet — the gate stays silent and the route's own verdicts
+    // answer.
+    let root = if options.factory_root.is_empty() {
+        std::path::Path::new(".")
+    } else {
+        std::path::Path::new(&options.factory_root)
+    };
+    let Ok((factory, _, _)) = spiral_store::factory_files::load_factory(root) else {
+        return None;
+    };
+    let fleets = factory.fleet_map();
+    let fleet = fleets.get(runner)?;
+    if !fleet.subscription {
+        return None;
+    }
+    let Err(denial) = spiral_core::subscription_runner::require_flag_env() else {
+        return None;
+    };
+    Some(send(
+        403,
+        serde_json::json!({
+            "error": denial.code(),
+            "message": spiral_core::subscription_runner::FLAG_OFF_REASON,
+        })
+        .to_string()
+        .as_bytes(),
+        "application/json; charset=utf-8",
+    ))
+}
+
 /// The retry endpoint of issue #115: `POST /api/runs/{item}/retry` re-queues
 /// a failed run. The checks are the pure `spiral_core::retry::plan` — the
 /// item must be failed, no run of it may be in flight, and the failed
@@ -4869,6 +4937,18 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
         }
     };
     let trace = store.read_item(&item);
+    // The subscription-runner flag gate (issue #162): only a
+    // subscription item's retry is refused here — the item's own
+    // trace names the fleet, and a fleet that dispatches through the
+    // owner's subscription with the flag off answers with the named
+    // `flag_off` denial. Every other item walks on to the retry's own
+    // verdicts (the pre-#162 posture, unchanged). The guard slot is
+    // released like every other refusal's: the verdict is stable, not
+    // a transient failure.
+    if let Some(response) = subscription_flag_off_response(options, &trace.spans) {
+        guard.release(&key);
+        return response;
+    }
     match spiral_core::retry::plan(&trace.spans) {
         Ok(plan) => {
             // The restart signal: one new span, linked to the same work
@@ -5075,6 +5155,18 @@ fn api_force_start(
         }
     };
     let trace = store.read_item(&item);
+    // The subscription-runner flag gate (issue #162): only a
+    // subscription item's force-start is refused here — the item's own
+    // trace names the fleet, and a fleet that dispatches through the
+    // owner's subscription with the flag off answers with the named
+    // `flag_off` denial. Every other item walks on to the plan's own
+    // verdicts (the pre-#162 posture, unchanged). The guard slot is
+    // released like every other refusal's: the verdict is stable, not
+    // a transient failure.
+    if let Some(response) = subscription_flag_off_response(options, &trace.spans) {
+        guard.release(&guard_key);
+        return response;
+    }
     // The trigger rules table — the same artifact `GET /api/triggers`
     // serves. A store hiccup reads as no enabled rules, which the plan
     // refuses honestly: a manual run never starts off an unreadable

@@ -125,6 +125,7 @@ pub mod stage_pipeline;
 pub mod state;
 pub mod stdout_sanitizer;
 pub mod stuck;
+pub mod subscription_runner;
 pub mod supersession;
 pub mod switches;
 pub mod sync;

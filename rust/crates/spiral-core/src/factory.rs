@@ -1894,6 +1894,15 @@ pub struct RunnerFleet {
     /// stay the fleet's only limits. Zero is refused by [`validate`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent: Option<u64>,
+    /// Whether this fleet dispatches through the owner's subscription
+    /// (issue #162): the runner registry's subscription flag, carried
+    /// on the declaration so the fleet-resolution seam can gate the
+    /// subscription path on `SPIRAL_FLAG_SUBSCRIPTION_RUNNER` before a
+    /// job is ever queued. `false` is the pre-#162 posture — a
+    /// declaration written before the field shipped loads unchanged and
+    /// behaves exactly as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subscription: bool,
 }
 
 /// Every problem between the two files, collected (ADR-0001 D9/D11):

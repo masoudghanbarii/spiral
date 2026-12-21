@@ -255,6 +255,18 @@ decode_failure_threshold = 3
 retry_limit = 3
 priorities = { urgent = 10 }
 
+# issue #162: the subscription-runner fleet — a fleet that dispatches
+# through the owner's subscription. The `subscription` flag is the
+# runner registry's flag carried on the declaration: every layer (the
+# JSON API's retry/force-start routes, the intake/enqueue seam, the
+# runner's dispatch) refuses this fleet's work with the one named
+# `flag_off` denial while `SPIRAL_FLAG_SUBSCRIPTION_RUNNER` is off.
+# `false` (the pre-#162 posture, every other fleet) keeps dispatching
+# exactly as before.
+[[runner_fleets]]
+name = "subscription-agent"
+subscription = true
+
 # issue #284: the agent backend's selection and its dispatch-level
 # budget. `name` is `single` (the wrapped one-shot path today) or
 # `resumable` (the session ledger: sessions kept in the item's spans,
@@ -932,6 +944,12 @@ reviewers = []
 # resolution wiring, the API/dashboard tests seeding both payload
 # surfaces and their fixtures, captured with `verify quality capture
 # --root . --allow-raise`; every other limit is untouched.
+# Ratchet (#162): panicking_calls 5685 -> 5703 for the subscription-runner
+# pass — the policy module and its tests, the fleet/flag wiring across the
+# API, intake and runner layers, and the contract-test fixtures, captured
+# with `verify quality capture --root .. --allow-raise`; every other limit
+# is untouched.
+
 
 
 
@@ -939,19 +957,19 @@ reviewers = []
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 64
-since = "2026-12-21T02:09:51Z"
+since = "2026-12-21T04:11:23Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5685
-since = "2026-12-21T02:09:51Z"
+limit = 5703
+since = "2026-12-21T04:11:23Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-21T02:09:51Z"
+since = "2026-12-21T04:11:23Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-21T02:09:51Z"
+since = "2026-12-21T04:11:23Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

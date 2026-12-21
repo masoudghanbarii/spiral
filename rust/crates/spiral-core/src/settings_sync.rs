@@ -366,11 +366,13 @@ mod tests {
                 max_concurrent: None,
                 name: "core".into(),
                 members: vec!["a@spiral.dev".into()],
+                subscription: false,
             },
             RunnerFleet {
                 max_concurrent: None,
                 name: "open".into(),
                 members: Vec::new(),
+                subscription: false,
             },
         ];
         factory
@@ -511,6 +513,7 @@ mod tests {
             max_concurrent: None,
             name: "core".into(),
             members: vec!["a@spiral.dev".into()],
+            subscription: false,
         }];
         let live = LiveSettings {
             max_simultaneous_runs: Some(2),
