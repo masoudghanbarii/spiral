@@ -90,17 +90,14 @@ impl FallbackNotifier {
         Self { log_path }
     }
 
-    /// Log an attention event to the notification log file.
-    pub fn log_event(&self, event: &AttentionEvent) -> std::io::Result<()> {
-        use std::io::Write;
-        
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.log_path)?;
-        
-        writeln!(file, "{:?}", event)?;
-        Ok(())
+    /// Get the log path for this notifier.
+    pub fn log_path(&self) -> &std::path::Path {
+        &self.log_path
+    }
+
+    /// Format an attention event for logging.
+    pub fn format_event(&self, event: &AttentionEvent) -> String {
+        format!("{:?}", event)
     }
 }
 
@@ -130,11 +127,10 @@ mod tests {
     }
 
     #[test]
-    fn fallback_notifier_logs_to_file() {
+    fn fallback_notifier_formats_events() {
         let log_path = std::env::temp_dir().join("test-notifications.log");
-        let _ = std::fs::remove_file(&log_path);
-        
         let notifier = FallbackNotifier::new(log_path.clone());
+        
         let event = AttentionEvent::VerificationFailure {
             work_item_id: "test-456".to_string(),
             factory_version: "v1.0".to_string(),
@@ -142,11 +138,9 @@ mod tests {
             organization_id: "org-2".to_string(),
         };
         
-        notifier.log_event(&event).unwrap();
-        
-        let contents = std::fs::read_to_string(&log_path).unwrap();
-        assert!(contents.contains("VerificationFailure"));
-        assert!(contents.contains("test-456"));
+        let formatted = notifier.format_event(&event);
+        assert!(formatted.contains("VerificationFailure"));
+        assert!(formatted.contains("test-456"));
         
         let _ = std::fs::remove_file(&log_path);
     }

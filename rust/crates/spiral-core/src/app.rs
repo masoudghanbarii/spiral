@@ -5641,6 +5641,7 @@ mod tests {
                     project: Some(std::path::PathBuf::from("~/spiral")),
                     shell_integration: true,
                     model_efforts: BTreeMap::new(),
+                    notifications_enabled: false,
                 })]
         );
         assert_eq!(state.onboarding, None, "the flow is closed");
