@@ -1,18 +1,18 @@
 ---
 title: Jira workflow and ticket taxonomy
-description: How Spiral work is tracked in Jira — project SPR, the proposed GitHub + Jira workflow, and the Story/Bug split.
+description: How Spiral work is tracked in Jira — project SPR, the live GitHub + Jira workflow, and the Story/Bug split.
 ---
 
-> **Proposal for decision — not implemented yet.** GitHub stays the public system of record so
+> **Live since 2026-12-20.** GitHub stays the public system of record so
 > anyone can read, discuss, and reopen work. Jira is the private prioritization lens with a
 > **full-context mirror** of every ticket, not a shallow pointer. These two diagrams show the
-> proposed ways of working before we build the bridge.
+> ways of working the factory runs today.
 
-## Ways of working — proposed flow
+## Ways of working — the flow
 
 <figure class="jira-flow">
 <svg class="jf-svg" viewBox="0 0 900 590" role="img" aria-labelledby="jf-wow-title jf-wow-desc" xmlns="http://www.w3.org/2000/svg">
-  <title id="jf-wow-title">Proposed ways of working: watcher to GitHub issue, Jira prioritization, issue-agent delivery, and status writeback</title>
+  <title id="jf-wow-title">Ways of working: watcher to GitHub issue, Jira prioritization, issue-agent delivery, and status writeback</title>
   <desc id="jf-wow-desc">Five stages in two rows. Row one: spiral-watcher files a public GitHub issue; the GitHub issue and a full-context Jira ticket stay in sync; the product owner prioritizes and marks Ready in Jira, while a fast lane can auto-ready low-risk tickets, setting the agent-ready label and rank on GitHub. Row two: issue-agent consumes agent-ready issues from the Next Up lane one at a time in rank order, and the pull request, CI and merge flow writes status back to Jira and comments on the public issue.</desc>
   <defs>
     <marker id="jf-a-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="jf-arrowhead"/></marker>
@@ -27,7 +27,7 @@ description: How Spiral work is tracked in Jira — project SPR, the proposed Gi
     <text class="jf-text" x="33" y="154">• scans tracked repos</text>
     <text class="jf-text" x="33" y="178">• files GH issue + Jira mirror</text>
     <text class="jf-text" x="33" y="202">• labels: watcher, triage</text>
-    <text class="jf-text" x="33" y="226">• not runnable yet</text>
+    <text class="jf-text" x="33" y="226">• intake only, never executes</text>
   </g>
 
   <g>
@@ -108,8 +108,8 @@ description: How Spiral work is tracked in Jira — project SPR, the proposed Gi
 2. **GitHub ↔ Jira stay in sync.** The bridge mirrors full context into Jira (title, body, labels,
    comments, PR links). The PO works in Jira; comments made there are posted back on the public
    issue by a bot, so the conversation stays public.
-3. **Jira sets the gate, with a fast lane.** When the PO ranks a ticket and moves it to Ready, the
-   bridge writes the priority/rank and the `agent-ready` label onto the GitHub issue. Low-risk,
+3. **Jira sets the gate, with a fast lane.** When the PO ranks a ticket and moves it to `Next Up`,
+   the bridge writes the priority/rank and the `agent-ready` label onto the GitHub issue. Low-risk,
    well-scoped tickets can enter through an auto-ready fast lane (from the auto-triage rollout,
    staged silent → draft → auto), while the PO keeps priority, rank, and veto over everything.
 4. **issue-agent executes ready work one ticket at a time.** It consumes issues carrying
@@ -353,21 +353,40 @@ The original issue link, state, open date, and label list are kept in each ticke
 
 ## Workflow — four lanes
 
-The board has four lanes:
+The board has four lanes, and the factory dashboard mirrors them exactly:
 
 ```text
 Backlog → Next Up → In Progress → Done
 ```
 
-| Lane | Meaning | Who moves a ticket in |
-|---|---|---|
-| `Backlog` | Unprioritized intake, mirrored from GitHub. **Not visible to issue-agent.** | bridge (on import) / PO |
-| `Next Up` | PO-ranked, prioritized, ready for an agent. The **only** lane issue-agent may pick from. | PO (or auto-ready fast lane) |
-| `In Progress` | An issue-agent worker is actively on it (`agent-run` label set). | **issue-agent** |
-| `Done` | Shipped. Every [Definition of Done](#definition-of-done) checkbox passes. | **issue-agent** (writeback) |
+| Lane | Dashboard | Meaning | Who moves a ticket in |
+|---|---|---|---|
+| `Backlog` | — (not scheduled) | Unscheduled intake, mirrored from GitHub. No queue entry, no run. **Not visible to issue-agent.** | bridge (on import) / issue-agent (queue drop) / PO |
+| `Next Up` | **Queue · N waiting** | The ticket's issue holds a **waiting job** in the factory queue. The **only** lane issue-agent may pick from. | issue-agent (on enqueue + startup reconcile) / PO (rank + Ready) |
+| `In Progress` | **Running now** | An issue-agent worker is **actively on it right now** (`agent-run` label set). A finished run whose PR is still open also stays here until the merge writeback sends the ticket to `Done`. | **issue-agent** (when the job starts) |
+| `Done` | run history | Shipped. Every [Definition of Done](#definition-of-done) checkbox passes. | **issue-agent** (writeback) |
 
 Rules:
 
+- **The dashboard is the lane truth.** A ticket's lane is derived from the factory queue, never
+  hand-maintained:
+  - a job enters the queue → the ticket moves to `Next Up`;
+  - the job starts (the dashboard's **Running now**) → `In Progress`;
+  - the run finishes with the DoD met → `Done`;
+  - a run fails or the DoD check fails → back to `Next Up` (it stays in / returns to the queue);
+  - a queued job is removed from the dashboard → `Backlog`.
+- **Queue == `Next Up`; Running now == `In Progress`.** If the two disagree, the lane mirror is
+  broken — fix the sync, never hand-move tickets to hide it.
+- **One waiting job per issue.** A second event for an issue that is already queued or running is
+  dropped (`queue_duplicate_drop`); the queued run fetches the issue and its comments live at
+  spawn, so nothing is lost.
+- **A stale queued job never reopens `Done`.** Enqueue-time writes and the startup lane reconcile
+  both skip tickets already in `Done`; only the reopen flow (Figure 2) moves shipped work back.
+- **New tickets start in `Backlog`.** Jira's workflow default for SPR is `Next Up`, so the bridge
+  files a freshly mirrored ticket into `Backlog`; only a queued job promotes it to `Next Up`.
+- **Startup reconcile.** On boot the runner reconciles the durable queue into Jira: every waiting
+  job's ticket becomes `Next Up`, the running job is left in `In Progress`. A restart, a crash
+  mid-run, or a bulk board edit cannot leave queued work outside the lane the bridge arms from.
 - **issue-agent picks from `Next Up` only.** It never pulls from the backlog — a backlog ticket has
   no `agent-ready` label and no rank, and the picker ignores it (no FIFO flood).
 - **issue-agent works serially, one ticket at a time.** It takes the highest-ranked `Next Up`
@@ -398,12 +417,23 @@ The epic link is how you slice the backlog and `Next Up` lanes by category.
 
 ## Current inventory
 
-- 15 category epics: `SPR-14` through `SPR-27`, plus `Investigation` (`SPR-1799`).
-- 1,781 Stories imported from GitHub (`SPR-4`–`SPR-13` and `SPR-28` onward). Closed GitHub issues are
-  `Done`; open issues are `Backlog` (they reach `Next Up` only when the PO ranks them or the
-  auto-ready fast lane fires).
-- 36 bug-labeled issues are queued for import as `Bug` once that issue type is enabled in the project.
-- GitHub intake: 1,841 issues; 24 duplicate title groups collapse to 1,817 unique tickets.
+Snapshot of 2026-12-21 19:45 UTC. The factory files tickets continuously, so the counts move;
+the **lane contract** below is what stays true.
+
+- **15 epics**: the 14 category epics `SPR-14`–`SPR-27` plus `Investigation` (`SPR-1799`).
+- **1,941 tickets**: 1,925 Stories, 15 Epics, 1 Subtask. There is no `Bug` issue type in the
+  project yet, so bug-labeled GitHub issues are mirrored as Stories until it is enabled.
+- **Provenance**: every imported ticket carries `github` + `gh-<number>` labels; 1,757 tickets
+  are linked to a GitHub issue in the bridge state.
+- **Lanes** (exactly the dashboard's view):
+  - `Backlog` **1,586** — unscheduled intake, nothing waiting or running;
+  - `Next Up` **167** — the 167 unique issues holding a waiting job in the factory **Queue**
+    (the 374 raw queue entries that existed before the lane sync were 182 unique issues; 14 of
+    those jobs reference tickets already `Done` and were left in `Done`, and one was running);
+  - `In Progress` **2** — the job on **Running now** plus one PR awaiting merge;
+  - `Done` **186** — shipped.
+- **37 tickets** carry a `bug` GitHub label; they are imported as `Story` until the `Bug` type is
+  added in Project settings → Issue types.
 
 ### Standard cross-reference
 
