@@ -32,6 +32,7 @@ pub mod migrate;
 pub mod owners;
 pub mod provenance;
 pub mod quality;
+pub mod recovery;
 pub mod release;
 pub mod retry;
 pub mod review;

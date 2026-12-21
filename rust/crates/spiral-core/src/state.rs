@@ -57,6 +57,14 @@ pub struct ItemView {
     pub runs: Vec<u64>,
     /// The timestamp of the newest span (the item's last activity).
     pub last_ts: Option<String>,
+    /// The recovery action currently in-flight for this item (issue #1868):
+    /// which action (resume, snooze, retry, park) was accepted and is
+    /// waiting for its state transition to fold. `None` means no action is
+    /// pending. This is the per-action pending state that prevents label
+    /// bleed — only the invoked action shows its label while all actions
+    /// stay disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_action: Option<crate::recovery::RecoveryAction>,
     /// Count of `verdict` spans with `attrs.overall == "fail"`.
     pub retries: usize,
     /// The pull request of the latest `pr_opened` (`attrs.pr`).
@@ -306,6 +314,43 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 // run stays readable in place (the store is append-only).
                 if state == Some(ItemState::Failed) {
                     state = Some(ItemState::Queued);
+                }
+            }
+            // The recovery actions (issue #1868): resume, snooze, retry,
+            // park. Each appends a span that folds to its target state.
+            "resume_initiated" => {
+                // A parked item resumes back to the queue. Only a `Parked`
+                // item moves — the span is a new record linked to the same
+                // work item.
+                if state == Some(ItemState::Parked) {
+                    state = Some(ItemState::Queued);
+                    view.pending_action = Some(crate::recovery::RecoveryAction::Resume);
+                }
+            }
+            "snooze_initiated" => {
+                // A failed item is snoozed (acknowledged and parked). The
+                // item moves to `Parked` from any state where snoozing makes
+                // sense — failed, seen, or queued.
+                if matches!(
+                    state,
+                    Some(ItemState::Failed) | Some(ItemState::Seen) | Some(ItemState::Queued)
+                ) {
+                    state = Some(ItemState::Parked);
+                    view.pending_action = Some(crate::recovery::RecoveryAction::Snooze);
+                }
+            }
+            "park_initiated" => {
+                // A live item is manually parked. Only a `Building`,
+                // `Verifying`, or `ReviewPending` item moves — the item is
+                // actively being worked on and the operator stops it.
+                if matches!(
+                    state,
+                    Some(ItemState::Building)
+                        | Some(ItemState::Verifying)
+                        | Some(ItemState::ReviewPending)
+                ) {
+                    state = Some(ItemState::Parked);
+                    view.pending_action = Some(crate::recovery::RecoveryAction::Park);
                 }
             }
             "force_started" => {

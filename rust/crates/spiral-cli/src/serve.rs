@@ -2046,6 +2046,23 @@ fn force_start_item(path: &str) -> Option<String> {
     (!encoded.is_empty()).then(|| percent_decode(encoded))
 }
 
+/// The (action, item) a recovery POST path names: `/api/runs/{item}/
+/// {action}` where {action} is one of resume, snooze, retry, park (and the
+/// `/api/v1/` prefix spelling), percent-decoded; `None` for any other POST
+/// path or an unknown action.
+fn recovery_action(path: &str) -> Option<(spiral_core::recovery::RecoveryAction, String)> {
+    let rest = path
+        .strip_prefix("/api/v1/runs/")
+        .or_else(|| path.strip_prefix("/api/runs/"))?;
+    // The path is `{item}/{action}` — find the last slash to split.
+    let (encoded_item, action_str) = rest.rsplit_once('/')?;
+    if encoded_item.is_empty() {
+        return None;
+    }
+    let action = spiral_core::recovery::RecoveryAction::from_key(action_str)?;
+    Some((action, percent_decode(encoded_item)))
+}
+
 /// Percent-decode a request-target fragment (the dashboard sends the item
 /// ref encoded: `owner%2Frepo%23115`). Invalid escapes keep their text —
 /// the item parser rejects the mess with 400.
@@ -2383,6 +2400,166 @@ fn api_force_start(
             // fight with.
             409,
             serde_json::json!({"error": rejection.code(), "message": rejection.message()}),
+        ),
+    }
+}
+
+// -------------------------------------------------- recovery API (#1868)
+
+/// POST /api/runs/{item}/{action} where {action} is one of resume, snooze,
+/// retry, park (issue #1868): the per-action pending state for fleet
+/// recovery controls. Each action appends a span that folds through the
+/// existing state model (resume→Queued, snooze/park→Parked, retry→Queued).
+/// The server-side guard uses an atomic compare-and-set per action key,
+/// rejecting concurrent duplicates with a 409 conflict.
+fn api_recovery(
+    options: &Options,
+    guard: &RetryGuard,
+    action: spiral_core::recovery::RecoveryAction,
+    item_text: &str,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    // Body shape: a JSON object at most; an oversized one is refused
+    // unread, an unparsable one refused before any effect.
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the recovery endpoint's size cap"}),
+        );
+    }
+    let note = if request.body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(&request.body) {
+            Ok(Value::Object(map)) => map
+                .get("note")
+                .and_then(Value::as_str)
+                .filter(|note| !note.trim().is_empty())
+                .map(|note| note.trim().chars().take(200).collect::<String>()),
+            Ok(_) => None,
+            Err(_) => {
+                return json(
+                    400,
+                    serde_json::json!({"error": "bad_body",
+                        "message": "the recovery body must be empty or one JSON object"}),
+                )
+            }
+        }
+    };
+    // The item ref in canonical spelling governs (the same text decodes
+    // to one store item, whatever the request spelled).
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let key = item.to_string();
+    // Double-submit guard (the TTL window), namespaced per action —
+    // the four actions of one item are independent.
+    let guard_key = format!("{}:{}", action.key(), key);
+    let now = system_now_f64();
+    if let Some(wait_s) = guard.admit(&guard_key, now, RETRY_GUARD_WINDOW_S) {
+        return json(
+            409,
+            serde_json::json!({"error": action.pending_error_code(),
+                "message": action.pending_error_message(),
+                "retry_in_s": wait_s.round()}),
+        );
+    }
+    let refused = |code: u16, value: Value| {
+        guard.release(&guard_key);
+        json(code, value)
+    };
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return refused(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let trace = store.read_item(&item);
+    // Validate the action against the current state (the pure fold).
+    let current_state = spiral_core::state::fold(&trace.spans).state;
+    let valid = match action {
+        spiral_core::recovery::RecoveryAction::Resume => {
+            current_state == Some(spiral_core::state::ItemState::Parked)
+        }
+        spiral_core::recovery::RecoveryAction::Snooze => {
+            matches!(
+                current_state,
+                Some(spiral_core::state::ItemState::Failed)
+                    | Some(spiral_core::state::ItemState::Seen)
+                    | Some(spiral_core::state::ItemState::Queued)
+            )
+        }
+        spiral_core::recovery::RecoveryAction::Retry => {
+            current_state == Some(spiral_core::state::ItemState::Failed)
+        }
+        spiral_core::recovery::RecoveryAction::Park => {
+            matches!(
+                current_state,
+                Some(spiral_core::state::ItemState::Building)
+                    | Some(spiral_core::state::ItemState::Verifying)
+                    | Some(spiral_core::state::ItemState::ReviewPending)
+            )
+        }
+    };
+    if !valid {
+        return refused(
+            409,
+            serde_json::json!({"error": "invalid_state",
+                "message": format!(
+                    "the {} action is not valid for an item in state {:?}",
+                    action.key(),
+                    current_state
+                )}),
+        );
+    }
+    // The action signal: one new span, linked to the same work item —
+    // nothing on file is rewritten.
+    let mut attrs = serde_json::Map::new();
+    if let Some(note) = &note {
+        attrs.insert("note".into(), serde_json::json!(note));
+    }
+    let span = Span::new(
+        span_id("spiral", &format!("{}:{}:{}", action.key(), key, now)),
+        now.to_string(),
+        Some(item.clone()),
+        None,
+        spiral_core::span::Stage::Run,
+        action.span_kind(),
+        "spiral",
+        "spiral",
+        attrs,
+    );
+    match store.append(&span) {
+        Ok(_) => json(
+            200,
+            serde_json::json!({"ok": true, "item": key, "action": action.key(),
+                "span": span.id, "state": action.target_state()}),
+        ),
+        Err(e) => refused(
+            500,
+            serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
         ),
     }
 }
@@ -3385,6 +3562,10 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         } else if let Some(item) = force_start_item(&path) {
             // The manual-run write (issue #141).
             api_force_start(options, retry_guard, &item, &request)
+        } else if let Some((action, item)) = recovery_action(&path) {
+            // The recovery actions (issue #1868): resume, snooze, retry,
+            // park with per-action pending state.
+            api_recovery(options, retry_guard, action, &item, &request)
         }
         // The review decision write (issue #129): the body carries
         // the item, the store dedupes repeats by span id.
