@@ -698,6 +698,29 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
             msgs.push(Msg::ToggleFollow);
         }
     });
+
+    // Agent identity labels (issue #1989): show the agent and session
+    // from the item view when present, degrade silently when absent.
+    if let Some(detail) = &state.detail {
+        let agent = detail.view.agent.as_ref();
+        let session = detail.view.session.as_ref();
+        if agent.is_some() || session.is_some() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if let Some(agent_name) = agent {
+                    ui.colored_label(tokens::TEXT_MUTED, "Agent:");
+                    ui.label(agent_name);
+                }
+                if let Some(session_id) = session {
+                    if agent.is_some() {
+                        ui.label("·");
+                    }
+                    ui.colored_label(tokens::TEXT_MUTED, "Session:");
+                    ui.label(session_id);
+                }
+            });
+        }
+    }
     // The failure panel (issue #193) paints before the transcript and
     // independent of its snapshot gate: the run's diagnostic is not
     // behind a withholding.
