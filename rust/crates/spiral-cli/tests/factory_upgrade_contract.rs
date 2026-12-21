@@ -239,8 +239,9 @@ fn committed_factory_without_budget() -> String {
                 || line.trim_start().starts_with("name =")
                 || line.trim_start().starts_with("limit =")
                 || line.trim_start().starts_with("since =")
+                || line.trim_start().starts_with('#')
             {
-                continue; // a metrics entry of the section being dropped
+                continue; // a metrics entry (or a comment among them) of the dropped section
             }
             skipping = false; // any other line: the section is over
         }
