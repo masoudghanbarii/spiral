@@ -10396,6 +10396,8 @@ fn handle_conn(
         api_session_detail(options, &percent_decode(session_id))
     } else if let Some(item) = item_segment(&path, "/api/runs/", "/logs") {
         api_run_logs(options, &item, &query) // issue #124
+    } else if let Some(item) = item_segment(&path, "/api/runs/", "/activity") {
+        crate::activity_endpoint::api_run_activity(&item, &query) // issue #1857
     } else if let Some(item) = item_segment(&path, "/api/items/", "/trace") {
         api_item_trace(options, &item) // issue #124
     } else if let Some(item) = item_segment(&path, "/api/items/", "/failure-log") {
