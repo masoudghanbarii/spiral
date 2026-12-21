@@ -850,6 +850,16 @@ fn build_runner_wiring<'a>(
                     .map(|binding| (target.repo.clone(), binding.to_string()))
             })
             .collect(),
+        // The credit ledger's home (issue #1866): the spiral home's
+        // `credits/` directory, where usage-credit records live. The
+        // runner gates dequeued jobs on window-valid credits before
+        // they start — an unwired ledger (None) dispatches every run
+        // exactly as before.
+        credit_ledger_home: Some(home.join("credits")),
+        // The factory's declared usage windows (issue #1866): the
+        // window IDs credits may be scoped to. Empty means all credits
+        // are all-scope by default.
+        usage_windows: factory.usage_windows.window_ids(),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

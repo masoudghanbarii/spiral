@@ -127,6 +127,8 @@ fn config(chain: &[&str]) -> RunnerConfig {
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
         credential_binding: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 

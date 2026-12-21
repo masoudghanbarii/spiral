@@ -951,6 +951,8 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
         credential_binding: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 
@@ -992,6 +994,8 @@ fn no_proxy_config() -> RunnerConfig {
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
         credential_binding: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 

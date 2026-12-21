@@ -277,6 +277,16 @@ pub struct RunnerConfig {
     /// candidate, exactly as before the field existed; a binding present
     /// arms the `RunOverride` candidate and the divergence warning.
     pub credential_binding: BTreeMap<String, String>,
+    /// The credit ledger's home directory (issue #1866): the spiral home's
+    /// `credits/` path, where usage-credit records live. `None` (an unwired
+    /// ledger) means no credit gating — every run dispatches exactly as
+    /// before the feature existed. When set, the runner gates dequeued jobs
+    /// on window-valid credits before they start.
+    pub credit_ledger_home: Option<std::path::PathBuf>,
+    /// The factory's declared usage windows (issue #1866): the window IDs
+    /// that credits may be scoped to. Empty (no windows declared) means all
+    /// credits are all-scope by default.
+    pub usage_windows: Vec<String>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -5348,6 +5358,19 @@ pub fn serve(
                 continue;
             }
         }
+        // The credit redemption gate (issue #1866): before the run starts,
+        // redeem one window-valid credit from the ledger. The gate is
+        // opt-in — an unwired ledger (`credit_ledger_home: None`) dispatches
+        // every run exactly as before. When wired, the runner reads the
+        // ledger, filters for credits valid for this job's target window
+        // (or all-scope), redeems one, and records a span with the redeemed
+        // credit's id. A run with no valid credits to redeem still dispatches
+        // (the gate is permissive — credits are a bonus, not a blocker).
+        let _redeemed_credit_id = if let Some(ref ledger_home) = config.credit_ledger_home {
+            redeem_credit_for_run(store, config, &job, run, ledger_home, now())
+        } else {
+            None
+        };
         let outcome = run_one(
             github,
             agent,
@@ -5818,6 +5841,121 @@ fn delivery_parked_span(
         None,
         spiral_core::span::Stage::Plan,
         "parked",
+        "spiral",
+        factory,
+        attrs,
+    )
+}
+
+// ------------------------------------------------- credit redemption (#1866)
+
+/// Redeem one window-valid credit for a run (issue #1866).
+///
+/// This function is the credit redemption gate: it reads the credit ledger,
+/// filters for credits valid for the job's target window (or all-scope),
+/// redeems one, and records a span with the redeemed credit's id. The gate
+/// is permissive — a run with no valid credits to redeem still dispatches
+/// (credits are a bonus, not a blocker).
+///
+/// # Arguments
+/// * `store` - The trace store for recording the redemption span
+/// * `config` - The runner configuration (contains usage windows)
+/// * `job` - The job being dispatched
+/// * `run` - The run id
+/// * `ledger_home` - The credit ledger's home directory
+/// * `now` - The current timestamp as f64 (unix epoch seconds)
+///
+/// # Returns
+/// `Some(credit_id)` if a credit was redeemed, `None` otherwise.
+fn redeem_credit_for_run(
+    store: &TraceStore,
+    config: &RunnerConfig,
+    job: &IntakeJob,
+    run: u64,
+    ledger_home: &std::path::Path,
+    now: f64,
+) -> Option<String> {
+    use spiral_core::credits::{filter_redeemable_credits, redeem_credit};
+    use spiral_store::credit_ledger::CreditLedgerStore;
+
+    // Open the credit ledger store.
+    let ledger = match CreditLedgerStore::open(ledger_home) {
+        Ok(ledger) => ledger,
+        Err(e) => {
+            eprintln!("spiral runner: credit ledger open failed: {e}");
+            return None;
+        }
+    };
+
+    // Read all credits from the ledger.
+    let entry = match ledger.read_all() {
+        Ok(entry) => entry,
+        Err(e) => {
+            eprintln!("spiral runner: credit ledger read failed: {e}");
+            return None;
+        }
+    };
+
+    if entry.credits.is_empty() {
+        return None;
+    }
+
+    // Determine the target window for this job. For now, we use the first
+    // configured usage window if any exist; otherwise, we treat it as
+    // all-scope (no window filtering). In a future iteration, the job's
+    // payload could carry a specific window target.
+    let target_window = config.usage_windows.first().map(|s| s.as_str());
+
+    // Convert the f64 timestamp to RFC 3339 UTC string.
+    let now_str = iso(Some(now)).unwrap_or_default();
+
+    // Filter for redeemable credits (valid for the target window and active).
+    let redeemable = filter_redeemable_credits(&entry.credits, target_window.unwrap_or(""), &now_str);
+
+    if redeemable.is_empty() {
+        return None;
+    }
+
+    // Redeem the first available credit.
+    let credit = &redeemable[0];
+    let redeemed = match redeem_credit(credit, run, &now_str, target_window) {
+        Ok(redeemed) => redeemed,
+        Err(e) => {
+            eprintln!("spiral runner: credit redemption failed: {e}");
+            return None;
+        }
+    };
+
+    // Record the redemption span.
+    let ts = iso(Some(now)).unwrap_or_default();
+    let span = credit_redeemed_span(&job.item, run, &redeemed.id, &ts, &config.factory_version);
+    append(store, &span);
+
+    Some(redeemed.id)
+}
+
+/// The credit redemption span (issue #1866): records that a run redeemed
+/// a usage credit. The span carries the credit's id, the run id, and the
+/// item being worked on.
+fn credit_redeemed_span(item: &ItemRef, run: u64, credit_id: &str, ts: &str, factory: &str) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("item".into(), json!(item.to_string()));
+    attrs.insert("run".into(), json!(run));
+    attrs.insert("credit_id".into(), json!(credit_id));
+    attrs.insert(
+        "note".into(),
+        json!(format!("redeemed usage credit {credit_id} for run {run}")),
+    );
+    Span::new(
+        spiral_core::span::span_id(
+            "spiral",
+            &format!("credit_redeemed:{item}:{run}:{credit_id}"),
+        ),
+        ts.to_string(),
+        Some(item.clone()),
+        None,
+        spiral_core::span::Stage::Plan,
+        "credit_redeemed",
         "spiral",
         factory,
         attrs,
