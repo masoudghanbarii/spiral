@@ -30,14 +30,29 @@ fn ledger_row(run_id: u64) -> serde_json::Value {
 #[test]
 fn a_run_with_fetch_calls_carries_requested_urls() {
     let entries = vec![
-        entry("2026-12-21T10:00:00Z", "run_started", 1, json!({
-            "requested_urls": [
-                "https://example.com/api/v1/users",
-                "https://api.example.com/v2/items"
-            ]
-        })),
-        entry("2026-12-21T10:05:00Z", "agent_exit", 1, json!({ "exit_code": 0 })),
-        entry("2026-12-21T10:06:00Z", "run_finished", 1, json!({ "status": "success" })),
+        entry(
+            "2026-12-21T10:00:00Z",
+            "run_started",
+            1,
+            json!({
+                "requested_urls": [
+                    "https://example.com/api/v1/users",
+                    "https://api.example.com/v2/items"
+                ]
+            }),
+        ),
+        entry(
+            "2026-12-21T10:05:00Z",
+            "agent_exit",
+            1,
+            json!({ "exit_code": 0 }),
+        ),
+        entry(
+            "2026-12-21T10:06:00Z",
+            "run_finished",
+            1,
+            json!({ "status": "success" }),
+        ),
     ];
     let runs = pair_runs(&entries, &[ledger_row(1)], None);
     let r = &runs[0];
@@ -55,8 +70,18 @@ fn a_run_with_fetch_calls_carries_requested_urls() {
 fn a_run_without_fetch_calls_carries_empty_requested_urls() {
     let entries = vec![
         entry("2026-12-21T10:00:00Z", "run_started", 1, json!({})),
-        entry("2026-12-21T10:05:00Z", "agent_exit", 1, json!({ "exit_code": 0 })),
-        entry("2026-12-21T10:06:00Z", "run_finished", 1, json!({ "status": "success" })),
+        entry(
+            "2026-12-21T10:05:00Z",
+            "agent_exit",
+            1,
+            json!({ "exit_code": 0 }),
+        ),
+        entry(
+            "2026-12-21T10:06:00Z",
+            "run_finished",
+            1,
+            json!({ "status": "success" }),
+        ),
     ];
     let runs = pair_runs(&entries, &[ledger_row(1)], None);
     let r = &runs[0];
@@ -70,11 +95,14 @@ fn a_run_without_fetch_calls_carries_empty_requested_urls() {
 /// merges in finish truth.
 #[test]
 fn the_ledger_merge_preserves_requested_urls() {
-    let entries = vec![
-        entry("2026-12-21T10:00:00Z", "run_started", 1, json!({
+    let entries = vec![entry(
+        "2026-12-21T10:00:00Z",
+        "run_started",
+        1,
+        json!({
             "requested_urls": ["https://docs.example.com/guide"]
-        })),
-    ];
+        }),
+    )];
     let mut ledger = ledger_row(1);
     // The ledger row carries no requested_urls — it only knows about status.
     ledger.as_object_mut().unwrap().remove("requested_urls");
@@ -89,12 +117,15 @@ fn the_ledger_merge_preserves_requested_urls() {
 /// requested_urls field: even a malformed run shape exposes the field.
 #[test]
 fn an_orphan_finish_carries_requested_urls() {
-    let entries = vec![
-        entry("2026-12-21T10:05:00Z", "run_finished", 1, json!({
+    let entries = vec![entry(
+        "2026-12-21T10:05:00Z",
+        "run_finished",
+        1,
+        json!({
             "status": "success",
             "requested_urls": ["https://orphan.example.com/data"]
-        })),
-    ];
+        }),
+    )];
     let runs = pair_runs(&entries, &[], None);
     let r = &runs[0];
     let urls = r.get("requested_urls").and_then(|v| v.as_array());

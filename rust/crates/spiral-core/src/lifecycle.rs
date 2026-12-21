@@ -678,7 +678,10 @@ fn new_run(entry: &Value) -> Value {
     // fetch calls occurred or the run predates the enrichment.
     r.insert(
         "requested_urls".into(),
-        entry.get("requested_urls").cloned().unwrap_or(Value::Array(vec![])),
+        entry
+            .get("requested_urls")
+            .cloned()
+            .unwrap_or(Value::Array(vec![])),
     );
     Value::Object(r)
 }
@@ -898,7 +901,10 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
     // carries the same enrichment as a normal run.
     r.insert(
         "requested_urls".into(),
-        entry.get("requested_urls").cloned().unwrap_or(Value::Array(vec![])),
+        entry
+            .get("requested_urls")
+            .cloned()
+            .unwrap_or(Value::Array(vec![])),
     );
     Value::Object(r)
 }
@@ -1510,7 +1516,9 @@ fn ledger_only_run(row: &Value) -> Value {
     // carries the same enrichment as any other run.
     r.insert(
         "requested_urls".into(),
-        row.get("requested_urls").cloned().unwrap_or(Value::Array(vec![])),
+        row.get("requested_urls")
+            .cloned()
+            .unwrap_or(Value::Array(vec![])),
     );
     Value::Object(r)
 }
