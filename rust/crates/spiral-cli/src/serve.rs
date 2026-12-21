@@ -786,7 +786,42 @@ pub fn collect_payload(options: &Options) -> Value {
     if let Some(o) = payload.as_object_mut() {
         o.insert("log_export".into(), log_export_payload(&options.home));
     }
+    // The negotiated run-journal mode (issue #2031): the JSON API answer
+    // for which journal mode the store declared and negotiated —
+    // `journal-v1`/`journal-v2` served, or the snapshot fallback with
+    // its visible warning; a silent downgrade is exactly what this
+    // field exists to prevent.
+    if let Some(o) = payload.as_object_mut() {
+        o.insert("journal".into(), journal_mode_payload(&options.home));
+    }
+    if let Some(stream) = payload
+        .get_mut("stream")
+        .and_then(|stream| stream.as_object_mut())
+    {
+        stream.insert("journal".into(), journal_mode_payload(&options.home));
+    }
     payload
+}
+
+/// The negotiated run-journal mode record (issue #2031), read off the
+/// store home's `journal/mode.json` the negotiation writes: the mode
+/// the store serves (or `snapshot`, with the fallback's warning) — the
+/// stream health's journal field and the JSON API share this shape.
+pub fn journal_mode_payload(home: &str) -> Value {
+    let path = (if home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(home.to_string())
+    })
+    .join(spiral_store::run_journal::JOURNAL_DIR)
+    .join(spiral_store::run_journal::MODE_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or(serde_json::json!({
+            "mode": "snapshot",
+            "warning": "the negotiation record is unreadable",
+        })),
+        Err(_) => serde_json::json!({ "mode": null, "warning": null }),
+    }
 }
 
 /// The host log export's JSON state (issue #194), read off the spiral
