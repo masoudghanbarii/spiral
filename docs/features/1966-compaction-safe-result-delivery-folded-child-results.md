@@ -1,6 +1,6 @@
 ---
 issue: 1966
-pr: 0
+pr: 2093
 area: delivery
 status: shipped
 date: 2026-12-21
