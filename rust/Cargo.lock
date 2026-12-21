@@ -3208,6 +3208,7 @@ version = "1.0.0"
 dependencies = [
  "chrono",
  "hex",
+ "libc",
  "serde",
  "serde_json",
  "spiral-core",

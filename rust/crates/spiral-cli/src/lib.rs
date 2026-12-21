@@ -28,6 +28,7 @@ pub mod help;
 pub mod hooks;
 pub mod ingest;
 pub mod intake;
+pub mod lan_endpoint;
 pub mod metrics;
 pub mod migrate;
 pub mod model_discovery_state;
