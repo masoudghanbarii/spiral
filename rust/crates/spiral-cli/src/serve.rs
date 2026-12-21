@@ -4213,6 +4213,87 @@ fn api_run_logs(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
     }
 }
 
+/// GET /api/runs/{item}/result (issue #2033) — the workflow's top-level
+/// output value for one finished run. The result is persisted only at
+/// terminal states (merged, released, closed, failed, rolled back);
+/// parked or suspended runs have no result. The read path normalizes
+/// pre-existing bad-shape rows (step-shaped records) at read time.
+fn api_run_result(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
+        }
+    };
+    let home = resolve_home(options);
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let trace = store.read_item(&item);
+    let runs = spiral_core::state::fold(&trace.spans).runs;
+    let run = parse_query(query)
+        .iter()
+        .find(|(name, _)| name == "run")
+        .and_then(|(_, value)| value.parse::<u64>().ok())
+        .or_else(|| runs.last().copied());
+    let Some(run) = run else {
+        return json(
+            404,
+            serde_json::json!({"error": "no_run", "message": format!("{item_text}: no run to serve a result for")}),
+        );
+    };
+
+    // Read the persisted result from the store.
+    match spiral_store::run_results::read_result(store.home(), &item.to_string(), run) {
+        Ok(Some(output)) => {
+            // Normalize the result at read time (pitfall d): a bad-shape
+            // row (step-shaped record) is rejected.
+            match spiral_store::run_results::normalize_result_row_for_output(&output) {
+                Some(normalized) => json(
+                    200,
+                    serde_json::json!({
+                        "item": item_text,
+                        "run": run,
+                        "output": normalized
+                    }),
+                ),
+                None => json(
+                    404,
+                    serde_json::json!({"error": "invalid_result_shape",
+                        "message": format!("{item_text}: run {run} has a step-shaped record stored as result")}),
+                ),
+            }
+        }
+        Ok(None) => {
+            // No result persisted (parked/suspended run, or not yet terminal).
+            json(
+                404,
+                serde_json::json!({"error": "no_result",
+                    "message": format!("{item_text}: run {run} has no persisted result (parked, suspended, or not terminal)")}),
+            )
+        }
+        Err(e) => json(
+            500,
+            serde_json::json!({"error": "result_read", "message": format!("{e}")}),
+        ),
+    }
+}
+
 /// GET /api/items/{item}/trace (issue #124) — the file download route:
 /// one work item's raw trace file, served as it sits (the download
 /// response headers carry `Content-Disposition: attachment`). The
@@ -9245,6 +9326,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     field_scope: false,
                 });
             }
+            // The result retrieval route of issue #2033: the workflow's
+            // top-level output for one finished run (a `?run=` query picks one).
+            if let Some(item) = item_segment(path, "/api/runs/", "/result") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "runs",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
             // The chat-session detail route (issue #149): one session's
             // `{session_id}` segment is its read.
             if path.starts_with("/api/sessions/") {
@@ -10405,6 +10497,8 @@ fn handle_conn(
         api_run_logs(options, &item, &query) // issue #124
     } else if let Some(item) = item_segment(&path, "/api/runs/", "/activity") {
         crate::activity_endpoint::api_run_activity(&item, &query) // issue #1857
+    } else if let Some(item) = item_segment(&path, "/api/runs/", "/result") {
+        api_run_result(options, &item, &query) // issue #2033
     } else if let Some(item) = item_segment(&path, "/api/items/", "/trace") {
         api_item_trace(options, &item) // issue #124
     } else if let Some(item) = item_segment(&path, "/api/items/", "/failure-log") {

@@ -34,6 +34,9 @@ pub mod provenance;
 pub mod regressions;
 pub mod retry_store;
 pub mod run_logs;
+/// The workflow output persistence for finished runs (issue #2033): the
+/// top-level output value captured at terminal states, not a step record.
+pub mod run_results;
 pub mod setup_store;
 pub mod stage_actions;
 pub mod stage_history;
