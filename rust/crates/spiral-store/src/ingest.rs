@@ -80,8 +80,9 @@ pub fn ingest_daemon(
     store: &TraceStore,
     daemon_dir: &Path,
     factory_version: &str,
+    environment: Option<&str>,
 ) -> io::Result<IngestReport> {
-    ingest_daemon_capped(store, daemon_dir, factory_version, LOG_PASS_CAP)
+    ingest_daemon_capped(store, daemon_dir, factory_version, LOG_PASS_CAP, environment)
 }
 
 /// One ingest pass with an explicit per-file byte cap on the JSONL log
@@ -101,9 +102,10 @@ pub fn ingest_daemon_capped(
     daemon_dir: &Path,
     factory_version: &str,
     log_pass_cap: u64,
+    environment: Option<&str>,
 ) -> io::Result<IngestReport> {
     let reader = store.reader();
-    match plan_daemon_sync(&reader, daemon_dir, factory_version, log_pass_cap) {
+    match plan_daemon_sync(&reader, daemon_dir, factory_version, log_pass_cap, environment) {
         Ok(plan) => apply_daemon_sync(store, plan, daemon_dir),
         // The error's detail (never the safe message) is the log
         // spelling: the attempt id rides along, so a failed pass is

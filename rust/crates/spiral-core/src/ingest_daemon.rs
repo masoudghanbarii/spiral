@@ -70,6 +70,7 @@ const REDACTED_KEYS: [&str; 4] = ["url", "secret", "token", "hook_secret"];
 pub fn daemon_line_to_span(
     raw_line: &str,
     factory_version: &str,
+    environment: Option<&str>,
 ) -> Result<Option<Span>, SpanError> {
     if raw_line.trim().is_empty() {
         return Ok(None);
@@ -169,18 +170,20 @@ pub fn daemon_line_to_span(
     } else {
         (kind, span_id(DAEMON_SOURCE, raw_line))
     };
+    let mut span = Span::new(
+        id,
+        ts,
+        item.clone(),
+        run,
+        stage,
+        kind,
+        DAEMON_SOURCE,
+        factory_version,
+        attrs,
+    );
+    span.environment = environment.map(|s| s.to_string());
     Ok(Some(attributed(
-        Span::new(
-            id,
-            ts,
-            item.clone(),
-            run,
-            stage,
-            kind,
-            DAEMON_SOURCE,
-            factory_version,
-            attrs,
-        ),
+        span,
         &attribution::from_record(obj, item.as_ref()),
     )))
 }
@@ -205,7 +208,11 @@ fn attributed(mut span: Span, attribution: &Attribution) -> Span {
 /// from the canonical JSON of the row (object keys sorted), so a row
 /// re-recorded with the same content maps to the same span id and the
 /// store drops the duplicate (ADR-0001 D4).
-pub fn ledger_run_to_span(run_object: &Value, factory_version: &str) -> Option<Span> {
+pub fn ledger_run_to_span(
+    run_object: &Value,
+    factory_version: &str,
+    environment: Option<&str>,
+) -> Option<Span> {
     let obj = run_object.as_object()?;
     let ts_key = if usable_epoch(obj.get("ts_epoch")) {
         "ts_epoch"
@@ -245,6 +252,7 @@ pub fn ledger_run_to_span(run_object: &Value, factory_version: &str) -> Option<S
         factory_version,
         attrs,
     );
+    span.environment = environment.map(|s| s.to_string());
     // The ledger row is the run record (issue #106): it declares the
     // scope its usage costs are accounted at — the row's `cost_scope`
     // when the daemon spells one, the `workspace` default otherwise.

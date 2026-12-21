@@ -239,6 +239,14 @@ pub struct Span {
     /// mutable display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal: Option<String>,
+    /// The environment (daemon endpoint) this span was ingested from
+    /// (issue #1816): a stable environment name qualifying the run
+    /// identity. `None` for spans predating the field or single-environment
+    /// deployments; those read as unqualified (the local environment).
+    /// When present, this is the stable, immutable environment identifier
+    /// — never a mutable display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
     #[serde(default, flatten, skip_serializing_if = "Map::is_empty")]
     pub extensions: Map<String, serde_json::Value>,
 }
@@ -326,6 +334,7 @@ impl Span {
             created_by_automation: None,
             run_context: None,
             principal: None,
+            environment: None,
             extensions: Map::new(),
         }
     }
