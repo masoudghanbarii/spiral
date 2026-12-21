@@ -188,7 +188,10 @@ fn test_pair_in_flight() {
         "model": serde_json::Value::Null,
         // The runner fleet (issue #184): null here — the fixture's
         // line stamps no runner, the pre-#208 log's shape.
-        "runner": serde_json::Value::Null}});
+        "runner": serde_json::Value::Null,
+        // The environment identifier (issue #1816): null for this
+        // fixture (no environment stamped).
+        "environment": serde_json::Value::Null}});
     assert!(
         py_eq(&p["assignments"], &expected),
         "assignments mismatch: {} vs {expected}",

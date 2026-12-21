@@ -683,6 +683,13 @@ fn new_run(entry: &Value) -> Value {
             .cloned()
             .unwrap_or(Value::Array(vec![])),
     );
+    // The environment identifier (issue #1816): the daemon endpoint
+    // this run was ingested from. Null for runs predating the field
+    // or single-environment deployments.
+    r.insert(
+        "environment".into(),
+        entry.get("environment").cloned().unwrap_or(Value::Null),
+    );
     Value::Object(r)
 }
 
@@ -1637,6 +1644,11 @@ pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<
                 Some(lst) => matches!(ts, Some(t) if t < lst),
                 None => false,
             }),
+            // The environment identifier (issue #1816): the daemon
+            // endpoint this queued event was ingested from. Null when
+            // the entry predates the field or the deployment is
+            // single-environment.
+            "environment": e.get("environment").cloned().unwrap_or(Value::Null),
         }));
     }
     out.sort_by(|a, b| {
@@ -1663,6 +1675,8 @@ pub fn queue_drops(entries: &[Value], limit: usize) -> Vec<Value> {
                 "ts": e.get("ts").cloned().unwrap_or(Value::Null),
                 "repo": e.get("repo").cloned().unwrap_or(Value::Null),
                 "issue": e.get("issue").cloned().unwrap_or(Value::Null),
+                // The environment identifier (issue #1816).
+                "environment": e.get("environment").cloned().unwrap_or(Value::Null),
             })
         })
         .collect();
@@ -1924,6 +1938,8 @@ pub fn assignment_map(runs: &[Value], _now: Option<f64>) -> Value {
                     // the map, never a guess off the requested chain.
                     // Null while no exit has recorded one.
                     "model": executed_model_of_run(run),
+                    // The environment identifier (issue #1816).
+                    "environment": run.get("environment").cloned().unwrap_or(Value::Null),
                 }),
             );
         }
