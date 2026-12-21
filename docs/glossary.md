@@ -77,7 +77,8 @@ operator's single source of policy; unknown keys are errors.
 
 | Canonical | Definition | Known aliases |
 | --- | --- | --- |
-| Modes | The `[modes]` capability ladder: verify, release, rollback, improve, intake, delivery, optimize, script (#201), scan (#287), result_delivery (#1966) — each off, shadow or on. | capability modes |
+| Modes | The `[modes]` capability ladder: verify, release, rollback, improve, intake, delivery, optimize, script (#201), scan (#287), result_delivery (#1966), agent_archive (#2115) — each off, shadow or on. | capability modes |
+| agent_archive mode | `agent_archive = "on"`: an agent run may archive a work item it created — the ownership guard (the creating run only), the idle-work guards (an active run, an open pull request or an in-flight stage block) and the archived-only result restriction, all under the per-item row lock the manual start shares; `shadow` evaluates the guards and answers the decision without touching the trace, `off` refuses every run's archival (issue #2115). | guarded archival |
 | Off / Shadow / On | The mode ladder (ADR-0001 D10): shadow records the rehearsal, on performs. | dry-run (shadow) |
 | result_delivery mode | `result_delivery = "on"`: a delegating parent run delivers child results as batched digests — per-kind summaries plus trace-store references, never verbatim payload — so live-context bytes attributable to child results stay flat across wakes (issue #1966). | folded results |
 | Scan mode | `scan = "on"`: every successful run's worktree is scanned for lockfile advisories (Go, PyPI) and each advisory is recorded as a `security_finding` span (issue #287). | dependency scan |
