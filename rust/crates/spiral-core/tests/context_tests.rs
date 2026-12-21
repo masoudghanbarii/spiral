@@ -570,6 +570,7 @@ fn the_modes_map_names_every_capability_the_factory_declares() {
         delivery: Mode::Off,
         optimize: Mode::Off,
         result_delivery: Mode::Off,
+        agent_archive: Mode::Off,
         script: spiral_core::factory::Mode::Off,
         stage: Mode::Off,
         scan: Mode::Off,
