@@ -37,6 +37,7 @@ use spiral_core::credential_session::{
     session_token_eq, BearerForm, CredentialStore, SessionManager, SessionToken, TokenRejection,
     MAX_TTL_SECONDS,
 };
+use spiral_core::display;
 use spiral_core::factory::MergeGateMode;
 use spiral_core::lifecycle;
 use spiral_core::merge_gate;
@@ -2010,9 +2011,18 @@ pub fn workitems_payload(home: &str) -> Value {
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_default();
+        
+        // Extract title from span attrs (issue #1841): look for title in queued or event_seen spans
+        let title = extract_run_title(spans);
+
         let mut row = serde_json::to_value(view).unwrap_or_default();
         if let Some(obj) = row.as_object_mut() {
             obj.insert("run_count".into(), serde_json::json!(view.runs.len()));
+            // Run title (issue #1841): bounded UTF-16-aware truncation for fleet UI
+            obj.insert(
+                "title".into(),
+                serde_json::json!(title.unwrap_or_default()),
+            );
             obj.insert(
                 "latest_run_status".into(),
                 latest
@@ -10555,4 +10565,20 @@ mod redaction_tests {
         assert_eq!(header_length, wrote, "the header: {head:?}");
         assert_eq!(header_length, body_text.len(), "the body: {body_text:?}");
     }
+}
+
+/// Extract a run title from spans (issue #1841).
+/// Looks for title in queued or event_seen span attrs, truncates to 60 UTF-16 units.
+fn extract_run_title(spans: &[Span]) -> Option<String> {
+    for span in spans {
+        if let Some(Value::String(title)) = span.attrs.get("title") {
+            let (truncated, _) = display::truncate_utf16(title, 60);
+            return Some(truncated);
+        }
+        if let Some(Value::String(body)) = span.attrs.get("body") {
+            let (truncated, _) = display::truncate_utf16(body, 60);
+            return Some(truncated);
+        }
+    }
+    None
 }
