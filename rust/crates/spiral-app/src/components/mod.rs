@@ -48,8 +48,8 @@ pub mod toggle;
 
 pub use checkbox::checkbox;
 pub use composer::{
-    paint as composer, route_pointer as composer_route_pointer,
-    ACCEPT_KEY as COMPOSER_ACCEPT_KEY, Composer, ComposerMsg, Suggestion, Undo,
+    paint as composer, route_pointer as composer_route_pointer, Composer, ComposerMsg, Suggestion,
+    Undo, ACCEPT_KEY as COMPOSER_ACCEPT_KEY,
 };
 pub use danger_button::danger_button;
 pub use dialog::dialog;

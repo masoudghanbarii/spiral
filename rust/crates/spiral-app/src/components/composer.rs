@@ -183,19 +183,11 @@ pub fn paint(state: &mut Composer, ui: &mut Ui) -> Vec<ComposerMsg> {
         // kind — no button, no response that takes a click. The pending
         // state is named so the operator can see what the key would do
         // before pressing it.
-        ui.label(
-            egui::RichText::new(format!(
-                "{}  ({})",
-                suggestion.text, suggestion.hint
-            ))
-            .weak(),
-        );
+        ui.label(egui::RichText::new(format!("{}  ({})", suggestion.text, suggestion.hint)).weak());
     }
 
-    if state.undo.is_some() {
-        if ui.button("Undo suggestion").clicked() {
-            msgs.push(ComposerMsg::Undo);
-        }
+    if state.undo.is_some() && ui.button("Undo suggestion").clicked() {
+        msgs.push(ComposerMsg::Undo);
     }
 
     msgs
