@@ -323,6 +323,15 @@ pub struct ItemView {
     /// unconfigured rotation serialise exactly as before).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The agent session identity (issue #1989): the item's newest
+    /// non-empty `attrs.session` from `run_started`, `agent_exit`, or
+    /// `run_finished` spans — the factory phase/session responsible for
+    /// the run. The *newest* one wins: the session is per-run, and the
+    /// view shows the present truth. Unset means no session identity
+    /// was recorded (the pre-#1989 posture and the silent exit
+    /// serialise exactly as before).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// The reviewer the open review round names (issue #129): the newest
     /// `spiral`-sourced `review_requested` span's `attrs.reviewer`. `None`
     /// while no review round ever opened.
@@ -1396,6 +1405,26 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         .filter(|span| span.kind == "run_started")
         .find_map(|span| match span.attrs.get("agent") {
             Some(Value::String(agent)) if !agent.is_empty() => Some(agent.clone()),
+            _ => None,
+        });
+    // The agent session identity (issue #1989): the item's newest
+    // non-empty `attrs.session` from `run_started`, `agent_exit`, or
+    // `run_finished` spans, read after the span loop in the same one
+    // place. The *newest* session wins: the session is per-run, and
+    // the view shows the present truth. Null and absent are treated
+    // identically: `Value::Null` means no session was named, the
+    // same as a silent exit's absent attr.
+    view.session = spans
+        .iter()
+        .rev()
+        .filter(|span| {
+            matches!(
+                span.kind.as_str(),
+                "run_started" | "agent_exit" | "run_finished"
+            )
+        })
+        .find_map(|span| match span.attrs.get("session") {
+            Some(Value::String(session)) if !session.is_empty() => Some(session.clone()),
             _ => None,
         });
     // The granular failure reason (issue #212): read once, after the

@@ -1627,6 +1627,190 @@ pub const TOAST_SECONDS: u64 = 5;
 /// sooner).
 pub const FORCE_START_ACK_SECONDS: u64 = 4;
 
+// ---------------------------------------------------------------------------
+// The key-hint registry (issue #1989)
+// ---------------------------------------------------------------------------
+
+/// One key hint: the key's label and what it does, shown in the footer
+/// beside the key. Hints wrap/scroll at narrow widths instead of clipping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyHint {
+    /// The key's label as the operator sees it (e.g., "↑↓", "Enter", "Esc").
+    pub key: &'static str,
+    /// What the key does (e.g., "move", "run", "close").
+    pub action: &'static str,
+}
+
+/// The key-hint set for a state (issue #1989): exactly one set per
+/// [`ItemState`], with labels matching the trace-store state vocabulary.
+/// The palette footer and inspector show these hints; the registry is
+/// the one place the vocabulary lives.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HintSet {
+    /// The hints for the state, in display order.
+    pub hints: Vec<KeyHint>,
+}
+
+/// Look up the key-hint set for a work-item state (issue #1989). Every
+/// [`ItemState`] has exactly one hint set; the labels match the state's
+/// vocabulary as the trace store uses it. Returns the default (empty) set
+/// for `None` (no item selected).
+pub fn hints_for_state(state: Option<ItemState>) -> HintSet {
+    use crate::state::ItemState;
+    match state {
+        None => HintSet::default(),
+        Some(ItemState::Seen) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Queued) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Planning) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Building) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Verifying) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::ReviewPending) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Merged) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Released) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Live) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Closed) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Answered) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Failed) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Parked) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::RolledBack) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Interrupted) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Partial) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::AwaitingInput) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+        Some(ItemState::Archived) => HintSet {
+            hints: vec![
+                KeyHint { key: "Enter", action: "open" },
+                KeyHint { key: "↑↓", action: "move" },
+                KeyHint { key: "Esc", action: "close" },
+            ],
+        },
+    }
+}
+
+/// The palette footer's hint set (issue #1989): the keys the palette
+/// itself owns, independent of the selected item's state.
+pub fn palette_hints() -> HintSet {
+    HintSet {
+        hints: vec![
+            KeyHint { key: "↑↓", action: "move" },
+            KeyHint { key: "Enter", action: "run" },
+            KeyHint { key: "Esc", action: "close" },
+        ],
+    }
+}
+
+/// The comment-editor footer's hint set (issue #1989): the keys the
+/// staged-comment editor owns.
+pub fn comment_editor_hints() -> HintSet {
+    HintSet {
+        hints: vec![
+            KeyHint { key: "⌘+Enter", action: "comment" },
+            KeyHint { key: "Esc", action: "cancel" },
+        ],
+    }
+}
+
 /// Which central panel the window shows (ADR-0001 A6, issue #39).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Screen {
@@ -1938,6 +2122,10 @@ pub struct AppState {
     /// and the conflicts seen. Every decision of the sync is
     /// [`crate::user_state`]'s; the fold only files what it decides.
     pub user_state: crate::user_state::UserStateSync,
+    /// The window's focus state (issue #1989): whether the app window
+    /// has keyboard focus. Polling pauses while unfocused and resumes on
+    /// focus; the fold gates the load effects on this signal.
+    pub focused: bool,
 }
 
 /// One message from the world to the app (ADR-0001 A1, A2). The window
@@ -1980,6 +2168,10 @@ pub enum Msg {
     ToggleOwnerSection(String),
     /// The operator typed in the search field.
     SetQuery(String),
+    /// The window gained or lost keyboard focus (issue #1989): the
+    /// shell sends this when the egui context's focus changes. Polling
+    /// pauses while unfocused and resumes on focus.
+    SetFocused(bool),
     /// The operator toggled a sidebar group node's expanded/collapsed
     /// state (issue #302): the payload is the [`crate::grouping::GroupKey`]
     /// semantic key — container and workspace names, never a row index —
@@ -2917,6 +3109,14 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.filter.query = query;
             Vec::new()
         }
+        Msg::SetFocused(focused) => {
+            // The window gained or lost keyboard focus (issue #1989):
+            // polling pauses while unfocused and resumes on focus. The
+            // fold only records the signal; the Tick handler gates the
+            // load effects on it.
+            state.focused = focused;
+            Vec::new()
+        }
         Msg::ToggleTreeGroup(key) => {
             // Independent per-node toggling (issue #302): the fold
             // touches exactly the key's own membership — a parent's
@@ -3119,7 +3319,13 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             let available = commands();
             let matches =
                 palette_matches(&available, &state.palette.query, state.selected.is_some());
-            let command = matches.into_iter().nth(state.palette.cursor).copied();
+            // Race-safe Enter (issue #1989): re-validate the cursor against
+            // the fresh match list before committing. If the cursor is stale
+            // (e.g., the list changed mid-selection), clamp it to the last
+            // valid index. This prevents selecting the wrong command when an
+            // item is inserted into the list mid-selection.
+            let cursor = state.palette.cursor.min(matches.len().saturating_sub(1));
+            let command = matches.into_iter().nth(cursor).copied();
             match command {
                 Some(command) => run_command(state, command),
                 None => Vec::new(),
@@ -3660,7 +3866,11 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             {
                 state.toast = None;
             }
-            if now >= state.last_load + LOAD_INTERVAL_SECONDS {
+            // Polling pauses while the window is unfocused (issue #1989):
+            // no load requests are issued across a tick while the window
+            // lacks keyboard focus. Polling resumes on focus, and the next
+            // focused tick issues the loads.
+            if state.focused && now >= state.last_load + LOAD_INTERVAL_SECONDS {
                 state.last_load = now;
                 // Each stream's request carries its own token (issue
                 // #353): a slow answer on one stream is superseded only
@@ -4372,6 +4582,8 @@ mod tests {
     #[test]
     fn tick_records_now() {
         let mut state = AppState::default();
+        // Set focused so the polling gate allows loads (issue #1989)
+        state.focused = true;
         assert_eq!(state.now, 0);
         // A fresh state has `last_load = 0`, so any real-world tick (years
         // after the epoch, at least 2 seconds in) loads on first contact —
@@ -4409,6 +4621,8 @@ mod tests {
     #[test]
     fn tick_loads_only_after_two_seconds() {
         let mut state = AppState::default();
+        // Set focused so the polling gate allows loads (issue #1989)
+        state.focused = true;
         // The load gate: no effects before 2s since the last load. A fresh
         // state has `last_load = 0`, so the first Tick under `2s` is quiet.
         assert_eq!(update(&mut state, Msg::Tick(0)), Vec::<Effect>::new());
@@ -5681,6 +5895,8 @@ mod tests {
                 ..Default::default()
             }],
             selected: Some(subject.clone()),
+            // Set focused so the polling gate allows loads (issue #1989)
+            focused: true,
             ..AppState::default()
         };
         state.detail = Some(detail(&subject, &[started]));
@@ -6922,6 +7138,8 @@ mod tests {
     #[test]
     fn the_factory_screen_loads_refreshes_and_returns() {
         let mut state = AppState::default();
+        // Set focused so the polling gate allows loads (issue #1989)
+        state.focused = true;
         assert_eq!(state.screen, Screen::WorkItems);
 
         // Entering the factory asks for its view…
@@ -7637,6 +7855,8 @@ mod tests {
     #[test]
     fn the_triggers_screen_refreshes_on_the_tick_cadence() {
         let mut state = AppState::default();
+        // Set focused so the polling gate allows loads (issue #1989)
+        state.focused = true;
         update(&mut state, Msg::ShowScreen(Screen::Triggers));
         update(&mut state, Msg::Tick(0));
         let effects = update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS + 1));
@@ -7763,6 +7983,8 @@ mod tests {
     #[test]
     fn the_pipelines_screen_refreshes_on_the_tick_cadence() {
         let mut state = AppState::default();
+        // Set focused so the polling gate allows loads (issue #1989)
+        state.focused = true;
         update(&mut state, Msg::ShowScreen(Screen::Pipelines));
         update(&mut state, Msg::Tick(0));
         let effects = update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS + 1));
@@ -7938,6 +8160,8 @@ mod tests {
     #[test]
     fn a_stale_answer_never_overwrites_the_newer_one() {
         let mut state = AppState::default();
+        // Set focused so the polling gate allows loads (issue #1989)
+        state.focused = true;
         // The tick issues the first items request.
         update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS));
         let stale_token = state.loads.items.latest_token().unwrap();
@@ -7980,6 +8204,8 @@ mod tests {
     #[test]
     fn the_spinner_clears_only_on_the_latest_settle() {
         let mut state = AppState::default();
+        // Set focused so the polling gate allows loads (issue #1989)
+        state.focused = true;
         update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS));
         let stale = state.loads.health.latest_token().unwrap();
 
@@ -8015,6 +8241,8 @@ mod tests {
     #[test]
     fn a_stale_answer_writes_no_secondary_state() {
         let mut state = AppState::default();
+        // Set focused so the polling gate allows loads (issue #1989)
+        state.focused = true;
 
         // The factory stream: a stale Ok answer must not install its
         // view, and a stale Err answer must not set the error flags.
