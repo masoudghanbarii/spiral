@@ -31,6 +31,11 @@ pub mod pipeline_store;
 pub mod plugin_catalog;
 pub mod profile_store;
 pub mod provenance;
+/// The session-scoped fold cache (issue #1777): lookups keyed by
+/// `(session id, factory version)`, per-session generation counters,
+/// narrow invalidation, a settled-session reaper, and per-session
+/// hit/miss counters for the JSON metrics surface.
+pub mod session_cache;
 pub mod regressions;
 pub mod retry_store;
 /// The versioned run journal (issue #2031): capability declaration,

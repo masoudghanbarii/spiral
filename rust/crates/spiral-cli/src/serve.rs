@@ -68,6 +68,7 @@ use spiral_store::pipeline_store;
 use spiral_store::run_logs;
 use spiral_store::stage_history as stage_store;
 use spiral_store::sync_plan::new_sync_attempt_id;
+use spiral_store::session_cache::SessionCache;
 use spiral_store::trace::{spiral_home, TraceStore, TraceStoreReader};
 use spiral_store::trigger_state;
 use spiral_store::user_state::{UpsertOutcome, UserStateError, UserStateStore};
@@ -2450,7 +2451,18 @@ pub fn scorecards_payload(home: &str) -> Value {
 fn api_metrics(options: &Options, query: &str) -> Vec<u8> {
     let last = parse_last(query);
     let home = options.home.clone();
-    let payload = match std::panic::catch_unwind(|| metrics_payload(&home, last, true)) {
+    let payload = match std::panic::catch_unwind(|| {
+        // The session-cache hit/miss rows (issue #1777): the server's
+        // own cache, in the payload's `cache` key.
+        let cache_rows = crate::metrics::cache_stats_payload(Some(&session_cache()));
+        match metrics_payload(&home, last, true) {
+            Ok(mut payload) => {
+                payload["cache"] = cache_rows;
+                Ok(payload)
+            }
+            Err(e) => Err(e),
+        }
+    }) {
         Ok(Ok(payload)) => payload,
         Ok(Err(e)) => serde_json::json!({
             "metrics": Value::Null,
@@ -2480,6 +2492,15 @@ fn parse_last(query: &str) -> Option<usize> {
         .split('&')
         .find_map(|pair| pair.strip_prefix("last="))
         .and_then(|value| value.parse::<usize>().ok())
+}
+
+/// The server's session-scoped lookup cache (issue #1777): one
+/// process-wide cache, shared by the serve threads — the provenance
+/// index's pattern. The `/api/metrics` payload carries its per-session
+/// hit/miss rows under `cache`.
+fn session_cache() -> SessionCache {
+    static CACHE: std::sync::OnceLock<SessionCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(SessionCache::new).clone()
 }
 
 /// GET /api/hooks (issue #108) — never crash the server on bad data.
