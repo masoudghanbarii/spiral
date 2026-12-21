@@ -495,6 +495,43 @@ fn default_max_artifact_inflated_bytes() -> u64 {
     1_073_741_824
 }
 
+/// The `[usage_windows]` table of `factory.toml` (issue #1866): the usage-window
+/// definitions that usage credits may be scoped to. Each window has an ID and a
+/// reset cadence (e.g., "daily", "weekly", "monthly"). Absent means no windows are
+/// declared — all credits are all-scope by default, so an existing factory needs
+/// no edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageWindow {
+    /// The unique identifier of this usage window (e.g., "monthly-reset-2026-12").
+    pub id: String,
+    /// The reset cadence of this window (e.g., "daily", "weekly", "monthly").
+    pub reset_cadence: String,
+}
+
+/// The `[usage_windows]` table of `factory.toml` (issue #1866): a list of
+/// usage-window definitions. Each window has an ID and a reset cadence.
+/// Absent means no windows are declared — all credits are all-scope by default,
+/// so an existing factory needs no edit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageWindows {
+    /// The list of usage-window definitions.
+    #[serde(default)]
+    pub windows: Vec<UsageWindow>,
+}
+
+impl UsageWindows {
+    /// Check if this table is absent (empty windows list).
+    pub fn is_absent(&self) -> bool {
+        self.windows.is_empty()
+    }
+
+    /// Extract the list of window IDs for validation and scope normalization.
+    pub fn window_ids(&self) -> Vec<String> {
+        self.windows.iter().map(|w| w.id.clone()).collect()
+    }
+}
+
 /// The `[switch]` table of `factory.toml` (issue #199): the workspace
 /// model-source switch's manifest face. `enrolled` marks the workspace
 /// as eligible — validated alongside the targets and budgets below —
@@ -1400,6 +1437,11 @@ pub struct Factory {
     pub modes: Modes,
     pub promotion: Promotion,
     pub budgets: Budgets,
+    /// The `[usage_windows]` table (issue #1866): the usage-window definitions
+    /// that usage credits may be scoped to. Absent means no windows are declared —
+    /// all credits are all-scope by default, so an existing factory needs no edit.
+    #[serde(default, skip_serializing_if = "UsageWindows::is_absent")]
+    pub usage_windows: UsageWindows,
     pub models: Models,
     pub release: Release,
     pub watch: Watch,
