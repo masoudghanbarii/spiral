@@ -4581,9 +4581,10 @@ mod tests {
 
     #[test]
     fn tick_records_now() {
-        let mut state = AppState::default();
-        // Set focused so the polling gate allows loads (issue #1989)
-        state.focused = true;
+        let mut state = AppState {
+            focused: true, // Set focused so the polling gate allows loads (issue #1989)
+            ..Default::default()
+        };
         assert_eq!(state.now, 0);
         // A fresh state has `last_load = 0`, so any real-world tick (years
         // after the epoch, at least 2 seconds in) loads on first contact —
@@ -4620,9 +4621,10 @@ mod tests {
 
     #[test]
     fn tick_loads_only_after_two_seconds() {
-        let mut state = AppState::default();
-        // Set focused so the polling gate allows loads (issue #1989)
-        state.focused = true;
+        let mut state = AppState {
+            focused: true, // Set focused so the polling gate allows loads (issue #1989)
+            ..Default::default()
+        };
         // The load gate: no effects before 2s since the last load. A fresh
         // state has `last_load = 0`, so the first Tick under `2s` is quiet.
         assert_eq!(update(&mut state, Msg::Tick(0)), Vec::<Effect>::new());
@@ -7137,9 +7139,10 @@ mod tests {
 
     #[test]
     fn the_factory_screen_loads_refreshes_and_returns() {
-        let mut state = AppState::default();
-        // Set focused so the polling gate allows loads (issue #1989)
-        state.focused = true;
+        let mut state = AppState {
+            focused: true, // Set focused so the polling gate allows loads (issue #1989)
+            ..Default::default()
+        };
         assert_eq!(state.screen, Screen::WorkItems);
 
         // Entering the factory asks for its view…
@@ -7854,9 +7857,10 @@ mod tests {
     /// `LoadTriggers`.
     #[test]
     fn the_triggers_screen_refreshes_on_the_tick_cadence() {
-        let mut state = AppState::default();
-        // Set focused so the polling gate allows loads (issue #1989)
-        state.focused = true;
+        let mut state = AppState {
+            focused: true, // Set focused so the polling gate allows loads (issue #1989)
+            ..Default::default()
+        };
         update(&mut state, Msg::ShowScreen(Screen::Triggers));
         update(&mut state, Msg::Tick(0));
         let effects = update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS + 1));
@@ -7982,9 +7986,10 @@ mod tests {
     /// loops run.
     #[test]
     fn the_pipelines_screen_refreshes_on_the_tick_cadence() {
-        let mut state = AppState::default();
-        // Set focused so the polling gate allows loads (issue #1989)
-        state.focused = true;
+        let mut state = AppState {
+            focused: true, // Set focused so the polling gate allows loads (issue #1989)
+            ..Default::default()
+        };
         update(&mut state, Msg::ShowScreen(Screen::Pipelines));
         update(&mut state, Msg::Tick(0));
         let effects = update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS + 1));
@@ -8159,9 +8164,10 @@ mod tests {
     /// the stale one; the stale answer is discarded whole.
     #[test]
     fn a_stale_answer_never_overwrites_the_newer_one() {
-        let mut state = AppState::default();
-        // Set focused so the polling gate allows loads (issue #1989)
-        state.focused = true;
+        let mut state = AppState {
+            focused: true, // Set focused so the polling gate allows loads (issue #1989)
+            ..Default::default()
+        };
         // The tick issues the first items request.
         update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS));
         let stale_token = state.loads.items.latest_token().unwrap();
@@ -8203,9 +8209,10 @@ mod tests {
     /// load never strands the spinner.
     #[test]
     fn the_spinner_clears_only_on_the_latest_settle() {
-        let mut state = AppState::default();
-        // Set focused so the polling gate allows loads (issue #1989)
-        state.focused = true;
+        let mut state = AppState {
+            focused: true, // Set focused so the polling gate allows loads (issue #1989)
+            ..Default::default()
+        };
         update(&mut state, Msg::Tick(LOAD_INTERVAL_SECONDS));
         let stale = state.loads.health.latest_token().unwrap();
 
@@ -8240,9 +8247,10 @@ mod tests {
     /// view must not be written by a stale answer.
     #[test]
     fn a_stale_answer_writes_no_secondary_state() {
-        let mut state = AppState::default();
-        // Set focused so the polling gate allows loads (issue #1989)
-        state.focused = true;
+        let mut state = AppState {
+            focused: true, // Set focused so the polling gate allows loads (issue #1989)
+            ..Default::default()
+        };
 
         // The factory stream: a stale Ok answer must not install its
         // view, and a stale Err answer must not set the error flags.
