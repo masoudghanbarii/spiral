@@ -213,8 +213,33 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // shell's own carry of the fold's effect, issue #50): the
             // reader thread only ever reads, so this arm is a stop.
             Effect::SaveSettings(_) => {}
+            // The per-run UI artifact's disposal (issue #1796). The
+            // reader thread is the app's dedicated job: the unload runs
+            // here, off the state-fold and refresh path, so a slow
+            // renderer teardown never delays another work item's
+            // transition. The answer carries the item and its
+            // generation; the fold re-checks the state before dropping
+            // anything.
+            Effect::UnloadRunArtifact(item, generation) => {
+                dispose_run_artifact(&item, generation);
+                let _ = out.send(Msg::ArtifactUnloaded(item, generation));
+            }
         }
     }
+}
+
+/// Dispose one settled run's UI artifact off the state-fold path (issue
+/// #1796).
+///
+/// Today the per-run artifact is the run view's block buffer plus the
+/// tail reader's offset: nothing to free but the memory itself, so the
+/// disposal is a bounded wait that lets the operator's settled run's
+/// renderer go. When the embedded webview lands, this is where its
+/// session is torn down — on this thread, never on the UI thread.
+pub fn dispose_run_artifact(_item: &ItemRef, _generation: u64) {
+    // The disposal is bounded by construction: no unbounded wait, no
+    // lock held across the state fold. A future webview teardown slots
+    // in here with its own timeout.
 }
 
 /// Perform one human-action effect through GitHub (ADR-0001 A5, issue

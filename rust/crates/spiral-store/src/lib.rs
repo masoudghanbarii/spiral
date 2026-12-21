@@ -33,6 +33,10 @@ pub mod profile_store;
 pub mod provenance;
 pub mod regressions;
 pub mod retry_store;
+/// The versioned run journal (issue #2031): capability declaration,
+/// append-style allocation, fence-gated guarded writes, incremental
+/// folds, and the snapshot fallback's visible warning.
+pub mod run_journal;
 pub mod run_logs;
 /// The durable ownership epochs of a work item's runs (issue #2030): the
 /// claims a pre-execution persist records, the takeovers a forced

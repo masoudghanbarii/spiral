@@ -2240,6 +2240,13 @@ pub struct AppState {
     /// The inspector's active tab (ADR-0001 A4, issue #30): the trace
     /// detail of [A3] or the latest run's transcript.
     pub tab: InspectorTab,
+    /// The per-run UI artifact registry (issue #1796): every live run
+    /// view the app paints, keyed by its work item, with the teardowns
+    /// owed when the fold settles an item. The settlement scan in
+    /// [`Msg::ItemsLoaded`] queues them; the disposal job runs them off
+    /// this path, so a slow unload never delays another item's
+    /// transition.
+    pub artifacts: crate::artifact_registry::ArtifactRegistry,
     /// The Run tab's view ([A4]): latest run, transcript blocks,
     /// follow preference and tail bookkeeping.
     pub run: RunView,
@@ -2580,6 +2587,11 @@ pub enum Msg {
     /// per upsert, reconciled — moments acknowledged, conflicts resolved
     /// last-write-wins, unanswered writes parked for the replay.
     UserStateSaved(Vec<crate::user_state::WriteOutcome>),
+    /// `Effect::UnloadRunArtifact` finished (issue #1796): the disposal
+    /// job is done with one settled run's UI artifact. The fold re-reads
+    /// the item's current state before dropping it — a run that came back
+    /// in flight while its teardown waited keeps its view and tooling.
+    ArtifactUnloaded(ItemRef, u64),
     /// Time passed: `now` is unix seconds. Tick carries the only time the
     /// app ever sees (ADR-0001 D2).
     Tick(u64),
@@ -2746,6 +2758,15 @@ pub enum Effect {
     /// override. The reader thread carries it (a curl POST to
     /// `spiral serve`), the window never.
     SaveUserState(Vec<crate::user_state::Upsert>),
+    // -- Per-run UI artifacts (issue #1796) --------------------------------
+    /// Dispose one settled run's UI artifact (issue #1796): the
+    /// registry queued this teardown when the fold moved the item out of
+    /// an in-flight state, and the reader thread carries the disposal so
+    /// it never lands on the state-fold or refresh path. Answered with
+    /// `Msg::ArtifactUnloaded`, which re-checks the item's state before
+    /// the artifact is dropped — a run re-engaged while this was queued
+    /// keeps its view.
+    UnloadRunArtifact(ItemRef, u64),
 }
 
 // -- First-run onboarding (design system D6, issue #50) ----------------------
@@ -3270,7 +3291,19 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // The retargeting the pits describe — a poll replacing a
             // picked choice with what is live right now — cannot happen
             // from here; only `Msg::SetRepo` rewrites the choice.
+            let previous = std::mem::take(&mut state.items);
+            // The settlement scan (issue #1796): the fold's new item list
+            // is where a run stops being in flight, so it is where the
+            // per-run UI artifact's teardown is owed. Only the unload is
+            // queued here — never disposed inline — so the state fold and
+            // the refresh path stay as fast as they were.
+            let queued = state
+                .artifacts
+                .observe(&previous, &request.value, state.now);
             state.items = request.value;
+            effects.extend(queued.into_iter().map(|unload| {
+                Effect::UnloadRunArtifact(unload.artifact.item, unload.artifact.generation)
+            }));
             effects
         }
         Msg::HealthLoaded(request) => {
@@ -4125,6 +4158,22 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 effects.push(Effect::SaveSettings(state.settings.clone()));
             }
             effects
+        }
+        Msg::ArtifactUnloaded(item, generation) => {
+            // The disposal job is done (issue #1796). The registry
+            // re-reads the item's state at this moment — the fold's own
+            // current view of it — so a run that re-entered flight while
+            // its teardown was queued keeps its artifact, and a still
+            // settled one is dropped.
+            let current = state
+                .items
+                .iter()
+                .find(|view| view.item.as_ref() == Some(&item))
+                .and_then(|view| view.state);
+            state
+                .artifacts
+                .finish(&item, generation, current, state.now);
+            Vec::new()
         }
         Msg::Tick(now) => {
             state.now = now;
