@@ -375,6 +375,11 @@ pub struct Scorecard {
     /// for runs predating the principal field or for unattributed runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal: Option<String>,
+    /// The environment identifier (issue #1816): the daemon endpoint
+    /// this run was ingested from. `None` for runs predating the field
+    /// or single-environment deployments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -532,6 +537,7 @@ fn score_run(
         wake_fold_count: 0,
         digest_count: 0,
         principal: None,
+        environment: None,
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
@@ -606,6 +612,10 @@ fn score_run(
                 // none.
                 card.runner = attr_str(&span.attrs, "runner");
                 card.owner = attr_str(&span.attrs, "owner");
+                // The environment identifier (issue #1816): the daemon
+                // endpoint this run was ingested from. Read from the
+                // span's environment field.
+                card.environment = span.environment.clone();
             }
             "model_retry" => {
                 card.fallbacks += 1;

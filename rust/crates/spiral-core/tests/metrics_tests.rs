@@ -68,6 +68,7 @@ fn card(
         wake_fold_count: 0,
         digest_count: 0,
         principal: None,
+        environment: None,
     }
 }
 
