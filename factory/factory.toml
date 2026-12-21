@@ -969,31 +969,25 @@ reviewers = []
 
 
 
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 64
-since = "2026-12-21T08:18:50Z"
-# Ratchet (#1965): panicking_calls 5731 -> 5736 for the fetch-enrichment
-# lifecycle tests (4 new tests across new_run, orphan_finish, and
-# ledger-merge preservation paths).
-# Ratchet (#1923): panicking_calls 5736 -> 5737 for the native stream client
-# unit tests (assertions on session lifecycle and liveness baselines).
-# Ratchet (#1921): panicking_calls 5737 -> 5751 for the clear-aware patch-merge
-# regression tests (6 tests covering omitted-vs-cleared semantics, dependency
-# invalidation, full-closure traversal, and clear-then-set behavior).
+since = "2026-12-21T11:34:39Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5751
-since = "2026-12-21T11:20:00Z"
+limit = 5752
+since = "2026-12-21T11:34:39Z"
+# Ratchet (#1913): panicking_calls 5751 -> 5752 for the usage-credit tests (unwrap in success path assertions).
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-21T08:18:50Z"
+since = "2026-12-21T11:34:39Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-21T08:18:50Z"
+since = "2026-12-21T11:34:39Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
