@@ -80,6 +80,18 @@ name = "ollama-cloud"
 url = "https://ollama.com"
 kind = "remote"
 
+# issue #1866: the usage windows — named time periods that credits can be
+# scoped to. Each window declares its id and reset cadence; credits may be
+# scoped to a specific window or all-scope (default, applies everywhere).
+# The runner's credit gate redeems window-valid or all-scope credits for runs.
+[[usage_windows]]
+id = "daily"
+reset_cadence = "daily"
+
+[[usage_windows]]
+id = "weekly"
+reset_cadence = "weekly"
+
 [release]
 quiet_minutes = 60
 

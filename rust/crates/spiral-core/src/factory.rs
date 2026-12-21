@@ -2857,6 +2857,38 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // present-but-empty) table has nothing to check here.
     errors.extend(factory.credential_scopes.validation_errors());
 
+    // The [[usage_windows]] array (issue #1866): every window's id is
+    // non-empty, unique across the array, and the reset cadence is
+    // recognized. The absent array has nothing to check here.
+    if !factory.usage_windows.is_absent() {
+        let mut seen_ids = std::collections::BTreeSet::new();
+        for (idx, window) in factory.usage_windows.windows.iter().enumerate() {
+            if window.id.trim().is_empty() {
+                errors.push(format!(
+                    "factory.toml: usage_windows[{idx}].id is empty — window ids must be \
+                     non-empty strings"
+                ));
+            } else if !seen_ids.insert(&window.id) {
+                errors.push(format!(
+                    "factory.toml: usage_windows[{idx}].id {:?} is duplicated — window ids \
+                     must be unique",
+                    window.id
+                ));
+            }
+            // Validate reset cadence
+            if !matches!(
+                window.reset_cadence.as_str(),
+                "daily" | "weekly" | "monthly" | "never"
+            ) {
+                errors.push(format!(
+                    "factory.toml: usage_windows[{idx}].reset_cadence {:?} is not recognized — \
+                     must be one of: daily, weekly, monthly, never",
+                    window.reset_cadence
+                ));
+            }
+        }
+    }
+
     if errors.is_empty() {
         Ok(())
     } else {
