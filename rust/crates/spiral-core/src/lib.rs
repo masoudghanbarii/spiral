@@ -9,6 +9,7 @@ pub mod admission;
 pub mod api_error;
 pub mod app;
 pub mod archive;
+pub mod artifact_registry;
 pub mod assignment;
 pub mod attribution;
 pub mod authz;

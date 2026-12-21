@@ -151,6 +151,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         force_start_sent: None,
         loads: LoadState::default(),
         focused: true,
+        artifacts: Default::default(),
     }
 }
 
