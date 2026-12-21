@@ -1,0 +1,299 @@
+{
+  "source": "Kite file e9a74f42-0d4c-4548-8402-cd9ed96ec978 — Spiral — Warp parity desktop UI",
+  "frames": [
+    {
+      "frame": "Main — New agent conversation",
+      "id": "033311f9-67a0-4ab1-ba4f-0abb792a1e0e",
+      "file": "frames/main-new-agent-conversation.html",
+      "page": "Main window",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Main — Terminal blocks",
+      "id": "9678611e-d5ff-46f1-932c-705bb5b939a8",
+      "file": "frames/main-terminal-blocks.html",
+      "page": "Main window",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Design System — Components",
+      "id": "067750ab-d6d0-4321-8140-2d9f0bd29882",
+      "file": "frames/design-system-components.html",
+      "page": "Main window",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Fleet — Work items — Inspector",
+      "id": "b113b511-6af9-45eb-9e6d-7cf47f89e967",
+      "file": "frames/fleet-work-items-inspector.html",
+      "page": "Main window",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Fleet",
+      "id": "34ccb24c-5434-4319-8d8b-94956219ecfb",
+      "file": "frames/fleet.html",
+      "page": "Main window",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Inspector — detail",
+      "id": "85b1455b-1ab2-48f0-af7b-d3b8d06d7ed3",
+      "file": "frames/inspector-detail.html",
+      "page": "Main window",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Design Tokens",
+      "id": "8188143a-1de0-4fdb-86f7-bee18ee89174",
+      "file": "frames/design-tokens.html",
+      "page": "Main window",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Menu — Spiral",
+      "id": "48e2fb33-ae6b-4244-808d-ee54c490f9c8",
+      "file": "frames/menu-spiral.html",
+      "page": "Menus",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Menu — Edit",
+      "id": "879464f3-bea4-498f-bc66-593f92fa3ad8",
+      "file": "frames/menu-edit.html",
+      "page": "Menus",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Menu — View",
+      "id": "638acc8a-081d-4a05-bdf1-cf724de54d42",
+      "file": "frames/menu-view.html",
+      "page": "Menus",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Menu — Tab",
+      "id": "91ce5382-1e89-4a3a-978a-0de9bea727a3",
+      "file": "frames/menu-tab.html",
+      "page": "Menus",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Menu — Blocks",
+      "id": "0f89c05f-9025-4f5a-a96e-3284fa54e8d7",
+      "file": "frames/menu-blocks.html",
+      "page": "Menus",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Menu — AI",
+      "id": "561e24d0-e779-4e93-8316-14d39c868ad6",
+      "file": "frames/menu-ai.html",
+      "page": "Menus",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Menu — Drive",
+      "id": "cedb4c62-bbc1-431a-b442-302d9ae218ba",
+      "file": "frames/menu-drive.html",
+      "page": "Menus",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Menu — Window",
+      "id": "bc9cd90d-8050-43c2-bd40-61dc69438a14",
+      "file": "frames/menu-window.html",
+      "page": "Menus",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings — Account",
+      "id": "37795d2b-8b58-47a9-a687-e0258d078f31",
+      "file": "frames/settings-account.html",
+      "page": "Settings",
+      "tier": "Tier 2"
+    },
+    {
+      "frame": "Settings — Spiral Agent",
+      "id": "56a22d66-e29b-4bcc-aa14-249283fcf5cf",
+      "file": "frames/settings-spiral-agent.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings — Spiral Agent — Inference",
+      "id": "9ed8df90-ee7f-4fce-b867-d9421ccdb6fe",
+      "file": "frames/settings-spiral-agent-inference.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings — Spiral Agent — Attribution",
+      "id": "d3a71fbe-99fa-4307-a4dc-3b81ce723cf3",
+      "file": "frames/settings-spiral-agent-attribution.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings — Profiles",
+      "id": "5a9f0af7-62e4-4d75-8b32-fd20579f3261",
+      "file": "frames/settings-profiles.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings — MCP Servers",
+      "id": "77d0611f-f0f8-444a-b3e3-ad42118f5c49",
+      "file": "frames/settings-mcp-servers.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings — Keyboard shortcuts",
+      "id": "ea12ee98-7944-4c45-b83c-46686ba44197",
+      "file": "frames/settings-keyboard-shortcuts.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings — Knowledge",
+      "id": "2c4bc19b-4ba4-418a-9ef2-5876a53c358b",
+      "file": "frames/settings-knowledge.html",
+      "page": "Settings",
+      "tier": "Tier 2"
+    },
+    {
+      "frame": "Settings — Third party CLI agents",
+      "id": "8ed74108-18be-4cc8-9e21-3b8189696439",
+      "file": "frames/settings-third-party-cli-agents.html",
+      "page": "Settings",
+      "tier": "Tier 2"
+    },
+    {
+      "frame": "Settings — Billing and Usage",
+      "id": "756da1d5-3db2-4977-85b8-0fb55af4f39f",
+      "file": "frames/settings-billing-and-usage.html",
+      "page": "Settings",
+      "tier": "Tier 3"
+    },
+    {
+      "frame": "Settings — Codebase Indexing",
+      "id": "ad9541d9-cf60-49a5-8ab3-a3fcacee4b17",
+      "file": "frames/settings-codebase-indexing.html",
+      "page": "Settings",
+      "tier": "Tier 2"
+    },
+    {
+      "frame": "Settings — Editor and Code Review",
+      "id": "6a66a4c2-5957-4295-b400-9f1c08cb5112",
+      "file": "frames/settings-editor-and-code-review.html",
+      "page": "Settings",
+      "tier": "Tier 2"
+    },
+    {
+      "frame": "Settings — Environments",
+      "id": "a88315a2-52c0-4f47-b6cf-72b5bd6f8d97",
+      "file": "frames/settings-environments.html",
+      "page": "Settings",
+      "tier": "Tier 3"
+    },
+    {
+      "frame": "Settings — API keys",
+      "id": "c126bba3-4429-4cc8-8c17-24fc690fda1b",
+      "file": "frames/settings-api-keys.html",
+      "page": "Settings",
+      "tier": "Tier 3"
+    },
+    {
+      "frame": "Settings — Teams",
+      "id": "19e7f6f0-16ff-4be2-bb7e-46c8370a1dd2",
+      "file": "frames/settings-teams.html",
+      "page": "Settings",
+      "tier": "Tier 3"
+    },
+    {
+      "frame": "Settings — Appearance",
+      "id": "53f14e13-1663-4e42-b788-1033986608b0",
+      "file": "frames/settings-appearance.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings — Appearance — Input",
+      "id": "420fc47e-62c6-446b-9974-a112cf6f1932",
+      "file": "frames/settings-appearance-input.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings — Appearance — Tabs",
+      "id": "40abca86-bb9e-4526-9816-77aadedac60a",
+      "file": "frames/settings-appearance-tabs.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings — Features — General",
+      "id": "49b5c02b-b8cc-4d60-a16e-05472b462451",
+      "file": "frames/settings-features-general.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings — Shell integration",
+      "id": "e2cd01ff-86c1-4a49-8f53-5b3e76f05de5",
+      "file": "frames/settings-shell-integration.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings — Features — Notifications",
+      "id": "4f3eb57d-ac94-44ed-ac67-63af23cef85f",
+      "file": "frames/settings-features-notifications.html",
+      "page": "Settings",
+      "tier": "Tier 2"
+    },
+    {
+      "frame": "Settings — Referrals",
+      "id": "410625e8-141d-4593-8c56-b0b1fd576655",
+      "file": "frames/settings-referrals.html",
+      "page": "Settings",
+      "tier": "Tier 3"
+    },
+    {
+      "frame": "Settings — Shared blocks",
+      "id": "74d0524c-ec3f-42db-9c4b-2e1ec1d63f49",
+      "file": "frames/settings-shared-blocks.html",
+      "page": "Settings",
+      "tier": "Tier 2"
+    },
+    {
+      "frame": "Settings — Features — Terminal Input",
+      "id": "1e477ab2-ed03-489f-9eb9-e407b49a64f0",
+      "file": "frames/settings-features-terminal-input.html",
+      "page": "Settings",
+      "tier": "Tier 2"
+    },
+    {
+      "frame": "Settings — Spiral Drive",
+      "id": "664ba313-91f7-4e88-92f0-7a4bb3be8b4c",
+      "file": "frames/settings-spiral-drive.html",
+      "page": "Settings",
+      "tier": "Tier 3"
+    },
+    {
+      "frame": "Settings — Privacy",
+      "id": "e3f0e4f8-8b92-4eba-99ac-eebf57a689d9",
+      "file": "frames/settings-privacy.html",
+      "page": "Settings",
+      "tier": "Tier 2"
+    },
+    {
+      "frame": "Settings — About",
+      "id": "5e839170-6290-4a36-9d78-bb9653907c13",
+      "file": "frames/settings-about.html",
+      "page": "Settings",
+      "tier": "Tier 2"
+    }
+  ]
+}
