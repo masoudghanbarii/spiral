@@ -1,6 +1,6 @@
 ---
 issue: 1967
-pr: TBD
+pr: 2092
 area: core
 status: shipped
 date: 2026-12-21
