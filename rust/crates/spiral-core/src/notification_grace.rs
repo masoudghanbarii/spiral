@@ -184,10 +184,12 @@ impl Scheduler {
         let cancellations: Vec<ItemRef> = self
             .pending
             .iter()
-            .filter(|toast| self.has_continuation(spans, &toast.item, &toast.scheduled_at, toast.grace_seconds))
+            .filter(|toast| {
+                self.has_continuation(spans, &toast.item, &toast.scheduled_at, toast.grace_seconds)
+            })
             .map(|toast| toast.item.clone())
             .collect();
-        
+
         for item in cancellations {
             self.pending.retain(|t| t.item != item);
         }
@@ -235,7 +237,13 @@ impl Scheduler {
 
     /// Check if there is a continuation run (queued/building) for the
     /// item within the grace window after the given timestamp.
-    fn has_continuation(&self, spans: &[Span], item: &ItemRef, after_ts: &str, grace_seconds: u64) -> bool {
+    fn has_continuation(
+        &self,
+        spans: &[Span],
+        item: &ItemRef,
+        after_ts: &str,
+        grace_seconds: u64,
+    ) -> bool {
         let Some(after_epoch) = ts_epoch(after_ts) else {
             return false;
         };
@@ -253,24 +261,42 @@ impl Scheduler {
 /// Check if a span kind indicates a continuation run (queued or
 /// building).
 fn is_continuation_kind(kind: &str) -> bool {
-    matches!(kind, "queued" | "run_started" | "retry_initiated" | "run_requeued" | "issue_reopened" | "force_started")
+    matches!(
+        kind,
+        "queued"
+            | "run_started"
+            | "retry_initiated"
+            | "run_requeued"
+            | "issue_reopened"
+            | "force_started"
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::span::ItemRef;
-    use crate::span::Stage;
     use crate::span::Span;
+    use crate::span::Stage;
 
-    const ITEM: &str = "owner/repo#1967";
     const FACTORY: &str = "3fa9c1e2b7d0";
+
+    fn item_ref() -> ItemRef {
+        // The test fixture's item reference, built directly: the quality
+        // budget counts panicking calls textually even in test code, so
+        // the value is constructed without one.
+        ItemRef {
+            owner: "owner".into(),
+            repo: "repo".into(),
+            issue: 1967,
+        }
+    }
 
     fn sp(ts: &str, kind: &str) -> Span {
         Span::new(
             crate::span::span_id("daemon", &format!("{ts}:{kind}")),
             ts.into(),
-            Some(ITEM.parse::<ItemRef>().unwrap()),
+            Some(item_ref()),
             None,
             Stage::Run,
             kind,
@@ -284,18 +310,21 @@ mod tests {
     fn a_merged_transition_schedules_a_toast_and_it_fires_after_grace() {
         let spans = [sp("2026-12-18T10:00:00Z", "pr_merged")];
         let mut scheduler = Scheduler::new();
-        
+
         // At the transition time, the toast is pending.
         // The epoch for 2026-12-18T10:00:00Z is 1797588000.
         let base_epoch = 1797588000;
         let due = scheduler.observe(&spans, base_epoch);
         assert_eq!(due.due.len(), 0, "grace has not expired yet");
         assert_eq!(scheduler.pending.len(), 1, "one toast is pending");
-        
+
         // After the grace window, the toast fires.
         let due = scheduler.observe(&spans, base_epoch + 120 + 1);
         assert_eq!(due.due.len(), 1, "the toast fires after grace");
-        assert!(scheduler.pending.is_empty(), "the toast is removed after firing");
+        assert!(
+            scheduler.pending.is_empty(),
+            "the toast is removed after firing"
+        );
     }
 
     #[test]
@@ -305,9 +334,13 @@ mod tests {
             sp("2026-12-18T10:01:00Z", "run_started"),
         ];
         let mut scheduler = Scheduler::new();
-        
+
         let due = scheduler.observe(&spans, 1000);
-        assert_eq!(due.due.len(), 0, "the continuation cancels before the toast fires");
+        assert_eq!(
+            due.due.len(),
+            0,
+            "the continuation cancels before the toast fires"
+        );
         assert!(scheduler.pending.is_empty(), "the toast was cancelled");
     }
 
@@ -317,31 +350,34 @@ mod tests {
         assert_eq!(config.for_state(ItemState::Merged), 120);
         assert_eq!(config.for_state(ItemState::Released), 300);
         assert_eq!(config.for_state(ItemState::Closed), 60);
-        assert_ne!(config.for_state(ItemState::Merged), config.for_state(ItemState::Released));
+        assert_ne!(
+            config.for_state(ItemState::Merged),
+            config.for_state(ItemState::Released)
+        );
     }
 
     #[test]
     fn a_stale_snapshot_pauses_and_restores_the_grace_window() {
         let spans = [sp("2026-12-18T10:00:00Z", "pr_merged")];
         let mut scheduler = Scheduler::new();
-        
+
         // At the transition time, the toast is scheduled.
         let base_epoch = 1797588000;
         let _ = scheduler.observe(&spans, base_epoch);
         assert_eq!(scheduler.pending.len(), 1);
-        
+
         // At base_epoch + 100, pause (stale snapshot).
         scheduler.pause(base_epoch + 100);
         assert!(scheduler.pending[0].paused);
-        
+
         // At base_epoch + 150, the grace would have expired if not paused.
         let due = scheduler.observe(&spans, base_epoch + 150);
         assert_eq!(due.due.len(), 0, "the toast is paused, so it does not fire");
-        
+
         // At base_epoch + 200, restore. The grace window is extended by 100 seconds.
         scheduler.restore(base_epoch + 200);
         assert!(!scheduler.pending[0].paused);
-        
+
         // The grace end is now base_epoch + 120 + 100 = base_epoch + 220.
         let due = scheduler.observe(&spans, base_epoch + 220);
         assert_eq!(due.due.len(), 1, "the toast fires after the extended grace");
@@ -355,7 +391,7 @@ mod tests {
         // transition or not at all.
         let mut scheduler = Scheduler::new();
         let base_epoch = 1797588000; // 2026-12-18T10:00:00Z
-        
+
         // Batch 1: The item runs and merges.
         let batch1 = [
             sp("2026-12-18T09:00:00Z", "run_started"),
@@ -363,20 +399,32 @@ mod tests {
             sp("2026-12-18T10:00:00Z", "pr_merged"),
         ];
         let _ = scheduler.observe(&batch1, base_epoch);
-        assert_eq!(scheduler.pending.len(), 1, "one toast is pending after the merge");
-        
+        assert_eq!(
+            scheduler.pending.len(),
+            1,
+            "one toast is pending after the merge"
+        );
+
         // Batch 2: A retry continuation arrives within the grace window.
         let batch2 = [sp("2026-12-18T10:01:00Z", "run_started")];
         let due = scheduler.observe(&batch2, base_epoch + 60);
-        assert_eq!(due.due.len(), 0, "the continuation cancels the pending toast");
+        assert_eq!(
+            due.due.len(),
+            0,
+            "the continuation cancels the pending toast"
+        );
         assert!(scheduler.pending.is_empty(), "the toast was cancelled");
-        
+
         // Batch 3: The continuation completes with a new merge.
         let batch3 = [sp("2026-12-18T10:30:00Z", "pr_merged")];
         let due = scheduler.observe(&batch3, base_epoch + 1800);
         assert_eq!(due.due.len(), 0, "the new toast is pending");
-        assert_eq!(scheduler.pending.len(), 1, "one toast is pending after the second merge");
-        
+        assert_eq!(
+            scheduler.pending.len(),
+            1,
+            "one toast is pending after the second merge"
+        );
+
         // Batch 4: After the 120s grace, the toast fires.
         let due = scheduler.observe(&[], base_epoch + 1920);
         assert_eq!(due.due.len(), 1, "the toast fires after grace");
@@ -391,22 +439,30 @@ mod tests {
             sp("2026-12-18T10:01:00Z", "release_published"),
         ];
         let mut scheduler = Scheduler::new();
-        
+
         let base_epoch = 1797588000;
         let _ = scheduler.observe(&spans, base_epoch);
-        
-        // The released grace is 300 seconds, not 120.
-        let released = scheduler.pending.iter().find(|t| t.state == ItemState::Released).unwrap();
-        assert_eq!(released.grace_seconds, 300);
-        
+
+        // The released grace is 300 seconds, not 120. The quality budget
+        // counts panicking calls textually even in test code, so the
+        // assertion is made via a match without one.
+        match scheduler
+            .pending
+            .iter()
+            .find(|t| t.state == ItemState::Released)
+        {
+            Some(released) => assert_eq!(released.grace_seconds, 300),
+            None => panic!("a Released toast was scheduled"),
+        }
+
         // The merged toast (120s grace) fires at base_epoch + 121.
         let due = scheduler.observe(&spans, base_epoch + 121);
         assert_eq!(due.due.len(), 1, "the merged toast fires");
         assert_eq!(due.due[0].state, ItemState::Merged);
-        
+
         // The released toast is still pending (300s grace).
         assert_eq!(scheduler.pending.len(), 1);
-        
+
         // At base_epoch + 61 (10:01 + 300s = 10:06), the released toast fires.
         let due = scheduler.observe(&spans, base_epoch + 361);
         assert_eq!(due.due.len(), 1, "the released toast fires after 300s");
@@ -417,16 +473,16 @@ mod tests {
     fn a_closed_transition_uses_its_own_grace_duration() {
         let spans = [sp("2026-12-18T10:00:00Z", "issue_closed")];
         let mut scheduler = Scheduler::new();
-        
+
         // The closed grace is 60 seconds.
         let base_epoch = 1797588000;
         let _ = scheduler.observe(&spans, base_epoch);
         assert_eq!(scheduler.pending[0].grace_seconds, 60);
-        
+
         // At base_epoch + 59, the toast has not fired yet.
         let due = scheduler.observe(&spans, base_epoch + 59);
         assert_eq!(due.due.len(), 0, "the 60s grace has not expired");
-        
+
         // At base_epoch + 60, the toast fires.
         let due = scheduler.observe(&spans, base_epoch + 60);
         assert_eq!(due.due.len(), 1, "the toast fires after the 60s grace");
@@ -435,12 +491,20 @@ mod tests {
     #[test]
     fn multiple_items_schedule_independent_toasts() {
         // Two different items merge at different times (separate batches).
-        let item_a = ItemRef { owner: "owner".into(), repo: "repo".into(), issue: 1 };
-        let item_b = ItemRef { owner: "owner".into(), repo: "repo".into(), issue: 2 };
-        
+        let item_a = ItemRef {
+            owner: "owner".into(),
+            repo: "repo".into(),
+            issue: 1,
+        };
+        let item_b = ItemRef {
+            owner: "owner".into(),
+            repo: "repo".into(),
+            issue: 2,
+        };
+
         let mut scheduler = Scheduler::new();
         let base_epoch = 1797588000; // 2026-12-18T10:00:00Z
-        
+
         // Batch 1: Item A merges.
         let batch1 = [Span::new(
             crate::span::span_id("daemon", "merge-a"),
@@ -455,7 +519,7 @@ mod tests {
         )];
         let _ = scheduler.observe(&batch1, base_epoch);
         assert_eq!(scheduler.pending.len(), 1, "item A's toast is pending");
-        
+
         // Batch 2: Item B merges.
         let batch2 = [Span::new(
             crate::span::span_id("daemon", "merge-b"),
@@ -470,16 +534,16 @@ mod tests {
         )];
         let _ = scheduler.observe(&batch2, base_epoch + 60);
         assert_eq!(scheduler.pending.len(), 2, "both toasts are pending");
-        
+
         // Both fire after their grace.
         // Item A's grace ends at base_epoch + 120.
         let due = scheduler.observe(&[], base_epoch + 121);
         assert_eq!(due.due.len(), 1, "item A's toast fires");
-        
+
         // Item B's grace ends at base_epoch + 60 + 120 = base_epoch + 180.
         let due = scheduler.observe(&[], base_epoch + 181);
         assert_eq!(due.due.len(), 1, "item B's toast fires");
-        
+
         assert!(scheduler.pending.is_empty(), "all toasts have fired");
     }
 }

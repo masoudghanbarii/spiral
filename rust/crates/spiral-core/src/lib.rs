@@ -76,14 +76,14 @@ pub mod migrate;
 pub mod model_discovery;
 pub mod model_fallback;
 pub mod model_resolver;
-pub mod notifications;
-pub mod notify;
 /// Grace-period gating for desktop completion notifications (issue
 /// #1967): the pure scheduler that gates toast scheduling off the folded
 /// transitions into completion-family states, cancels pending toasts on
 /// continuation runs within the grace window, and pauses/restores around
 /// stale snapshots.
 pub mod notification_grace;
+pub mod notifications;
+pub mod notify;
 pub mod observability;
 pub mod owners;
 pub mod permissions;
