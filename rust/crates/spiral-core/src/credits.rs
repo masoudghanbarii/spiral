@@ -159,7 +159,7 @@ pub fn aggregate_active_credits(credits: &[UsageCredit], now: &str) -> CreditAgg
     CreditAggregate {
         active_count: active.len() as u64,
         active_amount: active.iter().map(|c| c.amount).sum(),
-        expired_count: 0, // Not counting expired in active aggregation
+        expired_count: 0,  // Not counting expired in active aggregation
         redeemed_count: 0, // Not counting redeemed in active aggregation
     }
 }
@@ -179,7 +179,11 @@ pub fn aggregate_active_credits(credits: &[UsageCredit], now: &str) -> CreditAgg
 /// # Returns
 /// `Ok(UsageCredit)` with the redeemed credit, or `Err(CreditError)` if
 /// the redemption failed.
-pub fn redeem_credit(credit: &UsageCredit, run_id: u64, now: &str) -> Result<UsageCredit, CreditError> {
+pub fn redeem_credit(
+    credit: &UsageCredit,
+    run_id: u64,
+    now: &str,
+) -> Result<UsageCredit, CreditError> {
     // Validate state
     if credit.state == CreditState::Redeemed {
         return Err(CreditError::AlreadyRedeemed {
@@ -187,14 +191,14 @@ pub fn redeem_credit(credit: &UsageCredit, run_id: u64, now: &str) -> Result<Usa
             redeemed_by: credit.redeemed_by.unwrap_or(0),
         });
     }
-    
+
     if credit.state == CreditState::Expired {
         return Err(CreditError::Expired {
             credit_id: credit.id.clone(),
             expires_at: credit.expires_at.clone(),
         });
     }
-    
+
     // Validate expiry
     if credit.expires_at.as_str() <= now {
         return Err(CreditError::Expired {
@@ -202,7 +206,7 @@ pub fn redeem_credit(credit: &UsageCredit, run_id: u64, now: &str) -> Result<Usa
             expires_at: credit.expires_at.clone(),
         });
     }
-    
+
     // Return redeemed credit
     let mut redeemed = credit.clone();
     redeemed.state = CreditState::Redeemed;
@@ -219,24 +223,29 @@ pub enum CreditError {
         expires_at: String,
     },
     /// The credit has already been redeemed.
-    AlreadyRedeemed {
-        credit_id: String,
-        redeemed_by: u64,
-    },
+    AlreadyRedeemed { credit_id: String, redeemed_by: u64 },
     /// The credit was not found.
-    NotFound {
-        credit_id: String,
-    },
+    NotFound { credit_id: String },
 }
 
 impl std::fmt::Display for CreditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CreditError::Expired { credit_id, expires_at } => {
+            CreditError::Expired {
+                credit_id,
+                expires_at,
+            } => {
                 write!(f, "credit {} expired at {}", credit_id, expires_at)
             }
-            CreditError::AlreadyRedeemed { credit_id, redeemed_by } => {
-                write!(f, "credit {} already redeemed by run {}", credit_id, redeemed_by)
+            CreditError::AlreadyRedeemed {
+                credit_id,
+                redeemed_by,
+            } => {
+                write!(
+                    f,
+                    "credit {} already redeemed by run {}",
+                    credit_id, redeemed_by
+                )
             }
             CreditError::NotFound { credit_id } => {
                 write!(f, "credit {} not found", credit_id)
@@ -268,7 +277,7 @@ mod tests {
         let now = "2024-06-01T12:00:00Z";
         let future_credit = make_credit("future", "2024-12-01T00:00:00Z");
         let past_credit = make_credit("past", "2024-01-01T00:00:00Z");
-        
+
         assert!(is_credit_active(&future_credit, now));
         assert!(!is_credit_active(&past_credit, now));
     }
@@ -278,11 +287,11 @@ mod tests {
         let now = "2024-06-01T12:00:00Z";
         let mut expired_credit = make_credit("expired", "2024-12-01T00:00:00Z");
         expired_credit.state = CreditState::Expired;
-        
+
         let mut redeemed_credit = make_credit("redeemed", "2024-12-01T00:00:00Z");
         redeemed_credit.state = CreditState::Redeemed;
         redeemed_credit.redeemed_by = Some(123);
-        
+
         assert!(!is_credit_active(&expired_credit, now));
         assert!(!is_credit_active(&redeemed_credit, now));
     }
@@ -295,7 +304,7 @@ mod tests {
             make_credit("expired1", "2024-01-01T00:00:00Z"),
             make_credit("active2", "2024-11-01T00:00:00Z"),
         ];
-        
+
         let filtered = filter_active_credits(&credits, now);
         assert_eq!(filtered.len(), 2);
         assert_eq!(filtered[0].id, "active1");
@@ -310,10 +319,10 @@ mod tests {
             make_credit("expired1", "2024-01-01T00:00:00Z"),
             make_credit("active2", "2024-11-01T00:00:00Z"),
         ];
-        
+
         let count = count_active_credits(&credits, now);
         let filtered = filter_active_credits(&credits, now);
-        
+
         assert_eq!(count, filtered.len() as u64);
         assert_eq!(count, 2);
     }
@@ -326,7 +335,7 @@ mod tests {
             make_credit("expired1", "2024-01-01T00:00:00Z"),
             make_credit("active2", "2024-11-01T00:00:00Z"),
         ];
-        
+
         let agg = aggregate_active_credits(&credits, now);
         assert_eq!(agg.active_count, 2);
         assert_eq!(agg.active_amount, 20); // 2 credits * 10 amount
@@ -336,10 +345,10 @@ mod tests {
     fn redeem_credit_succeeds_for_active() {
         let credit = make_credit("test", "2024-12-01T00:00:00Z");
         let now = "2024-06-01T12:00:00Z";
-        
+
         let result = redeem_credit(&credit, 42, now);
         assert!(result.is_ok());
-        
+
         let redeemed = result.unwrap();
         assert_eq!(redeemed.state, CreditState::Redeemed);
         assert_eq!(redeemed.redeemed_by, Some(42));
@@ -349,10 +358,10 @@ mod tests {
     fn redeem_credit_fails_for_expired() {
         let credit = make_credit("test", "2024-01-01T00:00:00Z");
         let now = "2024-06-01T12:00:00Z";
-        
+
         let result = redeem_credit(&credit, 42, now);
         assert!(result.is_err());
-        
+
         match result {
             Err(CreditError::Expired { credit_id, .. }) => {
                 assert_eq!(credit_id, "test");
@@ -366,13 +375,16 @@ mod tests {
         let mut credit = make_credit("test", "2024-12-01T00:00:00Z");
         credit.state = CreditState::Redeemed;
         credit.redeemed_by = Some(123);
-        
+
         let now = "2024-06-01T12:00:00Z";
         let result = redeem_credit(&credit, 42, now);
-        
+
         assert!(result.is_err());
         match result {
-            Err(CreditError::AlreadyRedeemed { credit_id, redeemed_by }) => {
+            Err(CreditError::AlreadyRedeemed {
+                credit_id,
+                redeemed_by,
+            }) => {
                 assert_eq!(credit_id, "test");
                 assert_eq!(redeemed_by, 123);
             }
