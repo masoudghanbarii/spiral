@@ -6,6 +6,7 @@
 pub mod action_catalog;
 pub mod action_class;
 pub mod admission;
+pub mod agent_archive;
 pub mod api_error;
 pub mod app;
 pub mod archive;

@@ -412,6 +412,14 @@ pub struct Modes {
     /// shipped definition needs no edit before it opts in.
     #[serde(default)]
     pub result_delivery: Mode,
+    /// The agent-run archival ladder (issue #2115): `off` refuses every
+    /// run's archival request, `shadow` evaluates the guards (ownership,
+    /// idle work, result restriction) and answers the decision without
+    /// appending anything, `on` archives the item when the guards pass.
+    /// Optional key; factories default to off, so a shipped definition
+    /// never opens the write path before it opts in.
+    #[serde(default)]
+    pub agent_archive: Mode,
 }
 
 /// The `[promotion]` table of `factory.toml` (ADR-0001 D10): how many

@@ -100,6 +100,7 @@ fn empty_factory() -> Factory {
             improve: Mode::Shadow,
             intake: Mode::Off,
             result_delivery: Mode::Off,
+            agent_archive: Mode::Off,
         },
         promotion: spiral_core::factory::Promotion { after: 5 },
         budgets: spiral_core::factory::Budgets {

@@ -1374,6 +1374,11 @@ pub struct AgentDashboard {
     /// The POST routes' pending-event guard (issue #115): the retry
     /// endpoint's double-submit protection.
     pub retry_guard: Arc<RetryGuard>,
+    /// The per-item row locks (issue #2115): the single serialization
+    /// point between an archival's guard evaluation and a manual
+    /// start's append — one mutex per item, grown on demand, held only
+    /// across the read-plan-append of each write.
+    pub row_locks: Arc<RowLocks>,
     /// Per-agent-role error slot registry (issue #334): each agent's
     /// error is stored independently, preventing overwrite collisions.
     pub error_slots: Arc<crate::error_slots::ErrorSlotRegistry>,
@@ -1385,6 +1390,40 @@ pub struct AgentDashboard {
     pub events: Arc<RunEventHub>,
     /// Boots the event watcher exactly once, on the first accept loop.
     watch_once: Once,
+}
+
+/// The per-item row locks (issue #2115). The archival's idle-work
+/// guards are only honest when they are evaluated inside the same lock
+/// a manual start takes for its own read-plan-append: without the
+/// lock, a passing guard can race a force-start that begins the same
+/// instant. The map grows per item string; each item's mutex is
+/// clonable so one waiter holds the item and nobody else.
+pub struct RowLocks {
+    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+impl RowLocks {
+    pub fn new() -> RowLocks {
+        RowLocks {
+            locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The item's lock, taken for the critical section the caller
+    /// guards with the returned `MutexGuard`.
+    pub fn lock(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.locks.lock().unwrap();
+        locks
+            .entry(key.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+}
+
+impl Default for RowLocks {
+    fn default() -> Self {
+        RowLocks::new()
+    }
 }
 
 /// The runner image registry's startup check (issue #282): read
@@ -1471,6 +1510,7 @@ impl AgentDashboard {
             listener,
             options: Arc::new(bound_opts),
             retry_guard: Arc::new(RetryGuard::new()),
+            row_locks: Arc::new(RowLocks::new()),
             error_slots: Arc::new(crate::error_slots::ErrorSlotRegistry::new()),
             sessions,
             events: Arc::new(RunEventHub::new()),
@@ -1519,9 +1559,12 @@ impl AgentDashboard {
                 Ok(s) => {
                     let opts = Arc::clone(&self.options);
                     let guard = Arc::clone(&self.retry_guard);
+                    let row_locks = Arc::clone(&self.row_locks);
                     let sessions = Arc::clone(&self.sessions);
                     let events = Arc::clone(&self.events);
-                    std::thread::spawn(move || handle_conn(s, &opts, &guard, &sessions, events));
+                    std::thread::spawn(move || {
+                        handle_conn(s, &opts, &guard, &row_locks, &sessions, events)
+                    });
                 }
                 Err(_) => continue,
             }
@@ -4953,6 +4996,14 @@ fn archive_item(path: &str) -> Option<String> {
     item_write_segment(path, "/archive")
 }
 
+/// The work item an agent-archive POST path names
+/// (`/api/items/{item}/agent_archive` and `/api/runs/{item}/
+/// agent_archive`, with their `/api/v1/` spellings), percent-decoded;
+/// `None` for any other POST path.
+fn agent_archive_item(path: &str) -> Option<String> {
+    item_write_segment(path, "/agent_archive")
+}
+
 /// The work item a restore POST path names (`/api/items/{item}/restore`
 /// and `/api/runs/{item}/restore`, with their `/api/v1/` spellings),
 /// percent-decoded; `None` for any other POST path.
@@ -5330,6 +5381,7 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
 fn api_force_start(
     options: &Options,
     guard: &RetryGuard,
+    row_locks: &RowLocks,
     item_text: &str,
     request: &Request,
 ) -> Vec<u8> {
@@ -5435,6 +5487,13 @@ fn api_force_start(
             )
         }
     };
+    // The item's row lock (issue #2115): the manual start's
+    // read-plan-append runs inside the same per-item lock an agent
+    // archival takes for its guard window, so the two writes of one
+    // item cannot interleave — exactly one of them appends first, and
+    // the other's guards read what landed.
+    let row = row_locks.lock(&key);
+    let _row_guard = row.lock().unwrap();
     let trace = store.read_item(&item);
     // The subscription-runner flag gate (issue #162): only a
     // subscription item's force-start is refused here — the item's own
@@ -5764,6 +5823,205 @@ fn api_restore(
         Err(rejection) => refused(
             409,
             serde_json::json!({"error": rejection.code(), "message": rejection.message()}),
+        ),
+    }
+}
+
+// ------------------------------------------------- agent-archive API (#2115)
+
+/// The double-submit guard window of the agent-archive endpoint (issue
+/// #2115): an accepted archival keeps its pending slot this long —
+/// keyed `agent-archive:{item}` on the same [`RetryGuard`] the retry,
+/// the manual run and the archive/restore slot on, so the write
+/// actions never collide.
+pub const AGENT_ARCHIVE_GUARD_WINDOW_S: f64 = 300.0;
+
+/// The agent-archive endpoint of issue #2115:
+/// `POST /api/items/{item}/agent_archive` (and the
+/// `/api/runs/{item}/agent_archive` spelling) puts a work item away on
+/// the run that created it asking. The guards are the pure
+/// [`spiral_core::agent_archive::plan`]: the factory's
+/// `[modes] agent_archive` ladder first (off refuses, shadow evaluates
+/// the guards and appends nothing), then the literal
+/// `"confirm": true` gate, the requesting run, the `archived`-only
+/// result restriction, the ownership guard (the run that created the
+/// task, the provenance stamp's own answer) and the idle-work guards
+/// (an active run, an open pull request, an in-flight stage), all
+/// evaluated inside the item's row lock so a manual start starting the
+/// same instant cannot interleave. An accepted `on` archival appends
+/// one `archived` span — the operator board's own record (issue #189)
+/// — marked `agent_archive = "run"` with the caller riding
+/// `caller_run`; a shadow decision appends nothing and answers the
+/// decision; a refusal answers its class (400 wrong request, 403
+/// capability or ownership, 409 the item's own state or a double
+/// submit) with no span. Responses: 200 accepted (or shadow), 400 bad
+/// body / missing confirmation / missing run / bad result, 403
+/// capability off / ownership, 409 idle-work refusal / already
+/// archived / double submit, 413 oversized body, 500 the store
+/// failed.
+fn api_agent_archive(
+    options: &Options,
+    guard: &RetryGuard,
+    row_locks: &RowLocks,
+    item_text: &str,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    // Body shape: one JSON object at most, within the cap.
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the agent-archive endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the agent-archive body must be one JSON object carrying the confirmation and the run"}),
+            )
+        }
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
+        }
+    };
+    let key = item.to_string();
+    // Double-submit guard (the TTL window), keyed to the agent archival.
+    let now = system_now_f64();
+    if let Some(wait_s) = guard.admit(
+        &format!("agent-archive:{key}"),
+        now,
+        AGENT_ARCHIVE_GUARD_WINDOW_S,
+    ) {
+        return json(
+            409,
+            serde_json::json!({"error": "pending_agent_archive",
+                "message": "an agent archival of this work item was already accepted",
+                "retry_in_s": wait_s.round()}),
+        );
+    }
+    let refused = |code: u16, value: Value| {
+        guard.release(&format!("agent-archive:{key}"));
+        json(code, value)
+    };
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return refused(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    // The capability ladder reads the loaded definitions the factory
+    // root declares (the same root the manual run's own gate reads);
+    // a factory that cannot load declares no modes, so the capability
+    // stays off — the archive is refused with the capability's own
+    // refusal, never with a store error.
+    let root = if options.factory_root.is_empty() {
+        std::path::Path::new(".")
+    } else {
+        std::path::Path::new(&options.factory_root)
+    };
+    let (factory_version, mode) = match spiral_store::factory_files::load_factory(root) {
+        Ok((factory, _, factory_version)) => {
+            let mode = factory.modes.agent_archive;
+            (factory_version, mode)
+        }
+        Err(_) => ("unknown".to_string(), spiral_core::factory::Mode::Off),
+    };
+    // The item's own row lock: from here to the append, no manual
+    // start's read-plan-append of the same item can interleave. The
+    // guards are evaluated inside the lock; the guard slot stays
+    // pending the whole time, so a second archival of the same item
+    // waits on the window instead of racing the first.
+    let row = row_locks.lock(&key);
+    let _row_guard = row.lock().unwrap();
+    // The trace is re-read inside the lock: the row lock exists so
+    // this read observes exactly what the append will ride on — and
+    // no manual start's append between the read and the plan.
+    let trace = store.read_item(&item);
+    // The body's words: the literal confirmation, the requesting run,
+    // the (restricted) result, and the reason the audit trail carries.
+    let confirm = body.get(spiral_core::archive::CONFIRM_ATTR) == Some(&Value::Bool(true));
+    let caller_run = body.get("run").and_then(Value::as_u64).or_else(|| {
+        body.get(spiral_core::agent_archive::CALLER_RUN_ATTR)
+            .and_then(Value::as_u64)
+    });
+    let requested_result = body
+        .get(spiral_core::agent_archive::RESULT_ATTR)
+        .and_then(Value::as_str);
+    let reason = body.get("reason").and_then(Value::as_str);
+    match spiral_core::agent_archive::plan(
+        &trace.spans,
+        caller_run,
+        requested_result,
+        confirm,
+        mode,
+    ) {
+        Ok(decision) if decision.shadow => {
+            // Shadow: the guards were honest, the trace is untouched.
+            // The current fold re-reads for the response; the slot is
+            // released — a shadow decision is stable, not transient.
+            let view = spiral_core::state::fold(&trace.spans);
+            guard.release(&format!("agent-archive:{key}"));
+            json(
+                200,
+                serde_json::json!({"ok": true, "shadow": true, "item": key,
+                    "decision": decision.state.event_name(),
+                    "state": view.state.map(|state| state.event_name())}),
+            )
+        }
+        Ok(decision) => {
+            // The archival's ts strictly sorts after every existing
+            // span of the item (issue #189's own rule): the response
+            // folds the very same ts, so the answer the API gives is
+            // the fold the disk holds.
+            let now = spiral_core::archive::ts_after(&trace.spans, system_now_f64());
+            let span = spiral_core::agent_archive::agent_archive_span_for(
+                &item,
+                now,
+                caller_run.unwrap_or_default(),
+                reason,
+                &factory_version,
+            );
+            match store.append(&span) {
+                Ok(_) => {
+                    let _ = decision;
+                    json(
+                        200,
+                        serde_json::json!({"ok": true, "item": key, "span": span.id,
+                            "state": "archived"}),
+                    )
+                }
+                Err(e) => refused(
+                    500,
+                    serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                ),
+            }
+        }
+        Err(refusal) => refused(
+            refusal.http(),
+            serde_json::json!({"error": refusal.code(), "message": refusal.message()}),
         ),
     }
 }
@@ -10476,6 +10734,7 @@ fn handle_conn(
     mut stream: TcpStream,
     options: &Options,
     retry_guard: &RetryGuard,
+    row_locks: &RowLocks,
     sessions: &SessionVault,
     events: Arc<RunEventHub>,
 ) {
@@ -10550,13 +10809,16 @@ fn handle_conn(
             api_retry(options, retry_guard, &item, &request)
         } else if let Some(item) = force_start_item(&path) {
             // The manual-run write (issue #141).
-            api_force_start(options, retry_guard, &item, &request)
+            api_force_start(options, retry_guard, row_locks, &item, &request)
         }
         // The archive/restore writes (issue #189).
         else if let Some(item) = archive_item(&path) {
             api_archive(options, retry_guard, &item, &request)
         } else if let Some(item) = restore_item(&path) {
             api_restore(options, retry_guard, &item, &request)
+        } else if let Some(item) = agent_archive_item(&path) {
+            // The agent-run archival write (issue #2115).
+            api_agent_archive(options, retry_guard, row_locks, &item, &request)
         }
         // The run-lifecycle writes (issue #339): pause, resume and
         // cancel of one work item's run.
