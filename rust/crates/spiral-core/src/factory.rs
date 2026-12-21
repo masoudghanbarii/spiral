@@ -402,6 +402,16 @@ pub struct Modes {
     /// never queries the advisory database.
     #[serde(default)]
     pub scan: Mode,
+    /// The compaction-safe result-delivery ladder (issue #1966): `off`
+    /// delivers child results verbatim (today's leak), `shadow` folds
+    /// and records the `result_digest_delivered` decision spans while
+    /// the parent still receives the verbatim payload, `on` delivers
+    /// only the batched digest — summaries plus trace-store references,
+    /// never verbatim child payload — and parks the parent across the
+    /// wake window. Optional key; factories default to off, so a
+    /// shipped definition needs no edit before it opts in.
+    #[serde(default)]
+    pub result_delivery: Mode,
 }
 
 /// The `[promotion]` table of `factory.toml` (ADR-0001 D10): how many

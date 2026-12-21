@@ -30,6 +30,13 @@ script = "off"
 # runners ask for through the MCP tool surface and `spiral stage`.
 # shadow appends the recorded decision without folding it; on moves.
 stage = "on"
+# issue #1966: the compaction-safe result-delivery ladder. `off` is the
+# verbatim leak (child payloads ride into the parent context and across
+# every fold); `shadow` folds and records the digest decision while the
+# parent still receives payloads verbatim; `on` delivers only the
+# batched digest — summaries plus trace-store references — so delivered
+# results cost zero verbatim inline bytes no matter how many arrive.
+result_delivery = "off"
 
 [promotion]
 after = 5
@@ -949,6 +956,15 @@ reviewers = []
 # API, intake and runner layers, and the contract-test fixtures, captured
 # with `verify quality capture --root .. --allow-raise`; every other limit
 # is untouched.
+# Ratchet (#1966): panicking_calls 5703 -> 5722 for the result-delivery
+# pass — the policy module's span builders and digest fold and their
+# tests (including the end-to-end 3-wake flat-headroom test), the
+# scorecard metric fields and their fold-attr readers, the factory
+# `Modes` wiring, and the test fixtures that name the new mode,
+# captured with `verify quality capture --root .. --allow-raise`; every
+# other limit is untouched.
+
+
 
 
 
@@ -957,19 +973,19 @@ reviewers = []
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 64
-since = "2026-12-21T04:11:23Z"
+since = "2026-12-21T08:18:50Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5703
-since = "2026-12-21T04:11:23Z"
+limit = 5722
+since = "2026-12-21T08:18:50Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-21T04:11:23Z"
+since = "2026-12-21T08:18:50Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 8
-since = "2026-12-21T04:11:23Z"
+since = "2026-12-21T08:18:50Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

@@ -77,6 +77,9 @@ fn card(
         final_context_fill: None,
         compaction_count: 0,
         sandbox_allocation: None,
+        delivered_payload_bytes: 0,
+        wake_fold_count: 0,
+        digest_count: 0,
     }
 }
 

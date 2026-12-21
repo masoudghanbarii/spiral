@@ -104,6 +104,7 @@ pub mod refresh;
 pub mod release;
 pub mod repair_intake;
 pub mod repo_slug;
+pub mod result_delivery;
 pub mod retry;
 pub mod review;
 pub mod review_history;

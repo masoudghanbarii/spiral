@@ -77,8 +77,9 @@ operator's single source of policy; unknown keys are errors.
 
 | Canonical | Definition | Known aliases |
 | --- | --- | --- |
-| Modes | The `[modes]` capability ladder: verify, release, rollback, improve, intake, delivery, optimize, script (#201), scan (#287) — each off, shadow or on. | capability modes |
+| Modes | The `[modes]` capability ladder: verify, release, rollback, improve, intake, delivery, optimize, script (#201), scan (#287), result_delivery (#1966) — each off, shadow or on. | capability modes |
 | Off / Shadow / On | The mode ladder (ADR-0001 D10): shadow records the rehearsal, on performs. | dry-run (shadow) |
+| result_delivery mode | `result_delivery = "on"`: a delegating parent run delivers child results as batched digests — per-kind summaries plus trace-store references, never verbatim payload — so live-context bytes attributable to child results stay flat across wakes (issue #1966). | folded results |
 | Scan mode | `scan = "on"`: every successful run's worktree is scanned for lockfile advisories (Go, PyPI) and each advisory is recorded as a `security_finding` span (issue #287). | dependency scan |
 | Target | A `[[target]]` row: repo, default branch, release mode, review gate. | repo config |
 | Review gate | `human_review` on a target: merges wait for a round approval (issue #129). | human review |

@@ -55,6 +55,7 @@ fn test_factory() -> Factory {
             rollback: Mode::Off,
             improve: Mode::Shadow,
             intake: Mode::On,
+            result_delivery: Mode::Off,
         },
         promotion: Promotion { after: 5 },
         budgets: Budgets {

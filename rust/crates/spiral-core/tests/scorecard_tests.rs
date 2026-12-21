@@ -1881,3 +1881,95 @@ fn malformed_usage_observations_never_become_readings() {
     assert_eq!(read.role, ContextUsageRole::Agent);
     assert_eq!(read.timestamp, "2026-12-10T09:10:00Z");
 }
+
+// ------------------------------------------------- result delivery (1966)
+
+/// A `parent_wake_folded` span of the test item, the run's fold event.
+fn fold_span(ts: &str, run: u64, result_count: usize, covered_bytes: u64) -> Span {
+    sp(
+        ts,
+        "parent_wake_folded",
+        Some(run),
+        json!({
+            "parent_run": run,
+            "result_count": result_count,
+            "covered_bytes": covered_bytes,
+            "failed_closed": false,
+        }),
+    )
+}
+
+/// A `result_digest_delivered` span of the test item.
+fn digest_span(ts: &str, run: u64, entries: usize, covered_bytes: u64) -> Span {
+    sp(
+        ts,
+        "result_digest_delivered",
+        Some(run),
+        json!({
+            "parent_run": run,
+            "result_count": entries,
+            "covered_bytes": covered_bytes,
+        }),
+    )
+}
+
+/// The delivered payload bytes (issue #1966): the run's fold spans'
+/// own recorded `covered_bytes`, summed — what the parent did not have
+/// to carry verbatim through its folds.
+#[test]
+fn delivered_payload_bytes_sum_the_run_folds_recorded_figures() {
+    let mut trace = answered_run(41);
+    trace.insert(2, fold_span("2026-12-10T09:20:00Z", 41, 3, 1200));
+    trace.insert(3, fold_span("2026-12-10T09:40:00Z", 41, 5, 800));
+    let card = &scorecards(&trace)[0];
+    assert_eq!(card.wake_fold_count, 2, "two recorded folds");
+    assert_eq!(card.delivered_payload_bytes, 2000);
+    assert_eq!(card.digest_count, 0, "no digest span recorded");
+}
+
+/// The batched digest count (issue #1966): the run's emitted
+/// `result_digest_delivered` spans.
+#[test]
+fn digest_count_reads_the_recorded_digests() {
+    let mut trace = answered_run(42);
+    trace.insert(2, digest_span("2026-12-10T09:20:00Z", 42, 4, 1500));
+    let card = &scorecards(&trace)[0];
+    assert_eq!(card.digest_count, 1);
+    assert_eq!(card.wake_fold_count, 0);
+    assert_eq!(card.delivered_payload_bytes, 0);
+}
+
+/// A fold span whose attrs name no readable byte figure counts the
+/// fold but adds nothing to the bytes — the readers never invent a
+/// figure from a malformed attr.
+#[test]
+fn malformed_fold_attrs_count_but_never_invent_bytes() {
+    let mut trace = answered_run(43);
+    trace.push(fold_span("2026-12-10T09:20:00Z", 43, 2, 500));
+    trace.push(sp(
+        "2026-12-10T09:30:00Z",
+        "parent_wake_folded",
+        Some(43),
+        json!({"parent_run": 43, "covered_bytes": "many"}),
+    ));
+    let card = &scorecards(&trace)[0];
+    assert_eq!(card.wake_fold_count, 2);
+    assert_eq!(card.delivered_payload_bytes, 500);
+}
+
+/// A run the fold never recorded for reads zero — the pre-#1966 shape,
+/// and an old recorded card without the fields still deserializes.
+#[test]
+fn result_delivery_fields_absent_by_default_and_old_cards_round_trip() {
+    let trace = answered_run(44);
+    let card = &scorecards(&trace)[0];
+    assert_eq!(card.delivered_payload_bytes, 0);
+    assert_eq!(card.wake_fold_count, 0);
+    assert_eq!(card.digest_count, 0);
+    let legacy = r#""run":1,"factory":"f","fallbacks":0,"ci_runs":0,"ci_red":0,"first_pass_ci":null,"verdicts_failed":0,"duration_s":null,"time_to_green_s":null,"outcome":"in_flight","finished_ts":null,"escaped":false"#;
+    let old: spiral_core::scorecard::Scorecard =
+        serde_json::from_str(&format!("{{{legacy}}}")).unwrap();
+    assert_eq!(old.delivered_payload_bytes, 0);
+    assert_eq!(old.wake_fold_count, 0);
+    assert_eq!(old.digest_count, 0);
+}

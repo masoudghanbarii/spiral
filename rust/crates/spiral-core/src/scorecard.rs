@@ -353,6 +353,23 @@ pub struct Scorecard {
     /// allocation), and older cards deserialize exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_allocation: Option<crate::factory::SandboxAllocation>,
+    /// The delivered payload bytes the run's wake folds stood in for
+    /// (issue #1966): the sum of the `covered_bytes` the run's
+    /// `parent_wake_folded` spans record — what the parent did not have
+    /// to carry verbatim through its folds. Older cards without the
+    /// field deserialize as 0: the pre-#1966 shape, never a count.
+    #[serde(default)]
+    pub delivered_payload_bytes: u64,
+    /// How many parent-wake folds the run performed (issue #1966): its
+    /// `parent_wake_folded` spans. Older cards without the field
+    /// deserialize as 0 — the pre-#1966 shape, never a count.
+    #[serde(default)]
+    pub wake_fold_count: usize,
+    /// How many batched wake digests the run delivered (issue #1966):
+    /// its `result_digest_delivered` spans. Older cards without the
+    /// field deserialize as 0 — the pre-#1966 shape, never a count.
+    #[serde(default)]
+    pub digest_count: usize,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -499,6 +516,9 @@ fn score_run(
         final_context_fill: None,
         compaction_count: 0,
         sandbox_allocation: None,
+        delivered_payload_bytes: 0,
+        wake_fold_count: 0,
+        digest_count: 0,
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
@@ -662,6 +682,18 @@ fn score_run(
             // the run's emitted events — never re-derived from the
             // readings here.
             "context_compacted" => card.compaction_count += 1,
+            // The result-delivery fold (issue #1966): the fold count is
+            // the run's emitted folds, and the delivered payload bytes
+            // the run's wake folds stood in for — the spans' own
+            // recorded figures, never re-derived from the payloads
+            // (which live behind their references in the store).
+            "parent_wake_folded" => {
+                card.wake_fold_count += 1;
+                card.delivered_payload_bytes += attr_u64(&span.attrs, "covered_bytes").unwrap_or(0);
+            }
+            // The batched wake digest (issue #1966): the count is the
+            // run's emitted digests.
+            "result_digest_delivered" => card.digest_count += 1,
             "run_finished" => {
                 let status_success = attr_str(&span.attrs, "status").as_deref() == Some("success");
                 // The last `run_finished` of the run is its finish; its
@@ -853,6 +885,13 @@ pub(crate) fn attr_str(attrs: &serde_json::Map<String, Value>, key: &str) -> Opt
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
         .map(|text| text.to_string())
+}
+
+/// An attribute as a `u64` (issue #1966): a whole number reads, anything
+/// else (missing, wrong-typed, fractional) reads as none — a scorecard
+/// reader never invents a figure from a malformed attr.
+fn attr_u64(attrs: &serde_json::Map<String, Value>, key: &str) -> Option<u64> {
+    attrs.get(key).and_then(Value::as_u64)
 }
 
 /// The run's external `issue_url` attribute (issue #121): a trimmed,

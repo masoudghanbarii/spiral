@@ -569,6 +569,7 @@ fn the_modes_map_names_every_capability_the_factory_declares() {
         intake: Mode::Off,
         delivery: Mode::Off,
         optimize: Mode::Off,
+        result_delivery: Mode::Off,
         script: spiral_core::factory::Mode::Off,
         stage: Mode::Off,
         scan: Mode::Off,
@@ -577,10 +578,15 @@ fn the_modes_map_names_every_capability_the_factory_declares() {
     assert_eq!(map.get("release").map(String::as_str), Some("shadow"));
     assert_eq!(map.get("improve").map(String::as_str), Some("on"));
     assert_eq!(map.get("verify").map(String::as_str), Some("off"));
+    assert_eq!(
+        map.get("result_delivery").map(String::as_str),
+        Some("off"),
+        "the result-delivery capability rides the map like any other"
+    );
     // The map names the dispatch modes only: `script`, the stage
     // verbs and the runner-side scan (issue #287) ride their own
     // gating, not the item context.
-    assert_eq!(map.len(), 7);
+    assert_eq!(map.len(), 8);
     assert_eq!(map.get("scan"), None, "scan stays runner-side");
 }
 

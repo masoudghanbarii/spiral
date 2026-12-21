@@ -216,6 +216,7 @@ fn factory() -> Factory {
             rollback: Mode::Off,
             improve: Mode::Shadow,
             intake: Mode::Off,
+            result_delivery: Mode::Off,
         },
         promotion: spiral_core::factory::Promotion { after: 5 },
         budgets: spiral_core::factory::Budgets {

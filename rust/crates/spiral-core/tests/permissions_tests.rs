@@ -476,6 +476,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
             improve: Mode::Shadow,
             intake: Mode::On,
             stage: Mode::On,
+            result_delivery: Mode::Off,
         },
         promotion: Promotion { after: 5 },
         budgets: Budgets {

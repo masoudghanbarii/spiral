@@ -210,6 +210,13 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
             "peak_context_fill",
             "final_context_fill",
             "compaction_count",
+            // The result-delivery fold (issue #1966): the three counts
+            // serialize as `0` when the run's folds recorded nothing
+            // (this fixture's runs) — the pre-#1966 posture, never a
+            // refusal.
+            "delivered_payload_bytes",
+            "wake_fold_count",
+            "digest_count",
         ]
     );
     // The pinned ownership (issue #210) rides in the new columns: the
