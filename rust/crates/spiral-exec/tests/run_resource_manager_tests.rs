@@ -106,12 +106,7 @@ fn test_incremental_usage_heartbeat() {
 
     // Spawn a command that runs for 3 seconds.
     let outcome = manager
-        .run_step(
-            "octo/repo#2",
-            "456",
-            &["/bin/sh", "-c", "sleep 3"],
-            10,
-        )
+        .run_step("octo/repo#2", "456", &["/bin/sh", "-c", "sleep 3"], 10)
         .unwrap();
 
     // The step should have completed successfully.
@@ -133,11 +128,7 @@ fn test_incremental_usage_heartbeat() {
     let before = ids.len();
     ids.sort();
     ids.dedup();
-    assert_eq!(
-        ids.len(),
-        before,
-        "heartbeat spans must have distinct ids"
-    );
+    assert_eq!(ids.len(), before, "heartbeat spans must have distinct ids");
 
     std::fs::remove_dir_all(&dir).ok();
 }

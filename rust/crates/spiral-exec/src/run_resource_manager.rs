@@ -170,8 +170,8 @@ impl RunResourceManager {
             ));
         }
 
-        let item_ref = ItemRef::parse(item)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let item_ref =
+            ItemRef::parse(item).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
 
         let started = Instant::now();
         let start_ts = now_epoch();
@@ -204,7 +204,10 @@ impl RunResourceManager {
         // Register the pid as active, so it can be cancelled by pid or by
         // work item while it runs.
         let cancelled = Arc::new(AtomicBool::new(false));
-        self.active_pids.lock().unwrap().insert(pid, cancelled.clone());
+        self.active_pids
+            .lock()
+            .unwrap()
+            .insert(pid, cancelled.clone());
         self.active_items
             .lock()
             .unwrap()
@@ -473,9 +476,7 @@ impl RunResourceManager {
 
             // The wall-time warning: past the fraction of the timeout,
             // once. Best-effort — a failed append must not kill the step.
-            if warn_at > 0
-                && !warned.load(Ordering::SeqCst)
-                && start.elapsed().as_secs() >= warn_at
+            if warn_at > 0 && !warned.load(Ordering::SeqCst) && start.elapsed().as_secs() >= warn_at
             {
                 warned.store(true, Ordering::SeqCst);
                 let _ = self.emit_elapsed_warning_span(item, run, started);
@@ -609,8 +610,7 @@ impl RunResourceManager {
 
                 // Emit a usage_heartbeat span.
                 let ts = now_epoch();
-                let ts_str =
-                    iso(Some(ts)).unwrap_or_else(|| "1970-01-01T00:00:00+00:00".into());
+                let ts_str = iso(Some(ts)).unwrap_or_else(|| "1970-01-01T00:00:00+00:00".into());
 
                 let key = format!("usage_heartbeat:{item}:{run}:{pid}:{interval_count}");
                 let id = span_id(SOURCE, &key);
@@ -645,12 +645,7 @@ impl RunResourceManager {
     }
 
     /// Emit the run_started span.
-    fn emit_run_started_span(
-        &self,
-        item: &ItemRef,
-        run: &str,
-        ts: f64,
-    ) -> io::Result<()> {
+    fn emit_run_started_span(&self, item: &ItemRef, run: &str, ts: f64) -> io::Result<()> {
         let ts_str = iso(Some(ts)).unwrap_or_else(|| "1970-01-01T00:00:00+00:00".into());
         let key = format!("run_started:{item}:{run}");
         let id = span_id(SOURCE, &key);
@@ -696,7 +691,10 @@ impl RunResourceManager {
             json!({
                 "code": code,
                 "duration_secs": duration_secs,
-            }).as_object().unwrap().clone(),
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
         );
 
         self.trace.append(&span)?;
@@ -730,7 +728,10 @@ impl RunResourceManager {
             json!({
                 "minutes": minutes,
                 "elapsed_secs": started.elapsed().as_secs(),
-            }).as_object().unwrap().clone(),
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
         );
 
         self.trace.append(&span)?;
@@ -766,7 +767,10 @@ impl RunResourceManager {
             json!({
                 "pid": pid,
                 "verified": verified,
-            }).as_object().unwrap().clone(),
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
         );
 
         self.trace.append(&span)?;
