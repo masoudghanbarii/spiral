@@ -453,7 +453,9 @@ pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
         .map(|mut card| {
             card.source_identity = crate::attribution::first_in(spans).source_identity;
             // Capture the principal from the run_started span (issue #1818).
-            let start_span = spans.iter().find(|s| s.kind == "run_started" && s.run == Some(card.run));
+            let start_span = spans
+                .iter()
+                .find(|s| s.kind == "run_started" && s.run == Some(card.run));
             if let Some(start) = start_span {
                 card.principal = start.principal.clone();
             }

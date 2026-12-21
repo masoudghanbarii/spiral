@@ -1598,6 +1598,7 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         delivered_payload_bytes: 0,
         wake_fold_count: 0,
         digest_count: 0,
+        principal: None,
     }
 }
 

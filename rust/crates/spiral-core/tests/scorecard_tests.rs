@@ -1981,10 +1981,34 @@ fn result_delivery_fields_absent_by_default_and_old_cards_round_trip() {
 #[test]
 fn scorecard_principal_attribution() {
     let spans = vec![
-        sp_with_principal("2026-12-10T09:00:00Z", "run_started", Some(1), json!({}), Some("alice")),
-        sp_with_principal("2026-12-10T09:30:00Z", "run_finished", Some(1), json!({"status": "success"}), Some("alice")),
-        sp_with_principal("2026-12-10T10:00:00Z", "run_started", Some(2), json!({}), Some("bob")),
-        sp_with_principal("2026-12-10T10:30:00Z", "run_finished", Some(2), json!({"status": "success"}), Some("bob")),
+        sp_with_principal(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(1),
+            json!({}),
+            Some("alice"),
+        ),
+        sp_with_principal(
+            "2026-12-10T09:30:00Z",
+            "run_finished",
+            Some(1),
+            json!({"status": "success"}),
+            Some("alice"),
+        ),
+        sp_with_principal(
+            "2026-12-10T10:00:00Z",
+            "run_started",
+            Some(2),
+            json!({}),
+            Some("bob"),
+        ),
+        sp_with_principal(
+            "2026-12-10T10:30:00Z",
+            "run_finished",
+            Some(2),
+            json!({"status": "success"}),
+            Some("bob"),
+        ),
     ];
 
     let cards = scorecards(&spans);
@@ -2003,7 +2027,12 @@ fn scorecard_principal_attribution() {
 fn scorecard_no_principal() {
     let spans = vec![
         sp("2026-12-10T09:00:00Z", "run_started", Some(1), json!({})),
-        sp("2026-12-10T09:30:00Z", "run_finished", Some(1), json!({"status": "success"})),
+        sp(
+            "2026-12-10T09:30:00Z",
+            "run_finished",
+            Some(1),
+            json!({"status": "success"}),
+        ),
     ];
 
     let cards = scorecards(&spans);

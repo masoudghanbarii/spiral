@@ -55,6 +55,17 @@ pub struct WorkspaceScope {
     pub workspace_root: Option<String>,
 }
 
+/// A principal's identity and workspace root, bundled to keep
+/// [`ScopeRegistry::acquire_for_principal`] within argument-count limits
+/// (issue #1818).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrincipalOwner {
+    /// The stable principal id (never a display name).
+    pub principal: String,
+    /// The per-user workspace root directory.
+    pub workspace_root: String,
+}
+
 /// The in-memory registry the sweep/executor edges hold. Keyed by scope id
 /// so sibling scopes are addressed only through their own id — a failed
 /// teardown of one scope cannot reach another's (the sibling-isolation
@@ -157,19 +168,15 @@ impl ScopeRegistry {
         created_ts: &str,
         model_intended: Option<&str>,
         parent_run: Option<u64>,
-        principal: &str,
-        workspace_root: &str,
+        owner: &PrincipalOwner,
     ) -> Result<&WorkspaceScope, String> {
-        if parent_run.is_some() {
-            // Reuse the same parent-run check as `acquire`.
-            if let Some(parent) = parent_run {
-                for scope in self.scopes.values() {
-                    if scope.run == parent && scope.state == ScopeState::Active {
-                        return Err(format!(
-                            "retry refused: parent run {parent} still holds an active scope ({})",
-                            scope.id
-                        ));
-                    }
+        if let Some(parent) = parent_run {
+            for scope in self.scopes.values() {
+                if scope.run == parent && scope.state == ScopeState::Active {
+                    return Err(format!(
+                        "retry refused: parent run {parent} still holds an active scope ({})",
+                        scope.id
+                    ));
                 }
             }
         }
@@ -185,8 +192,8 @@ impl ScopeRegistry {
             model_intended: model_intended.map(str::to_string),
             model_executed: None,
             fallback_reason: None,
-            principal: Some(principal.to_string()),
-            workspace_root: Some(workspace_root.to_string()),
+            principal: Some(owner.principal.clone()),
+            workspace_root: Some(owner.workspace_root.clone()),
         };
         self.scopes.insert(id.clone(), scope);
         Ok(&self.scopes[&id])
@@ -203,11 +210,9 @@ impl ScopeRegistry {
             .get(scope_id)
             .ok_or_else(|| format!("unknown scope {scope_id}"))?;
         match &scope.principal {
-            Some(owner) if owner != principal => {
-                Err(format!(
-                    "scope {scope_id} belongs to principal {owner:?}, not {principal:?}"
-                ))
-            }
+            Some(owner) if owner != principal => Err(format!(
+                "scope {scope_id} belongs to principal {owner:?}, not {principal:?}"
+            )),
             _ => Ok(()),
         }
     }

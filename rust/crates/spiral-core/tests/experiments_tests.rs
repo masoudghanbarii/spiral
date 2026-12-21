@@ -80,6 +80,7 @@ fn card(
         delivered_payload_bytes: 0,
         wake_fold_count: 0,
         digest_count: 0,
+        principal: None,
     }
 }
 

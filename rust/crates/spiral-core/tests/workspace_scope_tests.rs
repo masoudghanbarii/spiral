@@ -3,7 +3,7 @@
 //! no I/O, deterministic.
 
 use serde_json::json;
-use spiral_core::workspace_scope::{ScopeRegistry, ScopeState};
+use spiral_core::workspace_scope::{PrincipalOwner, ScopeRegistry, ScopeState};
 use spiral_core::{review, span};
 
 const ITEM: &str = "masoudghanbarii/spiral#146";
@@ -222,8 +222,10 @@ fn per_user_scope_isolation() {
                 "2026-12-14T07:00:00Z",
                 Some("m1"),
                 None,
-                "alice",
-                "/home/alice/workspaces",
+                &PrincipalOwner {
+                    principal: "alice".into(),
+                    workspace_root: "/home/alice/workspaces".into(),
+                },
             )
             .expect("alice acquires");
         assert_eq!(alice_scope.principal.as_deref(), Some("alice"));
@@ -242,8 +244,10 @@ fn per_user_scope_isolation() {
                 "2026-12-14T08:00:00Z",
                 Some("m1"),
                 None,
-                "bob",
-                "/home/bob/workspaces",
+                &PrincipalOwner {
+                    principal: "bob".into(),
+                    workspace_root: "/home/bob/workspaces".into(),
+                },
             )
             .expect("bob acquires");
         assert_eq!(bob_scope.principal.as_deref(), Some("bob"));
@@ -302,8 +306,10 @@ fn per_user_workspace_root_recorded() {
                 "2026-12-14T10:00:00Z",
                 None,
                 None,
-                "carol",
-                "/srv/spiral/users/carol",
+                &PrincipalOwner {
+                    principal: "carol".into(),
+                    workspace_root: "/srv/spiral/users/carol".into(),
+                },
             )
             .expect("acquires");
         scope.workspace_root.clone()
