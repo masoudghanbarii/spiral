@@ -989,9 +989,9 @@ limit = 64
 since = "2026-12-21T11:34:39Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5776
+limit = 5777
 since = "2026-12-21T11:34:39Z"
-# Ratchet (#1866): panicking_calls 5752 -> 5776 (+24) for scoped usage-credit tests (scope/view/redemption assertions).
+# Ratchet (#1857): panicking_calls 5776 -> 5777 (+1) for activity endpoint test assertion.
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
