@@ -430,8 +430,8 @@ the **lane contract** below is what stays true.
   - `Next Up` **167** — the 167 unique issues holding a waiting job in the factory **Queue**
     (the 374 raw queue entries that existed before the lane sync were 182 unique issues; 14 of
     those jobs reference tickets already `Done` and were left in `Done`, and one was running);
-  - `In Progress` **2** — the job on **Running now** plus one PR awaiting merge;
-  - `Done` **186** — shipped.
+  - `In Progress` **1** — the job on **Running now**;
+  - `Done` **187** — shipped.
 - **37 tickets** carry a `bug` GitHub label; they are imported as `Story` until the `Bug` type is
   added in Project settings → Issue types.
 
