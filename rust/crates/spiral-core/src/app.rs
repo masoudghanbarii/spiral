@@ -1661,128 +1661,290 @@ pub fn hints_for_state(state: Option<ItemState>) -> HintSet {
         None => HintSet::default(),
         Some(ItemState::Seen) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Queued) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Planning) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Building) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Verifying) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::ReviewPending) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Merged) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Released) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Live) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Closed) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Answered) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Failed) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Parked) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::RolledBack) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Interrupted) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Partial) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::AwaitingInput) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
         Some(ItemState::Archived) => HintSet {
             hints: vec![
-                KeyHint { key: "Enter", action: "open" },
-                KeyHint { key: "↑↓", action: "move" },
-                KeyHint { key: "Esc", action: "close" },
+                KeyHint {
+                    key: "Enter",
+                    action: "open",
+                },
+                KeyHint {
+                    key: "↑↓",
+                    action: "move",
+                },
+                KeyHint {
+                    key: "Esc",
+                    action: "close",
+                },
             ],
         },
     }
@@ -1793,9 +1955,18 @@ pub fn hints_for_state(state: Option<ItemState>) -> HintSet {
 pub fn palette_hints() -> HintSet {
     HintSet {
         hints: vec![
-            KeyHint { key: "↑↓", action: "move" },
-            KeyHint { key: "Enter", action: "run" },
-            KeyHint { key: "Esc", action: "close" },
+            KeyHint {
+                key: "↑↓",
+                action: "move",
+            },
+            KeyHint {
+                key: "Enter",
+                action: "run",
+            },
+            KeyHint {
+                key: "Esc",
+                action: "close",
+            },
         ],
     }
 }
@@ -1805,8 +1976,14 @@ pub fn palette_hints() -> HintSet {
 pub fn comment_editor_hints() -> HintSet {
     HintSet {
         hints: vec![
-            KeyHint { key: "⌘+Enter", action: "comment" },
-            KeyHint { key: "Esc", action: "cancel" },
+            KeyHint {
+                key: "⌘+Enter",
+                action: "comment",
+            },
+            KeyHint {
+                key: "Esc",
+                action: "cancel",
+            },
         ],
     }
 }
