@@ -86,6 +86,7 @@ fn make_store(home: &str) -> String {
 
 fn serve_options(home: &str) -> Options {
     Options {
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),
@@ -93,7 +94,9 @@ fn serve_options(home: &str) -> Options {
         daemon_log: String::new(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: home.to_string(),
+        factory_root: String::new(),
     }
 }
 
@@ -473,7 +476,7 @@ fn test_websocket_one_item_subscription_outside_the_key_scope_rejected() {
 // ------------------------------------------------- the route matrix test
 
 /// Every board-wide JSON route: name, path, the scope that governs it.
-const ROUTES: [(&str, &str, &str); 8] = [
+const ROUTES: [(&str, &str, &str); 11] = [
     ("lifecycle", "/api/lifecycle", "read:lifecycle"),
     ("workitems", "/api/workitems", "read:workitems"),
     ("scorecards", "/api/scorecards", "read:scorecards"),
@@ -486,6 +489,17 @@ const ROUTES: [(&str, &str, &str); 8] = [
     ),
     ("hooks", "/api/hooks", "read:hooks"),
     ("triggers", "/api/triggers", "read:triggers"), // issue #131
+    ("dora", "/api/dora", "read:dora"),             // issue #239
+    (
+        "integrations",
+        "/api/integrations",
+        "read:integrations", // issue #209
+    ),
+    (
+        "notifications",
+        "/api/notifications",
+        "read:notifications", // issue #298
+    ),
 ];
 
 #[test]
@@ -770,6 +784,16 @@ fn test_route_permission_table_covers_every_route_class() {
         (p.action, p.resource, p.item.as_deref()),
         ("read", "runs", Some("o/r#1"))
     );
+    // The failure-log route (issue #193): the failed run's diagnostic
+    // log, read-scoped under `runs` — the same bytes the log
+    // retrieval route guards, named by the item's terminal spans.
+    let p = check("GET", "/api/items/o%2Fr%23193/failure-log", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "runs", Some("o/r#193"))
+    );
+    // And only reads: the POST on the same path is not in the table.
+    assert!(server::route_permission("POST", "/api/items/o%2Fr%23193/failure-log", "").is_none());
     // The trigger rules' CRUD (issue #131): reads are `read:triggers`,
     // every write route is `write:triggers`, item-less (the body names
     // the rule id).

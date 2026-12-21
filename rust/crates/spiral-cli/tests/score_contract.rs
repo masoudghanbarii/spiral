@@ -173,7 +173,8 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
         cards[2]["finished_ts"],
         serde_json::json!("2026-12-10T13:00:00Z")
     );
-    // The spec order of the fields on the line.
+    // The spec order of the fields on the line (issue #217: the
+    // classification rides right beside the outcome).
     let keys: Vec<String> = cards[2].as_object().unwrap().keys().cloned().collect();
     assert_eq!(
         keys,
@@ -182,17 +183,57 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
             "run",
             "factory",
             "model",
+            "agent",
+            "turn",
             "fallbacks",
             "ci_runs",
             "ci_red",
             "first_pass_ci",
             "verdicts_failed",
+            "action_failures",
+            "action_ambiguous",
             "duration_s",
             "time_to_green_s",
             "outcome",
+            "classification",
             "finished_ts",
             "escaped",
+            // The SDK-reached marker (issue #190): the bool always
+            // serializes (plain serde default); the two model Options
+            // are skipped when absent, so the marker is the only new
+            // key this fixture's model-less runs grow.
+            "reached_sdk",
+            // The context-usage meter (issue #295): the fills serialize
+            // as `null` when the meter recorded nothing (this
+            // fixture's runs), the count as `0` — the old cards'
+            // posture, never a refusal.
+            "peak_context_fill",
+            "final_context_fill",
+            "compaction_count",
+            // The result-delivery fold (issue #1966): the three counts
+            // serialize as `0` when the run's folds recorded nothing
+            // (this fixture's runs) — the pre-#1966 posture, never a
+            // refusal.
+            "delivered_payload_bytes",
+            "wake_fold_count",
+            "digest_count",
         ]
+    );
+    // The pinned ownership (issue #210) rides in the new columns: the
+    // fixture's runs carry no pin, so both read null — the unpinned
+    // posture's spelling.
+    assert_eq!(cards[2]["agent"], serde_json::json!(null));
+    assert_eq!(cards[2]["turn"], serde_json::json!(null));
+    assert_eq!(cards[2]["reached_sdk"], serde_json::json!(false));
+    // The meter-less runs read the pre-#295 shape (issue #295): the
+    // fills null, the count 0.
+    assert_eq!(cards[2]["peak_context_fill"], serde_json::json!(null));
+    assert_eq!(cards[2]["final_context_fill"], serde_json::json!(null));
+    assert_eq!(cards[2]["compaction_count"], serde_json::json!(0));
+    // The in-flight card's classification is spelled out beside it.
+    assert_eq!(
+        cards[0]["classification"],
+        serde_json::json!({"is_failure": false, "is_terminal": false, "category": "in_progress"})
     );
 
     // The store now holds one `scorecard` span per finished run (runs 2
@@ -288,6 +329,7 @@ fn score_covers_all_items_and_rejects_bad_refs() {
 
 fn make_options(home: &str) -> Options {
     Options {
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),
@@ -295,7 +337,9 @@ fn make_options(home: &str) -> Options {
         daemon_log: String::new(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: home.to_string(),
+        factory_root: String::new(),
     }
 }
 
@@ -332,15 +376,17 @@ fn serve(home: &Path) -> (u16, PathBuf) {
     (port, home)
 }
 
-/// `GET /api/scorecards` on an empty store: `{"scorecards": []}`, and
-/// nothing else (exactly the spec shape).
+/// `GET /api/scorecards` on an empty store: `{"scorecards": []}`, the
+/// spec shape plus the response envelope's version stamp (issue #292)
+/// — the payload keys, envelope aside, are exactly the spec's.
 #[test]
 fn scorecards_api_empty_store_is_exactly_the_empty_shape() {
     let home = temp_dir("api-empty");
     let (port, home) = serve(&home);
     let (status, payload) = get(port, "/api/scorecards");
     assert_eq!(status, 200);
-    let keys: Vec<String> = payload.as_object().unwrap().keys().cloned().collect();
+    let mut keys: Vec<String> = payload.as_object().unwrap().keys().cloned().collect();
+    keys.retain(|key| key != "schema_version");
     assert_eq!(keys, vec!["scorecards"]);
     assert!(payload["scorecards"].as_array().unwrap().is_empty());
     let _ = fs::remove_dir_all(&home);
@@ -441,5 +487,101 @@ fn scorecards_api_caps_at_100_newest_first() {
         runs.windows(2).all(|w| w[0] > w[1]),
         "strictly newest first (descending)"
     );
+    let _ = fs::remove_dir_all(&home);
+}
+
+// --- The context-usage meter (issue #295) --------------------------------
+
+/// The recorded context metering of run 2: the 12000→4000 compaction
+/// drop the issue's fixture names (the writer emits the event span),
+/// with the observations and one condenser-role reading around them.
+fn seed_context_meter(store: &TraceStore) {
+    use spiral_core::context_usage::{
+        context_compacted_span, context_usage_span, ContextCompacted, ContextUsageRole,
+        ContextUsageSnapshot,
+    };
+    let item: ItemRef = ITEM.parse().unwrap();
+    let snapshots: [(u64, &str, u64, ContextUsageRole); 4] = [
+        (2, "2026-12-10T10:10:00Z", 12000, ContextUsageRole::Agent),
+        (2, "2026-12-10T10:15:00Z", 8000, ContextUsageRole::Condenser),
+        (2, "2026-12-10T10:20:00Z", 4000, ContextUsageRole::Agent),
+        (2, "2026-12-10T10:25:00Z", 5000, ContextUsageRole::Agent),
+    ];
+    for (run, ts, tokens, role) in snapshots {
+        store
+            .append(&context_usage_span(
+                &item,
+                run,
+                &ContextUsageSnapshot::new("default", tokens, ts, role),
+                FACTORY,
+            ))
+            .unwrap();
+    }
+    store
+        .append(&context_compacted_span(
+            &item,
+            2,
+            &ContextCompacted {
+                bucket_key: "default".into(),
+                role: ContextUsageRole::Agent,
+                before_tokens: 12000,
+                after_tokens: 4000,
+                dropped_tokens: 8000,
+            },
+            "2026-12-10T10:21:00Z",
+            FACTORY,
+        ))
+        .unwrap();
+}
+
+/// The meter's readings ride the whole pipeline (issue #295): the
+/// `spiral score` line carries `peak`/`final`/count — the peak the
+/// 12000 observation, the final the most recently active agent-role
+/// reading (5000, not the 8000 the condenser reading would pin), the
+/// count the recorded event — and `GET /api/scorecards` names the
+/// same three, so the dashboard's run row and the API agree.
+#[test]
+fn score_and_api_carry_the_context_meter_readings() {
+    let home = temp_dir("api-meter");
+    {
+        let store = TraceStore::open(&home).unwrap();
+        seed_item(&store);
+        seed_context_meter(&store);
+    }
+    let out = run_score(&home, Some(ITEM));
+    assert_eq!(out.status.code(), Some(0));
+    let cards = lines(&out);
+    let run2 = cards
+        .iter()
+        .find(|card| card["run"] == serde_json::json!(2))
+        .unwrap();
+    assert_eq!(run2["peak_context_fill"], serde_json::json!(12000));
+    assert_eq!(run2["final_context_fill"], serde_json::json!(5000));
+    assert_eq!(run2["compaction_count"], serde_json::json!(1));
+
+    let (port, home) = serve(&home);
+    let (status, payload) = get(port, "/api/scorecards");
+    assert_eq!(status, 200);
+    let rows = payload["scorecards"].as_array().unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row["run"] == serde_json::json!(2))
+        .unwrap();
+    assert_eq!(row["peak_context_fill"], serde_json::json!(12000));
+    assert_eq!(row["final_context_fill"], serde_json::json!(5000));
+    assert_eq!(row["compaction_count"], serde_json::json!(1));
+    // The dashboard page renders the meter's columns with the table.
+    let page: String = {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(stream, "GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).unwrap();
+        String::from_utf8_lossy(&buf).to_string()
+    };
+    assert!(page.contains("final / peak ctx"));
+    assert!(page.contains("compactions"));
     let _ = fs::remove_dir_all(&home);
 }

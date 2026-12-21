@@ -168,6 +168,21 @@ impl AutomationStore {
         self.lock_path().exists()
     }
 
+    /// The live state at `home`, read without creating anything — the
+    /// read-only peek a read-only consumer (the switch preview, issue
+    /// #199) uses, where `open`'s first-run directory creation would
+    /// itself be a write. A store never written is the empty state.
+    pub fn peek_state(home: impl Into<PathBuf>) -> Result<LiveState, StoreError> {
+        let path = home.into().join(AUTOMATION).join(STATE_FILE);
+        let content = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LiveState::empty()),
+            Err(e) => return Err(StoreError::Io(format!("{}: {e}", path.display()))),
+        };
+        serde_json::from_str(&content)
+            .map_err(|e| StoreError::Io(format!("{}: {e}", path.display())))
+    }
+
     /// The live state; a store never written is the empty state, so
     /// readers never fail on absence.
     pub fn state(&self) -> Result<LiveState, StoreError> {

@@ -70,6 +70,32 @@ fn ts(h: u32, s: u32) -> String {
     format!("2026-12-10T21:{h:02}:{s:02}Z")
 }
 
+/// The in-run discrete-action failure record of issue #151 (the schema
+/// for individual agent actions), built the way the runner and the
+/// daemon-log ingest build it: `kind` `action_failed`, `attrs` of
+/// `action`, `target`, `status` (the explicit, authoritative outcome)
+/// and `reason`.
+fn action_failed(ts: &str, status: &str, run: Option<u64>) -> Span {
+    let attrs = serde_json::json!({
+        "action": "tool_call",
+        "target": "verifier:pr-90",
+        "status": status,
+        "reason": if status == "ambiguous" { serde_json::Value::Null } else { serde_json::json!("tool returned an error") },
+    });
+    let item = ItemRef::parse("masoudghanbarii/spiral#151").unwrap();
+    Span::new(
+        span_id("daemon", &format!("action_failed:{ts}:{status}")),
+        ts.into(),
+        Some(item),
+        run,
+        Stage::Build,
+        "action_failed",
+        "daemon",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
 #[test]
 fn spiral_home_prefers_the_env_and_defaults_to_dot_spiral() {
     std::env::set_var("SPIRAL_HOME", "/tmp/spiral-from-env");
@@ -357,4 +383,174 @@ fn nested_attrs_survive_a_store_lap() {
         trace.spans[0], the_span,
         "full span equality, nested attrs included"
     );
+}
+
+// ------------------------------------------------------- action records (#151)
+
+/// The per-action failure record (issue #151) round-trips the JSONL
+/// trace format exactly: `kind` `action_failed`, the item and run
+/// routing, and every attrs field — `action`, `target`, the explicit
+/// authoritative `status`, `reason` — byte-identical through an append
+/// and a re-read. A failed action and an ambiguous one, the two bad
+/// outcomes the schema names, plus a succeeded one: all three statuses
+/// survive the store without loss or inference.
+#[test]
+fn the_action_record_round_trips_the_jsonl_trace_format() {
+    let home = TempHome::new("action-roundtrip");
+    let store = home.store();
+    let item = ItemRef::parse("masoudghanbarii/spiral#151").unwrap();
+
+    let mut expected = Vec::new();
+    for (n, (status, run)) in [
+        ("failed", Some(11)),
+        ("ambiguous", Some(12)),
+        ("succeeded", None),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let ts = ts(7, u32::try_from(n).expect("small"));
+        let record = action_failed(&ts, status, *run);
+        store.append(&record).expect("a well-formed span appends");
+        expected.push(record);
+    }
+    assert_eq!(
+        store.read_item(&item).spans,
+        expected,
+        "all three statuses round-trip"
+    );
+
+    // The line on disk is the span's codec line, field for field: the
+    // explicit status is in it, spelled exactly as recorded.
+    let path = store.item_file_path(&item);
+    let content = fs::read_to_string(path).unwrap();
+    assert!(content.contains(r#""kind":"action_failed""#));
+    assert!(content.contains(r#""status":"ambiguous""#));
+    assert!(content.contains(r#""status":"failed""#));
+    assert!(content.contains(r#""status":"succeeded""#));
+}
+
+/// Issue #220's log-write race regression: many threads appending spans
+/// at once leave one whole, parseable line per append — no partial
+/// lines, no duplicates, no lost spans — because the store serializes
+/// the dedup scan and the append.
+#[test]
+fn concurrent_appends_stay_whole_lines() {
+    let home = TempHome::new("concurrent");
+    let store = home.store();
+    let threads = 8usize;
+    let per_thread = 30usize;
+
+    std::thread::scope(|scope| {
+        for t in 0..threads {
+            for j in 0..per_thread {
+                let store = &store;
+                scope.spawn(move || {
+                    let id = span_id("daemon", &format!("race-{t}-{j}"));
+                    let span = Span::new(
+                        id,
+                        format!("2026-12-10T21:{:02}:{:02}Z", 20 + (t + j / 60) % 10, j % 60),
+                        Some("octo/sp#1".parse().unwrap()),
+                        Some(11),
+                        Stage::Build,
+                        "run_started",
+                        "daemon",
+                        "3fa9c1e2b7d0",
+                        attrs("the entry"),
+                    );
+                    assert_eq!(store.append(&span).expect("append"), AppendStatus::Appended);
+                });
+            }
+        }
+    });
+
+    let text = fs::read_to_string(home.path.join("traces/octo__sp/1.jsonl"))
+        .expect("the item's trace file");
+    let mut ids: Vec<String> = text
+        .lines()
+        .map(|line| {
+            spiral_core::span::parse_line(line)
+                .expect("every line is a whole, parseable span")
+                .id
+        })
+        .collect();
+    assert_eq!(ids.len(), threads * per_thread, "one line per append");
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), threads * per_thread, "no duplicated span lines");
+
+    let trace = store.read_item(&"octo/sp#1".parse().unwrap());
+    assert_eq!(trace.spans.len(), threads * per_thread);
+    assert_eq!(trace.parse_errors, 0);
+}
+
+// ── issue #212: the strict readers ──────────────────────────────────────
+
+/// `read_item_strict`: a never-written item is an Ok empty trace (the
+/// same NotFound tolerance the fold depends on), and appended spans
+/// read back whole.
+#[test]
+fn strict_item_read_tolerates_a_missing_file_only() {
+    let home = TempHome::new("strict-item");
+    let store = home.store();
+    let item: ItemRef = "octo/sp#212".parse().unwrap();
+
+    // Never written: an Ok empty trace — the decision paths must treat
+    // an absent item as empty, not as an error to escalate.
+    let trace = store.read_item_strict(&item).expect("absent is Ok");
+    assert!(trace.spans.is_empty());
+    assert_eq!(trace.parse_errors, 0);
+
+    // Written: the spans read back, in ts order, strict and tolerant alike.
+    let two = span("2026-12-14T10:00:00Z", Some("octo/sp#212"), attrs("second"));
+    let one = span("2026-12-14T09:00:00Z", Some("octo/sp#212"), attrs("first"));
+    assert_eq!(store.append(&two).expect("append"), AppendStatus::Appended);
+    assert_eq!(store.append(&one).expect("append"), AppendStatus::Appended);
+    let strict = store.read_item_strict(&item).expect("written is Ok");
+    assert_eq!(strict.spans.len(), 2);
+    assert_eq!(strict.spans[0].ts, "2026-12-14T09:00:00Z");
+
+    // The reads agree: the tolerant answer equals the strict one.
+    let tolerant = store.read_item(&item);
+    assert_eq!(tolerant.spans.len(), strict.spans.len());
+}
+
+/// `read_item_strict` propagates a real read failure (the file path is
+/// not a file): the decision paths must not mistake a failing store
+/// for "no failure recorded". The tolerant reader still answers empty.
+#[test]
+fn strict_item_read_propagates_a_failing_store() {
+    let home = TempHome::new("strict-fail");
+    let store = home.store();
+    let item: ItemRef = "octo/sp#991".parse().unwrap();
+
+    // Make the item's trace path a directory → read_to_string fails.
+    let path = home.path.join("traces/octo__sp/991.jsonl");
+    fs::create_dir_all(&path).unwrap();
+
+    assert!(
+        store.read_item_strict(&item).is_err(),
+        "the failure propagates, never an empty item",
+    );
+    // The tolerant reader keeps its contract.
+    assert!(
+        store.read_item(&item).spans.is_empty(),
+        "the fold's tolerant read is unchanged",
+    );
+}
+
+/// `read_fleet_strict`: absent day → Ok empty; a malformed date, and a
+/// real read failure, propagate.
+#[test]
+fn strict_fleet_read_tolerates_absence_only() {
+    let home = TempHome::new("strict-fleet");
+    let store = home.store();
+
+    // A day never written.
+    let day = store.read_fleet_strict("2026-12-14").expect("absent is Ok");
+    assert!(day.spans.is_empty());
+
+    // A malformed date is the caller's error (the tolerant reader
+    // answers empty; the strict one names the problem).
+    assert!(store.read_fleet_strict("garbage").is_err());
 }

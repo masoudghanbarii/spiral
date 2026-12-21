@@ -1,0 +1,27 @@
+# code-review (issue #153): the skill that judges existing work.
+
+schema = 1
+name = "code-review"
+version = 1
+priority = 20
+description = """
+Judge existing work rather than produce new work: read the diff against
+the item's acceptance criteria, check it against the factory's tests,
+budgets and frozen paths, and report findings as concrete, actionable
+verdicts.
+"""
+
+[[selection]]
+label = "needs-review"
+
+[[selection]]
+state = "review_pending"
+
+[[selection]]
+action = "review_requested"
+
+[[stop_rules]]
+states = ["merged", "released", "live", "closed"]
+
+[[stop_rules]]
+runs_reached = 2

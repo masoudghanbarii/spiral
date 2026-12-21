@@ -13,10 +13,10 @@
 //! (ADR-0001 D12: spiral never stores tokens; daemon records carry them
 //! only to hand them to smee, not to remember them).
 //!
-//! Stages (ADR-0001 D4): the daemon's own run-lifecycle kinds —
-//! `run_started`, `model_retry`, `agent_exit`, `run_finished`,
-//! `run_elapsed_warning` — are `build`; every other kind, including kinds
-//! this code does not know, is `intake`.
+//! Stages (ADR-0001 D4): the daemon's own run-lifecycle kinds, plus the
+//! in-run discrete-action record `action_failed` (issue #151), are
+//! `build`; every other kind, including kinds this code does not know,
+//! is `intake`.
 //!
 //! Failure shapes: `daemon_line_to_span` rejects a non-object line, a
 //! record without a usable `kind`, and a record without a usable
@@ -39,13 +39,23 @@ pub const DAEMON_SOURCE: &str = "daemon";
 pub const LEDGER_KIND: &str = "ledger_run";
 
 /// The daemon kinds that are pipeline `build` records; everything else is
-/// `intake` (ADR-0001 F3).
-const BUILD_KINDS: [&str; 5] = [
+/// `intake` (ADR-0001 F3). `action_failed` (issue #151) is the in-run,
+/// discrete-agent-action record (file edit, command, tool call): by
+/// construction it is a build-stage event — it is emitted inside a run and
+/// carries that run's number — so it is classified `build`, not `intake`.
+/// `credential_resolved` and `credential_divergence_warning` (issue
+/// #357) join the list on the same rule: both are emitted inside a run,
+/// carry that run's number, and record what the run's credential
+/// resolved to — build-stage records, never intake.
+const BUILD_KINDS: [&str; 8] = [
     "run_started",
     "model_retry",
     "agent_exit",
     "run_finished",
     "run_elapsed_warning",
+    "action_failed",
+    "credential_resolved",
+    "credential_divergence_warning",
 ];
 
 /// Keys never copied into `attrs`, at any nesting depth (ADR-0001 D12).
@@ -76,6 +86,25 @@ pub fn daemon_line_to_span(
     let ts = normalise_ts(obj.get("ts"))?;
     let (item, item_routed) = build_item(obj)?;
     let (run, run_routed) = build_run(obj);
+
+    // Fetch enrichment (issue #1965): extract requested URLs from tool
+    // calls BEFORE redaction, storing them distinctly from response URLs.
+    let mut requested_urls = Vec::new();
+    if let Some(tool_calls) = obj.get("metadata").and_then(|m| m.get("toolCalls")) {
+        if let Some(calls) = tool_calls.as_array() {
+            for call in calls {
+                if let Some(tool_name) = call.get("tool").and_then(Value::as_str) {
+                    if tool_name == "fetch" {
+                        if let Some(input) = call.get("input") {
+                            let urls = crate::fetch_enrichment::extract_requested_urls(input);
+                            requested_urls.extend(urls);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut attrs = Map::new();
     for (key, value) in obj {
         if key == "ts" || key == "kind" {
@@ -91,6 +120,31 @@ pub fn daemon_line_to_span(
             continue;
         }
         attrs.insert(key.clone(), redact_value(value));
+    }
+    if !requested_urls.is_empty() {
+        attrs.insert(
+            "requested_urls".into(),
+            Value::Array(requested_urls.into_iter().map(Value::String).collect()),
+        );
+    }
+    // The model snapshot (issue #256), derived exactly the way the
+    // runner derives it: a run record always declares the resolved
+    // chain entry its first attempt used (`chain[0]`, `""` = the
+    // default-model entry) and names where it came from. Whichever
+    // runner produced the line, the fold and every reader read the
+    // same snapshot fields off it.
+    if kind == "run_started" && !attrs.contains_key("model") {
+        let resolved = attrs
+            .get("models")
+            .and_then(Value::as_array)
+            .and_then(|chain| chain.first())
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        attrs.insert("model".into(), Value::String(resolved.to_string()));
+        attrs.insert(
+            "model_source".into(),
+            Value::String(crate::runner::MODEL_SOURCE_FACTORY_CHAIN.into()),
+        );
     }
     let stage = if BUILD_KINDS.contains(&kind.as_str()) {
         Stage::Build
@@ -135,6 +189,12 @@ pub fn daemon_line_to_span(
 /// one place — daemon log records and ledger rows arrive here.
 fn attributed(mut span: Span, attribution: &Attribution) -> Span {
     attribution.apply_to(&mut span);
+    // Issue #304: the last stop before either conversion returns. The
+    // attribution labels exist (so they are scrubbed too) and both ids
+    // were committed above from the raw records, so the free-form
+    // fields can now be redacted without moving a span's identity;
+    // running it again (as the store does) is a no-op.
+    crate::redact::redact_span_in_place(&mut span);
     span
 }
 
@@ -406,6 +466,46 @@ mod tests {
 
     use serde_json::json;
 
+    /// Issue #304: free-form prose in the record's attrs carries a
+    /// secret-shaped token — the returned span ships it as the
+    /// placeholder, the id (computed from the raw line before
+    /// redaction) stays byte-identical and clean attribution labels
+    /// pass through.
+    #[test]
+    fn a_record_with_a_secret_ships_it_redacted() {
+        use crate::redact::REDACTED;
+
+        let line = json!({
+            "ts": "2026-12-12T21:06:24+00:00",
+            "kind": "run_failed",
+            "repo": "masoudghanbarii/NyxProtocol",
+            "issue": 50,
+            "log_excerpt": "auth refused for sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6",
+            "sender": {"login": "ci-bot", "id": 42, "type": "Bot"},
+        })
+        .to_string();
+        let span = match daemon_line_to_span(&line, "test") {
+            Ok(Some(span)) => span,
+            _ => panic!("the record must become a span"),
+        };
+        let excerpt = span
+            .attrs
+            .get("log_excerpt")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        assert!(excerpt.contains(REDACTED), "the excerpt: {excerpt:?}");
+        assert!(
+            !excerpt.contains("Q1w2E3r4T5y6"),
+            "the excerpt: {excerpt:?}"
+        );
+        assert_eq!(
+            span.source_label.as_deref(),
+            Some("ci-bot"),
+            "clean labels pass through"
+        );
+        assert_eq!(span.id, span_id(DAEMON_SOURCE, &line), "the id is stable");
+    }
+
     /// A `notify_only` close line becomes an `issue_closed` span (issue
     /// #90): kind folded, item routed, id distinct from the unsuffixed
     /// id the pre-#90 pass could have stored.
@@ -538,5 +638,89 @@ mod tests {
             Some("item"),
             "the row's own scope wins"
         );
+    }
+
+    /// Fetch enrichment (issue #1965): extract requested URLs from tool
+    /// call metadata and store them distinctly from response URLs.
+    #[test]
+    fn fetch_tool_urls_are_extracted_into_requested_urls() {
+        let line = json!({
+            "ts": "2026-12-12T21:06:24+00:00",
+            "kind": "action_failed",
+            "repo": "masoudghanbarii/spiral",
+            "issue": 1965,
+            "metadata": {
+                "toolCalls": [
+                    {
+                        "tool": "fetch",
+                        "status": "completed",
+                        "input": {"url": "https://docs.rs/toml/latest/toml/"}
+                    },
+                    {
+                        "tool": "fetch",
+                        "status": "completed",
+                        "input": {"url": "https://api.github.com/repos/test/repo/contents/file.txt"}
+                    }
+                ]
+            }
+        })
+        .to_string();
+        let span = daemon_line_to_span(&line, "test")
+            .expect("parses")
+            .expect("becomes a span");
+
+        let urls = span
+            .attrs
+            .get("requested_urls")
+            .and_then(Value::as_array)
+            .expect("requested_urls field exists");
+
+        assert_eq!(urls.len(), 2, "both URLs should be extracted");
+        assert_eq!(
+            urls[0].as_str().unwrap(),
+            "https://docs.rs/toml/latest/toml/"
+        );
+        assert_eq!(
+            urls[1].as_str().unwrap(),
+            "https://api.github.com/repos/test/repo/contents/file.txt"
+        );
+    }
+
+    /// Fetch enrichment filters non-HTTP schemes and redacts credentials.
+    #[test]
+    fn fetch_tool_urls_are_sanitized() {
+        let line = json!({
+            "ts": "2026-12-12T21:06:24+00:00",
+            "kind": "action_failed",
+            "repo": "masoudghanbarii/spiral",
+            "issue": 1965,
+            "metadata": {
+                "toolCalls": [
+                    {
+                        "tool": "fetch",
+                        "input": {"url": "https://user:pass@example.com/path?query=1#frag"}
+                    },
+                    {
+                        "tool": "fetch",
+                        "input": {"url": "ftp://example.com/file"}
+                    }
+                ]
+            }
+        })
+        .to_string();
+        let span = daemon_line_to_span(&line, "test")
+            .expect("parses")
+            .expect("becomes a span");
+
+        let urls = span
+            .attrs
+            .get("requested_urls")
+            .and_then(Value::as_array)
+            .expect("requested_urls field exists");
+
+        // Only the HTTPS URL should be extracted; FTP is filtered out
+        assert_eq!(urls.len(), 1, "only HTTP/HTTPS URLs should be extracted");
+        // Credentials and query/fragment should be stripped
+        assert_eq!(urls[0].as_str().unwrap(), "https://example.com/path");
     }
 }

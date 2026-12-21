@@ -1,0 +1,77 @@
+# The declared test matrix (issue #362, deliverable 8): the single
+# declaration of what each CI mode runs, and which suites each
+# test-running step must cover. `scripts/ci.sh` (frozen,
+# owner-maintained) is the actual driver; this file records the
+# contract it is held to. `tests/test_matrix_alignment.py` validates
+# the declaration in both directions: a step or suite that exists in
+# ci.sh or on disk but is not declared here fails, and a declared
+# step or suite that ci.sh no longer runs (or no longer exists on
+# disk) fails. The declaration cannot drift from the CI it describes.
+schema = 1
+
+# ci.sh's `fast` mode: the exact `step "<name>"` identifiers
+# `run_fast` emits, in emission order.
+[fast]
+steps = [
+  "factory files parse",
+  "shell syntax",
+  "feature records",
+  "rust toolchain",
+  "cargo fmt",
+  "cargo check",
+]
+
+# ci.sh's `full` mode: `run_full` calls `run_fast` first, then emits
+# these steps. Declared as the full-mode-only additions.
+[full]
+steps = [
+  "cargo clippy",
+  "cargo test",
+  "lockfile committed and current",
+  "factory definition check",
+  "script tests",
+  "pytest",
+]
+
+# The suites each test-running step must cover, declared explicitly
+# rather than by glob: every file on disk in a category must be
+# declared here, and every declared file must exist on disk. A new
+# suite that nobody declares is invisible to the matrix; a declared
+# suite that no longer exists is a phantom.
+[suites]
+
+# The "script tests" step runs every scripts/tests/*_test.sh
+# (ci.sh's check_script_tests globs the directory); this list pins
+# the membership so a dropped or renamed suite is caught.
+script_tests = [
+  "scripts/tests/bundle_macos_test.sh",
+  "scripts/tests/factory_comments_test.sh",
+  "scripts/tests/feature_records_test.sh",
+  "scripts/tests/install_test.sh",
+  "scripts/tests/log_export_test.sh",
+  "scripts/tests/make_icons_test.sh",
+  "scripts/tests/runner_image_test.sh",
+  "scripts/tests/workflow_pins_test.sh",
+]
+
+# The "pytest" step runs every tests/test_*.py (ci.sh's check_pytest
+# points pytest at tests/).
+pytest = [
+  "tests/test_design_tokens.py",
+  "tests/test_glossary_terms.py",
+  "tests/test_matrix_alignment.py",
+]
+
+# The "cargo test" step runs `cargo test --workspace`, which covers
+# every integration test file under rust/crates/<crate>/tests/. This
+# list pins the crates that must have tests; a crate whose tests/
+# directory disappears, or a new crate with tests that is not listed,
+# fails the alignment test.
+rust_crates = [
+  "spiral-app",
+  "spiral-cli",
+  "spiral-core",
+  "spiral-exec",
+  "spiral-store",
+  "spiral-test-timing",
+]

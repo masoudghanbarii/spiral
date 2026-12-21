@@ -184,7 +184,8 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
     match state {
         // ○ waiting to start
         ItemState::Seen | ItemState::Queued => t::TEXT_SOFT,
-        // ● the gold: something is moving
+        // ● the gold: something is moving (planning, building, verifying)
+        ItemState::Planning => t::GOLD_400,
         ItemState::Building => t::GOLD_400,
         ItemState::Verifying => t::INFO,
         // The review gate (issue #129): verification-adjacent, waiting
@@ -197,6 +198,16 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
         // ⚡ needs the operator
         ItemState::Parked => t::WARNING,
         ItemState::Failed | ItemState::RolledBack => t::ERROR,
+        // The non-failure stops (issue #217): an interrupted run needs
+        // the operator (the attention hue, never the error red); a
+        // split waits for the rest of its work (the waiting hue). The
+        // checkpoint pause (issue #160) waits the same hue — on the
+        // human's answer.
+        ItemState::Interrupted => t::WARNING,
+        ItemState::Partial | ItemState::AwaitingInput => t::INFO,
+        // An archived item (issue #189) is deliberately shelved: the
+        // muted done hue, never a warning or an error.
+        ItemState::Archived => t::TEXT_MUTED,
     }
 }
 
@@ -265,8 +276,10 @@ mod tests {
             ItemState::Failed,
             ItemState::Parked,
             ItemState::RolledBack,
+            ItemState::Interrupted,
+            ItemState::Partial,
         ];
-        let expected: [(&str, Color32); 13] = [
+        let expected: [(&str, Color32); 15] = [
             ("Seen", t::TEXT_SOFT),
             ("Queued", t::TEXT_SOFT),
             ("Building", t::GOLD_400),
@@ -280,6 +293,8 @@ mod tests {
             ("Failed", t::ERROR),
             ("Parked", t::WARNING),
             ("RolledBack", t::ERROR),
+            ("Interrupted", t::WARNING),
+            ("Partial", t::INFO),
         ];
         assert_eq!(
             all_variants.len(),
@@ -301,6 +316,8 @@ mod tests {
                 "Failed" => ItemState::Failed,
                 "Parked" => ItemState::Parked,
                 "RolledBack" => ItemState::RolledBack,
+                "Interrupted" => ItemState::Interrupted,
+                "Partial" => ItemState::Partial,
                 other => unreachable!("{other} is not an ItemState"),
             };
             assert_eq!(

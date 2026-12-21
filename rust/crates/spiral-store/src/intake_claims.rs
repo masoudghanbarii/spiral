@@ -144,8 +144,13 @@ impl IntakeClaimStore {
                     format!("could not open {}: {e}", self.path().display()),
                 )
             })?;
-        file.write_all(line.as_bytes())?;
-        file.write_all(b"\n")?;
+        // One write: the record and its newline together, so a racing
+        // appender cannot interleave between the two and merge the
+        // records into one unparseable line (the claim's own line
+        // answering for itself needs the line whole).
+        let mut bytes = line.into_bytes();
+        bytes.push(b'\n');
+        file.write_all(&bytes)?;
         Ok(())
     }
 }
