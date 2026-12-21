@@ -1,6 +1,6 @@
 ---
 issue: 1954
-pr: 0
+pr: 2097
 area: ui
 status: shipped
 date: 2026-12-21
