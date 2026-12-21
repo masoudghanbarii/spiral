@@ -2940,7 +2940,7 @@ pub fn needs_onboarding(settings: &Settings) -> bool {
 /// `spiral-app::settings` — and folds what it read back through
 /// `Msg::SettingsLoaded`. Nothing outside onboarding ever touches them,
 /// and nothing but this file is written (ADR-0001 D2, D15).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     /// False on a first launch (a missing or unreadable file reads as
     /// the defaults): the onboarding flow shows. True once it finished
@@ -2968,6 +2968,14 @@ pub struct Settings {
     /// touched here.
     #[serde(default)]
     pub shell_integration: bool,
+    /// The composer's inline suggestions (issue #1954): `false` turns
+    /// the suggestion layer off entirely — no ghost text ever renders —
+    /// without touching the accept gesture, which stays registered. The
+    /// opt-out is deliberately its own flag, separate from the
+    /// accept-on-key behaviour: one switch for the hints, one rule for
+    /// the key.
+    #[serde(default = "default_inline_suggestions")]
+    pub inline_suggestions: bool,
     /// The operator's saved effort level per model (issue #105), keyed
     /// by the chain-entry text (`provider/model`) with the level's name
     /// as the value. The desktop's UI persistence: the entry survives a
@@ -3024,6 +3032,31 @@ pub struct Settings {
     pub tree_collapsed: BTreeSet<String>,
 }
 
+/// The settings' defaults (issue #1954): written by hand rather than
+/// derived, because `inline_suggestions` defaults to on — a derived
+/// `Default` would give the bool's own `false` and silently turn the
+/// composer's suggestion layer off on a first launch.
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            onboarding_done: false,
+            shell: String::new(),
+            shell_custom: false,
+            cursor: CursorStyle::default(),
+            import_profiles: false,
+            project: None,
+            shell_integration: false,
+            inline_suggestions: true,
+            model_efforts: BTreeMap::new(),
+            group_by: GroupBy::default(),
+            identity: None,
+            offline_queue: Vec::new(),
+            notifications_enabled: false,
+            tree_collapsed: BTreeSet::new(),
+        }
+    }
+}
+
 /// The Ready screen's checklist (issue #50): the choices made, one line
 /// each, in the flow's order. Anything the operator left alone reads as
 /// the default it stays on.
@@ -3062,6 +3095,13 @@ fn on_off(on: bool) -> &'static str {
     } else {
         "off"
     }
+}
+
+/// The composer's inline suggestions default to on (issue #1954): the
+/// layer shows unless the operator turns it off — the opt-out is the
+/// flag, not the gesture.
+fn default_inline_suggestions() -> bool {
+    true
 }
 
 /// Fold `Msg::OnboardingNext`: one screen forward, never two
@@ -7727,6 +7767,7 @@ mod tests {
                         import_profiles: true,
                         project: Some(std::path::PathBuf::from("~/spiral")),
                         shell_integration: true,
+                        inline_suggestions: true,
                         model_efforts: BTreeMap::new(),
                         group_by: GroupBy::Status,
                         identity: None,
