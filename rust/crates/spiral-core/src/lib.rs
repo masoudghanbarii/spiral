@@ -116,6 +116,7 @@ pub mod run_artifact;
 pub mod run_control;
 pub mod run_events;
 pub mod run_lifecycle;
+pub mod run_ownership;
 pub mod run_summary;
 pub mod run_type;
 pub mod run_view_merge;

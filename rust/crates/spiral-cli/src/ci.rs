@@ -251,6 +251,7 @@ fn plan(input: &[String]) -> i32 {
                 // (ADR-0001 D4): the span is already in the store.
                 Ok(AppendStatus::Appended) => spans_recorded += 1,
                 Ok(AppendStatus::Duplicate) => {}
+                Ok(AppendStatus::Superseded) => {}
                 Err(e) => {
                     eprintln!("spiral ci: could not append a decision span: {e}");
                     return 1;

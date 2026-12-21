@@ -270,6 +270,7 @@ fn record_spans(
         match store.append(&span) {
             Ok(AppendStatus::Appended) => recorded += 1,
             Ok(AppendStatus::Duplicate) => {}
+            Ok(AppendStatus::Superseded) => {}
             Err(e) => {
                 eprintln!("spiral gate: could not append a gate span: {e}");
                 break;

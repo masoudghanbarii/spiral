@@ -34,6 +34,10 @@ pub mod provenance;
 pub mod regressions;
 pub mod retry_store;
 pub mod run_logs;
+/// The durable ownership epochs of a work item's runs (issue #2030): the
+/// claims a pre-execution persist records, the takeovers a forced
+/// recovery advances, and the quarantine of fenced payloads.
+pub mod run_ownership;
 /// The workflow output persistence for finished runs (issue #2033): the
 /// top-level output value captured at terminal states, not a step record.
 pub mod run_results;
