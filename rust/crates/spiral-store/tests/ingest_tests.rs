@@ -100,7 +100,7 @@ fn setup(rotated: &str, live: &str, ledger: &str) -> (TempHome, TempDaemonDir) {
 }
 
 fn pass(store: &TraceStore, dir: &Path) -> IngestReport {
-    ingest_daemon(store, dir, "unversioned").expect("ingest pass succeeds")
+    ingest_daemon(store, dir, "unversioned", None).expect("ingest pass succeeds")
 }
 
 #[test]
@@ -221,8 +221,8 @@ fn a_missing_daemon_directory_yields_an_all_zero_report() {
     let home = TempHome::new("missing");
     let store = home.store();
     let nowhere = home.path.join("does-not-exist");
-    let report =
-        ingest_daemon(&store, &nowhere, "unversioned").expect("a missing dir is not an error");
+    let report = ingest_daemon(&store, &nowhere, "unversioned", None)
+        .expect("a missing dir is not an error");
     assert_eq!(
         report,
         IngestReport {
@@ -364,7 +364,7 @@ fn an_ingest_pass_mirrors_the_daemon_run_logs_into_the_store() {
 
     // The mirror keeps what it already holds: a second pass over an
     // unchanged daemon copies nothing again.
-    let second = ingest_daemon(&store, &daemon.path, "unversioned").expect("second pass");
+    let second = ingest_daemon(&store, &daemon.path, "unversioned", None).expect("second pass");
     assert_eq!(second.read + second.appended, 0);
 }
 
@@ -510,23 +510,23 @@ fn a_log_bigger_than_the_pass_cap_reads_bounded_and_resumes() {
 
     // A cap of exactly 17 lines reads exactly 17 complete lines per pass;
     // the window never holds more than the cap.
-    let first = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+    let first = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
         .expect("a bounded pass succeeds");
     assert_eq!(first.read, 17, "the cap bound the pass");
     assert_eq!(first.appended, 17);
     assert_eq!(first.parse_errors, 0);
 
-    let second = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+    let second = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
         .expect("the resume pass succeeds");
     assert_eq!(second.read, 17, "the next window starts at the cursor");
     assert_eq!(second.appended, 17);
 
     // The rest of the log (17 more lines) plus a final empty pass: the
     // store ends up holding every record exactly once.
-    let third = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+    let third = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
         .expect("the tail pass succeeds");
     assert_eq!(third.read, total - 34);
-    let final_pass = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+    let final_pass = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
         .expect("the settled pass succeeds");
     assert_eq!(final_pass.read, 0, "cursor consumed the whole log");
     assert_eq!(final_pass.appended, 0, "idempotent across the windows");
@@ -550,7 +550,7 @@ fn the_cap_cut_inside_one_line_skips_it_and_the_pass_recovers() {
     daemon.write("logs/daemon.jsonl", &format!("{giant}{record}"));
 
     let cap = 500u64;
-    let first = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+    let first = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
         .expect("the skip pass succeeds");
     assert_eq!(
         first.parse_errors, 1,
@@ -558,7 +558,7 @@ fn the_cap_cut_inside_one_line_skips_it_and_the_pass_recovers() {
     );
     assert_eq!(first.appended, 0);
 
-    let second = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+    let second = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
         .expect("the recovery pass succeeds");
     assert_eq!(
         second.parse_errors, 1,
@@ -566,7 +566,7 @@ fn the_cap_cut_inside_one_line_skips_it_and_the_pass_recovers() {
     );
     assert_eq!(second.appended, 1, "the valid record still appends");
 
-    let settled = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap)
+    let settled = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
         .expect("the settled pass succeeds");
     assert_eq!(settled.read, 0, "the cursor reached the end of the file");
 
@@ -602,7 +602,7 @@ fn a_failed_cursor_write_leaves_the_previous_cursors_whole() {
     // atomic write cannot land its temporary file.
     let dir = home.path.join("cursors");
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).expect("chmod the cursors dir");
-    let err = ingest_daemon(&store, &daemon.path, "unversioned")
+    let err = ingest_daemon(&store, &daemon.path, "unversioned", None)
         .expect_err("the pass must surface the write error, not swallow it");
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
 
@@ -653,7 +653,7 @@ fn an_unreadable_cursor_file_is_surfaced_not_reset() {
 
     fs::set_permissions(&cursor_path, fs::Permissions::from_mode(0o000))
         .expect("unwrite the cursor for the test");
-    let err = ingest_daemon(&store, &daemon.path, "unversioned")
+    let err = ingest_daemon(&store, &daemon.path, "unversioned", None)
         .expect_err("a permission-denied cursor read must surface, not reset");
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
     fs::set_permissions(&cursor_path, fs::Permissions::from_mode(0o600))
@@ -682,7 +682,7 @@ fn a_corrupt_cursor_file_is_an_error_that_does_not_reset() {
     fs::write(home.path.join("cursors").join("daemon.json"), "{not json").expect("corrupt write");
     let store = home.store();
 
-    let err = ingest_daemon(&store, &daemon.path, "unversioned")
+    let err = ingest_daemon(&store, &daemon.path, "unversioned", None)
         .expect_err("a corrupt cursor must surface");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
     assert_eq!(

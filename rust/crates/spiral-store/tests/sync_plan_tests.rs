@@ -116,11 +116,11 @@ fn planned_pass_equals_the_fused_pass() {
     let (home, daemon) = prepared();
 
     let fused_store = store_at(&home.join("fused"));
-    let fused = ingest_daemon(&fused_store, &daemon, "test").expect("fused pass");
+    let fused = ingest_daemon(&fused_store, &daemon, "test", None).expect("fused pass");
 
     let split_store = store_at(&home.join("split"));
     let reader = split_store.reader();
-    let plan = plan_daemon_sync(&reader, &daemon, "test", 1 << 20).expect("the plan");
+    let plan = plan_daemon_sync(&reader, &daemon, "test", 1 << 20, None).expect("the plan");
     assert_eq!(
         SyncAttemptId::parse(plan.attempt.as_str()).as_ref(),
         Some(&plan.attempt),
@@ -147,8 +147,8 @@ fn planned_pass_equals_the_fused_pass() {
 
     // Replanning the consumed files plans nothing: the cursor is already
     // past them.
-    let second =
-        plan_daemon_sync(&split_store.reader(), &daemon, "test", 1 << 20).expect("second plan");
+    let second = plan_daemon_sync(&split_store.reader(), &daemon, "test", 1 << 20, None)
+        .expect("second plan");
     assert_eq!(second.read, 0, "nothing behind the cursor");
     let second_report = apply_daemon_sync(&split_store, second, &daemon).expect("second apply");
     assert_eq!(second_report.appended, 0);
@@ -162,8 +162,8 @@ fn planned_pass_equals_the_fused_pass() {
         &home.join("split/cursors/daemon.json"),
         r#"{"schema":2,"logs/daemon.jsonl.1":0,"logs/daemon.jsonl":0,"state/ledger.json":0}"#,
     );
-    let third =
-        plan_daemon_sync(&split_store.reader(), &daemon, "test", 1 << 20).expect("third plan");
+    let third = plan_daemon_sync(&split_store.reader(), &daemon, "test", 1 << 20, None)
+        .expect("third plan");
     assert_eq!(third.read, 1, "the re-read replans the record");
     let third_report = apply_daemon_sync(&split_store, third, &daemon).expect("third apply");
     assert_eq!(third_report.appended, 0, "idempotent");
@@ -198,7 +198,7 @@ fn planning_survives_a_concurrent_writer() {
 
     let reader = store.reader();
     for i in 0..40 {
-        let plan = plan_daemon_sync(&reader, &daemon, "test", 1 << 20)
+        let plan = plan_daemon_sync(&reader, &daemon, "test", 1 << 20, None)
             .expect("planning must not fail under concurrent writes");
         assert_eq!(plan.read, 1, "pass {i} still plans the one record");
         assert_eq!(plan.spans.len(), 1);
@@ -275,7 +275,7 @@ fn plan_errors_carry_the_attempt_id_and_the_io_kind() {
     );
 
     let reader = store.reader();
-    let failure = plan_daemon_sync(&reader, &daemon, "test", 1 << 20)
+    let failure = plan_daemon_sync(&reader, &daemon, "test", 1 << 20, None)
         .expect_err("a corrupt cursor is an error of the plan");
     let attempt = failure.error.attempt().clone();
     assert_eq!(
@@ -308,7 +308,7 @@ fn plan_errors_carry_the_attempt_id_and_the_io_kind() {
     );
 
     // The fused function itself surfaces the same kind.
-    let fused_err = ingest_daemon(&store, &daemon, "test").expect_err("corrupt cursor");
+    let fused_err = ingest_daemon(&store, &daemon, "test", None).expect_err("corrupt cursor");
     assert_eq!(fused_err.kind(), std::io::ErrorKind::InvalidData);
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&daemon);
@@ -336,16 +336,17 @@ fn the_cap_keeps_the_pass_bounded_and_safe() {
     // A cap that fits one line (126 bytes + newline) but never two reads
     // exactly one complete line per pass.
     let cap = 185u64;
-    let first = ingest_daemon_capped(&store, &daemon, "test", cap).expect("bounded pass");
+    let first = ingest_daemon_capped(&store, &daemon, "test", cap, None).expect("bounded pass");
     assert_eq!(first.read, 1, "the cap bound the pass");
     assert_eq!(first.appended, 1, "the first window's record landed");
     assert_eq!(first.parse_errors, 0);
 
-    let second = ingest_daemon_capped(&store, &daemon, "test", cap).expect("resume pass");
+    let second = ingest_daemon_capped(&store, &daemon, "test", cap, None).expect("resume pass");
     assert_eq!(second.read, 1, "the next window starts at the cursor");
     assert_eq!(second.appended, 1);
 
-    let final_pass = ingest_daemon_capped(&store, &daemon, "test", cap).expect("settled pass");
+    let final_pass =
+        ingest_daemon_capped(&store, &daemon, "test", cap, None).expect("settled pass");
     assert_eq!(final_pass.read, 0, "the cursor consumed the whole log");
     assert_eq!(
         store.read_item(&"o/r#198".parse().unwrap()).spans.len(),
@@ -364,7 +365,7 @@ fn an_applied_never_plan_writes_nothing() {
     let (home, daemon) = prepared();
     let store = store_at(&home);
     let reader = store.reader();
-    let _plan = plan_daemon_sync(&reader, &daemon, "test", 1 << 20).expect("the plan");
+    let _plan = plan_daemon_sync(&reader, &daemon, "test", 1 << 20, None).expect("the plan");
     assert!(
         store
             .read_item(&"o/r#198".parse().unwrap())
@@ -388,7 +389,7 @@ fn an_applied_never_plan_writes_nothing() {
 fn the_fused_report_counts_survive_the_split() {
     let (home, daemon) = prepared();
     let store = store_at(&home);
-    let report = ingest_daemon(&store, &daemon, "test").expect("pass");
+    let report = ingest_daemon(&store, &daemon, "test", None).expect("pass");
     assert_eq!(
         report,
         IngestReport {
