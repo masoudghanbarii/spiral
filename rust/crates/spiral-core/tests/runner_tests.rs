@@ -180,7 +180,7 @@ fn runner_spans_fold_and_score_like_the_daemons_records() {
     // Daemon side: every fixture line through the ingest conversion.
     let mut daemon_spans = Vec::new();
     for line in daemon_records() {
-        let span = daemon_line_to_span(&line, VERSION)
+        let span = daemon_line_to_span(&line, VERSION, None)
             .expect("the fixture line parses")
             .expect("the fixture line is a record");
         daemon_spans.push(span);
