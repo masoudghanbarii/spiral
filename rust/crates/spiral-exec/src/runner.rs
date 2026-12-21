@@ -5910,7 +5910,8 @@ fn redeem_credit_for_run(
     let now_str = iso(Some(now)).unwrap_or_default();
 
     // Filter for redeemable credits (valid for the target window and active).
-    let redeemable = filter_redeemable_credits(&entry.credits, target_window.unwrap_or(""), &now_str);
+    let redeemable =
+        filter_redeemable_credits(&entry.credits, target_window.unwrap_or(""), &now_str);
 
     if redeemable.is_empty() {
         return None;
@@ -5937,7 +5938,13 @@ fn redeem_credit_for_run(
 /// The credit redemption span (issue #1866): records that a run redeemed
 /// a usage credit. The span carries the credit's id, the run id, and the
 /// item being worked on.
-fn credit_redeemed_span(item: &ItemRef, run: u64, credit_id: &str, ts: &str, factory: &str) -> Span {
+fn credit_redeemed_span(
+    item: &ItemRef,
+    run: u64,
+    credit_id: &str,
+    ts: &str,
+    factory: &str,
+) -> Span {
     let mut attrs = serde_json::Map::new();
     attrs.insert("item".into(), json!(item.to_string()));
     attrs.insert("run".into(), json!(run));

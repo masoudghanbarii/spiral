@@ -61,22 +61,22 @@ impl CreditScope {
     /// warning message describing what was wrong with the original value.
     pub fn normalize(raw: &str, known_windows: &[String]) -> (CreditScope, Option<String>) {
         let trimmed = raw.trim();
-        
+
         // Empty or whitespace-only → all-scope (no warning, this is the default)
         if trimmed.is_empty() {
             return (CreditScope::All, None);
         }
-        
+
         // Explicit "all" or "all-scope" → all-scope
         if trimmed.eq_ignore_ascii_case("all") || trimmed.eq_ignore_ascii_case("all-scope") {
             return (CreditScope::All, None);
         }
-        
+
         // Check if it matches a known window
         if known_windows.iter().any(|w| w == trimmed) {
             return (CreditScope::Window(trimmed.to_string()), None);
         }
-        
+
         // Unknown window → all-scope with warning
         (
             CreditScope::All,
@@ -86,7 +86,7 @@ impl CreditScope {
             )),
         )
     }
-    
+
     /// Check if this credit applies to the given window.
     ///
     /// All-scope credits apply to every window; window-scoped credits apply
@@ -275,9 +275,9 @@ pub fn build_window_view(credits: &[UsageCredit], window: &str) -> WindowCreditV
         .filter(|credit| credit.scope.applies_to(window))
         .cloned()
         .collect();
-    
+
     let aggregate = aggregate_credits(&filtered);
-    
+
     WindowCreditView {
         window: window.to_string(),
         credits: filtered,
@@ -328,7 +328,11 @@ pub fn build_account_view(credits: &[UsageCredit]) -> AccountCreditView {
 ///
 /// # Returns
 /// A vector of credits that are active and apply to the window.
-pub fn filter_redeemable_credits(credits: &[UsageCredit], window: &str, now: &str) -> Vec<UsageCredit> {
+pub fn filter_redeemable_credits(
+    credits: &[UsageCredit],
+    window: &str,
+    now: &str,
+) -> Vec<UsageCredit> {
     credits
         .iter()
         .filter(|credit| credit.scope.applies_to(window) && is_credit_active(credit, now))
@@ -620,18 +624,20 @@ mod tests {
     fn scoped_credit_shows_zero_balance_on_other_windows() {
         let window_w = "monthly-reset-2026-12";
         let window_x = "daily-reset-2026-12-21";
-        
-        let credits = vec![
-            make_scoped_credit("credit-w", "2026-12-31T23:59:59Z", CreditScope::Window(window_w.to_string())),
-        ];
-        
+
+        let credits = vec![make_scoped_credit(
+            "credit-w",
+            "2026-12-31T23:59:59Z",
+            CreditScope::Window(window_w.to_string()),
+        )];
+
         // Build view for window W: should see the credit
         let view_w = build_window_view(&credits, window_w);
         assert_eq!(view_w.credits.len(), 1);
         assert_eq!(view_w.credits[0].id, "credit-w");
         assert_eq!(view_w.aggregate.active_count, 1);
         assert_eq!(view_w.aggregate.active_amount, 10);
-        
+
         // Build view for window X: should see zero balance (the credit is scoped to W, not X)
         let view_x = build_window_view(&credits, window_x);
         assert_eq!(view_x.credits.len(), 0);
@@ -646,21 +652,23 @@ mod tests {
     fn all_scope_credit_visible_in_every_window() {
         let window_w = "monthly-reset-2026-12";
         let window_x = "daily-reset-2026-12-21";
-        
-        let credits = vec![
-            make_scoped_credit("credit-all", "2026-12-31T23:59:59Z", CreditScope::All),
-        ];
-        
+
+        let credits = vec![make_scoped_credit(
+            "credit-all",
+            "2026-12-31T23:59:59Z",
+            CreditScope::All,
+        )];
+
         // Build view for window W: should see the all-scope credit
         let view_w = build_window_view(&credits, window_w);
         assert_eq!(view_w.credits.len(), 1);
         assert_eq!(view_w.credits[0].id, "credit-all");
-        
+
         // Build view for window X: should also see the all-scope credit
         let view_x = build_window_view(&credits, window_x);
         assert_eq!(view_x.credits.len(), 1);
         assert_eq!(view_x.credits[0].id, "credit-all");
-        
+
         // Account view: should also see it
         let account_view = build_account_view(&credits);
         assert_eq!(account_view.credits.len(), 1);
@@ -673,27 +681,35 @@ mod tests {
     fn account_view_is_sum_of_all_credits() {
         let window_w = "monthly-reset-2026-12";
         let window_x = "daily-reset-2026-12-21";
-        
+
         let credits = vec![
-            make_scoped_credit("credit-w", "2026-12-31T23:59:59Z", CreditScope::Window(window_w.to_string())),
-            make_scoped_credit("credit-x", "2026-12-31T23:59:59Z", CreditScope::Window(window_x.to_string())),
+            make_scoped_credit(
+                "credit-w",
+                "2026-12-31T23:59:59Z",
+                CreditScope::Window(window_w.to_string()),
+            ),
+            make_scoped_credit(
+                "credit-x",
+                "2026-12-31T23:59:59Z",
+                CreditScope::Window(window_x.to_string()),
+            ),
             make_scoped_credit("credit-all", "2026-12-31T23:59:59Z", CreditScope::All),
         ];
-        
+
         // Account view: should see ALL three credits
         let account_view = build_account_view(&credits);
         assert_eq!(account_view.credits.len(), 3);
         assert_eq!(account_view.aggregate.active_count, 3);
         assert_eq!(account_view.aggregate.active_amount, 30);
-        
+
         // Window W view: should see credit-w and credit-all (2 credits)
         let view_w = build_window_view(&credits, window_w);
         assert_eq!(view_w.credits.len(), 2);
-        
+
         // Window X view: should see credit-x and credit-all (2 credits)
         let view_x = build_window_view(&credits, window_x);
         assert_eq!(view_x.credits.len(), 2);
-        
+
         // The account view total is unchanged regardless of window filtering
         assert_eq!(account_view.aggregate.active_amount, 30);
     }
@@ -704,30 +720,31 @@ mod tests {
     #[test]
     fn ambiguous_scope_normalizes_to_all_with_warning() {
         let known_windows = vec!["window-a".to_string(), "window-b".to_string()];
-        
+
         // Empty scope → all-scope, no warning
         let (scope_empty, warn_empty) = CreditScope::normalize("", &known_windows);
         assert_eq!(scope_empty, CreditScope::All);
         assert!(warn_empty.is_none());
-        
+
         // "all" → all-scope, no warning
         let (scope_all, warn_all) = CreditScope::normalize("all", &known_windows);
         assert_eq!(scope_all, CreditScope::All);
         assert!(warn_all.is_none());
-        
+
         // Known window → window-scoped, no warning
         let (scope_known, warn_known) = CreditScope::normalize("window-a", &known_windows);
         assert_eq!(scope_known, CreditScope::Window("window-a".to_string()));
         assert!(warn_known.is_none());
-        
+
         // Unknown window → all-scope, WITH warning
-        let (scope_unknown, warn_unknown) = CreditScope::normalize("unknown-window", &known_windows);
+        let (scope_unknown, warn_unknown) =
+            CreditScope::normalize("unknown-window", &known_windows);
         assert_eq!(scope_unknown, CreditScope::All);
         assert!(warn_unknown.is_some());
         let msg = warn_unknown.unwrap();
         assert!(msg.contains("unknown-window"));
         assert!(msg.contains("all-scope"));
-        
+
         // Malformed scope → all-scope, with warning
         let (scope_malformed, warn_malformed) = CreditScope::normalize("  ", &known_windows);
         assert_eq!(scope_malformed, CreditScope::All);
@@ -739,23 +756,25 @@ mod tests {
     #[test]
     fn normalized_ambiguous_scope_is_all_scope_and_visible() {
         let known_windows = vec!["window-a".to_string()];
-        
+
         // Simulate ingestion: normalize an ambiguous scope
-        let (normalized_scope, warning) = CreditScope::normalize("malformed-window", &known_windows);
+        let (normalized_scope, warning) =
+            CreditScope::normalize("malformed-window", &known_windows);
         assert!(warning.is_some()); // Warning should be emitted
         assert_eq!(normalized_scope, CreditScope::All);
-        
+
         // Store the credit with the normalized scope
-        let credit = make_scoped_credit("credit-ambiguous", "2026-12-31T23:59:59Z", normalized_scope);
+        let credit =
+            make_scoped_credit("credit-ambiguous", "2026-12-31T23:59:59Z", normalized_scope);
         let credits = vec![credit];
-        
+
         // The credit should be visible in every window view (all-scope)
         let view_a = build_window_view(&credits, "window-a");
         assert_eq!(view_a.credits.len(), 1);
-        
+
         let view_b = build_window_view(&credits, "window-b");
         assert_eq!(view_b.credits.len(), 1);
-        
+
         // And in the account view
         let account_view = build_account_view(&credits);
         assert_eq!(account_view.credits.len(), 1);
@@ -766,9 +785,13 @@ mod tests {
     fn redeem_credit_validates_scope() {
         let window_w = "monthly-reset-2026-12";
         let window_x = "daily-reset-2026-12-21";
-        
-        let credit_w = make_scoped_credit("credit-w", "2026-12-31T23:59:59Z", CreditScope::Window(window_w.to_string()));
-        
+
+        let credit_w = make_scoped_credit(
+            "credit-w",
+            "2026-12-31T23:59:59Z",
+            CreditScope::Window(window_w.to_string()),
+        );
+
         // Redeem for window W: should succeed
         let now = "2026-12-01T00:00:00Z";
         let result = redeem_credit(&credit_w, 42, now, Some(window_w));
@@ -776,18 +799,22 @@ mod tests {
         let redeemed = result.unwrap();
         assert_eq!(redeemed.state, CreditState::Redeemed);
         assert_eq!(redeemed.redeemed_by, Some(42));
-        
+
         // Redeem for window X: should fail with ScopeMismatch
         let result = redeem_credit(&credit_w, 42, now, Some(window_x));
         assert!(result.is_err());
         match result {
-            Err(CreditError::ScopeMismatch { credit_id, target_window, .. }) => {
+            Err(CreditError::ScopeMismatch {
+                credit_id,
+                target_window,
+                ..
+            }) => {
                 assert_eq!(credit_id, "credit-w");
                 assert_eq!(target_window, window_x);
             }
             _ => panic!("expected ScopeMismatch error"),
         }
-        
+
         // Redeem with no target window: should succeed (scope not checked)
         let result = redeem_credit(&credit_w, 42, now, None);
         assert!(result.is_ok());
@@ -799,14 +826,26 @@ mod tests {
         let window_w = "monthly-reset-2026-12";
         let window_x = "daily-reset-2026-12-21";
         let now = "2026-12-01T00:00:00Z";
-        
+
         let credits = vec![
-            make_scoped_credit("active-w", "2026-12-31T23:59:59Z", CreditScope::Window(window_w.to_string())),
-            make_scoped_credit("active-x", "2026-12-31T23:59:59Z", CreditScope::Window(window_x.to_string())),
+            make_scoped_credit(
+                "active-w",
+                "2026-12-31T23:59:59Z",
+                CreditScope::Window(window_w.to_string()),
+            ),
+            make_scoped_credit(
+                "active-x",
+                "2026-12-31T23:59:59Z",
+                CreditScope::Window(window_x.to_string()),
+            ),
             make_scoped_credit("active-all", "2026-12-31T23:59:59Z", CreditScope::All),
-            make_scoped_credit("expired-w", "2026-01-01T00:00:00Z", CreditScope::Window(window_w.to_string())),
+            make_scoped_credit(
+                "expired-w",
+                "2026-01-01T00:00:00Z",
+                CreditScope::Window(window_w.to_string()),
+            ),
         ];
-        
+
         // Filter for window W: should see active-w and active-all (not expired-w or active-x)
         let redeemable_w = filter_redeemable_credits(&credits, window_w, now);
         assert_eq!(redeemable_w.len(), 2);
@@ -814,7 +853,7 @@ mod tests {
         assert!(redeemable_w.iter().any(|c| c.id == "active-all"));
         assert!(!redeemable_w.iter().any(|c| c.id == "expired-w"));
         assert!(!redeemable_w.iter().any(|c| c.id == "active-x"));
-        
+
         // Filter for window X: should see active-x and active-all
         let redeemable_x = filter_redeemable_credits(&credits, window_x, now);
         assert_eq!(redeemable_x.len(), 2);

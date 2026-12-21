@@ -216,7 +216,10 @@ impl CreditLedgerStore {
             }
         }
 
-        Ok(CreditLedgerEntry { credits, parse_errors })
+        Ok(CreditLedgerEntry {
+            credits,
+            parse_errors,
+        })
     }
 
     /// Read all credits for a specific credit ID.
