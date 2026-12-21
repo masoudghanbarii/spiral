@@ -1880,6 +1880,10 @@ pub struct Settings {
     /// reads the same file as its pre-run validation's request.
     #[serde(default)]
     pub model_efforts: BTreeMap<String, String>,
+    /// Desktop notifications opt-in (issue #298). False by default; the
+    /// user must explicitly enable notifications in settings.
+    #[serde(default)]
+    pub notifications_enabled: bool,
 }
 
 /// The Ready screen's checklist (issue #50): the choices made, one line
