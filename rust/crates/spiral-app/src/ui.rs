@@ -25,8 +25,9 @@ use spiral_core::app::{
 use spiral_core::experiment::ExperimentStatus;
 use spiral_core::grouping::{fleet_tree_active, group_tree, GroupNode};
 use spiral_core::run_summary::SnapshotStatus;
-use spiral_core::span::Stage;
-use spiral_core::state::ItemView;
+use spiral_core::sidebar_scope::{resolve_sidebar_scope, ResolvedScope, ScopeKey};
+use spiral_core::span::{ItemRef, Stage};
+use spiral_core::state::{ItemState, ItemView};
 use spiral_core::transcript::Block;
 use spiral_core::trigger_engine::TriggerAction;
 use spiral_core::turn_activity::Activity;
@@ -341,6 +342,18 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         }
     }
 
+    // The scope (issue #1853): the sidebar's scope/filter resolution
+    // layer lives in `spiral_core::sidebar_scope` — the choices below
+    // fold into `Msg::SetScope*` / `Msg::ClearScopeKey`, and the
+    // work-items view the scope resolves is
+    // `sidebar_scope::resolve_sidebar_scope(&state.scope, ..)`, called
+    // from the work-items panel. The scope is unset until a key is set
+    // (the null the resolver skips all work for); a key is removed on
+    // clear, never rewritten to an empty string.
+    if state.screen == Screen::WorkItems {
+        paint_scope_controls(state, ui, &mut msgs);
+    }
+
     // The group tree (issue #302): past the threshold it is the
     // sidebar's default presentation on the work-items screen — work
     // items nested `container → workspace → item`, each group node
@@ -419,6 +432,90 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     msgs
+}
+
+/// The sidebar's scope controls (issue #1853): the lifecycle-state pick
+/// and the pinned-first toggle, the two scope keys the repo row does not
+/// already carry. The repo key is set through the sidebar's repo rows
+/// (which also drive the filter's repo choice); the state and pinned
+/// keys live only here. Every control folds into
+/// [`Msg::SetScopeState`] / [`Msg::SetScopePinnedFirst`]; the "Clear
+/// scope" row removes the keys through [`Msg::ClearScopeKey`], so a
+/// cleared key is *removed* — never rewritten to an empty-string
+/// sentinel — and clearing a never-set key leaves the view
+/// unrestricted.
+///
+/// The scope's resolution is not here: the work-items panel calls
+/// [`resolve_sidebar_scope`] on the same [`AppState::scope`], and an
+/// unset scope resolves to the null — the plain, unfiltered,
+/// un-ordered list — without any archived exclusion or pinned ordering
+/// running (the skip-work-when-empty contract, in spiral-core).
+fn paint_scope_controls(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
+    ui.add_space(4.0);
+    ui.strong("Scope");
+
+    // The lifecycle-state pick: one selectable row per state, the lit
+    // one the scope holds. Clicking a lit row turns it off (the key is
+    // removed); clicking another picks it.
+    ui.horizontal_wrapped(|ui| {
+        for &item_state in &SCOPE_STATES {
+            let on = state.scope.state == Some(item_state);
+            if ui
+                .selectable_label(on, scope_state_label(item_state))
+                .clicked()
+            {
+                let turned = if on { None } else { Some(item_state) };
+                msgs.push(Msg::SetScopeState(turned));
+            }
+        }
+    });
+
+    // The pinned-first toggle (issue #1853): pinned items lead the
+    // work-items view while the key is on.
+    if ui
+        .selectable_label(state.scope.pinned_first, "📌 pinned first")
+        .clicked()
+    {
+        msgs.push(Msg::SetScopePinnedFirst(!state.scope.pinned_first));
+    }
+
+    // The clear row: removes the scope keys that are set. A key that
+    // was never set is untouched (regression C: the view stays
+    // unrestricted); the row itself only paints while the scope is
+    // active, so a never-set scope never offers a clear.
+    if state.scope.any_set() && ui.small_button("Clear scope").clicked() {
+        for key in [ScopeKey::Repo, ScopeKey::State, ScopeKey::PinnedFirst] {
+            msgs.push(Msg::ClearScopeKey(key));
+        }
+    }
+}
+
+/// The lifecycle states the sidebar's scope pick offers: the ones the
+/// sidebar's rows speak of — the running/waiting/attention/done groups'
+/// members plus the archived state the scope's archived exclusion
+/// contrasts against. The state key filters on the exact
+/// [`ItemState`], so each of these is a distinct choice.
+const SCOPE_STATES: [ItemState; 6] = [
+    ItemState::Building,
+    ItemState::Verifying,
+    ItemState::Queued,
+    ItemState::Failed,
+    ItemState::Parked,
+    ItemState::Merged,
+];
+
+/// One state pick's label: the state's word, the same vocabulary the
+/// glyph groups use.
+fn scope_state_label(state: ItemState) -> &'static str {
+    match state {
+        ItemState::Building => "building",
+        ItemState::Verifying => "verifying",
+        ItemState::Queued => "queued",
+        ItemState::Failed => "failed",
+        ItemState::Parked => "parked",
+        ItemState::Merged => "merged",
+        _ => "other",
+    }
 }
 
 /// One owner sidebar row's text (issue #360): the owner's most urgent
@@ -1011,10 +1108,36 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         return msgs;
     }
 
+    // The sidebar's scope (issue #1853): the work-items view the scope
+    // resolves. An unset scope resolves to the null — the plain,
+    // unfiltered, un-ordered list — without any archived exclusion or
+    // pinned ordering running (`resolve_sidebar_scope` decides that in
+    // spiral-core, the hot paint path pays nothing). An active scope
+    // excludes archived items, applies the repo and state keys and
+    // orders pinned items first.
+    let scoped = resolve_sidebar_scope(&state.scope, &state.items);
+    let rows: Vec<&ItemView> = match &scoped {
+        ResolvedScope::None => visible(&state.items, &state.filter),
+        ResolvedScope::Items(items) => {
+            // The active scope's items, still narrowed by the filter
+            // (repo/group/search): the scope decides which items exist
+            // for the view, the filter decides which of them match.
+            let scoped_refs: Vec<ItemRef> =
+                items.iter().filter_map(|view| view.item.clone()).collect();
+            visible(&state.items, &state.filter)
+                .into_iter()
+                .filter(|view| {
+                    view.item
+                        .as_ref()
+                        .is_some_and(|item| scoped_refs.contains(item))
+                })
+                .collect()
+        }
+    };
+
     // What the current filter's scope is. This panel paints the rows; the
     // repo and group filtering, the search and the newest-first order all
     // happened in `spiral_core::app`.
-    let rows = visible(&state.items, &state.filter);
     ui.label(format!("{} items", rows.len()));
     if rows.is_empty() {
         ui.label("No items match.");

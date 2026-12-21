@@ -128,6 +128,7 @@ pub mod scheduler;
 pub mod scorecard;
 pub mod settings_fetch;
 pub mod settings_sync;
+pub mod sidebar_scope;
 pub mod signatures;
 pub mod skills;
 pub mod span;

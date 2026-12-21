@@ -2190,6 +2190,15 @@ pub struct AppState {
     /// sidebar, [`Filter::group`] from the toggles, [`Filter::query`]
     /// from the search field.
     pub filter: Filter,
+    /// The sidebar's scope (issue #1853): the repo, lifecycle-state and
+    /// pinned-first choices the sidebar holds, held apart from
+    /// [`Filter`]. The scope is *unset* while no key is set — the empty
+    /// null, never "match everything" — and
+    /// [`crate::sidebar_scope::resolve_sidebar_scope`] turns it into
+    /// the work-items view: archived items excluded and pinned items
+    /// first once any key is set. Scope keys are stored here and
+    /// *removed* on clear; an empty string is never a sentinel value.
+    pub scope: crate::sidebar_scope::SidebarScope,
     /// The selection-integrity memory (issue #214): every repo the user
     /// explicitly picked this session (`Msg::SetRepo(Some(..))`), held
     /// apart from the fold's live items. A load that arrives without a
@@ -2331,6 +2340,23 @@ pub enum Msg {
     /// The operator clicked a sidebar row (ADR-0001 A2): `None` is the
     /// "All repos" row, `Some(repo)` one repo's row.
     SetRepo(Option<String>),
+    /// The operator set the sidebar's scope repo key (issue #1853):
+    /// `Some(repo)` narrows the work-items view to that repo; the key
+    /// is stored on [`AppState::scope`], not on the filter.
+    SetScopeRepo(Option<String>),
+    /// The operator set the sidebar's scope state key (issue #1853):
+    /// `Some(state)` narrows the work-items view to that lifecycle
+    /// state; `None` removes the key.
+    SetScopeState(Option<ItemState>),
+    /// The operator toggled the sidebar's pinned-first scope key (issue
+    /// #1853): pinned items lead the work-items view while the key is
+    /// on.
+    SetScopePinnedFirst(bool),
+    /// The operator cleared one sidebar scope key (issue #1853): the
+    /// key is *removed* from [`AppState::scope`] — never rewritten to
+    /// an empty-string sentinel — so clearing a never-set key leaves
+    /// the view unrestricted.
+    ClearScopeKey(crate::sidebar_scope::ScopeKey),
     /// The operator toggled a group on (or off with `None`).
     SetGroup(Option<StateGroup>),
     /// The operator toggled the owner filter on (or off with `None`,
@@ -3300,6 +3326,35 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.filter.repo = repo;
             // The visible list loses nothing the fold can recompute; no
             // effect (a reload) is needed for a pure re-filter.
+            Vec::new()
+        }
+        Msg::SetScopeRepo(repo) => {
+            // Issue #1853: the sidebar's scope repo key. The key is set
+            // or removed on [`AppState::scope`] — an empty string is
+            // never stored, so clearing reads through to an unset
+            // scope. The scope's resolution is
+            // [`crate::sidebar_scope::resolve_sidebar_scope`], the one
+            // place the work-items view is scoped.
+            state.scope.repo = repo.filter(|repo| !repo.is_empty());
+            Vec::new()
+        }
+        Msg::SetScopeState(item_state) => {
+            // Issue #1853: the sidebar's scope state key, set or removed
+            // the same way — no sentinel value.
+            state.scope.state = item_state;
+            Vec::new()
+        }
+        Msg::SetScopePinnedFirst(pinned_first) => {
+            // Issue #1853: the sidebar's pinned-first scope key.
+            state.scope.pinned_first = pinned_first;
+            Vec::new()
+        }
+        Msg::ClearScopeKey(key) => {
+            // Issue #1853: clearing a scope key removes the key. Clearing
+            // a key that was never set is a no-op — the scope stays
+            // exactly as unrestricted as it was, and the view stays
+            // unrestricted (regression C).
+            state.scope = state.scope.without(key);
             Vec::new()
         }
         Msg::SetGroup(group) => {
@@ -5390,6 +5445,62 @@ mod tests {
         update(&mut state, Msg::SetGroup(None));
         update(&mut state, Msg::SetQuery(String::new()));
         assert_eq!(state.filter, Filter::default());
+    }
+
+    /// The sidebar scope messages (issue #1853): the keys live on
+    /// [`AppState::scope`], set or removed — never rewritten to an
+    /// empty-string sentinel — and an empty repo string is stored as
+    /// unset. The resolution these feed is
+    /// [`crate::sidebar_scope::resolve_sidebar_scope`], consumed by the
+    /// work-items panel in `spiral_app::ui`.
+    #[test]
+    fn scope_messages_store_and_remove_their_keys() {
+        let mut state = AppState::default();
+        assert!(update(&mut state, Msg::SetScopeRepo(Some("spiral".into()))).is_empty());
+        assert!(update(&mut state, Msg::SetScopeState(Some(ItemState::Failed))).is_empty());
+        assert!(update(&mut state, Msg::SetScopePinnedFirst(true)).is_empty());
+        assert_eq!(state.scope.repo.as_deref(), Some("spiral"));
+        assert_eq!(state.scope.state, Some(ItemState::Failed));
+        assert!(state.scope.pinned_first);
+        assert!(state.scope.any_set());
+
+        // The keys remove one by one — an empty repo string is not a
+        // sentinel: storing one leaves the key unset.
+        update(
+            &mut state,
+            Msg::ClearScopeKey(crate::sidebar_scope::ScopeKey::Repo),
+        );
+        assert_eq!(state.scope.repo, None);
+        update(&mut state, Msg::SetScopeRepo(Some(String::new())));
+        assert_eq!(state.scope.repo, None, "an empty repo is never stored");
+        update(
+            &mut state,
+            Msg::ClearScopeKey(crate::sidebar_scope::ScopeKey::State),
+        );
+        update(
+            &mut state,
+            Msg::ClearScopeKey(crate::sidebar_scope::ScopeKey::PinnedFirst),
+        );
+        assert!(state.scope.is_unset(), "every cleared key must be gone");
+    }
+
+    /// Regression C at the fold: clearing a never-set key leaves the
+    /// scope — and therefore the view — unrestricted.
+    #[test]
+    fn clearing_a_never_set_scope_key_leaves_the_scope_unset() {
+        let mut state = AppState::default();
+        for key in [
+            crate::sidebar_scope::ScopeKey::Repo,
+            crate::sidebar_scope::ScopeKey::State,
+            crate::sidebar_scope::ScopeKey::PinnedFirst,
+        ] {
+            assert!(update(&mut state, Msg::ClearScopeKey(key)).is_empty());
+            assert!(state.scope.is_unset());
+            assert!(matches!(
+                crate::sidebar_scope::resolve_sidebar_scope(&state.scope, &state.items),
+                crate::sidebar_scope::ResolvedScope::None
+            ));
+        }
     }
 
     #[test]

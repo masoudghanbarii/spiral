@@ -123,6 +123,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         items,
         selected,
         filter: Filter::default(),
+        scope: Default::default(),
         known_repos: Default::default(),
         health: ReactorHealth {
             last_ingest_ts: Some(TS.into()),
@@ -384,6 +385,171 @@ fn typing_a_query_that_matches_nothing_shows_no_items_match() {
         0,
         "no item survives a query that matches nothing"
     );
+}
+
+/// Issue #1853, regression A at the UI: with the scope unset, the
+/// sidebar's scope controls paint, no clear row (the scope is not
+/// active), and the work-items panel shows the whole fleet — the
+/// unrestricted view an unset scope means, resolved in
+/// `spiral_core::sidebar_scope::resolve_sidebar_scope` (called from
+/// `spiral_app::ui`'s work-items panel), which skips all scope work.
+#[test]
+fn unset_scope_paints_the_whole_fleet_and_offers_no_clear() {
+    let harness = harness(state_with(three_items(), None));
+
+    // The scope's controls are in the sidebar …
+    harness.get_by_label("Scope");
+    harness.get_by_label("📌 pinned first");
+    // … but no clear row: the scope is unset, so there is nothing to
+    // clear (regression A: no work runs, no null is offered).
+    assert_eq!(
+        harness.query_all(By::new().label("Clear scope")).count(),
+        0,
+        "an unset scope must not offer a clear row"
+    );
+
+    // The whole fleet is the view.
+    harness.get_by_label("3 items");
+    assert!(harness.state().scope.is_unset());
+}
+
+/// Issue #1853, regression B at the UI: an active scope (pinned-first
+/// set here, the key the sidebar's toggle carries) makes the view a
+/// real resolution — the archived item is excluded and the pinned item
+/// leads, both applied in `spiral_core::sidebar_scope`, consumed by
+/// `spiral_app::ui`'s work-items panel.
+#[test]
+fn active_scope_excludes_archived_and_leads_with_pinned() {
+    let mut pinned = view("ops/acme#6", ItemState::Queued);
+    pinned.agent = Some("scout".into());
+    let mut archived = view("ops/acme#7", ItemState::Archived);
+    archived.archived = true;
+    let items = vec![view("ops/acme#5", ItemState::Failed), pinned, archived];
+    let mut harness = harness(state_with(items, None));
+
+    // Turn the pinned-first key on the way the sidebar's toggle folds
+    // it: the state the work-items panel resolves is
+    // `spiral_core::sidebar_scope::resolve_sidebar_scope`.
+    harness.get_by_label("📌 pinned first").click();
+    harness.run();
+    assert!(harness.state().scope.pinned_first);
+
+    // The scope is active: the clear row appears.
+    harness.get_by_label("Clear scope");
+
+    // The archived item is out of the scoped set entirely.
+    harness.get_by_label("2 items");
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("ops/acme#7"))
+            .count(),
+        0,
+        "an archived item must leave the scoped set"
+    );
+
+    // The pinned item leads: the pinned row's label node sits above
+    // the unpinned one (the panel paints in resolution order).
+    let rows: Vec<f32> = harness
+        .query_all(By::new().label_contains("ops/acme#").include_labels())
+        .map(|node| node.rect().min.y)
+        .collect();
+    assert_eq!(rows.len(), 2, "the archived row must be gone");
+    assert!(
+        rows.windows(2).all(|pair| pair[0] < pair[1]),
+        "rows must lead with the pinned one: {rows:?}"
+    );
+}
+
+/// Issue #1853, regression C at the UI: clearing a never-set key
+/// leaves the view unrestricted. The scope starts unset; clearing all
+/// three keys through the fold leaves it unset and the fleet whole.
+#[test]
+fn clearing_never_set_scope_keys_leaves_the_view_unrestricted() {
+    let mut harness = harness(state_with(three_items(), None));
+
+    for key in [
+        spiral_core::sidebar_scope::ScopeKey::Repo,
+        spiral_core::sidebar_scope::ScopeKey::State,
+        spiral_core::sidebar_scope::ScopeKey::PinnedFirst,
+    ] {
+        update(harness.state_mut(), Msg::ClearScopeKey(key));
+        assert!(
+            harness.state().scope.is_unset(),
+            "clearing {key:?} must keep the scope unset"
+        );
+    }
+    harness.run();
+
+    // The unrestricted view: the whole fleet, no clear row.
+    harness.get_by_label("3 items");
+    assert_eq!(harness.query_all(By::new().label("Clear scope")).count(), 0);
+}
+
+/// Issue #1853, regression D at the UI: the pinned-flag-only scope is
+/// a non-null resolution with the pinned-first ordering — the same
+/// contract `spiral_core::sidebar_scope`'s regression D states, read
+/// through `spiral_app::ui`'s work-items panel.
+#[test]
+fn pinned_first_only_scope_resolves_non_null_with_pinned_leading() {
+    let mut pinned = view("r/spiral#2", ItemState::Building);
+    pinned.agent = Some("scout".into());
+    let items = vec![view("r/spiral#1", ItemState::Queued), pinned];
+    let mut harness = harness(state_with(items, None));
+
+    // The single pinned-first toggle is the whole scope.
+    harness.get_by_label("📌 pinned first").click();
+    harness.run();
+
+    assert!(harness.state().scope.pinned_first);
+    assert!(
+        !harness.state().scope.is_unset(),
+        "a pinned-first scope is active, never unset"
+    );
+
+    // The view is a real resolution (not the null), and the pinned
+    // item leads: the pinned row's label node sits above the other.
+    harness.get_by_label("2 items");
+    harness.get_by_label("Clear scope");
+    let rows: Vec<f32> = harness
+        .query_all(By::new().label_contains("r/spiral#").include_labels())
+        .map(|node| node.rect().min.y)
+        .collect();
+    assert_eq!(rows.len(), 2, "both rows paint");
+    assert!(
+        rows.windows(2).all(|pair| pair[0] < pair[1]),
+        "rows must lead with the pinned one: {rows:?}"
+    );
+}
+
+/// Issue #1853: the sidebar's state pick sets and removes the state
+/// scope key; the work-items view narrows to the state while it is on.
+#[test]
+fn the_state_pick_scopes_the_work_items_to_that_state() {
+    let items = vec![
+        view("r/spiral#1", ItemState::Building),
+        view("r/spiral#2", ItemState::Failed),
+    ];
+    let mut harness = harness(state_with(items, None));
+
+    harness.get_by_label("failed").click();
+    harness.run();
+    assert_eq!(harness.state().scope.state, Some(ItemState::Failed));
+
+    // Only the failed item is in the scoped set.
+    harness.get_by_label("1 items");
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("r/spiral#1"))
+            .count(),
+        0
+    );
+
+    // Clicking the lit row turns it off: the key is removed, the view
+    // is unrestricted again.
+    harness.get_by_label("failed").click();
+    harness.run();
+    assert_eq!(harness.state().scope.state, None);
+    harness.get_by_label("2 items");
 }
 
 #[test]
