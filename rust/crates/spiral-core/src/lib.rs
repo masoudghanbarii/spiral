@@ -60,6 +60,7 @@ pub mod flags;
 pub mod force_start;
 pub mod git_identity;
 pub mod governance;
+pub mod graph;
 pub mod grouping;
 pub mod hooks;
 pub mod identity;

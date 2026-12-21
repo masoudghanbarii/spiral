@@ -4986,6 +4986,219 @@ fn api_switch_rollback(options: &Options, request: &Request) -> Vec<u8> {
     }
 }
 
+// ---------------------------------------------------- worktree graph (#1775)
+
+/// The `local.toml` under the spiral home that names the runner's repo
+/// checkouts (`[repos]`), the same file the intake wiring reads.
+const LOCAL_TOML: &str = "local.toml";
+
+/// The capability flag the graph endpoint advertises (issue #1775): an
+/// older client sees the flag and degrades gracefully instead of
+/// erroring on an unknown endpoint.
+const GRAPH_CAPABILITY: &str = "graph.v1";
+
+/// GET /api/items/{item}/graph (issue #1775) — the read-only commit graph
+/// of the work item's worktree, served as bounded JSON. One `git
+/// rev-list` invocation per request, capped on both records
+/// ([`spiral_core::graph::MAX_COMMITS`]) and bytes; the revisions end with
+/// `--` so a file named `HEAD` cannot hijack them; lanes are the item's
+/// own ref namespace, filtered server-side; a truncated stream renders
+/// the surviving records plus a `+` marker and a dropped count, never a
+/// partial record.
+fn api_item_graph(options: &Options, item_text: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    // The workspace boundary: the repo checkouts come from the home's
+    // local.toml [repos]; a request can only ever reach a checkout the
+    // runner home names — never a path of its own choosing.
+    let Some(repo) = repo_checkout_for(&home, &item) else {
+        return json(
+            404,
+            serde_json::json!({"error": "no_repo",
+                "message": format!("{item_text}: no checkout in {} [repos]", home.join(LOCAL_TOML).display())}),
+        );
+    };
+    // The worktree under the repo (`<repo>/wt/<worktree-name>`), the
+    // layout the runner's agent wires create.
+    let worktree = worktree_dir_for(&repo, item.issue);
+    if !worktree.is_dir() {
+        return json(
+            404,
+            serde_json::json!({"error": "no_worktree",
+                "message": format!("{item_text}: no worktree at {}", worktree.display())}),
+        );
+    }
+    match read_worktree_graph(&worktree) {
+        Ok(graph) => json(200, graph),
+        Err(e) => json(
+            502,
+            serde_json::json!({"error": "git_read", "message": e.to_string()}),
+        ),
+    }
+}
+
+/// The checkout path the home's local.toml `[repos]` names for the item's
+/// `owner/repo` (the first `[repos]` entry that matches); `None` when the
+/// home has no readable local.toml or names no such checkout.
+fn repo_checkout_for(home: &Path, item: &ItemRef) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(home.join(LOCAL_TOML)).ok()?;
+    let runner_home = spiral_core::runner::runner_home_config(&text)?;
+    let key = format!("{}/{}", item.owner, item.repo);
+    runner_home.repos.get(&key).map(PathBuf::from)
+}
+
+/// The worktree directory the runner wires for an issue number: the
+/// `<repo>/wt/<worktree-name>` layout of the agent's worktree wiring.
+fn worktree_dir_for(repo: &Path, issue: u64) -> PathBuf {
+    // The name shape mirrors `spiral_core::runner::worktree_name` minus the
+    // timestamp digits: the graph route reads whatever worktree the item
+    // left behind, so it scans `wt/` for the issue's worktree instead of
+    // guessing one.
+    let prefix = format!("issue-{issue}-");
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(repo.join("wt"))
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|path| {
+                    path.is_dir()
+                        && path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().starts_with(&prefix))
+                            .unwrap_or(false)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Newest first by name (the digit suffixes are compact timestamps, so
+    // lexicographic order is chronological). `sort` + `pop` takes the last
+    // element, so the candidates sort ascending and pop hands back the
+    // newest name — reversing first would return the oldest instead.
+    candidates.sort();
+    candidates
+        .pop()
+        .unwrap_or_else(|| repo.join("wt").join(format!("{prefix}unknown")))
+}
+
+/// One bounded `git rev-list` read of a worktree's graph: the refs of the
+/// worktree's own branch namespace first (server-side ref filtering), then
+/// the bounded revision list. `Err` carries the git failure for the 502.
+fn read_worktree_graph(worktree: &Path) -> Result<Value, String> {
+    let refs = worktree_refs(worktree)?;
+    let revisions: Vec<String> = if refs.is_empty() {
+        // No branch of the item's namespace resolved (a detached worktree,
+        // say): HEAD is the only honest revision, still `--`-terminated.
+        vec!["HEAD".to_string()]
+    } else {
+        refs
+    };
+    let args = spiral_core::graph::rev_list_args(&revisions);
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(&args)
+        .output()
+        .map_err(|e| format!("git rev-list failed to spawn: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git rev-list failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let read = spiral_core::graph::parse_rev_list(&output.stdout);
+    // The true total for the `+` marker (issue #1775): `--count` replaces
+    // the record stream with the total, so the total is its own cheap
+    // invocation — no object reading, still one bounded `--`-terminated
+    // revision list. An unreadable total degrades to `None`, never a guess.
+    let count_args = spiral_core::graph::rev_count_args(&revisions);
+    let count_output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(&count_args)
+        .output()
+        .map_err(|e| format!("git rev-list --count failed to spawn: {e}"))?;
+    let total = if count_output.status.success() {
+        spiral_core::graph::parse_count(&count_output.stdout)
+    } else {
+        None
+    };
+    // Truncated whenever the cap or the byte boundary clipped the stream:
+    // the rendered count alone would lie. The `+` marker rides the total
+    // (the issue's "count plus '+' marker"); the parsed stream's dropped
+    // records count too, so a half-cut trailing record is never silent.
+    let truncated = read.dropped > 0
+        || read.byte_truncated
+        || total.is_some_and(|total| total > read.commits.len());
+    let rendered: Vec<Value> = read
+        .commits
+        .iter()
+        .map(|commit| {
+            serde_json::json!({
+                "hash": commit.hash,
+                "short_hash": commit.short_hash(),
+                "parents": commit.parents,
+            })
+        })
+        .collect();
+    let marker = if truncated { "+" } else { "" };
+    Ok(serde_json::json!({
+        "capability": GRAPH_CAPABILITY,
+        "worktree": worktree.display().to_string(),
+        "commits": rendered,
+        "count": rendered.len(),
+        "total": total,
+        "marker": marker,
+        "truncated": truncated,
+        "dropped": read.dropped,
+    }))
+}
+
+/// The worktree's own branch namespace, newest first (the lane set): the
+/// `refs/heads/opencode/<worktree-name>` branches of the worktree's own
+/// name, collected server-side with a bounded `for-each-ref`. `Err`
+/// carries the git failure for the 502.
+fn worktree_refs(worktree: &Path) -> Result<Vec<String>, String> {
+    let name = worktree
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let namespace = format!("refs/heads/opencode/{name}");
+    let args = spiral_core::graph::ref_filter_args(&namespace);
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(&args)
+        .output()
+        .map_err(|e| format!("git for-each-ref failed to spawn: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git for-each-ref failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let refs: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    Ok(refs)
+}
+
 // -------------------------------------------------------- retry API (#115)
 
 /// The work item a POST path names (`/api/runs/{item}/retry`, and the
@@ -9157,7 +9370,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 39] = [
+pub const DASHBOARD_SCOPES: [&str; 40] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -9241,6 +9454,9 @@ pub const DASHBOARD_SCOPES: [&str; 39] = [
     // reads the trace store's readiness; the route is permission-mapped
     // (not ungated) so the route-matrix test keeps one source of truth.
     "read:health",
+    // The worktree graph reader (issue #1775): the commit graph of one
+    // work item's worktree, read-only and bounded.
+    "read:graph",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -9740,6 +9956,18 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                 return Some(RoutePermission {
                     action: "read",
                     resource: "chat",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The worktree graph route of issue #1775: the bounded commit
+            // graph of one work item's worktree — a dedicated read scope
+            // (`read:graph`) covers it, item-scoped like the other reads.
+            if let Some(item) = item_segment(path, "/api/items/", "/graph") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "graph",
                     item: Some(item),
                     stream: false,
                     field_scope: false,
@@ -11112,6 +11340,8 @@ fn handle_conn(
         api_item_failure_log(options, &item, &query) // issue #193
     } else if let Some(item) = item_segment(&path, "/api/items/", "/chat") {
         api_task_chat_get(options, &item) // issue #187
+    } else if let Some(item) = item_segment(&path, "/api/items/", "/graph") {
+        api_item_graph(options, &item) // issue #1775
     } else if path == "/api/triggers" {
         api_triggers(options) // issue #131
     } else if path == "/api/corrupted_items" {
