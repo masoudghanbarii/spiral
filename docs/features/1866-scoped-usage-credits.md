@@ -1,6 +1,6 @@
 ---
 issue: 1866
-pr: 0
+pr: 2102
 area: core
 status: shipped
 date: 2026-12-21
