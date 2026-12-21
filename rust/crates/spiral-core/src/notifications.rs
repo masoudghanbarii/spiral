@@ -128,8 +128,7 @@ mod tests {
 
     #[test]
     fn fallback_notifier_formats_events() {
-        let log_path = std::env::temp_dir().join("test-notifications.log");
-        let notifier = FallbackNotifier::new(log_path.clone());
+        let notifier = FallbackNotifier::new(std::path::PathBuf::from("/tmp/test.log"));
         
         let event = AttentionEvent::VerificationFailure {
             work_item_id: "test-456".to_string(),
@@ -141,7 +140,5 @@ mod tests {
         let formatted = notifier.format_event(&event);
         assert!(formatted.contains("VerificationFailure"));
         assert!(formatted.contains("test-456"));
-        
-        let _ = std::fs::remove_file(&log_path);
     }
 }
