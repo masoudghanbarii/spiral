@@ -77,6 +77,7 @@ pub mod model_discovery;
 pub mod model_fallback;
 pub mod model_resolver;
 pub mod notifications;
+pub mod notify;
 pub mod observability;
 pub mod owners;
 pub mod permissions;
