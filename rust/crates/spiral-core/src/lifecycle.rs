@@ -673,6 +673,13 @@ fn new_run(entry: &Value) -> Value {
     r.insert("in_flight".into(), Value::Bool(false));
     r.insert("flagged".into(), nul.clone());
     r.insert("elapsed_s".into(), nul);
+    // The fetch tool's requested URLs (issue #1965): the sanitised URLs
+    // extracted from the run's fetch tool calls. Empty array when no
+    // fetch calls occurred or the run predates the enrichment.
+    r.insert(
+        "requested_urls".into(),
+        entry.get("requested_urls").cloned().unwrap_or(Value::Array(vec![])),
+    );
     Value::Object(r)
 }
 
@@ -887,6 +894,12 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
         Value::String("finished_without_started".into()),
     );
     r.insert("elapsed_s".into(), nul);
+    // The fetch tool's requested URLs (issue #1965): an orphan finish
+    // carries the same enrichment as a normal run.
+    r.insert(
+        "requested_urls".into(),
+        entry.get("requested_urls").cloned().unwrap_or(Value::Array(vec![])),
+    );
     Value::Object(r)
 }
 
@@ -1493,6 +1506,12 @@ fn ledger_only_run(row: &Value) -> Value {
     r.insert("in_flight".into(), Value::Bool(false));
     r.insert("flagged".into(), Value::String("ledger_only".into()));
     r.insert("elapsed_s".into(), nul);
+    // The fetch tool's requested URLs (issue #1965): a ledger-only run
+    // carries the same enrichment as any other run.
+    r.insert(
+        "requested_urls".into(),
+        row.get("requested_urls").cloned().unwrap_or(Value::Array(vec![])),
+    );
     Value::Object(r)
 }
 

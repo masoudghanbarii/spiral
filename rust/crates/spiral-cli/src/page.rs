@@ -116,6 +116,10 @@ if(r.finished_iso)parts.push('<b>finished</b> '+shortIso(r.finished_iso)+' '+fmt
  +(r.effort&&r.advisor?' ':'')+(r.advisor?'advisor '+esc(r.advisor):'')+'</span>':''));
 const models=(r.models||[]).join(' → ');
 if(models)parts.push('<span class="dim">chain '+esc(models)+'</span>');
+// The fetch tool's requested URLs (issue #1965): distinct from response
+// URLs — these are the URLs the agent asked to fetch, shown as pills.
+const fetchUrls=(r.requested_urls||[]);
+if(fetchUrls.length)parts.push('<span class="dim">fetch '+fetchUrls.length+' URL'+(fetchUrls.length>1?'s':'')+'</span>');
 if(!parts.length)parts.push('<span class="dim">(no timeline)</span>');
 return parts.join(' → ');}
 // The display label (issue #117): a custom automation's own name when
