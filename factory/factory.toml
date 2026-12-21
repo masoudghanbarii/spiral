@@ -979,10 +979,13 @@ since = "2026-12-21T08:18:50Z"
 # ledger-merge preservation paths).
 # Ratchet (#1923): panicking_calls 5736 -> 5737 for the native stream client
 # unit tests (assertions on session lifecycle and liveness baselines).
+# Ratchet (#1921): panicking_calls 5737 -> 5751 for the clear-aware patch-merge
+# regression tests (6 tests covering omitted-vs-cleared semantics, dependency
+# invalidation, full-closure traversal, and clear-then-set behavior).
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5737
-since = "2026-12-21T10:45:00Z"
+limit = 5751
+since = "2026-12-21T11:20:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

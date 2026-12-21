@@ -116,7 +116,10 @@ pub fn depends_on(field: &str) -> &'static [&'static str] {
 /// on the given field.
 ///
 /// When `field` is cleared, all fields in the returned set are invalidated.
-pub fn dependents_of(field: &str, deps: &BTreeMap<FieldName, Vec<FieldName>>) -> HashSet<FieldName> {
+pub fn dependents_of(
+    field: &str,
+    deps: &BTreeMap<FieldName, Vec<FieldName>>,
+) -> HashSet<FieldName> {
     let mut result = HashSet::new();
     let mut to_visit = vec![field.to_string()];
 
@@ -178,10 +181,7 @@ fn recompute(derived: &str, fields: &ViewFields) -> Option<Value> {
 ///
 /// The key invariant: clearing a field invalidates **all** transitively-
 /// dependent fields, not just immediate ones. This prevents stale chains.
-pub fn apply_patch(
-    fields: &ViewFields,
-    patch: &Map<String, Value>,
-) -> (ViewFields, Vec<Change>) {
+pub fn apply_patch(fields: &ViewFields, patch: &Map<String, Value>) -> (ViewFields, Vec<Change>) {
     let deps = dependencies();
     let mut new_fields = fields.clone();
     let mut changes = Vec::new();
@@ -250,8 +250,14 @@ mod tests {
     /// Helper: create a view with initial values.
     fn view_with(command: &str, payload: &str) -> ViewFields {
         let mut fields = ViewFields::new();
-        fields.insert("command".to_string(), Some(Value::String(command.to_string())));
-        fields.insert("tool_call_payload".to_string(), Some(Value::String(payload.to_string())));
+        fields.insert(
+            "command".to_string(),
+            Some(Value::String(command.to_string())),
+        );
+        fields.insert(
+            "tool_call_payload".to_string(),
+            Some(Value::String(payload.to_string())),
+        );
         // Derived fields start as None until computed.
         fields.insert("command_summary".to_string(), None);
         fields.insert("detail_line".to_string(), None);
@@ -277,20 +283,32 @@ mod tests {
         let fields = view_with("ls -la", r#"{"id": "123"}"#);
 
         // First, set the command to trigger derivation.
-        let patch = serde_json::json!({"command": "pwd"}).as_object().unwrap().clone();
+        let patch = serde_json::json!({"command": "pwd"})
+            .as_object()
+            .unwrap()
+            .clone();
         let (fields1, changes1) = apply_patch(&fields, &patch);
 
         // The command was set, so command_summary should be derived.
-        assert!(changes1.iter().any(|c| matches!(c, Change::Derived(name, _) if name == "command_summary")));
+        assert!(changes1
+            .iter()
+            .any(|c| matches!(c, Change::Derived(name, _) if name == "command_summary")));
         assert!(fields1.get("command_summary").unwrap().is_some());
 
         // Now clear the command.
-        let patch2 = serde_json::json!({"command": null}).as_object().unwrap().clone();
+        let patch2 = serde_json::json!({"command": null})
+            .as_object()
+            .unwrap()
+            .clone();
         let (fields2, changes2) = apply_patch(&fields1, &patch2);
 
         // The command was cleared, and command_summary should be invalidated.
-        assert!(changes2.iter().any(|c| matches!(c, Change::Cleared(name) if name == "command")));
-        assert!(changes2.iter().any(|c| matches!(c, Change::Invalidated(name) if name == "command_summary")));
+        assert!(changes2
+            .iter()
+            .any(|c| matches!(c, Change::Cleared(name) if name == "command")));
+        assert!(changes2
+            .iter()
+            .any(|c| matches!(c, Change::Invalidated(name) if name == "command_summary")));
         assert!(fields2.get("command_summary").unwrap().is_none());
     }
 
@@ -308,7 +326,9 @@ mod tests {
 
         let (fields2, changes) = apply_patch(&fields, &patch);
 
-        assert!(changes.iter().any(|c| matches!(c, Change::Cleared(name) if name == "tool_call_payload")));
+        assert!(changes
+            .iter()
+            .any(|c| matches!(c, Change::Cleared(name) if name == "tool_call_payload")));
         // Both dependents should be invalidated (if they had values).
         // Since they start as None, we won't see Invalidated changes, but they should remain None.
         assert!(fields2.get("detail_line").unwrap().is_none());
@@ -321,16 +341,25 @@ mod tests {
         let fields = view_with("ls -la", r#"{"id": "123"}"#);
 
         // Clear the command.
-        let patch1 = serde_json::json!({"command": null}).as_object().unwrap().clone();
+        let patch1 = serde_json::json!({"command": null})
+            .as_object()
+            .unwrap()
+            .clone();
         let (fields1, _) = apply_patch(&fields, &patch1);
         assert!(fields1.get("command").unwrap().is_none());
 
         // Set a new command.
-        let patch2 = serde_json::json!({"command": "pwd"}).as_object().unwrap().clone();
+        let patch2 = serde_json::json!({"command": "pwd"})
+            .as_object()
+            .unwrap()
+            .clone();
         let (_fields2, changes) = apply_patch(&fields1, &patch2);
 
         // The command_summary should be derived from "pwd", not "ls -la".
-        if let Some(Change::Derived(_, Value::String(summary))) = changes.iter().find(|c| matches!(c, Change::Derived(name, _) if name == "command_summary")) {
+        if let Some(Change::Derived(_, Value::String(summary))) = changes
+            .iter()
+            .find(|c| matches!(c, Change::Derived(name, _) if name == "command_summary"))
+        {
             assert!(summary.contains("pwd"));
             assert!(!summary.contains("ls -la"));
         } else {
@@ -365,12 +394,17 @@ mod tests {
         // apply_patch is the canonical entry point.
 
         let fields = ViewFields::new();
-        let patch = serde_json::json!({"command": "ls"}).as_object().unwrap().clone();
+        let patch = serde_json::json!({"command": "ls"})
+            .as_object()
+            .unwrap()
+            .clone();
         let (new_fields, changes) = apply_patch(&fields, &patch);
 
         // The merge layer computed command_summary from command.
-        assert!(new_fields.get("command_summary").is_some());
-        assert!(changes.iter().any(|c| matches!(c, Change::Set(name, _) if name == "command")));
+        assert!(new_fields.contains_key("command_summary"));
+        assert!(changes
+            .iter()
+            .any(|c| matches!(c, Change::Set(name, _) if name == "command")));
     }
 
     /// Test: dependency map covers every derived field.
@@ -382,12 +416,7 @@ mod tests {
         for (derived, sources) in &deps {
             // For each derived field, verify that depends_on returns its sources.
             let expected = depends_on(derived);
-            assert_eq!(
-                sources,
-                expected,
-                "Dependency map mismatch for {}",
-                derived
-            );
+            assert_eq!(sources, expected, "Dependency map mismatch for {}", derived);
 
             // Verify that clearing any source invalidates the derived field.
             for source in sources {
@@ -410,7 +439,9 @@ mod tests {
                     derived
                 );
                 assert!(
-                    changes.iter().any(|c| matches!(c, Change::Invalidated(name) if name == derived)),
+                    changes
+                        .iter()
+                        .any(|c| matches!(c, Change::Invalidated(name) if name == derived)),
                     "No Invalidated change recorded for {} when clearing {}",
                     derived,
                     source
