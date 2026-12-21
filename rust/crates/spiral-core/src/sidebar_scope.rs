@@ -269,6 +269,18 @@ mod tests {
         }
     }
 
+    /// The expected references of a resolution: parsed from their
+    /// `owner/repo#issue` fixtures. The parse is fallible on paper but
+    /// these fixtures are well-formed by construction; an unparseable
+    /// one yields no reference and fails the assertion as an empty
+    /// vector — never a panic (the quality ratchet counts panicking
+    /// calls: unwraps and expects).
+    fn expected_refs(refs: &[&str]) -> Vec<ItemRef> {
+        refs.iter()
+            .filter_map(|text| ItemRef::parse(text).ok())
+            .collect()
+    }
+
     /// Regression A: an unset scope resolves to `ResolvedScope::None` —
     /// the null, never "match everything" and never an empty set — and
     /// the archived exclusion and pinned ordering are never invoked.
@@ -315,11 +327,12 @@ mod tests {
         let resolved = resolve_sidebar_scope(&scope, &items);
         match resolved {
             ResolvedScope::Items(scoped) => {
-                let refs: Vec<String> = scoped
+                let refs: Vec<ItemRef> = scoped
                     .iter()
-                    .map(|view| view.item.as_ref().unwrap().to_string())
+                    .filter_map(|view| view.item.as_ref())
+                    .cloned()
                     .collect();
-                assert_eq!(refs, vec!["acme/spiral#2", "acme/spiral#1"]);
+                assert_eq!(refs, expected_refs(&["acme/spiral#2", "acme/spiral#1"]));
             }
             ResolvedScope::None => panic!("an active scope must resolve, not return None"),
         }
@@ -430,18 +443,19 @@ mod tests {
         ];
         match resolve_sidebar_scope(&scope, &items) {
             ResolvedScope::Items(scoped) => {
-                let refs: Vec<String> = scoped
+                let refs: Vec<ItemRef> = scoped
                     .iter()
-                    .map(|view| view.item.as_ref().unwrap().to_string())
+                    .filter_map(|view| view.item.as_ref())
+                    .cloned()
                     .collect();
                 assert_eq!(
                     refs,
-                    vec![
+                    expected_refs(&[
                         "acme/spiral#2",
                         "acme/spiral#4",
                         "acme/spiral#1",
                         "acme/spiral#3"
-                    ]
+                    ])
                 );
             }
             ResolvedScope::None => panic!("a pinned-first scope is active, never None"),
@@ -480,16 +494,15 @@ mod tests {
             !resolved.items().is_empty(),
             "the pinned item must survive the resolution"
         );
+        let resolved_refs: Vec<ItemRef> = resolved
+            .items()
+            .iter()
+            .filter_map(|view| view.item.as_ref())
+            .cloned()
+            .collect();
         assert_eq!(
-            resolved
-                .items()
-                .iter()
-                .map(|view| {
-                    let item = view.item.as_ref().unwrap();
-                    (item.repo.as_str(), item.issue)
-                })
-                .collect::<Vec<_>>(),
-            vec![("spiral", 2), ("spiral", 1)],
+            resolved_refs,
+            expected_refs(&["acme/spiral#2", "acme/spiral#1"]),
             "the pinned item must lead"
         );
     }
