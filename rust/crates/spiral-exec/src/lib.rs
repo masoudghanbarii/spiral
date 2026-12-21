@@ -28,6 +28,11 @@ pub mod model_discovery;
 pub mod pipeline_runner;
 pub mod prober;
 pub mod recovery;
+/// Run resource isolation and lifecycle management (issue #159):
+/// process-group isolation, incremental usage reporting via heartbeat
+/// spans, and full process-tree cancellation on signal with verified
+/// teardown before the execution slot is released.
+pub mod run_resource_manager;
 pub mod review_refresh;
 pub mod rotation;
 pub mod runner;
