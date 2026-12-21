@@ -11,14 +11,13 @@ use serde_json::{json, Value};
 pub fn api_run_activity(item_text: &str, _query: &str) -> Vec<u8> {
     let json_response = |code: u16, value: Value| {
         let body = value.to_string();
-        let mut response = format!(
+        format!(
             "HTTP/1.1 {} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
             code,
             body.len(),
             body
         )
-        .into_bytes();
-        response
+        .into_bytes()
     };
 
     // For now, return a stub response. The actual implementation will
