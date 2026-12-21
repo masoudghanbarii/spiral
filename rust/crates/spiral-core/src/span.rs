@@ -232,6 +232,13 @@ pub struct Span {
     /// rewrite. Empty (and not serialized) on every record this build
     /// wrote: the field is the forward-compatibility gate, not an
     /// extension point for request bodies (those ride `attrs`).
+    /// The acting principal (user identity) that produced this span
+    /// (issue #1818). `None` for spans predating the field; those read
+    /// as unattributed. When present, this is the stable, immutable
+    /// identity of the human or service that drove the run — never a
+    /// mutable display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<String>,
     #[serde(default, flatten, skip_serializing_if = "Map::is_empty")]
     pub extensions: Map<String, serde_json::Value>,
 }
@@ -318,6 +325,7 @@ impl Span {
             created_by_run: None,
             created_by_automation: None,
             run_context: None,
+            principal: None,
             extensions: Map::new(),
         }
     }

@@ -1973,3 +1973,53 @@ fn result_delivery_fields_absent_by_default_and_old_cards_round_trip() {
     assert_eq!(old.wake_fold_count, 0);
     assert_eq!(old.digest_count, 0);
 }
+
+// ── per-user principal attribution (issue #1818) ───────────────────────────
+
+/// Two runs by two different principals; scorecards carry the correct
+/// principal for each run.
+#[test]
+fn scorecard_principal_attribution() {
+    let spans = vec![
+        sp_with_principal("2026-12-10T09:00:00Z", "run_started", Some(1), json!({}), Some("alice")),
+        sp_with_principal("2026-12-10T09:30:00Z", "run_finished", Some(1), json!({"status": "success"}), Some("alice")),
+        sp_with_principal("2026-12-10T10:00:00Z", "run_started", Some(2), json!({}), Some("bob")),
+        sp_with_principal("2026-12-10T10:30:00Z", "run_finished", Some(2), json!({"status": "success"}), Some("bob")),
+    ];
+
+    let cards = scorecards(&spans);
+    assert_eq!(cards.len(), 2);
+
+    let alice_card = cards.iter().find(|c| c.run == 1).expect("alice run");
+    let bob_card = cards.iter().find(|c| c.run == 2).expect("bob run");
+
+    assert_eq!(alice_card.principal.as_deref(), Some("alice"));
+    assert_eq!(bob_card.principal.as_deref(), Some("bob"));
+}
+
+/// A run without a principal field produces a scorecard with
+/// `principal: None`.
+#[test]
+fn scorecard_no_principal() {
+    let spans = vec![
+        sp("2026-12-10T09:00:00Z", "run_started", Some(1), json!({})),
+        sp("2026-12-10T09:30:00Z", "run_finished", Some(1), json!({"status": "success"})),
+    ];
+
+    let cards = scorecards(&spans);
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].principal.is_none());
+}
+
+/// Helper: a span with an explicit principal.
+fn sp_with_principal(
+    ts: &str,
+    kind: &str,
+    run: Option<u64>,
+    attrs: serde_json::Value,
+    principal: Option<&str>,
+) -> Span {
+    let mut span = sp(ts, kind, run, attrs);
+    span.principal = principal.map(str::to_string);
+    span
+}

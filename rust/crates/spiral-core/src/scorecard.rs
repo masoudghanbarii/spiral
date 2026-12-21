@@ -370,6 +370,11 @@ pub struct Scorecard {
     /// field deserialize as 0 — the pre-#1966 shape, never a count.
     #[serde(default)]
     pub digest_count: usize,
+    /// The acting principal (user identity) of the run (issue #1818):
+    /// the `principal` field of the run's `run_started` span. `None`
+    /// for runs predating the principal field or for unattributed runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<String>,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -447,6 +452,11 @@ pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
         })
         .map(|mut card| {
             card.source_identity = crate::attribution::first_in(spans).source_identity;
+            // Capture the principal from the run_started span (issue #1818).
+            let start_span = spans.iter().find(|s| s.kind == "run_started" && s.run == Some(card.run));
+            if let Some(start) = start_span {
+                card.principal = start.principal.clone();
+            }
             card
         })
         .collect()
@@ -519,6 +529,7 @@ fn score_run(
         delivered_payload_bytes: 0,
         wake_fold_count: 0,
         digest_count: 0,
+        principal: None,
     };
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
