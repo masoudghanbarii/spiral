@@ -1,7 +1,7 @@
 ---
 issue: 1965
 pr: 2096
-area: cli
+area: ui
 status: shipped
 date: 2026-12-21
 ---
