@@ -492,7 +492,7 @@ mod tests {
             "sender": {"login": "ci-bot", "id": 42, "type": "Bot"},
         })
         .to_string();
-        let span = match daemon_line_to_span(&line, "test") {
+        let span = match daemon_line_to_span(&line, "test", None) {
             Ok(Some(span)) => span,
             _ => panic!("the record must become a span"),
         };
@@ -527,7 +527,7 @@ mod tests {
             "action": "closed"
         })
         .to_string();
-        let span = daemon_line_to_span(&line, "test")
+        let span = daemon_line_to_span(&line, "test", None)
             .expect("parses")
             .expect("becomes a span");
         assert_eq!(span.kind, "issue_closed");
@@ -550,7 +550,7 @@ mod tests {
             "action": "created"
         })
         .to_string();
-        let span = daemon_line_to_span(&line, "test")
+        let span = daemon_line_to_span(&line, "test", None)
             .expect("parses")
             .expect("becomes a span");
         assert_eq!(span.kind, "queued");
@@ -573,7 +573,7 @@ mod tests {
             "issue_user": "someone"
         })
         .to_string();
-        let span = daemon_line_to_span(&line, "test")
+        let span = daemon_line_to_span(&line, "test", None)
             .expect("parses")
             .expect("becomes a span");
         assert_eq!(span.source_identity.as_deref(), Some("github-bot-42"));
@@ -602,7 +602,7 @@ mod tests {
             "action": "created"
         })
         .to_string();
-        let span = daemon_line_to_span(&line, "test")
+        let span = daemon_line_to_span(&line, "test", None)
             .expect("parses")
             .expect("becomes a span");
         assert!(span.source_identity.is_none());
@@ -629,7 +629,7 @@ mod tests {
             "repo": "masoudghanbarii/NyxProtocol",
             "issue": 50
         });
-        let span = ledger_run_to_span(&default_row, "test").expect("a row becomes a span");
+        let span = ledger_run_to_span(&default_row, "test", None).expect("a row becomes a span");
         assert_eq!(span.cost_scope.as_deref(), Some("workspace"));
 
         let item_scoped = json!({
@@ -640,7 +640,7 @@ mod tests {
             "issue": 50,
             "cost_scope": "item"
         });
-        let span = ledger_run_to_span(&item_scoped, "test").expect("a row becomes a span");
+        let span = ledger_run_to_span(&item_scoped, "test", None).expect("a row becomes a span");
         assert_eq!(
             span.cost_scope.as_deref(),
             Some("item"),
@@ -673,7 +673,7 @@ mod tests {
             }
         })
         .to_string();
-        let span = daemon_line_to_span(&line, "test")
+        let span = daemon_line_to_span(&line, "test", None)
             .expect("parses")
             .expect("becomes a span");
 
@@ -716,7 +716,7 @@ mod tests {
             }
         })
         .to_string();
-        let span = daemon_line_to_span(&line, "test")
+        let span = daemon_line_to_span(&line, "test", None)
             .expect("parses")
             .expect("becomes a span");
 
