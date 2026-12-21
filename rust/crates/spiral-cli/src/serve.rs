@@ -3119,7 +3119,7 @@ fn credits_payload(home: &std::path::Path, _query: &str) -> Value {
     let mut window_views = Vec::new();
     let mut assumptions = Vec::new();
 
-    for window in &factory.usage_windows.windows {
+    for window in &factory.usage_windows {
         let view = build_window_view(&entry.credits, &window.id);
         window_views.push(serde_json::json!({
             "window_id": window.id,
@@ -3139,7 +3139,7 @@ fn credits_payload(home: &std::path::Path, _query: &str) -> Value {
         match &credit.scope {
             CreditScope::Window(window_id) => {
                 // Check if the window ID is recognized.
-                let known = factory.usage_windows.window_ids().contains(window_id);
+                let known = factory.usage_windows.iter().any(|w| w.id == *window_id);
                 if !known {
                     assumptions.push(serde_json::json!({
                         "credit_id": credit.id,
@@ -3157,7 +3157,7 @@ fn credits_payload(home: &std::path::Path, _query: &str) -> Value {
 
     serde_json::json!({
         "credits": entry.credits,
-        "windows": factory.usage_windows.windows,
+        "windows": factory.usage_windows,
         "account_view": {
             "active_count": account_view.aggregate.active_count,
             "expired_count": account_view.aggregate.expired_count,

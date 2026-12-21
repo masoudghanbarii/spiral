@@ -859,7 +859,7 @@ fn build_runner_wiring<'a>(
         // The factory's declared usage windows (issue #1866): the
         // window IDs credits may be scoped to. Empty means all credits
         // are all-scope by default.
-        usage_windows: factory.usage_windows.window_ids(),
+        usage_windows: factory.usage_windows.iter().map(|w| w.id.clone()).collect(),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();

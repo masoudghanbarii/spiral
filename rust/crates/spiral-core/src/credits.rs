@@ -472,6 +472,7 @@ mod tests {
             source: "test".to_string(),
             state: CreditState::Active,
             redeemed_by: None,
+            scope: CreditScope::All,
         }
     }
 
@@ -549,7 +550,7 @@ mod tests {
         let credit = make_credit("test", "2024-12-01T00:00:00Z");
         let now = "2024-06-01T12:00:00Z";
 
-        let result = redeem_credit(&credit, 42, now);
+        let result = redeem_credit(&credit, 42, now, None);
         assert!(result.is_ok());
 
         let redeemed = result.unwrap();
@@ -562,7 +563,7 @@ mod tests {
         let credit = make_credit("test", "2024-01-01T00:00:00Z");
         let now = "2024-06-01T12:00:00Z";
 
-        let result = redeem_credit(&credit, 42, now);
+        let result = redeem_credit(&credit, 42, now, None);
         assert!(result.is_err());
 
         match result {

@@ -1437,11 +1437,11 @@ pub struct Factory {
     pub modes: Modes,
     pub promotion: Promotion,
     pub budgets: Budgets,
-    /// The `[usage_windows]` table (issue #1866): the usage-window definitions
+    /// The `[[usage_windows]]` array (issue #1866): the usage-window definitions
     /// that usage credits may be scoped to. Absent means no windows are declared —
     /// all credits are all-scope by default, so an existing factory needs no edit.
-    #[serde(default, skip_serializing_if = "UsageWindows::is_absent")]
-    pub usage_windows: UsageWindows,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_windows: Vec<UsageWindow>,
     pub models: Models,
     pub release: Release,
     pub watch: Watch,
@@ -2860,9 +2860,9 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // The [[usage_windows]] array (issue #1866): every window's id is
     // non-empty, unique across the array, and the reset cadence is
     // recognized. The absent array has nothing to check here.
-    if !factory.usage_windows.is_absent() {
+    if !factory.usage_windows.is_empty() {
         let mut seen_ids = std::collections::BTreeSet::new();
-        for (idx, window) in factory.usage_windows.windows.iter().enumerate() {
+        for (idx, window) in factory.usage_windows.iter().enumerate() {
             if window.id.trim().is_empty() {
                 errors.push(format!(
                     "factory.toml: usage_windows[{idx}].id is empty — window ids must be \
