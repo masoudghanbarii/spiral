@@ -100,6 +100,26 @@ check_cargo_check() { ( cd rust && cargo check --workspace --all-targets ); }
 check_clippy() { ( cd rust && cargo clippy --workspace --all-targets -- -D warnings ); }
 check_tests() { ( cd rust && cargo test --workspace ); }
 
+have_gpui() { [ -f rust/crates/spiral-gpui/Cargo.toml ]; }
+check_tokens() {
+  python3 scripts/gen_tokens.py --check || return 1
+  python3 scripts/gen_tokens.py --audit-hex || return 1
+  ( cd rust/crates/spiral-gpui && cargo fmt --all --check )
+}
+check_gpui() { ( cd rust/crates/spiral-gpui && cargo check --all-targets ); }
+check_gpui_clippy() { ( cd rust/crates/spiral-gpui && cargo clippy --all-targets -- -D warnings ); }
+check_gpui_tests() { ( cd rust/crates/spiral-gpui && cargo test ); }
+check_gpui_lockfile() {
+  [ -f rust/crates/spiral-gpui/Cargo.lock ] || {
+    echo "rust/crates/spiral-gpui/Cargo.lock is not committed."
+    return 1
+  }
+  git ls-files --error-unmatch rust/crates/spiral-gpui/Cargo.lock >/dev/null 2>&1 || {
+    echo "rust/crates/spiral-gpui/Cargo.lock is not committed."
+    return 1
+  }
+}
+
 check_factory_cli() { ( cd rust && cargo run --quiet -p spiral-cli -- factory check --root .. ); }
 
 check_lockfile() {
@@ -151,6 +171,10 @@ run_fast() {
     if command -v cargo >/dev/null 2>&1; then
       step "cargo fmt" check_fmt
       step "cargo check" check_cargo_check
+      if have_gpui; then
+        step "design tokens" check_tokens
+        step "gpui check" check_gpui
+      fi
     fi
   else
     echo "No rust/Cargo.toml in this tree. Skipping Rust checks."
@@ -163,6 +187,11 @@ run_full() {
     step "cargo clippy" check_clippy
     step "cargo test" check_tests
     step "lockfile committed and current" check_lockfile
+    if have_gpui; then
+      step "gpui clippy" check_gpui_clippy
+      step "gpui tests" check_gpui_tests
+      step "gpui lockfile" check_gpui_lockfile
+    fi
     if [ -f rust/crates/spiral-core/src/factory.rs ]; then
       step "factory definition check" check_factory_cli
     fi

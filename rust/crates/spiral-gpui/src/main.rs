@@ -14,18 +14,11 @@ use spiral_core::app::fleet;
 use spiral_core::span::ItemRef;
 use spiral_core::state::{ItemState, ItemView};
 
-// Token values from docs/design/kite/tokens/tokens.md. Phase 1 replaces these
-// with generated constants in `theme.rs`; a raw hex outside the theme module
-// fails the CI hex audit.
-const GROUND: u32 = 0x09090B;
-const SURFACE1: u32 = 0x0F0F12;
-const SURFACE2: u32 = 0x16161A;
-const BORDER: u32 = 0x2A2A31;
-const TEXT: u32 = 0xF4F1EA;
-const TEXT_SOFT: u32 = 0xA8A59C;
-const TEXT_MUTED: u32 = 0x8A877E;
-const GOLD: u32 = 0xFFC21A;
-const ON_GOLD: u32 = 0x1A1200;
+mod theme;
+
+use theme::{
+    BORDER, ERROR, GOLD400, GROUND, SUCCESS, SURFACE1, SURFACE2, TEXT, TEXT_MUTED, TEXT_SOFT,
+};
 
 struct Shell {
     tabs: Vec<SharedString>,
@@ -67,9 +60,9 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .gap_2()
-                    .child(div().size(px(12.0)).rounded_full().bg(rgb(0xF87171)))
-                    .child(div().size(px(12.0)).rounded_full().bg(rgb(GOLD)))
-                    .child(div().size(px(12.0)).rounded_full().bg(rgb(0x4ADE80))),
+                    .child(div().size(px(12.0)).rounded_full().bg(rgb(ERROR)))
+                    .child(div().size(px(12.0)).rounded_full().bg(rgb(GOLD400)))
+                    .child(div().size(px(12.0)).rounded_full().bg(rgb(SUCCESS))),
             )
             .child(
                 div()
@@ -107,7 +100,7 @@ impl Shell {
             .child(
                 div()
                     .text_size(px(12.0))
-                    .text_color(rgb(0x4ADE80))
+                    .text_color(rgb(SUCCESS))
                     .child("● stream healthy"),
             )
     }
@@ -143,7 +136,7 @@ impl Shell {
                 .bg(rgb(if active { SURFACE2 } else { SURFACE1 }));
             if active {
                 // The one gold element in this view: the selected tab's edge.
-                card = card.border_l(px(3.0)).border_color(rgb(GOLD));
+                card = card.border_l(px(3.0)).border_color(rgb(GOLD400));
             }
             card = card.child(
                 div()
@@ -195,9 +188,9 @@ impl Shell {
         };
         // Status is glyph + label; only the building glyph is gold.
         let glyph_color = if matches!(view.state, Some(ItemState::Building)) {
-            GOLD
+            GOLD400
         } else if matches!(view.state, Some(ItemState::Merged | ItemState::Released)) {
-            0x4ADE80
+            SUCCESS
         } else {
             TEXT_MUTED
         };
