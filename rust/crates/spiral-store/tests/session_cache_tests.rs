@@ -103,23 +103,11 @@ fn a_fold_made_under_an_old_generation_is_not_served() {
     // The fold finishes and tries to install — but the fold was made
     // under generation 0 and the session is at 1: the stale fold is
     // discarded, never installed.
-    assert!(!cache.insert(
-        "session-a",
-        "v1",
-        "1",
-        0,
-        view("1", "queued")
-    ));
+    assert!(!cache.insert("session-a", "v1", "1", 0, view("1", "queued")));
     // The cache holds nothing for the session; the next lookup misses.
     assert!(cache.get("session-a", "v1", "1").is_none());
     // The fresh fold under the new generation installs and is served.
-    assert!(cache.insert(
-        "session-a",
-        "v1",
-        "1",
-        1,
-        view("1", "run_started")
-    ));
+    assert!(cache.insert("session-a", "v1", "1", 1, view("1", "run_started")));
     let served = cache.get("session-a", "v1", "1").unwrap();
     assert_eq!(served.state, Some(ItemState::Building));
 }

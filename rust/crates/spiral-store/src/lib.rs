@@ -31,11 +31,6 @@ pub mod pipeline_store;
 pub mod plugin_catalog;
 pub mod profile_store;
 pub mod provenance;
-/// The session-scoped fold cache (issue #1777): lookups keyed by
-/// `(session id, factory version)`, per-session generation counters,
-/// narrow invalidation, a settled-session reaper, and per-session
-/// hit/miss counters for the JSON metrics surface.
-pub mod session_cache;
 pub mod regressions;
 pub mod retry_store;
 /// The versioned run journal (issue #2031): capability declaration,
@@ -46,6 +41,11 @@ pub mod run_logs;
 /// The workflow output persistence for finished runs (issue #2033): the
 /// top-level output value captured at terminal states, not a step record.
 pub mod run_results;
+/// The session-scoped fold cache (issue #1777): lookups keyed by
+/// `(session id, factory version)`, per-session generation counters,
+/// narrow invalidation, a settled-session reaper, and per-session
+/// hit/miss counters for the JSON metrics surface.
+pub mod session_cache;
 pub mod setup_store;
 pub mod stage_actions;
 pub mod stage_history;

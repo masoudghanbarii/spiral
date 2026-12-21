@@ -44,8 +44,11 @@ struct Entry {
 }
 
 /// What one [`SessionCache::get`] found: the cached view, or the miss.
+/// The view is boxed: [`ItemView`] is a 900-plus-byte struct and the
+/// clippy `large_enum_variant` lint pins the whole enum at that size
+/// otherwise.
 enum Found {
-    Hit(ItemView),
+    Hit(Box<ItemView>),
     Miss,
 }
 
@@ -169,9 +172,7 @@ impl SessionCache {
     pub fn invalidate_session(&self, session: &str) {
         let mut inner = self.lock();
         *inner.generations.entry(session.to_string()).or_default() += 1;
-        inner
-            .entries
-            .retain(|(s, _), _| s != session);
+        inner.entries.retain(|(s, _), _| s != session);
     }
 
     /// The reaper (issue #1777): evict the entries of sessions the
@@ -232,14 +233,14 @@ impl SessionCache {
                     }
                     Found::Miss
                 }
-                Some(entry) => Found::Hit(entry.view.clone()),
+                Some(entry) => Found::Hit(Box::new(entry.view.clone())),
             }
         };
         let mut inner = self.lock();
         match found {
             Found::Hit(view) => {
                 *inner.hits.entry(session.to_string()).or_default() += 1;
-                Some(view)
+                Some(*view)
             }
             Found::Miss => {
                 *inner.misses.entry(session.to_string()).or_default() += 1;
