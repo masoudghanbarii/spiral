@@ -1,0 +1,23 @@
+[package]
+name = "spiral-gpui"
+version = "1.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "The Spiral desktop shell, built with GPUI (ADR-0002, SPR-2584 spike)"
+
+# ADR-0002: during coexistence with the egui shell this crate is its own
+# workspace. egui 0.38 (epaint -> unicode-properties ^0.1.5) and gpui 0.3.0
+# (gpui_platform_web -> =0.1.3) cannot resolve in one lockfile. It joins
+# rust/Cargo.toml at the Phase 4 egui flip.
+[workspace]
+
+[[bin]]
+name = "spiral-gpui"
+path = "src/main.rs"
+
+[dependencies]
+spiral-core = { path = "../spiral-core" }
+spiral-store = { path = "../spiral-store" }
+# ADR-0002: the UI framework, pinned to one exact published version.
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
