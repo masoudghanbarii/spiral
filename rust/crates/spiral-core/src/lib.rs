@@ -133,6 +133,7 @@ pub mod stage_history;
 pub mod stage_pipeline;
 pub mod state;
 pub mod stdout_sanitizer;
+pub mod stream_client;
 pub mod stuck;
 pub mod subscription_runner;
 pub mod supersession;

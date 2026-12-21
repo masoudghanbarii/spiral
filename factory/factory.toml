@@ -977,10 +977,12 @@ since = "2026-12-21T08:18:50Z"
 # Ratchet (#1965): panicking_calls 5731 -> 5736 for the fetch-enrichment
 # lifecycle tests (4 new tests across new_run, orphan_finish, and
 # ledger-merge preservation paths).
+# Ratchet (#1923): panicking_calls 5736 -> 5737 for the native stream client
+# unit tests (assertions on session lifecycle and liveness baselines).
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5736
-since = "2026-12-21T09:30:00Z"
+limit = 5737
+since = "2026-12-21T10:45:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
