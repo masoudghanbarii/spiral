@@ -59,11 +59,19 @@ Add `spiral-gpui/` as the desktop shell. `spiral-app/` is marked *transitional
 means: `spiral-gpui` depends on the GPUI stack; `spiral-app` depends on the egui stack;
 no other crate depends on either.
 
+**Workspace split during coexistence.** `spiral-gpui` is its **own Cargo workspace**
+until the Phase 4 flip, with path dependencies on `spiral-core` and `spiral-store`; it
+joins `rust/Cargo.toml` when `spiral-app` is deleted. Reason: egui 0.38 (via epaint)
+requires `unicode-properties ^0.1.5`, while `gpui_platform 0.3.0` pulls
+`gpui_platform_web` (a wasm-target dependency) which pins `=0.1.3`. Cargo resolves all
+targets into one lockfile, so the two exact pins cannot coexist in one workspace even on
+macOS. CI runs the GPUI checks as a second cargo invocation.
+
 ### D13 — dependency policy
 
 | Crates | Allowed direct third-party dependencies |
 |---|---|
-| `spiral-gpui` | `gpui = "=0.3.0"`, `serde`, `serde_json`, `toml` |
+| `spiral-gpui` | `gpui = "=0.3.0"`, `gpui_platform = "=0.3.0"`, `serde`, `serde_json`, `toml` |
 | `spiral-app` (transitional) | `serde`, `serde_json`, `toml`, `eframe = "=0.38.0"`, `egui = "=0.38.0"`, dev-only `egui_kittest = "=0.38.0"` |
 | `spiral-core`, `spiral-store`, `spiral-exec`, `spiral-cli` | unchanged: `serde`, `serde_json`, `toml` |
 
@@ -75,7 +83,15 @@ amendment to this ADR.
 The supply-chain consequence is accepted deliberately: build time and dependency surface
 grow in the UI crate only, and the engine crates stay small and fast.
 
-## 4. Testing and the visual gate
+## 4. Build prerequisites
+
+- **Full Xcode is required on macOS.** GPUI's Apple backend compiles its Metal shaders in
+  a build script (`gpui_platform_apple`); Command Line Tools alone fail with
+  `xcrun: error: unable to find utility "metal"`. Every builder machine and CI runner
+  needs full Xcode (or its Metal Toolchain component) selected via `xcode-select`.
+- The workspace split above is reverted at the Phase 4 flip.
+
+## 5. Testing and the visual gate
 
 - Unit and headless behaviour tests use `gpui/test-support` (`HeadlessAppContext`).
 - CI renders the component gallery and each Tier 1 frame's implementation to PNG at
@@ -84,17 +100,17 @@ grow in the UI crate only, and the engine crates stay small and fast.
 - Every screen PR attaches the Kite `layer_render` of the named frame, the app screenshot
   at 1440×900, and the diff.
 
-## 5. Consequences
+## 6. Consequences
 
 - **Positive:** frame-exact implementation is possible; the visual gate is headless and
   enforceable; the spec, the kit and the gallery make deviations visible.
-- **Negative:** a larger dependency graph and a slower first build in `spiral-gpui`;
+- **Negative:** a larger dependency graph and a slower first build in `spiral-gpui`; full Xcode with the Metal toolchain becomes a build prerequisite for the app crate and CI;
   macOS/Metal is the primary path; the egui shell must be maintained (no new screens)
   until the Phase 4 flip; builders need the snapshot harness before Phase 1 can merge.
 - **Neutral:** GPUI is Apache-2.0 and compatible with the existing AGPL product / MIT
   crates split.
 
-## 6. Alternatives considered
+## 7. Alternatives considered
 
 - **Stay on egui.** Rejected: D15's own fidelity limit is the product requirement, and
   the spec's hairline/selection/focus anatomy is drawn against GPU text metrics.
@@ -104,7 +120,7 @@ grow in the UI crate only, and the engine crates stay small and fast.
 - **A git pin to Zed's gpui.** Rejected: no versioned contract, and the dependency policy
   requires exact published versions.
 
-## 7. Open questions
+## 8. Open questions
 
 - The first `gpui` build must be measured on the owner's machine; if build time is
   unacceptable, a separate build target or cached artifact can be introduced without
