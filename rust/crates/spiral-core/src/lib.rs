@@ -30,6 +30,7 @@ pub mod loop_guard;
 pub mod metrics;
 pub mod migrate;
 pub mod notify;
+pub mod notify;
 pub mod owners;
 pub mod provenance;
 pub mod quality;
