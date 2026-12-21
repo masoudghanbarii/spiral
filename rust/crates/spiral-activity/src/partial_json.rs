@@ -23,12 +23,11 @@ pub fn render_partial_json(input: &str) -> String {
 
     // Attempt to parse with depth tracking and tolerant failure
     let mut depth = 0;
-    let mut chars = trimmed.chars().peekable();
     let mut in_string = false;
     let mut escape_next = false;
     let mut result = String::new();
 
-    while let Some(ch) = chars.next() {
+    for ch in trimmed.chars() {
         // Depth guard
         if depth > MAX_DEPTH {
             result.push_str("… [max depth]");

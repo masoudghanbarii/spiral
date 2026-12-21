@@ -45,15 +45,26 @@ pub enum StreamEvent {
     /// Thinking content delta.
     ThinkingDelta { run_id: String, text: String },
     /// Tool call started.
-    ToolUseStart { run_id: String, call_id: String, tool_name: String },
+    ToolUseStart {
+        run_id: String,
+        call_id: String,
+        tool_name: String,
+    },
     /// Tool call argument delta (partial JSON fragment).
-    ToolArgumentDelta { run_id: String, call_id: String, fragment: String },
+    ToolArgumentDelta {
+        run_id: String,
+        call_id: String,
+        fragment: String,
+    },
     /// Tool call completed.
     ToolUseComplete { run_id: String, call_id: String },
     /// Stream ended or interrupted.
     StreamEnd { run_id: String },
     /// Unknown or unrecognized event (logged fallthrough).
-    Unknown { run_id: String, raw: serde_json::Value },
+    Unknown {
+        run_id: String,
+        raw: serde_json::Value,
+    },
 }
 
 /// The stream adapter.
@@ -84,15 +95,24 @@ impl StreamAdapter {
             }
             StreamEvent::ThinkingDelta { run_id: _, text } => {
                 // Thinking deltas go to a synthetic thinking item
-                self.model.start_item("thinking".to_string(), ItemType::Thinking);
+                self.model
+                    .start_item("thinking".to_string(), ItemType::Thinking);
                 self.model.append_to_item("thinking", &text);
                 true
             }
-            StreamEvent::ToolUseStart { run_id: _, call_id, tool_name: _ } => {
+            StreamEvent::ToolUseStart {
+                run_id: _,
+                call_id,
+                tool_name: _,
+            } => {
                 self.model.start_item(call_id, ItemType::ToolCall);
                 true
             }
-            StreamEvent::ToolArgumentDelta { run_id: _, call_id, fragment } => {
+            StreamEvent::ToolArgumentDelta {
+                run_id: _,
+                call_id,
+                fragment,
+            } => {
                 // Append to the tool call's content
                 let item = self.model.get_item(&call_id);
                 if let Some(item) = item {
@@ -157,11 +177,17 @@ mod tests {
 
     #[test]
     fn text_delta_only() {
-        let mut model = ActivityModel::new();
+        let model = ActivityModel::new();
         let mut adapter = StreamAdapter::new(model.clone(), AdapterConfig::default());
         let events = vec![
-            StreamEvent::TextDelta { run_id: "run1".to_string(), text: "hello".to_string() },
-            StreamEvent::TextDelta { run_id: "run1".to_string(), text: " world".to_string() },
+            StreamEvent::TextDelta {
+                run_id: "run1".to_string(),
+                text: "hello".to_string(),
+            },
+            StreamEvent::TextDelta {
+                run_id: "run1".to_string(),
+                text: " world".to_string(),
+            },
         ];
         adapter.process_events(events);
         assert!(adapter.model().get_item("text").is_some());
@@ -169,7 +195,7 @@ mod tests {
 
     #[test]
     fn tool_use_events_visible() {
-        let mut model = ActivityModel::new();
+        let model = ActivityModel::new();
         let mut adapter = StreamAdapter::new(model.clone(), AdapterConfig::default());
         let events = vec![
             StreamEvent::ToolUseStart {
@@ -191,7 +217,7 @@ mod tests {
 
     #[test]
     fn unknown_event_logged_fallthrough() {
-        let mut model = ActivityModel::new();
+        let model = ActivityModel::new();
         let mut adapter = StreamAdapter::new(model.clone(), AdapterConfig::default());
         let events = vec![StreamEvent::Unknown {
             run_id: "run1".to_string(),
@@ -206,7 +232,9 @@ mod tests {
         let mut model = ActivityModel::new();
         let mut adapter = StreamAdapter::new(model.clone(), AdapterConfig::default());
         model.start_item("call1".to_string(), ItemType::ToolCall);
-        let events = vec![StreamEvent::StreamEnd { run_id: "run1".to_string() }];
+        let events = vec![StreamEvent::StreamEnd {
+            run_id: "run1".to_string(),
+        }];
         adapter.process_events(events);
         assert!(!adapter.model().has_dangling());
     }

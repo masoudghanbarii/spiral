@@ -18,9 +18,9 @@
 //! - Capping per-argument-delta amplification (coalescing / truncation)
 //! - Tolerant partial-JSON parsing with bounded input size
 
+pub mod activity_model;
 pub mod adapter;
 pub mod partial_json;
-pub mod activity_model;
 
+pub use activity_model::{ActivityModel, ItemType, RunningItem};
 pub use adapter::StreamAdapter;
-pub use activity_model::{ActivityModel, RunningItem, ItemType};
