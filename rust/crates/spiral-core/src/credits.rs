@@ -37,19 +37,14 @@ pub enum CreditState {
 /// specific usage window (e.g., "monthly-reset-2026-12") or it applies to all
 /// windows. Per-window views filter against this metadata, while account-level
 /// views see all credits regardless of scope.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case", tag = "type", content = "window")]
 pub enum CreditScope {
     /// The credit applies to all usage windows (the default and most common case).
+    #[default]
     All,
     /// The credit is scoped to a specific usage window identified by its window ID.
     Window(String),
-}
-
-impl Default for CreditScope {
-    fn default() -> Self {
-        CreditScope::All
-    }
 }
 
 impl CreditScope {

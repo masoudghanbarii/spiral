@@ -162,6 +162,9 @@ const UNGATED_ALLOWLIST: &[&str] = &[
     // The infrastructure metrics scrape (Prometheus): loopback-enforced
     // bind, no credential, documented at the dispatch site.
     "GET EXACT /metrics",
+    // Read-only credit ledger view (issue #1866): shows window/account
+    // views and assumptions; no mutation, no secrets, safe to expose.
+    "GET EXACT /api/credits",
 ];
 
 /// The permission table's entries, extracted from `route_permission`'s
