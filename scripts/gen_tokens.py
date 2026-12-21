@@ -128,14 +128,15 @@ def generate(tokens: dict) -> str:
 def audit_hex() -> int:
     offenders: list[str] = []
     pattern = re.compile(r"0x[0-9A-Fa-f]{6}\b")
+    font_size = re.compile(r"text_size\(\s*px\(\s*[0-9]")
     for path in sorted(SRC.rglob("*.rs")):
         if path == OUT:
             continue
         for lineno, line in enumerate(path.read_text().splitlines(), 1):
-            if pattern.search(line):
+            if pattern.search(line) or font_size.search(line):
                 offenders.append(f"{path.relative_to(ROOT)}:{lineno}: {line.strip()}")
     if offenders:
-        print("Raw hex color outside theme.rs (use theme constants):")
+        print("Raw style value outside theme.rs (use theme constants; no raw hex or font size):")
         for line in offenders:
             print("  " + line)
         return 1

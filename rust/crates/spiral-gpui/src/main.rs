@@ -13,11 +13,13 @@ use gpui_platform::application;
 use spiral_core::app::fleet;
 use spiral_core::span::ItemRef;
 use spiral_core::state::{ItemState, ItemView};
+use std::collections::BTreeSet;
 
 mod theme;
 
 use theme::{
-    BORDER, ERROR, GOLD400, GROUND, SUCCESS, SURFACE1, SURFACE2, TEXT, TEXT_MUTED, TEXT_SOFT,
+    BODY_SIZE, BORDER, CAPTION_SIZE, CODE_SIZE, ERROR, GOLD400, GROUND, HEADING_SIZE, LABEL_SIZE,
+    SUCCESS, SURFACE1, SURFACE2, TEXT, TEXT_MUTED, TEXT_SOFT,
 };
 
 struct Shell {
@@ -69,7 +71,7 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .gap_5()
-                    .text_size(px(13.0))
+                    .text_size(px(CODE_SIZE))
                     .text_color(rgb(TEXT_SOFT))
                     .child(div().text_color(rgb(TEXT)).child("Spiral"))
                     .child("File")
@@ -93,20 +95,20 @@ impl Shell {
                     .h(px(28.0))
                     .rounded_md()
                     .bg(rgb(SURFACE2))
-                    .text_size(px(12.0))
+                    .text_size(px(LABEL_SIZE))
                     .text_color(rgb(TEXT_MUTED))
                     .child("Search sessions, agents, files…"),
             )
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(LABEL_SIZE))
                     .text_color(rgb(SUCCESS))
                     .child("● stream healthy"),
             )
     }
 
     fn tabs_panel(&self) -> impl IntoElement {
-        let repo = fleet(&self.items)
+        let repo = fleet(&self.items, &BTreeSet::new())
             .first()
             .map(|r| r.repo.clone())
             .unwrap_or_else(|| "no repo".into());
@@ -120,7 +122,7 @@ impl Shell {
             .bg(rgb(SURFACE1))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(LABEL_SIZE))
                     .text_color(rgb(TEXT_MUTED))
                     .child("Search tabs… ＋"),
             );
@@ -143,12 +145,12 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .justify_between()
-                    .text_size(px(13.0))
+                    .text_size(px(CODE_SIZE))
                     .text_color(rgb(TEXT))
                     .child(format!("● {tab}"))
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(px(CAPTION_SIZE))
                             .text_color(rgb(TEXT_MUTED))
                             .child(format!("⌘{}", i + 1)),
                     ),
@@ -156,7 +158,7 @@ impl Shell {
             if active {
                 card = card.child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(px(CAPTION_SIZE))
                         .text_color(rgb(TEXT_MUTED))
                         .child(format!("⎇ {repo}")),
                 );
@@ -213,7 +215,7 @@ impl Shell {
             .child(
                 div()
                     .w(px(16.0))
-                    .text_size(px(14.0))
+                    .text_size(px(BODY_SIZE))
                     .text_color(rgb(glyph_color))
                     .child(glyph),
             )
@@ -222,10 +224,10 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .child(div().text_size(px(13.0)).child(title))
+                    .child(div().text_size(px(CODE_SIZE)).child(title))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(CAPTION_SIZE))
                             .text_color(rgb(TEXT_MUTED))
                             .child(issue),
                     ),
@@ -237,14 +239,14 @@ impl Shell {
                     .rounded_sm()
                     .border_1()
                     .border_color(rgb(BORDER))
-                    .text_size(px(11.0))
+                    .text_size(px(CAPTION_SIZE))
                     .text_color(rgb(TEXT_SOFT))
                     .child(label),
             )
     }
 
     fn work_items(&self) -> impl IntoElement {
-        let agents = fleet(&self.items).len();
+        let agents = fleet(&self.items, &BTreeSet::new()).len();
         div()
             .flex()
             .flex_col()
@@ -260,13 +262,13 @@ impl Shell {
                     .py(px(14.0))
                     .child(
                         div()
-                            .text_size(px(15.0))
+                            .text_size(px(HEADING_SIZE))
                             .text_color(rgb(TEXT))
                             .child("Work items"),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(CAPTION_SIZE))
                             .text_color(rgb(TEXT_MUTED))
                             .child(format!("{agents} repo · 1 item")),
                     ),
