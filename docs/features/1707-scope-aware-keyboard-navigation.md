@@ -1,6 +1,6 @@
 ---
 issue: 1707
-pr: 0
+pr: 2932
 area: ui
 status: shipped
 date: 2026-12-22
