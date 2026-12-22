@@ -58,6 +58,7 @@ timeline{font-size:11px}
 <h2>Pipeline board</h2><div class="panel" id="board"></div>
 <h2>Archived work items</h2><div class="panel" id="archived"></div>
 <h2>Pipelines</h2><div class="panel" id="pipelines"></div>
+<h2>Automations</h2><div class="panel" id="automations"></div>
 <h2>Model providers</h2><div class="panel" id="providers"></div>
 <div id="stageBox" class="panel" style="display:none;margin-top:6px" role="dialog" aria-modal="true"
 aria-labelledby="stageTitle" aria-describedby="stageMeta" tabindex="-1">
@@ -697,6 +698,26 @@ const now=Math.floor(Date.now()/1000);
 const loopGroups=await Promise.all(defs.map(function(p){return fetch('/api/pipelines/'+encodeURIComponent(p.name)+'/status?now='+now,{cache:'no-store'}).then(function(r){return r.ok?r.json():{loops:[]};});}));
 renderPipelines(list,loopGroups);}catch(e){document.getElementById('pipelines').innerHTML=
 '<span class="dim">pipelines fetch failed: '+esc(String(e))+'</span>';}}
+// The automations section (issue #1650): the `automation/` store's
+// declared automations with their live state, read from the list
+// endpoint — the same strictly-opt-in read GET /api/automations
+// answers. Every state is honest: an absent store, an empty list and
+// a failed read say what they are, never a blank panel.
+function renderAutomations(d){const el=document.getElementById('automations');
+if(d.error){el.innerHTML='<span class="dim">automations read failed — '+esc(d.error)+'</span>';return;}
+if(d.present===false){el.innerHTML='<span class="dim">no automation/ store yet — run `spiral automation apply` to create it</span>';return;}
+const rows=d.automations||[];
+if(!rows.length){el.innerHTML='<span class="dim">no automations declared yet</span>';return;}
+el.innerHTML='<table><tr><th>name</th><th>kind</th><th>enabled</th><th>owner</th><th>model source</th><th>bindings</th></tr>'+
+rows.map(function(a){
+ const bindings=(a.bindings||[]).map(function(b){return esc(b.target||'?');}).join(' · ')||'—';
+ const enabled=a.enabled?pill('ok','on'):pill('dim','off');
+ return '<tr><td><code>'+esc(a.name||'?')+'</code></td><td>'+esc(a.kind||'—')+'</td><td>'+enabled+'</td><td>'+esc(a.owner||'—')+'</td><td>'+esc(a.model_source||'—')+'</td><td>'+bindings+'</td></tr>';}).join('')+'</table>'+
+'<div class="dim" style="padding:6px 8px 0">'+esc(rows.length)+' automation(s) · revision '+esc(d.revision)+' · the desktop Fleet panel edits these (spiral automation apply)</div>';}
+async function pollAutomations(){try{const res=await fetch('/api/automations',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+renderAutomations(await res.json());}catch(e){document.getElementById('automations').innerHTML=
+'<span class="dim">automations fetch failed: '+esc(String(e))+'</span>';}}
 // The provider-status view (issue #352): every configured model
 // provider's live state — reachability, model count and last probe
 // time — read from the providers endpoint, which probes each provider
@@ -739,6 +760,7 @@ initArchiveEvents();
 pollScorecards();setInterval(pollScorecards,5000);
 pollMetrics();setInterval(pollMetrics,5000);
 pollPipelines();setInterval(pollPipelines,5000);
+pollAutomations();setInterval(pollAutomations,5000);
 pollProviders();setInterval(pollProviders,10000);
 </script></body></html>
 """#;

@@ -4286,6 +4286,43 @@ fn api_pipelines_list(options: &Options) -> Vec<u8> {
     )
 }
 
+/// `GET /api/automations` (issue #1650): the `automation/` store's
+/// declared automations with their live state, the store's revision
+/// and its presence flag, one JSON object. The read is the store's own
+/// peek ([`spiral_store::automation_store::AutomationStore::peek_state`])
+/// — it never creates the directory — so a home without the store
+/// answers `present: false` with an empty list (`200`): the same
+/// strictly-opt-in read `GET /api/triggers` answers. An unreadable or
+/// corrupt state file is a `500` carrying the read's error, never a
+/// guess at the store's contents.
+fn api_automations(options: &Options) -> Vec<u8> {
+    let home = PathBuf::from(&options.home);
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let present = home.join("automation").is_dir();
+    match spiral_store::automation_store::AutomationStore::peek_state(&home) {
+        Ok(state) => json(
+            200,
+            json!({
+                "ok": true,
+                "present": present,
+                "revision": state.revision,
+                "automations": &state.automations,
+            }),
+        ),
+        Err(e) => json(
+            500,
+            json!({"ok": false, "error": "read_failed",
+                "message": format!("automation state: {e}")}),
+        ),
+    }
+}
+
 /// `GET /api/pipelines/{name}` (issue #206): one definition — the
 /// store loads the document and re-checks its schema stamp. `404` a
 /// name never stored, `400` a name that is no safe store key, `500` a
@@ -10592,7 +10629,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 45] = [
+pub const DASHBOARD_SCOPES: [&str; 46] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -10692,6 +10729,11 @@ pub const DASHBOARD_SCOPES: [&str; 45] = [
     // sets and clears the per-repository display aliases of work items.
     "read:aliases",
     "write:aliases",
+    // The automations panel's read (issue #1650): the dashboard lists
+    // the `automation/` store's declared automations with their live
+    // state, and the editor's YAML document travels the factory write
+    // resource (no automations write route of its own).
+    "read:automations",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -10759,6 +10801,9 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/memory") => resource_route("memory"), // issue #342
         ("GET", "/api/actions") => resource_route("actions"), // issue #207
         ("GET", "/api/triggers") => resource_route("triggers"), // issue #131
+        // The automations panel's read (issue #1650): the `automation/`
+        // store's declared automations with their live state.
+        ("GET", "/api/automations") => resource_route("automations"),
         ("GET", "/api/reviews") => resource_route("reviews"), // issue #129
         // The factory spec lifecycle's reads (issue #299): the
         // installed specs and the outcome streams.
@@ -12676,6 +12721,8 @@ fn handle_conn(
         api_item_eligibility(options, &item) // issue #1699
     } else if path == "/api/triggers" {
         api_triggers(options) // issue #131
+    } else if path == "/api/automations" {
+        api_automations(options) // issue #1650
     } else if path == "/api/desktop/commands" {
         api_desktop_commands(options, registry) // issue #1695
     } else if path == "/api/corrupted_items" {

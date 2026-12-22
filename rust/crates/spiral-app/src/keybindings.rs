@@ -119,7 +119,8 @@ fn mac_binding(
 /// - **Window scope** — the global combos: ⌘K opens the palette, ⌘Enter
 ///   submits the staged comment, and the MRU tab walks (⌘⇧T / ⌃Tab
 ///   forward, ⌃⇧Tab back). The ⌘-digit screen jumps are marked
-///   mac-reserved: on macOS the OS owns them.
+///   mac-reserved: on macOS the OS owns them. ⌘9 is the automations
+///   panel (issue #1650).
 /// - **Palette scope** — the palette's own keys while it shows: the
 ///   arrows, Enter, Escape.
 /// - **Sheet scope** — the agent sheet (issue #1709) owns Escape while
@@ -131,6 +132,14 @@ fn mac_binding(
 /// owns them there — so they are not in this table: the registry's
 /// fall-through (a scope that does not claim a key lets it pass) is what
 /// keeps them working, not a binding.
+///
+/// The automations editor (issue #1650) owns Escape while it shows: the
+/// gate in [`resolve_press`] routes Escape to
+/// [`Msg::CancelAutomationEdit`] whenever the automations draft is open,
+/// ahead of the registry. The draft is state, not a scope — the table
+/// stays static and the scope stack is untouched — so the sheet's own
+/// Escape (inner scope, still claimed first) and every other screen's
+/// Escape are unaffected.
 pub fn keybinding_table() -> &'static Registry<KeyAction> {
     static TABLE: std::sync::OnceLock<Registry<KeyAction>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
@@ -244,7 +253,7 @@ pub fn keybinding_table() -> &'static Registry<KeyAction> {
         // -- Window scope: the ⌘-digit screen jumps (issue #1707) ---------
         // ⌘1…⌘8 jump straight to a screen. Reserved on macOS: the OS
         // owns ⌘-digit there, so the registry skips them entirely.
-        for digit in 1u8..=8 {
+        for digit in 1u8..=9 {
             registry.push(mac_binding(
                 Scope::Window,
                 Key::Digit(digit),
@@ -377,6 +386,22 @@ pub fn resolve_press(
     let press = Press::with(translate_key(key), translate_modifiers(modifiers));
     let sheet_open = !matches!(state.agent_sheet, spiral_core::app::AgentSheetState::Closed);
 
+    // The automations editor's Escape (issue #1650): while the draft
+    // shows, a plain Escape cancels the edit and consumes the press —
+    // it never reaches the screen's clear-selection. The gate sits
+    // before the focus gate because the editor's YAML text area holds
+    // the caret: a plain Escape there is the operator's cancel, not
+    // typing. The sheet keeps its own Escape (it claims Escape while it
+    // shows, and this gate defers to it below), and every other screen
+    // keeps its existing Escape behavior.
+    if state.automation_draft.is_some()
+        && key == egui::Key::Escape
+        && !press.modifiers.is_shortcut()
+        && !sheet_open
+    {
+        return vec![Msg::CancelAutomationEdit];
+    }
+
     // The focus gate: a plain key over a focused text edit is typing
     // (unless the palette is open over it). Same rule as the app's
     // pre-#1707 gating: the agent sheet has no text field of its own,
@@ -438,7 +463,7 @@ fn mru_target(state: &AppState, action: KeyAction) -> Option<Screen> {
     }
 }
 
-/// The screens the ⌘1…⌘8 screen jumps reach, in order (issue #1707).
+/// The screens the ⌘1…⌘9 screen jumps reach, in order (issue #1707).
 /// The window scope's digit bindings are mac-reserved (the OS owns
 /// ⌘-digit on macOS); off macOS they jump straight to the screen.
 pub fn screen_for_digit(digit: u8) -> Option<Screen> {
@@ -451,6 +476,7 @@ pub fn screen_for_digit(digit: u8) -> Option<Screen> {
         6 => Some(Screen::Dora),
         7 => Some(Screen::Integrations),
         8 => Some(Screen::Pipelines),
+        9 => Some(Screen::Automations),
         _ => None,
     }
 }
@@ -636,6 +662,89 @@ mod tests {
     }
 
     #[test]
+    fn the_automations_editor_owns_escape_while_its_draft_shows() {
+        // Issue #1650's Escape gate: while the automations draft is
+        // open, a plain Escape cancels the edit — even while the YAML
+        // text area holds the caret (the editor's own text edit), and
+        // on any screen the draft survives into.
+        let mut state = state_with_mru();
+        state.automation_draft = Some(spiral_core::app::AutomationDraft {
+            editing: None,
+            body: String::new(),
+        });
+        // The caret inside the editor's text area does not silence it.
+        assert_eq!(
+            press(
+                &state,
+                egui::Key::Escape,
+                egui::Modifiers::NONE,
+                true,
+                false
+            ),
+            vec![Msg::CancelAutomationEdit]
+        );
+        // Plain keys still fall through (the arrows walk the list).
+        assert_eq!(
+            press(
+                &state,
+                egui::Key::ArrowDown,
+                egui::Modifiers::NONE,
+                false,
+                false
+            ),
+            vec![Msg::SelectNext]
+        );
+        // A shortcut modifier is not the cancel: ⌘-digit still jumps.
+        assert_eq!(
+            press(
+                &state,
+                egui::Key::Num2,
+                egui::Modifiers::COMMAND,
+                false,
+                false
+            ),
+            vec![Msg::ShowScreen(Screen::Factory)]
+        );
+        // With the draft closed, Escape belongs to the screen again —
+        // the gate is the draft's, never the screen's.
+        state.automation_draft = None;
+        assert_eq!(
+            press(
+                &state,
+                egui::Key::Escape,
+                egui::Modifiers::NONE,
+                false,
+                false
+            ),
+            vec![Msg::ClearSelection]
+        );
+    }
+
+    #[test]
+    fn the_agent_sheet_keeps_escape_over_the_automations_editor() {
+        // The sheet's Escape ownership outranks the automations gate:
+        // with both showing, Escape closes the sheet (issue #1709), and
+        // the draft survives for the next Escape.
+        let mut state = state_with_mru();
+        state.automation_draft = Some(spiral_core::app::AutomationDraft {
+            editing: Some("nightly".to_string()),
+            body: "version: 1".to_string(),
+        });
+        state.agent_sheet = AgentSheetState::Loading;
+        assert_eq!(
+            press(
+                &state,
+                egui::Key::Escape,
+                egui::Modifiers::NONE,
+                false,
+                false
+            ),
+            vec![Msg::CloseAgentSheet]
+        );
+        assert!(state.automation_draft.is_some());
+    }
+
+    #[test]
     fn the_tab_walks_decline_while_the_palette_shows_or_history_is_empty() {
         // The palette is modal: the tab walks stay blocked while it
         // shows (issue #1707's focus gating) — ⌘K and ⌘Enter stay live.
@@ -742,6 +851,7 @@ mod tests {
             (egui::Key::Num6, Screen::Dora),
             (egui::Key::Num7, Screen::Integrations),
             (egui::Key::Num8, Screen::Pipelines),
+            (egui::Key::Num9, Screen::Automations),
         ];
         for (key, screen) in screens {
             assert_eq!(
@@ -749,12 +859,12 @@ mod tests {
                 vec![Msg::ShowScreen(screen)]
             );
         }
-        // ⌘9 is unbound (the table stops at ⌘8) and ⌘-digit without the
-        // command key types a digit, not a jump.
+        // ⌘0 is unbound (the table starts at ⌘1) and ⌘-digit without
+        // the command key types a digit, not a jump.
         assert_eq!(
             press(
                 &state,
-                egui::Key::Num9,
+                egui::Key::Num0,
                 egui::Modifiers::COMMAND,
                 false,
                 false
@@ -777,8 +887,9 @@ mod tests {
         assert_eq!(screen_for_digit(6), Some(Screen::Dora));
         assert_eq!(screen_for_digit(7), Some(Screen::Integrations));
         assert_eq!(screen_for_digit(8), Some(Screen::Pipelines));
+        assert_eq!(screen_for_digit(9), Some(Screen::Automations));
         assert_eq!(screen_for_digit(0), None);
-        assert_eq!(screen_for_digit(9), None);
+        assert_eq!(screen_for_digit(10), None);
     }
 
     #[test]

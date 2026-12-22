@@ -144,6 +144,8 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         triggers: None,
         pipelines: None,
         pipeline_body: String::new(),
+        automations: None,
+        automation_draft: None,
         merge_gate: None,
         dora: None,
         integrations: None,
@@ -3367,4 +3369,347 @@ fn the_sheet_owns_escape_while_it_shows() {
         None,
         "the screen scope's Escape clears the selection once the sheet is gone"
     );
+}
+
+// -- The automations panel (issue #1650) ---------------------------------
+
+/// One live automation, as the worker's `read_automations` would have
+/// answered with: a verifier bound to a repo, owned by the factory, with
+/// the model source and one credential.
+fn live_automation() -> spiral_core::automation::LiveAutomation {
+    spiral_core::automation::LiveAutomation {
+        name: "verify-checks".into(),
+        kind: "verifier".into(),
+        enabled: true,
+        settings: vec![(
+            "strict".to_string(),
+            spiral_core::automation_yaml::Yaml::Bool(true),
+        )],
+        bindings: vec![spiral_core::automation::BindingSpec {
+            target: "repo:masoudghanbarii/spiral".into(),
+            pinned: false,
+            role: "primary".into(),
+        }],
+        owner: "masoudghanbarii".into(),
+        model_source: Some("codex".into()),
+        credentials: vec!["gh-token".into()],
+        subscriptions: Vec::new(),
+        versions: Vec::new(),
+        views: Vec::new(),
+        api_only: Vec::new(),
+        flags: Vec::new(),
+    }
+}
+
+/// The automations view under one declared automation.
+fn automations_view() -> spiral_core::app::AutomationsView {
+    spiral_core::app::AutomationsView {
+        present: true,
+        automations: vec![live_automation()],
+        revision: 3,
+        error: None,
+    }
+}
+
+/// The automations screen's state: the view the worker would have answered
+/// with, on the Automations screen.
+fn automations_state() -> AppState {
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Automations;
+    state.automations = Some(automations_view());
+    state
+}
+
+#[test]
+fn the_automations_screen_lists_the_declared_automations() {
+    let view = sized_harness(automations_state(), egui::vec2(1024.0, 1200.0));
+
+    // The screen's heading and the count line ("Automations" also names
+    // the sidebar entry, so the heading is queried through the count).
+    view.get_by_label("Automations (1)");
+    // The one automation's row: name, kind, the enabled glyph + label
+    // (never color alone), owner, model source, the binding's target.
+    view.get_by_label("verify-checks");
+    view.get_by_label("verifier");
+    view.get_by_label("● on");
+    view.get_by_label("masoudghanbarii");
+    view.get_by_label("codex");
+    view.get_by_label("repo:masoudghanbarii/spiral");
+    // The row's edit button and the create affordance.
+    view.get_by_label("edit verify-checks");
+    view.get_by_label("New automation");
+}
+
+#[test]
+fn the_automations_screen_hints_when_the_artifact_is_absent_or_the_view_is_away() {
+    // A view answered but `present: false`: the store is strictly
+    // opt-in and the screen says what creates it.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Automations;
+    state.automations = Some(spiral_core::app::AutomationsView {
+        present: false,
+        automations: Vec::new(),
+        revision: 0,
+        error: None,
+    });
+    let view = harness(state);
+    view.get_by_label_contains("`automation/` store yet");
+
+    // Without any view yet (the worker has not answered) the screen
+    // says so instead.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Automations;
+    let view = harness(state);
+    view.get_by_label("No automations loaded yet.");
+}
+
+#[test]
+fn clicking_automations_in_the_sidebar_switches_the_screen() {
+    let mut view = harness(state_with(three_items(), None));
+
+    // The sidebar entry switches the central panel to the automations.
+    view.get_by_label("Automations").click();
+    view.run();
+
+    assert_eq!(view.state().screen, Screen::Automations);
+    // The view arrives with the worker's load; until then the screen
+    // says so.
+    view.get_by_label("No automations loaded yet.");
+
+    // And with a view answered, the automations show (the same flow the
+    // triggers screen's test walks).
+    let mut state = state_with(three_items(), None);
+    update(&mut state, Msg::ShowScreen(Screen::Automations));
+    let token = state.loads.automations.begin();
+    update(
+        &mut state,
+        Msg::AutomationsLoaded(spiral_core::supersession::Request::new(
+            token,
+            Ok(automations_view()),
+        )),
+    );
+    let view = harness(state);
+    view.get_by_label("Automations (1)");
+    view.get_by_label("verify-checks");
+}
+
+// The pitfall 1 (deep-link ownership / stale answers) regression: an
+// answer to a superseded token writes nothing — the newest load owns
+// the screen.
+#[test]
+fn a_stale_automations_answer_writes_nothing() {
+    let mut state = state_with(three_items(), None);
+    update(&mut state, Msg::ShowScreen(Screen::Automations));
+    // The first load begins and is answered.
+    let first = state.loads.automations.begin();
+    update(
+        &mut state,
+        Msg::AutomationsLoaded(spiral_core::supersession::Request::new(
+            first,
+            Ok(automations_view()),
+        )),
+    );
+    let good = state.automations.clone().expect("the first answer lands");
+
+    // A second load begins (superseding the first); its answer is still
+    // in flight when a THIRD begins.
+    let second = state.loads.automations.begin();
+    let _ = second;
+    let third = state.loads.automations.begin();
+
+    // The stale second answer arrives last: the token check refuses it,
+    // so the good first view stands untouched.
+    update(
+        &mut state,
+        Msg::AutomationsLoaded(spiral_core::supersession::Request::new(
+            second,
+            Ok(spiral_core::app::AutomationsView {
+                present: false,
+                automations: Vec::new(),
+                revision: 99,
+                error: None,
+            }),
+        )),
+    );
+    assert_eq!(
+        state.automations,
+        Some(good),
+        "the stale answer wrote nothing over the good view"
+    );
+
+    // The third (latest) answer lands normally.
+    update(
+        &mut state,
+        Msg::AutomationsLoaded(spiral_core::supersession::Request::new(
+            third,
+            Ok(spiral_core::app::AutomationsView {
+                present: true,
+                automations: Vec::new(),
+                revision: 4,
+                error: None,
+            }),
+        )),
+    );
+    assert_eq!(state.automations.as_ref().map(|v| v.revision), Some(4));
+}
+
+// The pitfall 3 (stale-error banner with retry) regression: the read's
+// error shows verbatim with the Retry affordance; a fresh retry
+// re-issues the load; the good answer clears the error with the whole
+// view. The stale error never outlives the read it belongs to.
+#[test]
+fn the_read_error_shows_with_retry_and_a_good_answer_clears_it() {
+    // The good view first, then a failed read: the error is written
+    // onto the existing view (the last good view is kept — a transient
+    // failure never blanks the screen).
+    let mut state = automations_state();
+    let token = state.loads.automations.begin();
+    update(
+        &mut state,
+        Msg::AutomationsLoaded(spiral_core::supersession::Request::new(
+            token,
+            Err("automation state: no such file".to_string()),
+        )),
+    );
+    assert_eq!(
+        state.automations.as_ref().and_then(|v| v.error.as_deref()),
+        Some("automation state: no such file"),
+        "the error lands on the last good view"
+    );
+    // The good view still stands under the error.
+    assert_eq!(
+        state.automations.as_ref().map(|v| v.automations.len()),
+        Some(1),
+        "the last good view is kept under the error"
+    );
+
+    // The paint shows the error and the Retry affordance.
+    let harness = harness(state.clone());
+    harness.get_by_label("automation state: no such file");
+    harness.get_by_label("Retry");
+
+    // The Retry click re-issues the load with a fresh token.
+    let mut state = state.clone();
+    update(&mut state, Msg::RetryAutomations);
+    assert!(
+        state.loads.automations.is_latest(1),
+        "the retry began a fresh token"
+    );
+
+    // The good answer clears the error with the whole view.
+    let latest = state
+        .loads
+        .automations
+        .latest_token()
+        .expect("a token in flight");
+    update(
+        &mut state,
+        Msg::AutomationsLoaded(spiral_core::supersession::Request::new(
+            latest,
+            Ok(automations_view()),
+        )),
+    );
+    assert_eq!(
+        state.automations.as_ref().and_then(|v| v.error.as_deref()),
+        None,
+        "the good answer clears the error with the whole view"
+    );
+    assert_eq!(
+        state.automations.as_ref().map(|v| v.revision),
+        Some(3),
+        "the good view replaced everything the panel held"
+    );
+}
+
+// The editor flow: EditAutomation seeds the body from the loaded view;
+// an invalid YAML submit toasts and keeps the draft; a valid submit
+// closes the draft and emits the store effect.
+#[test]
+fn editing_seeds_the_body_and_a_valid_submit_closes_the_editor() {
+    let mut state = automations_state();
+
+    // The edit seeds the body from the loaded view's own YAML.
+    update(&mut state, Msg::EditAutomation("verify-checks".into()));
+    let draft = state.automation_draft.as_ref().expect("the editor opened");
+    assert_eq!(draft.editing.as_deref(), Some("verify-checks"));
+    assert!(
+        draft.body.contains("name: verify-checks"),
+        "the body seeds from the live automation: {}",
+        draft.body
+    );
+    assert!(
+        draft.body.contains("kind: verifier"),
+        "the body carries the kind: {}",
+        draft.body
+    );
+
+    // The valid submit closes the editor and emits the store effect —
+    // the worker owns the write from here.
+    let effects = update(&mut state, Msg::SubmitAutomation);
+    assert_eq!(
+        state.automation_draft, None,
+        "a valid submit closes the editor"
+    );
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::StoreAutomation(Some(name), body)]
+            if name == "verify-checks" && !body.is_empty()
+        ),
+        "the valid submit emits the store effect: {:?}",
+        effects
+    );
+    let toast = state.toast.expect("the submit toasts");
+    assert!(toast.ok, "the toast is a success: {}", toast.text);
+    assert!(
+        toast.text.contains("verify-checks"),
+        "the toast names the automation: {}",
+        toast.text
+    );
+}
+
+#[test]
+fn an_invalid_yaml_submit_toasts_and_keeps_the_draft() {
+    let mut state = automations_state();
+    update(&mut state, Msg::NewAutomation);
+    update(
+        &mut state,
+        Msg::SetAutomationBody("automations: [not: a: mapping".into()),
+    );
+
+    // The submit validates through the fold's one path — the store's
+    // own parse — and refuses on the form.
+    let effects = update(&mut state, Msg::SubmitAutomation);
+    assert!(
+        effects.is_empty(),
+        "an invalid submit emits no effect: {:?}",
+        effects
+    );
+    assert!(
+        state.automation_draft.is_some(),
+        "the invalid document stayed on the form"
+    );
+    let toast = state.toast.expect("the refusal toasts");
+    assert!(!toast.ok, "the refusal toast is an error: {}", toast.text);
+    assert!(
+        toast.text.contains("not valid YAML"),
+        "the toast says why: {}",
+        toast.text
+    );
+}
+
+#[test]
+fn cancel_closes_the_editor_and_is_inert_when_none_is_open() {
+    let mut state = automations_state();
+    update(&mut state, Msg::NewAutomation);
+    assert!(state.automation_draft.is_some());
+
+    // The cancel closes the editor.
+    update(&mut state, Msg::CancelAutomationEdit);
+    assert_eq!(state.automation_draft, None);
+
+    // With no editor open the cancel is inert — no panic, no state
+    // change beyond the already-closed draft (the pitfall-3 sibling).
+    update(&mut state, Msg::CancelAutomationEdit);
+    assert_eq!(state.automation_draft, None);
 }

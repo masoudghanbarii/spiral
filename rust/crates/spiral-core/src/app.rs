@@ -2133,6 +2133,11 @@ pub enum Screen {
     /// iterative pipeline definitions, the live loop folds the trace
     /// holds, and the JSON form the operator stores a definition with.
     Pipelines,
+    /// The automations panel (issue #1650): the factory's declared
+    /// automations — verifier runs, release-policy checks, retry and
+    /// park rules — with their live state and the YAML form the
+    /// operator creates or edits one with.
+    Automations,
 }
 
 /// The merge-gate screen's rule row (issue #235): core's copy of the
@@ -2243,6 +2248,21 @@ pub struct TriggerDraft {
     pub action: String,
 }
 
+/// The automations editor's draft (issue #1650): the YAML document the
+/// operator creates or edits an automation with, plus the name of the
+/// automation being edited (`None` = creating). The fold validates the
+/// body through the store's own parse and
+/// [`crate::automation::validate`] — the one path — and carries a valid
+/// body out as [`Effect::StoreAutomation`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AutomationDraft {
+    /// The automation the editor opened for (its name); `None` is the
+    /// create form.
+    pub editing: Option<String>,
+    /// The YAML document typed so far.
+    pub body: String,
+}
+
 /// The pipelines screen's data (issue #206): what a
 /// `Msg::PipelinesLoaded` delivered — whether the store home holds the
 /// `pipelines/` artifact, every stored definition in store order and
@@ -2259,6 +2279,31 @@ pub struct PipelinesView {
     /// stopped loops with their final iteration — newest span per
     /// (pipeline, item, run, loop) decides ([`live_loops`]).
     pub loops: Vec<LiveLoop>,
+}
+
+/// The automations panel's data (issue #1650): what a
+/// [`Msg::AutomationsLoaded`] delivered — whether the store home holds
+/// the `automation/` store, every declared automation with its live
+/// state, and the read error the panel must surface when the read
+/// failed. Core's own shape, built from [`crate::automation`]'s own
+/// types; the paint never sees the store's file types.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AutomationsView {
+    /// Whether the store home holds the `automation/` store. A store
+    /// without it shows the setup hint (run `spiral automation apply`).
+    pub present: bool,
+    /// The declared automations, in store order, each with its live
+    /// state (enabled, settings, bindings, owner, model source).
+    pub automations: Vec<crate::automation::LiveAutomation>,
+    /// The store's revision — the optimistic-concurrency counter a
+    /// create/edit plan is cut against.
+    pub revision: u64,
+    /// The last read's error, when the read failed. The panel shows
+    /// this verbatim with a Retry affordance; a failed read never
+    /// blanks the last good view (the same posture every other screen's
+    /// read holds), but it is *not* masked by another panel's success —
+    /// this field is the automations read's own (pitfall 3).
+    pub error: Option<String>,
 }
 
 /// The agent sheet's lifecycle (issue #1709): a two-phase open. Opening
@@ -2305,6 +2350,8 @@ pub struct LoadState {
     pub factory: crate::supersession::RequestSupersession,
     /// The trigger rules ([`Effect::LoadTriggers`]).
     pub triggers: crate::supersession::RequestSupersession,
+    /// The automations ([`Effect::LoadAutomations`], issue #1650).
+    pub automations: crate::supersession::RequestSupersession,
     /// The display aliases ([`Effect::LoadAliases`], issue #1673).
     pub aliases: crate::supersession::RequestSupersession,
     /// The run log's tail ([`Effect::TailRunLog`]).
@@ -2423,6 +2470,10 @@ pub struct AppState {
     /// The trigger rules view (issue #131), once `Msg::TriggersLoaded`
     /// delivered it; `None` until the first load — the screen says so.
     pub triggers: Option<TriggersView>,
+    /// The automations panel's view (issue #1650), once
+    /// `Msg::AutomationsLoaded` delivered it; `None` until the first
+    /// load — the panel says so.
+    pub automations: Option<AutomationsView>,
     /// The pipeline definitions view (issue #206), once
     /// `Msg::PipelinesLoaded` delivered it; `None` until the first
     /// load — the screen says so.
@@ -2433,6 +2484,10 @@ pub struct AppState {
     /// [`crate::pipeline::pipeline_errors`], the one path — and carried
     /// out as [`Effect::StorePipeline`].
     pub pipeline_body: String,
+    /// The automations panel's editor draft (issue #1650): the YAML
+    /// document under edit and the automation it edits. `None` is the
+    /// closed editor; the panel shows the list alone.
+    pub automation_draft: Option<AutomationDraft>,
     /// The merge-gate view (issue #235), once `Msg::MergeGateLoaded`
     /// delivered it; `None` until the first load — the screen says so.
     pub merge_gate: Option<MergeGateView>,
@@ -2698,6 +2753,41 @@ pub enum Msg {
     /// document stays on the form as a toast, a valid one goes out as
     /// [`Effect::StorePipeline`] and the form empties.
     SubmitPipelineBody,
+    /// The operator opened the automations editor for an automation
+    /// (issue #1650): the editor paints the automation's current YAML
+    /// as its starting body, the automation's name carried for the
+    /// store's edit.
+    EditAutomation(String),
+    /// The operator opened the automations editor as a create (issue
+    /// #1650): the editor paints an empty document with no name.
+    NewAutomation,
+    /// The operator typed into the automations editor (issue #1650):
+    /// the whole YAML document, replaced.
+    SetAutomationBody(String),
+    /// The operator submitted the automations editor (issue #1650): the
+    /// fold validates the body through the store's own parse and
+    /// [`crate::automation::validate`] — an invalid body stays on the
+    /// form with the parse's words, a valid one goes out as
+    /// [`Effect::StoreAutomation`].
+    SubmitAutomation,
+    /// The operator cancelled the automations editor (issue #1650): the
+    /// draft closes and the list shows alone. The Escape keybinding
+    /// reaches this message only when the editor is the active view —
+    /// the gate lives in [`crate::keybindings`] (pitfall 3's sibling:
+    /// a closed editor keeps this message inert).
+    CancelAutomationEdit,
+    /// `Effect::LoadAutomations` finished (issue #1650): the automations
+    /// view — the declared automations with their live state — or the
+    /// read error the panel shows with its retry affordance.
+    AutomationsLoaded(crate::supersession::Request<Result<AutomationsView, String>>),
+    /// The operator pressed the automations panel's Retry (issue #1650,
+    /// pitfall 3): the fold re-issues `Effect::LoadAutomations` with a
+    /// fresh token, so a retry after a failed read is a plain re-read —
+    /// never a patch of the error state alone.
+    RetryAutomations,
+    /// `Effect::StoreAutomation` finished (issue #1650): the plan's
+    /// words both ways, then a fresh `Effect::LoadAutomations`.
+    AutomationsWritten(Result<String, String>),
     /// The operator clicked a definition row's delete: the definition
     /// goes out as [`Effect::DeletePipeline`], then
     /// `Msg::PipelinesWritten` toasts and re-reads.
@@ -2894,6 +2984,20 @@ pub enum Effect {
     /// Delete one pipeline definition by name (issue #206), answered
     /// with `Msg::PipelinesWritten`.
     DeletePipeline(String),
+    /// Read the automations panel's view (issue #1650): the
+    /// `automation/` store's declared automations with their live
+    /// state, answered with `Msg::AutomationsLoaded`. The `u64` is the
+    /// request's supersession token — the panel is one of the screens
+    /// that can be left and re-entered (pitfall 1's home), and a stale
+    /// reply must not overwrite a newer one.
+    LoadAutomations(u64),
+    /// Store one automation through the worker (issue #1650): the YAML
+    /// document the editor submitted, with the name it edits
+    /// (`None` = create). The worker parses, validates and plans it
+    /// through the store's own path and writes the declaration —
+    /// automations are configuration, not spans, like the pipeline
+    /// definitions above. Answered with `Msg::AutomationsWritten`.
+    StoreAutomation(Option<String>, String),
     /// Force-start one work item through the serve process's JSON API
     /// (issue #141): the app performs the manual run the way it
     /// performs every other human action — through a subprocess edge,
@@ -4285,6 +4389,149 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 Vec::new()
             }
         },
+        // The automations panel (issue #1650). The editor is one
+        // draft held on the state: opening it for an automation seeds
+        // the body with the automation's current YAML, a create opens
+        // it empty. The submit validates exactly once, through the
+        // store's own parse and [`crate::automation::validate`] — the
+        // same path the CLI's apply walks — so a panel submit and a
+        // `spiral automation apply` accept the same documents.
+        Msg::EditAutomation(name) => {
+            // The editor seeds its body from the loaded view when the
+            // panel has one — the automation's own YAML — so the
+            // operator edits what is stored, not a guess of it.
+            let body = state
+                .automations
+                .as_ref()
+                .and_then(|view| view.automations.iter().find(|a| a.name == name))
+                .and_then(crate::automation::yaml_from_live)
+                .unwrap_or_default();
+            state.automation_draft = Some(AutomationDraft {
+                editing: Some(name),
+                body,
+            });
+            Vec::new()
+        }
+        Msg::NewAutomation => {
+            state.automation_draft = Some(AutomationDraft {
+                editing: None,
+                body: String::new(),
+            });
+            Vec::new()
+        }
+        Msg::SetAutomationBody(body) => {
+            if let Some(draft) = &mut state.automation_draft {
+                draft.body = body;
+            }
+            Vec::new()
+        }
+        Msg::SubmitAutomation => {
+            let Some(draft) = state.automation_draft.clone() else {
+                return Vec::new();
+            };
+            // The body validates exactly once, here, through the
+            // store's own path: the YAML parses into a document, the
+            // document's own validation reports its errors — the same
+            // path `spiral automation apply` walks. An invalid body
+            // stays on the form (the toast says why); a valid one goes
+            // out to the worker with the name it edits.
+            let doc = match crate::automation::read_document(&draft.body) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    state.toast = Some(Toast {
+                        ok: false,
+                        text: format!("the automation is not valid YAML: {e}"),
+                        since: state.now,
+                    });
+                    return Vec::new();
+                }
+            };
+            if let Err(errors) = crate::automation::validate(&doc) {
+                state.toast = Some(Toast {
+                    ok: false,
+                    text: errors,
+                    since: state.now,
+                });
+                return Vec::new();
+            }
+            // The editor closes only on a valid submit — the worker
+            // owns the write from here.
+            state.automation_draft = None;
+            state.toast = Some(Toast {
+                ok: true,
+                text: match &draft.editing {
+                    Some(name) => format!("Storing automation {name}"),
+                    None => "Storing automation".to_string(),
+                },
+                since: state.now,
+            });
+            vec![Effect::StoreAutomation(draft.editing, draft.body)]
+        }
+        Msg::CancelAutomationEdit => {
+            // A closed editor is inert (the pitfall-3 sibling): the
+            // keybinding layer only routes Escape here while the
+            // editor is open, and this arm holds the same contract.
+            state.automation_draft = None;
+            Vec::new()
+        }
+        Msg::AutomationsLoaded(request) => match request.value {
+            Ok(view) => {
+                // The token check (issue #353): a stale answer writes
+                // nothing.
+                if !state.loads.automations.is_latest(request.token) {
+                    return Vec::new();
+                }
+                state.loads.automations.settle();
+                // A fresh view replaces everything the panel holds —
+                // including a previous read's error (pitfall 3: the
+                // error belongs to the read that failed, and a good
+                // answer clears it with the whole view).
+                state.automations = Some(view);
+                Vec::new()
+            }
+            Err(text) => {
+                // The read does not land: the panel shows the error
+                // with its retry affordance, and the last good view is
+                // kept so a transient failure does not blank the
+                // screen (pitfall 3: the error is this read's own and
+                // is never masked). Settling happens for the latest
+                // answer even when it carries an error.
+                if !state.loads.automations.is_latest(request.token) {
+                    return Vec::new();
+                }
+                state.loads.automations.settle();
+                if let Some(view) = &mut state.automations {
+                    view.error = Some(text);
+                }
+                Vec::new()
+            }
+        },
+        Msg::RetryAutomations => {
+            // The retry is a plain re-read: a fresh token supersedes
+            // any in-flight request, and a good answer clears the
+            // error field with the whole view.
+            let token = state.loads.automations.begin();
+            vec![Effect::LoadAutomations(token)]
+        }
+        Msg::AutomationsWritten(result) => match result {
+            Ok(text) => {
+                state.toast = Some(Toast {
+                    ok: true,
+                    text,
+                    since: state.now,
+                });
+                let token = state.loads.automations.begin();
+                vec![Effect::LoadAutomations(token)]
+            }
+            Err(text) => {
+                state.toast = Some(Toast {
+                    ok: false,
+                    text,
+                    since: state.now,
+                });
+                Vec::new()
+            }
+        },
         // The manual-run button (issue #141): the press folds through
         // the very `force_start::status` read the JSON API answers
         // with, over the very spans the detail holds — trigger rules
@@ -4905,6 +5152,9 @@ fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
         vec![Effect::LoadIntegrations]
     } else if screen == Screen::Pipelines {
         vec![Effect::LoadPipelines]
+    } else if screen == Screen::Automations {
+        let token = state.loads.automations.begin();
+        vec![Effect::LoadAutomations(token)]
     } else {
         Vec::new()
     }
@@ -4941,6 +5191,7 @@ fn switch_mru_tab(state: &mut AppState, direction: MruDirection) -> Vec<Effect> 
                 | Screen::Dora
                 | Screen::Integrations
                 | Screen::Pipelines
+                | Screen::Automations
         )
     };
     state.mru.prune_stale(live);

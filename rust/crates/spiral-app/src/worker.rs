@@ -26,9 +26,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 use spiral_core::app::{
-    detail, factory_view, Effect, FailureSlice, ItemDetail, MergeGateOutcome, MergeGateRuleView,
-    MergeGateView, Msg, PipelinesView, ReactorHealth, RunTail, StreamHealth, TriggersCounts,
-    TriggersView, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
+    detail, factory_view, AutomationsView, Effect, FailureSlice, ItemDetail, MergeGateOutcome,
+    MergeGateRuleView, MergeGateView, Msg, PipelinesView, ReactorHealth, RunTail, StreamHealth,
+    TriggersCounts, TriggersView, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
 };
 use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::running::RunningSnapshot;
@@ -181,6 +181,24 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             }
             Effect::DeletePipeline(name) => {
                 let _ = out.send(Msg::PipelinesWritten(delete_pipeline(&home, &name)));
+            }
+            // The automations panel (issue #1650): the read answers the
+            // panel's view — the declared automations with their live
+            // state — and the store write performs the plan the CLI's
+            // apply would, through the store's own plan/apply path. The
+            // read carries the supersession token (pitfall 1's home: a
+            // stale answer never overwrites a newer one).
+            Effect::LoadAutomations(token) => {
+                let _ = out.send(Msg::AutomationsLoaded(
+                    spiral_core::supersession::Request::new(token, read_automations(&home)),
+                ));
+            }
+            Effect::StoreAutomation(editing, body) => {
+                let _ = out.send(Msg::AutomationsWritten(store_automation(
+                    &home,
+                    editing.as_deref(),
+                    &body,
+                )));
             }
             Effect::TailRunLog {
                 token,
@@ -1267,7 +1285,7 @@ pub fn read_pipelines(home: &Path) -> Result<PipelinesView, String> {
 /// opt-in, but unlike the trigger store a store creates its
 /// `pipelines/` directory on the first definition — there is no
 /// migration to refuse. The toast's words name a store and a replace
-/// apart: the artifact either held the definition's name before or it
+/// apart: the artifact eith held the definition's name before or it
 /// did not.
 pub fn store_pipeline(home: &Path, definition: &PipelineDefinition) -> Result<String, String> {
     let name = &definition.name;
@@ -1288,6 +1306,72 @@ pub fn delete_pipeline(home: &Path, name: &str) -> Result<String, String> {
         Ok(true) => Ok(format!("Deleted pipeline {name}")),
         Ok(false) => Err(format!("No pipeline of name {name:?}")),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The automations panel's view (issue #1650): the `automation/`
+/// store's declared automations with their live state, as the core's
+/// [`AutomationsView`] the panel paints. The read is the store's own
+/// peek — it never creates the directory, so a home without the store
+/// answers the empty view with `present: false` (the panel shows the
+/// setup hint). Every failure — an unreadable state file, a corrupt
+/// document — becomes the error text the panel shows with its Retry
+/// affordance (pitfall 3), never a panic.
+pub fn read_automations(home: &Path) -> Result<AutomationsView, String> {
+    let present = home.join("automation").is_dir();
+    let state = spiral_store::automation_store::AutomationStore::peek_state(home)
+        .map_err(|e| format!("automation state: {e}"))?;
+    Ok(AutomationsView {
+        present,
+        automations: state.automations,
+        revision: state.revision,
+        error: None,
+    })
+}
+
+/// Store one automation through the store's own plan/apply path
+/// (issue #1650): the editor's YAML document is parsed, validated and
+/// planned exactly the way `spiral automation plan`/`apply` walk it —
+/// the same [`crate::automation::read_document`] and
+/// [`crate::automation::validate`] the CLI's read uses — then the plan
+/// token it prints is the token the apply is presented. Automations are
+/// configuration, not spans: like the trigger rules and pipeline
+/// definitions above, the write goes to the `automation/` store's own
+/// table and never touches a trace file (ADR-0001 D15). The toast's
+/// success names the store's new revision; every refusal — a parse
+/// error, a validation failure, a non-executable plan, a stale token —
+/// is the error text the toast carries.
+pub fn store_automation(home: &Path, _editing: Option<&str>, body: &str) -> Result<String, String> {
+    let doc = spiral_core::automation::read_document(body)
+        .map_err(|error| format!("cannot parse the document: {error}"))?;
+    spiral_core::automation::validate(&doc).map_err(|error| error.to_string())?;
+    let store = spiral_store::automation_store::AutomationStore::open(home)
+        .map_err(|error| format!("cannot open the automation store: {error}"))?;
+    let plan = store.plan(&doc).map_err(|error| format!("{error}"))?;
+    if !plan.executable() {
+        return Err(format!(
+            "the plan cannot be executed — review the deletions it names: {}",
+            plan.warnings.join("; ")
+        ));
+    }
+    match store.apply(&plan.token, &doc) {
+        Ok(outcome) => {
+            let revision = store
+                .state()
+                .map(|state| state.revision)
+                .unwrap_or(outcome.revision);
+            let names: Vec<&str> = doc
+                .automations
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect();
+            Ok(format!(
+                "Applied {} automation(s) — revision {revision} ({})",
+                names.len(),
+                names.join(", ")
+            ))
+        }
+        Err(error) => Err(format!("{error}")),
     }
 }
 

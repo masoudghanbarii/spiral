@@ -1035,23 +1035,33 @@ reviewers = []
 # the ui_state tests — every one is a test path, none is a production
 # path. Captured with `verify quality capture --root .. --allow-raise`;
 # every other limit is untouched.
+# issue #1650: the ratchet moves for the desktop Automations panel
+# (docs/features/1650-desktop-automations-panel.md): the eight
+# panicking calls are `latest_token().unwrap()` and `expect` test
+# verdicts in the automations, keybinding UI and user-state store tests
+# (stale-token, retry, editor and same-millisecond-stamp fixtures) —
+# the fold's and the store's own paths are panicking-call-free;
+# captured with `verify quality capture --root .. --allow-raise`;
+# every other limit is untouched.
+
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 67
-since = "2026-12-22T15:45:52Z"
+since = "2026-12-22T20:04:06Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6150
-since = "2026-12-22T15:45:52Z"
+limit = 6158
+since = "2026-12-22T20:04:06Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-22T15:45:52Z"
+since = "2026-12-22T20:04:06Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 16
-since = "2026-12-22T15:45:52Z"
+since = "2026-12-22T20:04:06Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

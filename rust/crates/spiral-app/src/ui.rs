@@ -85,6 +85,7 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             Screen::Dora => dora_screen(state, ui),
             Screen::Integrations => integrations_screen(state, ui),
             Screen::Pipelines => pipelines_screen(state, ui),
+            Screen::Automations => automations_screen(state, ui),
         });
     });
 
@@ -537,6 +538,15 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         .clicked()
     {
         msgs.push(Msg::ShowScreen(Screen::Pipelines));
+    }
+    // The automations entry (issue #1650): the factory's declared
+    // automations with their live state, the editor's YAML form.
+    ui.add_space(2.0);
+    if ui
+        .selectable_label(state.screen == Screen::Automations, "Automations")
+        .clicked()
+    {
+        msgs.push(Msg::ShowScreen(Screen::Automations));
     }
 
     msgs
@@ -1806,6 +1816,137 @@ fn pipelines_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         }
         if ui.button("Store definition").clicked() {
             msgs.push(Msg::SubmitPipelineBody);
+        }
+    });
+
+    msgs
+}
+
+/// The automations panel (issue #1650): the factory's declared
+/// automations — verifier runs, release-policy checks, retry and park
+/// rules — one row each with its live state and an edit button, and the
+/// YAML form the operator creates or edits one with. Painting only: the
+/// view reads in [`Msg::AutomationsLoaded`], the store's read and write
+/// the panel never performs itself. A failed read shows the error with
+/// its retry affordance and keeps the last good rows (pitfall 3); the
+/// editor's draft is one [`AutomationDraft`] on the state, and Escape
+/// reaches [`Msg::CancelAutomationEdit`] only while it is open — the
+/// gate lives in the keybinding layer (pitfall 1's siblings, 2 and 3).
+fn automations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    ui.heading("Automations");
+    let mut msgs = Vec::new();
+
+    let Some(view) = &state.automations else {
+        ui.label("No automations loaded yet.");
+        return msgs;
+    };
+
+    // The read error (pitfall 3): the panel's own read's failure,
+    // verbatim, with a Retry affordance that re-issues the load. It is
+    // shown even over a good last view — the error is never masked by
+    // another panel's success — and cleared by the next load's answer.
+    if let Some(error) = &view.error {
+        // The house error pattern: the error text verbatim, no
+        // hand-set color — the theme owns every color.
+        ui.label("The automations read failed:");
+        ui.label(error);
+        if ui.button("Retry").clicked() {
+            msgs.push(Msg::RetryAutomations);
+        }
+        ui.add_space(4.0);
+    }
+
+    if !view.present {
+        ui.label("The store home holds no `automation/` store yet. Run `spiral automation apply` to create it.");
+    }
+
+    ScrollArea::vertical().show(ui, |ui| {
+        // The automations table: one row per automation, with its live
+        // state and its edit button. The enabled flag is a glyph +
+        // label, never color alone.
+        ui.add_space(4.0);
+        ui.heading(format!("Automations ({})", view.automations.len()));
+        if view.automations.is_empty() && view.present {
+            ui.label("No automations declared yet.");
+        }
+        egui::Grid::new("automation_rows")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("name");
+                ui.strong("kind");
+                ui.strong("enabled");
+                ui.strong("owner");
+                ui.strong("model");
+                ui.strong("bindings");
+                ui.strong("");
+                ui.end_row();
+                for automation in &view.automations {
+                    ui.label(&automation.name);
+                    ui.label(&automation.kind);
+                    ui.label(if automation.enabled {
+                        "● on"
+                    } else {
+                        "○ off"
+                    });
+                    ui.label(&automation.owner);
+                    ui.label(automation.model_source.clone().unwrap_or_default());
+                    ui.label(
+                        automation
+                            .bindings
+                            .iter()
+                            .map(|b| b.target.clone())
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    );
+                    if ui
+                        .small_button(format!("edit {}", automation.name))
+                        .clicked()
+                    {
+                        msgs.push(Msg::EditAutomation(automation.name.clone()));
+                    }
+                    ui.end_row();
+                }
+            });
+
+        // The editor (issue #1650): the YAML document under edit. The
+        // draft lives on the state — `None` is the closed editor; the
+        // list shows alone. A create opens an empty document; an edit
+        // seeds the automation's current YAML. The submit validates
+        // through the fold's one path; a valid one goes out to the
+        // worker and the draft closes.
+        if let Some(draft) = &state.automation_draft {
+            ui.add_space(8.0);
+            ui.heading(match &draft.editing {
+                Some(name) => format!("Editing {name}"),
+                None => "New automation".to_string(),
+            });
+            let mut body = draft.body.clone();
+            let response = ui.add(
+                egui::TextEdit::multiline(&mut body)
+                    .desired_rows(12)
+                    .desired_width(ui.available_width() - 8.0)
+                    .code_editor()
+                    .hint_text(
+                        "automations:\n  - name: my-check\n    kind: verifier\n    enabled: true",
+                    ),
+            );
+            if response.changed() {
+                msgs.push(Msg::SetAutomationBody(body));
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    msgs.push(Msg::SubmitAutomation);
+                }
+                if ui.button("Cancel").clicked() {
+                    msgs.push(Msg::CancelAutomationEdit);
+                }
+            });
+        } else {
+            // The create affordance: one button opens the empty editor.
+            ui.add_space(8.0);
+            if ui.button("New automation").clicked() {
+                msgs.push(Msg::NewAutomation);
+            }
         }
     });
 
