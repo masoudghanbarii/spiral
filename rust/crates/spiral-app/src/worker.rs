@@ -252,6 +252,31 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             } => {
                 desktop_result(serve_base().as_str(), &command_id, &status, &host);
             }
+            // The rename (issue #1673): one POST against the serve
+            // process's alias endpoint — again the subprocess edge, the
+            // alias table is written there and never from here. One
+            // AliasFinished answer, the toast's words both ways; the
+            // answer carries the serve's sentence so the toast can say
+            // what happened, not just that it did.
+            Effect::SetAlias { item, alias } => {
+                let _ = out.send(Msg::AliasFinished(set_alias(
+                    serve_base().as_str(),
+                    &item,
+                    &alias,
+                )));
+            }
+            // The alias table (issue #1673): read straight from the
+            // store's table — a read, so the subprocess edge does not
+            // apply, exactly like LoadItems and LoadHealth. A missing
+            // table is the empty one: the app shows item references
+            // until the first rename lands. The answer echoes the
+            // request's token (issue #353).
+            Effect::LoadAliases(token) => {
+                let _ = out.send(Msg::AliasesLoaded(spiral_core::supersession::Request::new(
+                    token,
+                    load_aliases(&home),
+                )));
+            }
             // Never reaches this thread: the shell opens the browser from
             // the paint pass ([A5], issue #31). The folder-open effect
             // never reaches this thread either: the window thread opens
@@ -832,6 +857,121 @@ fn force_start_answer(status: u16, body: &str, endpoint: &str) -> Result<String,
                 .description,
         )
     }
+}
+
+/// The rename's POST, answered (issue #1673). The body is the item and
+/// the alias as the operator wrote it; the serve validates, writes the
+/// table, stamps the trace and answers with the sentence the toast
+/// shows — the same shape as the force-start answer. The app-side
+/// `AliasFinished` carries the result both ways.
+fn set_alias(base: &str, item: &ItemRef, alias: &str) -> Result<String, String> {
+    let url = format!("{}/api/aliases", base.trim_end_matches('/'));
+    // The JSON body, escaped by hand — the crate pins only serde, and
+    // the two strings are the only things in it. The escape covers
+    // what JSON requires (quotes, backslash, control bytes); an alias
+    // with anything else in it passes through as UTF-8.
+    let body = format!(
+        "{{\"item\":{},\"alias\":{}}}",
+        json_string(&item.to_string()),
+        json_string(alias)
+    );
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            &body,
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the rename: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    let (body, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) => alias_answer(status, body),
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// The alias POST's answer: a 200 carries the serve's sentence, any
+/// other status the `message` field (the serve's 400s explain: an
+/// empty alias, an unparsable item, a body that is not an object).
+fn alias_answer(status: u16, body: &str) -> Result<String, String> {
+    let value: spiral_core::serde_json::Value =
+        spiral_core::serde_json::from_str(body).unwrap_or_default();
+    match status {
+        200 => {
+            let message = value
+                .get("message")
+                .and_then(|message| message.as_str())
+                .unwrap_or("Renamed.")
+                .to_string();
+            Ok(message)
+        }
+        _ => {
+            let message = value
+                .get("message")
+                .and_then(|message| message.as_str())
+                .unwrap_or("")
+                .to_string();
+            if message.is_empty() {
+                Err(format!("the rename request failed (HTTP {status})"))
+            } else {
+                Err(message)
+            }
+        }
+    }
+}
+
+/// One JSON string, quoted and escaped — the minimal escape for the
+/// two fields the rename body carries (issue #1673).
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The app's copy of the alias table (issue #1673): read from the
+/// store's table directly. This is a read, not a write, so the
+/// subprocess edge does not apply — the same exemption LoadItems and
+/// LoadHealth ride. A missing table is the empty one.
+fn load_aliases(home: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let dir = home.join("aliases");
+    let store = match spiral_store::alias_store::AliasStore::open_dir(&dir) {
+        Ok(store) => store,
+        Err(e) => return Err(format!("the alias table could not be opened: {e}")),
+    };
+    store
+        .list()
+        .map_err(|e| format!("the alias table could not be read: {e}"))
 }
 
 /// Fold every item the store holds, in the store's order (owner, repo,

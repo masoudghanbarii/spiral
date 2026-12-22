@@ -16,11 +16,11 @@
 use egui::{Align, Area, Button, CentralPanel, Id, OpenUrl, Order, Panel, ScrollArea, Ui};
 
 use spiral_core::app::{
-    block_body_view, block_header, commands, criterion_line, fleet, fleet_by_owner, format_rate,
-    github_url, glyph, group_header, omitted_lines_note, palette_matches, relative_time, row_line,
-    run_heading, scorecard_line, verdict_line, visible, AppState, FleetRow, GroupBy, InspectorTab,
-    ItemDetail, MergeGateOutcome, MergeGateRuleView, Msg, OwnerFleetRow, Screen, StateGroup,
-    TriggerDraft,
+    block_body_view, block_header, commands, criterion_line, display_label, fleet, fleet_by_owner,
+    format_rate, github_url, glyph, group_header, omitted_lines_note, palette_matches,
+    relative_time, row_line, run_heading, scorecard_line, verdict_line, visible, AppState,
+    FleetRow, GroupBy, InspectorTab, ItemDetail, MergeGateOutcome, MergeGateRuleView, Msg,
+    OwnerFleetRow, PendingKind, Screen, StateGroup, TriggerDraft,
 };
 use spiral_core::experiment::ExperimentStatus;
 use spiral_core::grouping::{fleet_tree_active, group_tree, GroupNode};
@@ -357,10 +357,14 @@ fn palette_overlay(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
                 .unwrap_or_else(|| state.palette.query.clone());
             let field = ui.add(
                 egui::TextEdit::singleline(&mut text)
-                    .hint_text(if state.palette.pending_text.is_some() {
-                        "Write the comment to post…"
-                    } else {
-                        "Type a command…"
+                    .hint_text(match state.palette.pending_kind {
+                        PendingKind::SetAlias if state.palette.pending_text.is_some() => {
+                            "Write the alias…"
+                        }
+                        PendingKind::Comment if state.palette.pending_text.is_some() => {
+                            "Write the comment to post…"
+                        }
+                        _ => "Type a command…",
                     })
                     .desired_width(420.0),
             );
@@ -374,7 +378,15 @@ fn palette_overlay(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             }
 
             if let Some(_draft) = &state.palette.pending_text {
-                ui.label("⌘+Enter to comment · Esc to cancel");
+                match state.palette.pending_kind {
+                    PendingKind::SetAlias => {
+                        ui.label("⌘+Enter to alias · Esc to cancel");
+                    }
+                    PendingKind::Comment => {
+                        ui.label("⌘+Enter to comment · Esc to cancel");
+                    }
+                    PendingKind::None => {}
+                }
             } else {
                 let available = commands();
                 let rows =
@@ -759,7 +771,10 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     let Some(item) = &state.selected else {
         return msgs;
     };
-    ui.label(format!("{item}"));
+    // The display label (issue #1673): the item's alias when the table
+    // holds one, the item reference itself otherwise. The reference
+    // still travels in `state.selected` — the label is display only.
+    ui.label(display_label(&state.aliases, Some(item)));
     ui.horizontal(|ui| {
         if ui.button("Close").clicked() {
             msgs.push(Msg::ClearSelection);
@@ -1404,15 +1419,13 @@ fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec
     }
 }
 
-/// One central row's whole text (ADR-0001 A2): glyph, item reference,
+/// One central row's whole text (ADR-0001 A2): glyph, display label,
 /// state, run count, retry count and the relative age of the last
-/// activity, counted against `state.now`.
+/// activity, counted against `state.now`. The display label is the
+/// item's alias when the table holds one (issue #1673), the item
+/// reference itself otherwise.
 fn row_text(view: &ItemView, state: &AppState) -> String {
-    let item = view
-        .item
-        .as_ref()
-        .map(|item| item.to_string())
-        .unwrap_or_default();
+    let item = display_label(&state.aliases, view.item.as_ref());
     let runs = view.runs.len();
     format!(
         "{} {} · {} · {} {} · {} {} · {}",

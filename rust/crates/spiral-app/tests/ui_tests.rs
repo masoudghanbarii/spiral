@@ -136,6 +136,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         collapsed_owners: Default::default(),
         tab: InspectorTab::Detail,
         run: RunView::default(),
+        aliases: Default::default(),
         palette: PaletteState::default(),
         screen: Screen::WorkItems,
         factory: None,
@@ -171,6 +172,41 @@ fn central_row(ref_: &str, state: ItemState, runs: usize, retries: usize) -> Str
         ref_,
         state
     )
+}
+
+#[test]
+fn aliases_rename_the_rows_and_the_inspector() {
+    // Issue #1673: the table holds one alias — spiral#11 becomes
+    // "spiral core" — and the app paints it where it names the item:
+    // the central row, the inspector header. The other rows keep their
+    // references; the alias never replaces the reference in state.
+    let mut state = state_with(three_items(), Some(item("masoudghanbarii/spiral#11")));
+    let mut aliases = std::collections::BTreeMap::new();
+    aliases.insert(
+        "masoudghanbarii/spiral#11".to_string(),
+        "spiral core".to_string(),
+    );
+    state.aliases = aliases;
+
+    let harness = harness(state);
+
+    // The aliased row shows the alias, not the reference.
+    harness.get_by_label(central_row("spiral core", ItemState::Queued, 1, 0).as_str());
+
+    // The unaliased rows keep their references, verbatim.
+    harness
+        .get_by_label(central_row("masoudghanbarii/spiral#24", ItemState::Building, 1, 0).as_str());
+    harness.get_by_label(central_row("masoudghanbarii/acme#5", ItemState::Failed, 1, 0).as_str());
+
+    // The inspector header shows the alias too.
+    harness.get_by_label("spiral core");
+
+    // The selection is still the reference — the alias is display only.
+    assert_eq!(
+        harness.state().selected.as_ref().map(|i| i.to_string()),
+        Some("masoudghanbarii/spiral#11".to_string()),
+        "the reference travels in state; the alias only paints"
+    );
 }
 
 #[test]
@@ -1338,6 +1374,7 @@ fn cmd_k_opens_the_palette_over_the_window() {
         .count();
     assert_eq!(rows, 1, "the row paints once");
     harness.get_by_label("▶ Steer: comment on the selected issue");
+    harness.get_by_label("Alias: rename the selected issue");
     harness.get_by_label("Hold: add the hold label");
     harness.get_by_label("Release hold: remove the hold label");
     harness.get_by_label("Retrigger: add and remove the agent-run label");
@@ -1348,7 +1385,7 @@ fn cmd_k_opens_the_palette_over_the_window() {
     harness.run();
     assert_eq!(
         harness
-            .query_all(By::new().label("▶ Hold: add the hold label"))
+            .query_all(By::new().label("▶ Alias: rename the selected issue"))
             .count(),
         1,
         "ArrowDown moves the cursor to the next row"

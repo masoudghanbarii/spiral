@@ -58,6 +58,7 @@ use crate::signatures::{top_signatures, SignatureCount};
 use crate::span::{ts_key, ItemRef, Span, Stage};
 use crate::stage_history::parse_stage;
 use crate::state::{fold, ItemState, ItemView};
+use crate::supersession::Request;
 use crate::trigger_engine::{EventKind, HandoffPointer, TriggerAction, TriggerRule};
 use crate::verify::CriterionResult;
 use serde::{Deserialize, Serialize};
@@ -442,6 +443,27 @@ pub fn visible<'a>(items: &'a [ItemView], filter: &Filter) -> Vec<&'a ItemView> 
     // first" with an unknown timestamp last; `sort_by_key` is stable.
     rows.sort_by_key(|view| std::cmp::Reverse(ts_key(view.last_ts.as_deref().unwrap_or(""))));
     rows
+}
+
+/// The alias `aliases` holds for one item (issue #1673), if the operator
+/// gave it one: `None` when the item carries no identity or the table
+/// holds no name for it — the item reference is then the name. Pure.
+pub fn alias_for<'a>(
+    aliases: &'a BTreeMap<String, String>,
+    item: Option<&'a ItemRef>,
+) -> Option<&'a str> {
+    let key = item?.to_string();
+    aliases.get(&key).map(String::as_str)
+}
+
+/// What the UI paints where an item is named (issue #1673): the
+/// operator's alias when the table holds one, the item reference itself
+/// otherwise. The raw reference always travels alongside — the alias
+/// never replaces it in payloads or trace data. Pure.
+pub fn display_label(aliases: &BTreeMap<String, String>, item: Option<&ItemRef>) -> String {
+    alias_for(aliases, item)
+        .map(str::to_string)
+        .unwrap_or_else(|| item.map(ItemRef::to_string).unwrap_or_default())
 }
 
 /// The last activity as a short relative age (ADR-0001 A2): how far
@@ -1463,6 +1485,24 @@ pub struct PaletteState {
     /// the rows; `Msg::SubmitText` posts the draft as is or, empty,
     /// presses nothing.
     pub pending_text: Option<String>,
+    /// Which text command is staged (issue #1673): `Comment` posts the
+    /// draft as a comment on the selected item; `SetAlias` posts it as
+    /// the selected item's new name. The palette's one field edits
+    /// either draft; `Msg::SubmitText` reads this to tell them apart.
+    pub pending_kind: PendingKind,
+}
+
+/// The command whose draft the palette's field is editing (issue
+/// #1673): a comment, or a rename of the selected item.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PendingKind {
+    /// No draft is staged.
+    #[default]
+    None,
+    /// The steer draft: a comment on the selected item.
+    Comment,
+    /// The alias draft (issue #1673): the selected item's new name.
+    SetAlias,
 }
 
 /// One command of the palette (ADR-0001 A5, issue #31): what it is called,
@@ -1497,6 +1537,12 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "steer",
             title: "Steer: comment on the selected issue",
+            needs_item: true,
+            needs_text: true,
+        },
+        Command {
+            id: "alias",
+            title: "Alias: rename the selected issue",
             needs_item: true,
             needs_text: true,
         },
@@ -2259,6 +2305,8 @@ pub struct LoadState {
     pub factory: crate::supersession::RequestSupersession,
     /// The trigger rules ([`Effect::LoadTriggers`]).
     pub triggers: crate::supersession::RequestSupersession,
+    /// The display aliases ([`Effect::LoadAliases`], issue #1673).
+    pub aliases: crate::supersession::RequestSupersession,
     /// The run log's tail ([`Effect::TailRunLog`]).
     pub tail: crate::supersession::RequestSupersession,
 }
@@ -2275,6 +2323,12 @@ pub struct AppState {
     /// sidebar, [`Filter::group`] from the toggles, [`Filter::query`]
     /// from the search field.
     pub filter: Filter,
+    /// The operator's display aliases (issue #1673), keyed by item
+    /// reference (`owner/repo#issue`), each the name they gave that item.
+    /// Read from the serve process's JSON API through the worker; the UI
+    /// paints [`display_label`] of it, falling back to the item
+    /// reference itself.
+    pub aliases: BTreeMap<String, String>,
     /// The sidebar's scope (issue #1853): the repo, lifecycle-state and
     /// pinned-first choices the sidebar holds, held apart from
     /// [`Filter`]. The scope is *unset* while no key is set — the empty
@@ -2649,6 +2703,16 @@ pub enum Msg {
         item: ItemRef,
         result: Result<String, String>,
     },
+    /// [`Effect::LoadAliases`] finished (issue #1673): the alias
+    /// table as the JSON API read it, wrapped with the request's
+    /// supersession token (issue #353). A failure keeps the cached
+    /// aliases — the UI falls back to raw identities either way.
+    AliasesLoaded(Request<Result<BTreeMap<String, String>, String>>),
+    /// [`Effect::SetAlias`] finished (issue #1673): the JSON API's
+    /// answer to the rename — a success also re-reads the alias table
+    /// so the fleet shows the new name at once; a failure raises the
+    /// toast's words.
+    AliasFinished(Result<String, String>),
     // -- First-run onboarding (design system D6, issue #50) ---------------
     // -- First-run onboarding (design system D6, issue #50) ---------------
     /// The operator pressed Continue: one screen forward, never two —
@@ -2823,6 +2887,21 @@ pub enum Effect {
     /// into the elevated queue entry. Answered with
     /// `Msg::ForceStartFinished`.
     ForceStart { item: ItemRef },
+    /// Read the alias table (issue #1673): the worker reads it
+    /// straight from the store's `aliases/` table — a read, not a
+    /// write, so the subprocess edge does not apply, exactly like
+    /// [`Effect::LoadItems`] and [`Effect::LoadHealth`] — answered
+    /// with `Msg::AliasesLoaded`. The `u64` is the request's
+    /// supersession token (issue #353).
+    LoadAliases(u64),
+    /// Rename one work item through the serve process's JSON API
+    /// (issue #1673): the app writes the alias the same way it writes
+    /// every other human action — through a subprocess edge, here
+    /// `curl` against `spiral serve` — and never writes the trace store
+    /// or the alias table itself (ADR-0001 D15). The endpoint stamps
+    /// the `alias_set` span, the trace's record of the rename.
+    /// Answered with `Msg::AliasFinished`.
+    SetAlias { item: ItemRef, alias: String },
     /// Read the latest run's log from `offset`: `find_run_log` and
     /// `tail_lines` in spiral-store ([A4], issue #30), answered with
     /// `Msg::RunTailLoaded`. At most [`TAIL_MAX_BYTES`] per read. The
@@ -3870,12 +3949,21 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // The staged comment posts as written — no marker, so the
             // daemon reads it as human input (ADR-0001 D3). An empty
             // comment is no comment: nothing to post, the editor stays.
+            // The kind decides where the draft posts (issue #1673):
+            // as a comment, or as the selected item's new name.
             if state.palette.pending_text.is_some() && !text.is_empty() {
                 let Some(item) = state.selected.clone() else {
                     return Vec::new();
                 };
+                // `close_palette` resets the whole palette state, so
+                // the kind is captured before it goes.
+                let kind = state.palette.pending_kind;
                 close_palette(state);
-                vec![Effect::Comment { item, body: text }]
+                match kind {
+                    PendingKind::Comment => vec![Effect::Comment { item, body: text }],
+                    PendingKind::SetAlias => vec![Effect::SetAlias { item, alias: text }],
+                    PendingKind::None => Vec::new(),
+                }
             } else {
                 Vec::new()
             }
@@ -4282,6 +4370,42 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 host: desktop_host_name(host.as_deref()),
             }]
         }
+        Msg::AliasesLoaded(request) => {
+            // The token check (issue #353): a stale alias answer
+            // writes nothing.
+            if !state.loads.aliases.is_latest(request.token) {
+                return Vec::new();
+            }
+            state.loads.aliases.settle();
+            // The alias table arrived (issue #1673): a failure keeps
+            // the cached table — the UI falls back to raw identities
+            // either way, and a broken read must not erase what the
+            // operator named.
+            if let Ok(aliases) = request.value {
+                state.aliases = aliases;
+            }
+            Vec::new()
+        }
+        Msg::AliasFinished(result) => match result {
+            Ok(text) => {
+                state.toast = Some(Toast {
+                    ok: true,
+                    text,
+                    since: state.now,
+                });
+                // The span landed in the store: re-read the alias table
+                // so the fleet shows the new name right away.
+                vec![Effect::LoadAliases(state.loads.aliases.begin())]
+            }
+            Err(text) => {
+                state.toast = Some(Toast {
+                    ok: false,
+                    text,
+                    since: state.now,
+                });
+                Vec::new()
+            }
+        },
         // -- First-run onboarding (design system D6, issue #50) -----------
         Msg::OnboardingNext => onboarding_next(state),
         Msg::OnboardingBack => onboarding_back(state),
@@ -4496,6 +4620,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     Effect::LoadItems(state.loads.items.begin()),
                     Effect::LoadHealth(state.loads.health.begin()),
                     Effect::LoadTriggers(state.loads.triggers.begin()),
+                    Effect::LoadAliases(state.loads.aliases.begin()),
                 ]);
                 // The factory screen refreshes with the rest ([A6],
                 // issue #39): its view folds the whole trace store, so
@@ -4605,6 +4730,15 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
                 // The palette keeps its rows away and shows the comment
                 // editor instead; the empty draft says nothing yet.
                 state.palette.pending_text = Some(String::new());
+                state.palette.pending_kind = PendingKind::Comment;
+                Vec::new()
+            }
+            "alias" => {
+                // The palette keeps its rows away and shows the rename
+                // editor instead (issue #1673); the empty draft says
+                // nothing yet.
+                state.palette.pending_text = Some(String::new());
+                state.palette.pending_kind = PendingKind::SetAlias;
                 Vec::new()
             }
             "hold" => {
@@ -4661,13 +4795,15 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
             // Fresh reads of everything the app shows: the fleet, the
             // health, the trigger rules (they feed the manual-run
             // row's visibility wherever the inspector paints, issue
-            // #141) and, when one is open, the selected item's detail.
+            // #141), the alias table (issue #1673) and, when one is
+            // open, the selected item's detail.
             // Each request takes its stream's next token (issue #353).
             "refresh" => {
                 let mut effects = vec![
                     Effect::LoadItems(state.loads.items.begin()),
                     Effect::LoadHealth(state.loads.health.begin()),
                     Effect::LoadTriggers(state.loads.triggers.begin()),
+                    Effect::LoadAliases(state.loads.aliases.begin()),
                 ];
                 if let Some(item) = &state.selected {
                     let token = state.loads.detail.begin();
@@ -5237,6 +5373,7 @@ mod tests {
                 Effect::LoadItems(0),
                 Effect::LoadHealth(0),
                 Effect::LoadTriggers(0),
+                Effect::LoadAliases(0),
                 Effect::LoadUserState,
             ]
         );
@@ -5255,6 +5392,7 @@ mod tests {
                 Effect::LoadItems(1),
                 Effect::LoadHealth(1),
                 Effect::LoadTriggers(1),
+                Effect::LoadAliases(1),
                 Effect::LoadUserState,
             ]
         );
@@ -5277,7 +5415,8 @@ mod tests {
             vec![
                 Effect::LoadItems(0),
                 Effect::LoadHealth(0),
-                Effect::LoadTriggers(0)
+                Effect::LoadTriggers(0),
+                Effect::LoadAliases(0)
             ]
         );
         // …and the next tick inside the window is quiet again.
@@ -5290,7 +5429,8 @@ mod tests {
             vec![
                 Effect::LoadItems(1),
                 Effect::LoadHealth(1),
-                Effect::LoadTriggers(1)
+                Effect::LoadTriggers(1),
+                Effect::LoadAliases(1)
             ]
         );
         assert_eq!(update(&mut state, Msg::Tick(5)), Vec::<Effect>::new());
@@ -6720,6 +6860,7 @@ mod tests {
                 Effect::LoadItems(0),
                 Effect::LoadHealth(0),
                 Effect::LoadTriggers(0),
+                Effect::LoadAliases(0),
                 Effect::TailRunLog {
                     token: 0,
                     item: subject.clone(),
@@ -6754,6 +6895,7 @@ mod tests {
                 Effect::LoadItems(state.loads.items.latest_token().unwrap()),
                 Effect::LoadHealth(1),
                 Effect::LoadTriggers(1),
+                Effect::LoadAliases(1),
                 Effect::TailRunLog {
                     token: 2,
                     item: subject.clone(),
@@ -6772,8 +6914,8 @@ mod tests {
         // The tab is closed: no tail effect.
         assert_eq!(
             update(&mut state, Msg::Tick(10)).len(),
-            3,
-            "the store and rules load only"
+            4,
+            "the store, rules and aliases load only"
         );
 
         // The item left its live states: no tail either.
@@ -6785,7 +6927,8 @@ mod tests {
             [
                 Effect::LoadItems(_),
                 Effect::LoadHealth(_),
-                Effect::LoadTriggers(_)
+                Effect::LoadTriggers(_),
+                Effect::LoadAliases(_)
             ]
         ));
 
@@ -6801,6 +6944,7 @@ mod tests {
                 Effect::LoadItems(_),
                 Effect::LoadHealth(_),
                 Effect::LoadTriggers(_),
+                Effect::LoadAliases(_),
                 Effect::LoadUserState
             ]
         ));
@@ -7128,6 +7272,7 @@ mod tests {
             matched_ids("", true),
             vec![
                 "steer",
+                "alias",
                 "hold",
                 "release_hold",
                 "retrigger",
@@ -7190,6 +7335,7 @@ mod tests {
                 "release_hold",
                 "retrigger",
                 "refresh",
+                "alias",
                 "show_triggers",
                 "show_work_items",
                 "show_factory",
@@ -7365,7 +7511,7 @@ mod tests {
 
     #[test]
     fn refresh_asks_for_everything_the_app_shows() {
-        // With nothing selected: the fleet and the health.
+        // With nothing selected: the fleet, the health and the alias table.
         let mut state = AppState::default();
         assert!(state.selected.is_none());
         assert_eq!(
@@ -7373,7 +7519,8 @@ mod tests {
             vec![
                 Effect::LoadItems(state.loads.items.latest_token().unwrap()),
                 Effect::LoadHealth(state.loads.health.latest_token().unwrap()),
-                Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap())
+                Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap()),
+                Effect::LoadAliases(state.loads.aliases.latest_token().unwrap())
             ]
         );
 
@@ -7385,9 +7532,139 @@ mod tests {
                 Effect::LoadItems(state.loads.items.latest_token().unwrap()),
                 Effect::LoadHealth(state.loads.health.latest_token().unwrap()),
                 Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap()),
+                Effect::LoadAliases(state.loads.aliases.latest_token().unwrap()),
                 Effect::LoadDetail(state.loads.detail.latest_token().unwrap(), subject),
             ]
         );
+    }
+
+    // -- Per-repository display aliases (issue #1673) ---------------------
+
+    #[test]
+    fn alias_stages_then_posts_the_rename_as_written() {
+        let (mut state, subject) = palette_state();
+
+        // Running the alias command opens the same editor the comment
+        // uses, asks for nothing yet, and keeps the palette up.
+        let effects = run_first(&mut state, "alias");
+        assert!(effects.is_empty());
+        assert!(state.palette.open);
+        assert_eq!(state.palette.pending_text.as_deref(), Some(""));
+
+        // Typing folds into the draft, not into the query.
+        let name = "spiral core";
+        update(&mut state, Msg::PaletteQuery(name.into()));
+        assert_eq!(state.palette.pending_text.as_deref(), Some(name));
+        assert_eq!(state.palette.query, "alias");
+
+        // Submitting posts the alias through the subprocess edge — one
+        // SetAlias effect, the name verbatim — and takes the palette
+        // away (issue #1673).
+        let effects = update(&mut state, Msg::SubmitText(name.into()));
+        assert_eq!(
+            effects,
+            vec![Effect::SetAlias {
+                item: subject,
+                alias: name.into(),
+            }],
+            "exactly one rename, verbatim"
+        );
+        assert_eq!(state.palette, PaletteState::default());
+    }
+
+    #[test]
+    fn an_empty_alias_is_no_rename() {
+        let (mut state, _subject) = palette_state();
+        run_first(&mut state, "alias");
+
+        // The draft is empty: submitting asks for nothing and the editor
+        // stays put for the operator to write into.
+        assert!(update(&mut state, Msg::SubmitText(String::new())).is_empty());
+        assert!(state.palette.open);
+        assert!(state.palette.pending_text.is_some());
+    }
+
+    #[test]
+    fn aliases_loaded_replaces_the_table_and_labels_the_items() {
+        let mut state = AppState::default();
+        // The read the test answers: one in-flight request, so the
+        // answer's token is the latest and settles the fold.
+        let token = state.loads.aliases.begin();
+
+        // The worker's read replaces the table wholesale.
+        let mut table = BTreeMap::new();
+        table.insert(
+            "masoudghanbarii/spiral#11".to_string(),
+            "spiral core".to_string(),
+        );
+        update(
+            &mut state,
+            Msg::AliasesLoaded(Request::new(token, Ok(table.clone()))),
+        );
+        assert_eq!(state.aliases, table);
+
+        // A failure keeps whatever the table held. A new request
+        // began, so the next answer must carry its fresh token.
+        let token = state.loads.aliases.begin();
+        update(
+            &mut state,
+            Msg::AliasesLoaded(Request::new(token, Err("the read failed".into()))),
+        );
+        assert_eq!(state.aliases, table);
+
+        // The label helpers: the alias when the table holds one, the
+        // item reference itself otherwise, and an identityless row has
+        // no label either (issue #1673).
+        let subject = item("masoudghanbarii/spiral#11");
+        assert_eq!(alias_for(&table, Some(&subject)), Some("spiral core"));
+        assert_eq!(display_label(&table, Some(&subject)), "spiral core");
+        let other = item("masoudghanbarii/spiral#99");
+        assert_eq!(alias_for(&table, Some(&other)), None);
+        assert_eq!(
+            display_label(&table, Some(&other)),
+            "masoudghanbarii/spiral#99"
+        );
+        assert_eq!(display_label(&table, None), "");
+    }
+
+    #[test]
+    fn alias_finished_toasts_and_reloads_on_success() {
+        let (mut state, _subject) = palette_state();
+
+        // The success: the toast carries the API's words and the table
+        // re-reads, so the new name shows everywhere at once.
+        let effects = update(
+            &mut state,
+            Msg::AliasFinished(Ok(
+                "Aliased masoudghanbarii/spiral#11 as “spiral core”.".into()
+            )),
+        );
+        assert_eq!(
+            effects,
+            vec![Effect::LoadAliases(
+                state.loads.aliases.latest_token().unwrap()
+            )],
+            "a success re-reads the table"
+        );
+        let toast = state.toast.as_ref().expect("the toast");
+        assert!(toast.ok);
+        assert_eq!(
+            toast.text,
+            "Aliased masoudghanbarii/spiral#11 as “spiral core”."
+        );
+        assert_eq!(toast.since, state.now);
+
+        // The failure: the toast carries the error text and nothing
+        // re-reads — the table still holds the old name.
+        state.toast = None;
+        let effects = update(
+            &mut state,
+            Msg::AliasFinished(Err("the alias request failed".into())),
+        );
+        assert_eq!(effects, Vec::<Effect>::new());
+        let toast = state.toast.as_ref().expect("the toast");
+        assert!(!toast.ok);
+        assert_eq!(toast.text, "the alias request failed");
     }
 
     #[test]
@@ -7897,6 +8174,7 @@ mod tests {
                 Effect::LoadItems(0),
                 Effect::LoadHealth(0),
                 Effect::LoadTriggers(0),
+                Effect::LoadAliases(0),
                 Effect::LoadFactory(state.loads.factory.latest_token().unwrap())
             ]
         );
@@ -7912,7 +8190,8 @@ mod tests {
             [
                 Effect::LoadItems(state.loads.items.latest_token().unwrap()),
                 Effect::LoadHealth(state.loads.health.latest_token().unwrap()),
-                Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap())
+                Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap()),
+                Effect::LoadAliases(state.loads.aliases.latest_token().unwrap())
             ]
         );
     }

@@ -61,6 +61,7 @@ use spiral_core::task_chat::{
     ATTR_CLASS, ATTR_REQUEST_ID,
 };
 use spiral_core::trigger_engine::{EventKind, TriggerAction, TriggerRule};
+use spiral_store::alias_store::{AliasSetOutcome, AliasStore};
 use spiral_store::chat_store::{AppendStatus, ChatEntry, ChatState, ChatStore, ChatStoreError};
 use spiral_store::credentials::KeySource;
 use spiral_store::credentials_secure::{migrate_legacy_api_credentials, SecureCredentialStore};
@@ -757,6 +758,13 @@ pub fn collect_payload(options: &Options) -> Value {
     // The finished-run gate (issue #117): a live run has no snapshot key;
     // a finished one says pending / complete / unavailable.
     enrich_run_snapshots(&mut payload, &stats);
+    // Issue #1673: the per-repo display aliases ride on the lifecycle
+    // payload next to the raw identities they alias — queue rows, the
+    // assignment map, the run snapshots and the work items all gain an
+    // additive `alias` key. The raw issue ID always stays alongside.
+    let aliases = load_aliases(options);
+    enrich_aliases(&mut payload, &aliases);
+    enrich_workitems_aliases(&mut payload, &aliases);
     // Issue #93: the delivery-quality rows (the verify-deliveries sweep's
     // spans) surface here — one row per shipped issue, plus the fleet
     // summary. The batch fetch reads the whole fleet in one pass (issue
@@ -892,6 +900,97 @@ fn log_export_payload(home: &str) -> Value {
 // --------------------------------------------------------------------------
 // HTTP surface
 // --------------------------------------------------------------------------
+
+/// Read the alias table for the enrichment paths (issue #1673). A broken or
+/// missing table is not a lifecycle failure: the payload ships without
+/// aliases and the raw identities still render.
+fn load_aliases(options: &Options) -> std::collections::BTreeMap<String, String> {
+    let home = options.home.clone();
+    std::panic::catch_unwind(move || {
+        let store = match AliasStore::open(std::path::Path::new(&home)) {
+            Ok(s) => s,
+            Err(_) => return std::collections::BTreeMap::new(),
+        };
+        store.list().unwrap_or_default()
+    })
+    .unwrap_or_default()
+}
+
+/// Attach the alias (issue #1673) to every identity-carrying section of the
+/// lifecycle payload: queue rows, the assignment map and the run snapshots
+/// (queue/in_flight/recent_runs). Additive only — the raw `issue`/`repo`
+/// keys stay untouched; a missing alias leaves `alias` null.
+fn enrich_aliases(payload: &mut Value, aliases: &std::collections::BTreeMap<String, String>) {
+    let alias_of = |repo: &Value, issue: &Value| -> Value {
+        // The alias table keys on the ItemRef display form `repo#issue`;
+        // the payload's `issue` may be a JSON number, so py_str is the
+        // identity-faithful stringification (38 -> "38").
+        let key = format!("{}#{}", lifecycle::py_str(repo), lifecycle::py_str(issue));
+        match aliases.get(&key) {
+            Some(a) => json!(a),
+            None => Value::Null,
+        }
+    };
+    let o = match payload.as_object_mut() {
+        Some(o) => o,
+        None => return,
+    };
+    for section in ["queue", "in_flight", "recent_runs"] {
+        if let Some(arr) = o.get_mut(section).and_then(|v| v.as_array_mut()) {
+            for row in arr.iter_mut() {
+                if let Some(row) = row.as_object_mut() {
+                    let alias = alias_of(
+                        row.get("repo").unwrap_or(&Value::Null),
+                        row.get("issue").unwrap_or(&Value::Null),
+                    );
+                    row.insert("alias".into(), alias);
+                }
+            }
+        }
+    }
+    if let Some(map) = o.get_mut("assignments").and_then(|v| v.as_object_mut()) {
+        for (_key, entry) in map.iter_mut() {
+            if let Some(entry) = entry.as_object_mut() {
+                let alias = alias_of(
+                    entry.get("repo").unwrap_or(&Value::Null),
+                    entry.get("issue").unwrap_or(&Value::Null),
+                );
+                entry.insert("alias".into(), alias);
+            }
+        }
+    }
+}
+
+/// Attach the alias (issue #1673) to the `/api/workitems` rows, keyed by the
+/// same `owner/repo#issue` identity the alias table uses. The rows serialize
+/// the folded `ItemView`, whose `item` field is the ItemRef's Display form.
+fn enrich_workitems_aliases(
+    payload: &mut Value,
+    aliases: &std::collections::BTreeMap<String, String>,
+) {
+    let items = match payload.get("items").and_then(|v| v.as_array()) {
+        Some(items) => items.clone(),
+        None => return,
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let mut item = item;
+        if let Some(o) = item.as_object_mut() {
+            let alias = match o.get("item").and_then(|v| v.as_str()) {
+                Some(key) => match aliases.get(key) {
+                    Some(a) => json!(a),
+                    None => Value::Null,
+                },
+                None => Value::Null,
+            };
+            o.insert("alias".into(), alias);
+        }
+        out.push(item);
+    }
+    if let Some(o) = payload.as_object_mut() {
+        o.insert("items".into(), Value::Array(out));
+    }
+}
 
 static FAVICON_BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 
@@ -8037,6 +8136,372 @@ fn api_review_decision(options: &Options, request: &Request) -> Vec<u8> {
     }
 }
 
+// ---------------------------------------------------- alias API (#1673)
+
+/// Span kinds stamped by the alias routes (issue #1673). `alias_set` rides
+/// on a written alias (attrs carry the new alias and the previous one);
+/// `alias_cleared` rides on removing one. Both are pure display history:
+/// `state::fold` has no arm for them, so a rollback or a state-fold replay
+/// never touches the alias table they describe.
+pub const ALIAS_SET_KIND: &str = "alias_set";
+pub const ALIAS_CLEARED_KIND: &str = "alias_cleared";
+
+/// GET /api/aliases (issue #1673): the whole per-repo display-alias table.
+/// `{"aliases": {"owner/repo#issue": "alias", ...}}` — an empty or missing
+/// table reads as `{"aliases": {}}`, never an error (the app falls back to
+/// raw identities).
+fn api_aliases_list(options: &Options) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let home = resolve_home(options);
+    let payload = match std::panic::catch_unwind(move || aliases_payload(&home)) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({"aliases": {},
+            "error": "RuntimeError: alias read panicked"}),
+    };
+    json(200, payload)
+}
+
+/// The alias table read for [`api_aliases_list`] (fail-soft): the store is
+/// optional — a broken or missing table ships as `{}` with the error text.
+fn aliases_payload(home: &std::path::Path) -> Value {
+    let store = match AliasStore::open(home) {
+        Ok(store) => store,
+        Err(e) => return serde_json::json!({"aliases": {}, "error": format!("{e}")}),
+    };
+    match store.list() {
+        Ok(aliases) => serde_json::json!({"aliases": aliases}),
+        Err(e) => serde_json::json!({"aliases": {}, "error": format!("{e}")}),
+    }
+}
+
+/// GET /api/aliases/{item} (issue #1673): one item's alias. The item ref is
+/// percent-decoded from the path segment; a missing alias reads as
+/// `{"alias": null}` — a 404 would make the app's render path special-case
+/// emptiness it can just as well treat as "no alias".
+fn api_alias_get(options: &Options, item_text: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let store = match AliasStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "alias_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let alias = match store.get(&item) {
+        Ok(alias) => alias,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "alias_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    json(
+        200,
+        serde_json::json!({"item": item.to_string(), "alias": alias}),
+    )
+}
+
+/// POST /api/aliases (issue #1673): set one item's display alias.
+/// Body: `{"item", "alias"}` — the item ref and the new alias. The write
+/// goes through [`AliasStore::set`], which is idempotent (re-setting the
+/// same alias reports `written: false` and rewrites nothing) and refuses an
+/// empty alias ("clear it instead"). A written alias appends exactly one
+/// `alias_set` span; the raw issue identity is never rewritten anywhere.
+fn api_alias_set(options: &Options, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    // Body shape: exactly one JSON object; an oversized one is refused
+    // unread, an unparsable one refused before any effect.
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the aliases endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the alias body must be one JSON object"}),
+            )
+        }
+    };
+    let field_of = |name: &str| -> Option<String> {
+        body.get(name)
+            .and_then(Value::as_str)
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    };
+    let Some(item_text) = field_of("item") else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_item",
+                "message": "the alias body must name an item (owner/repo#issue)"}),
+        );
+    };
+    let Some(alias) = field_of("alias") else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_alias",
+                "message": "the alias body must carry a non-empty alias — clear the item instead"}),
+        );
+    };
+    let item = match ItemRef::parse(&item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let store = match AliasStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "alias_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let key = item.to_string();
+    match store.set(&item, &alias) {
+        Ok(outcome) => {
+            let written = matches!(outcome, AliasSetOutcome::Written { .. });
+            let previous = match &outcome {
+                AliasSetOutcome::Written { previous } => previous.clone(),
+                AliasSetOutcome::Unchanged => None,
+            };
+            if written {
+                // The display history: one new span per written edit, linked
+                // to the same work item — the alias table itself is the
+                // truth; the span records the change. An idempotent re-set
+                // stamps nothing (the table did not move).
+                let now = system_now_f64();
+                let trace_store = match TraceStore::open(&home) {
+                    Ok(store) => store,
+                    Err(e) => {
+                        return json(
+                            500,
+                            serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                        )
+                    }
+                };
+                let span = alias_span(&item, &alias, previous.as_deref(), now);
+                match trace_store.append(&span) {
+                    Ok(_) => json(
+                        200,
+                        serde_json::json!({"ok": true, "item": key, "alias": alias,
+                            "written": true, "span": span.id}),
+                    ),
+                    Err(e) => json(
+                        500,
+                        serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                    ),
+                }
+            } else {
+                // Already applied: the current value, no rewrite, no span.
+                json(
+                    200,
+                    serde_json::json!({"ok": true, "item": key, "alias": alias,
+                        "written": false}),
+                )
+            }
+        }
+        Err(e) => {
+            let (error, message) = match &e {
+                spiral_store::alias_store::AliasStoreError::Io(message) => {
+                    ("alias_store", message.clone())
+                }
+                spiral_store::alias_store::AliasStoreError::Schema(_) => (
+                    "alias_schema",
+                    "the alias table is not readable — fix or remove aliases/aliases.json"
+                        .to_string(),
+                ),
+            };
+            json(500, serde_json::json!({"error": error, "message": message}))
+        }
+    }
+}
+
+/// POST /api/aliases/clear (issue #1673): remove one item's alias. Body:
+/// `{"item"}`. Clearing a missing alias reports `written: false` and
+/// rewrites nothing; a cleared alias appends exactly one `alias_cleared`
+/// span (the raw identity stays in the store untouched).
+fn api_alias_clear(options: &Options, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the aliases endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the alias-clear body must be one JSON object"}),
+            )
+        }
+    };
+    let item_text = body
+        .get("item")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let Some(item_text) = item_text else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_item",
+                "message": "the alias-clear body must name an item (owner/repo#issue)"}),
+        );
+    };
+    let item = match ItemRef::parse(&item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let store = match AliasStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "alias_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let key = item.to_string();
+    match store.clear(&item) {
+        Ok(previous) => {
+            if let Some(previous_alias) = previous {
+                // The display history of the removal: one new span. The
+                // removed alias rides in the attrs so a later reader can
+                // tell what the item used to be called.
+                let now = system_now_f64();
+                let trace_store = match TraceStore::open(&home) {
+                    Ok(store) => store,
+                    Err(e) => {
+                        return json(
+                            500,
+                            serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                        )
+                    }
+                };
+                let span = alias_cleared_span(&item, &previous_alias, now);
+                match trace_store.append(&span) {
+                    Ok(_) => json(
+                        200,
+                        serde_json::json!({"ok": true, "item": key, "written": true,
+                            "cleared": previous_alias, "span": span.id}),
+                    ),
+                    Err(e) => json(
+                        500,
+                        serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                    ),
+                }
+            } else {
+                json(
+                    200,
+                    serde_json::json!({"ok": true, "item": key, "written": false}),
+                )
+            }
+        }
+        Err(e) => json(
+            500,
+            serde_json::json!({"error": "alias_store", "message": format!("{e}")}),
+        ),
+    }
+}
+
+/// The `alias_set` span of a written edit (issue #1673): one per change,
+/// attrs carrying the new alias and the previous one (when there was one).
+fn alias_span(item: &ItemRef, alias: &str, previous: Option<&str>, now: f64) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("alias".into(), serde_json::json!(alias));
+    if let Some(previous) = previous {
+        attrs.insert("previous".into(), serde_json::json!(previous));
+    }
+    Span::new(
+        span_id("spiral", &format!("alias_set:{}:{}", item, now)),
+        lifecycle::iso(Some(now)).unwrap_or_else(|| now.to_string()),
+        Some(item.clone()),
+        None,
+        Stage::Run,
+        ALIAS_SET_KIND,
+        "spiral",
+        "unknown",
+        attrs,
+    )
+}
+
+/// The `alias_cleared` span of a removal (issue #1673): attrs carry the
+/// alias that was removed.
+fn alias_cleared_span(item: &ItemRef, alias: &str, now: f64) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("alias".into(), serde_json::json!(alias));
+    Span::new(
+        span_id("spiral", &format!("alias_cleared:{}:{}", item, now)),
+        lifecycle::iso(Some(now)).unwrap_or_else(|| now.to_string()),
+        Some(item.clone()),
+        None,
+        Stage::Run,
+        ALIAS_CLEARED_KIND,
+        "spiral",
+        "unknown",
+        attrs,
+    )
+}
+
+// ------------------------------------------------- authorization middleware (#124)
+
 // ------------------------------------------------ chat-session API (issue #149)
 
 /// The chat-session routes (issue #149): `GET /api/sessions` (with an
@@ -10127,7 +10592,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 43] = [
+pub const DASHBOARD_SCOPES: [&str; 45] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -10223,6 +10688,10 @@ pub const DASHBOARD_SCOPES: [&str; 43] = [
     // the queued commands.
     "read:desktop",
     "write:desktop",
+    // The display-alias console (issue #1673): the dashboard lists,
+    // sets and clears the per-repository display aliases of work items.
+    "read:aliases",
+    "write:aliases",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -10527,6 +10996,18 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The alias routes (issue #1673): one write resource,
+                // item-less — the body names the item (the same shape
+                // as the review and trigger routes).
+                if path == "/api/aliases" || path == "/api/aliases/clear" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "aliases",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 if let Some(item) = retry_item(path) {
                     return Some(RoutePermission {
                         action: "write",
@@ -10766,6 +11247,29 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                 return Some(RoutePermission {
                     action: "read",
                     resource: "eligibility",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The alias read routes (issue #1673): the list, or one
+            // item's current alias.
+            if path == "/api/aliases" {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "aliases",
+                    item: None,
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            if let Some(item) = path
+                .strip_prefix("/api/aliases/")
+                .and_then(|s| (!s.is_empty()).then(|| s.to_string()))
+            {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "aliases",
                     item: Some(item),
                     stream: false,
                     field_scope: false,
@@ -12022,6 +12526,13 @@ fn handle_conn(
             api_switch_rollback(options, &request)
         } else if path == "/api/switch/preview" {
             api_switch_preview(options, &request)
+        } else if path == "/api/aliases" {
+            // The alias write (issue #1673): {"item", "alias"} — one
+            // alias set, stamped as a span; an identical alias is a
+            // no-op that returns the current value with "written": false.
+            api_alias_set(options, &request)
+        } else if path == "/api/aliases/clear" {
+            api_alias_clear(options, &request)
         } else {
             send(
                 501,
@@ -12090,6 +12601,15 @@ fn handle_conn(
         api_notifications(options, &query) // issue #298
     } else if path == "/api/actions" {
         api_actions(options) // issue #207
+    } else if path == "/api/aliases" {
+        // The per-repo display aliases (issue #1673): the list. The
+        // write rides POST /api/aliases and /api/aliases/clear above.
+        api_aliases_list(options)
+    } else if let Some(item) = path
+        .strip_prefix("/api/aliases/")
+        .and_then(|s| (!s.is_empty()).then(|| s.to_string()))
+    {
+        api_alias_get(options, &percent_decode(&item))
     } else if path == "/api/reviews" {
         api_reviews(options) // issue #129
     } else if path == "/api/merge_gate" {
