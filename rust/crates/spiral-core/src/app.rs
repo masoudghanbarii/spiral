@@ -2472,6 +2472,14 @@ pub struct AppState {
     /// has keyboard focus. Polling pauses while unfocused and resumes on
     /// focus; the fold gates the load effects on this signal.
     pub focused: bool,
+    /// The most-recently-used tab history (issue #1707): the order in
+    /// which the operator last visited the screens, so ⌘⇧T / ⌃⇧Tab
+    /// walk the *recent* tabs instead of the fixed screen order. Every
+    /// [`Msg::ShowScreen`] records its screen here (a repeat visit
+    /// moves it to the front, never duplicates it); a tab that is no
+    /// longer live is dropped on the walk. Reset when a deep link or
+    /// fresh load opens a screen outside the tab-switch path.
+    pub mru: crate::keybindings::MruHistory<Screen>,
 }
 
 /// One message from the world to the app (ADR-0001 A1, A2). The window
@@ -2559,6 +2567,14 @@ pub enum Msg {
     /// selection to the previous visible item, stopping at the list's
     /// first.
     SelectPrevious,
+    /// The operator asked for the next tab in most-recently-used order
+    /// (issue #1707): switch the central panel to the next screen the
+    /// operator visited — ⌘⇧T / ⌃⇧Tab. A stale entry (a screen that is
+    /// no longer live) is skipped.
+    SelectNextTab,
+    /// The operator asked for the previous tab in most-recently-used
+    /// order (issue #1707): switch back through the visited screens.
+    SelectPrevTab,
     /// `Effect::LoadDetail` finished ([A3], issue #28): the selected
     /// item's `ItemDetail` — its fold, timeline, scorecards and latest
     /// verdict's criteria — tagged with its request's token (issue
@@ -3758,6 +3774,16 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             moved_selection(state, &before);
             effects
         }
+        Msg::SelectNextTab => {
+            // The MRU tab walk (issue #1707): forward through the
+            // visited screens, skipping any that are no longer live.
+            switch_mru_tab(state, MruDirection::Next)
+        }
+        Msg::SelectPrevTab => {
+            // The MRU tab walk (issue #1707): back through the visited
+            // screens, skipping any that are no longer live.
+            switch_mru_tab(state, MruDirection::Prev)
+        }
         Msg::DetailLoaded(request) => {
             // The token check (issue #353): a detail answer that a newer
             // selection or re-read has superseded writes nothing — not
@@ -4858,8 +4884,13 @@ fn close_palette(state: &mut AppState) {
 /// told it; leaving needs nothing, the work items keep loading on their
 /// own cadence. Each request carries its stream's next token (issue
 /// #353), so an answer that a newer re-read has superseded is dropped.
+///
+/// Every switch records the screen in the MRU history (issue #1707) —
+/// a repeat visit moves it to the front, never duplicates it — so
+/// ⌘⇧T / ⌃⇧Tab can walk the tabs the operator actually visited.
 fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
     state.screen = screen;
+    state.mru.visit(screen);
     if screen == Screen::Factory {
         let token = state.loads.factory.begin();
         vec![Effect::LoadFactory(token)]
@@ -4876,6 +4907,50 @@ fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
         vec![Effect::LoadPipelines]
     } else {
         Vec::new()
+    }
+}
+
+/// Which way the MRU tab walk goes (issue #1707).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MruDirection {
+    /// Forward through the visited tabs — ⌘⇧T / ⌃⇧Tab.
+    Next,
+    /// Back through the visited tabs.
+    Prev,
+}
+
+/// Walk the MRU tab history one step and switch to the tab landed on
+/// (issue #1707). The walk is the history's own: [`next`](crate::keybindings::MruHistory::next)
+/// / [`previous`](crate::keybindings::MruHistory::previous) answer the
+/// target, or `None` when the history holds nothing else to walk to —
+/// then the fold is a no-op. Before the walk, entries that no longer
+/// name a live tab are pruned: today every screen is live, but the
+/// hook is where a retiring screen's stale entries would drop.
+fn switch_mru_tab(state: &mut AppState, direction: MruDirection) -> Vec<Effect> {
+    // Prune stale entries first: a screen that is no longer live (a
+    // feature flag turned it off, a screen was retired) must not be
+    // walked to. All screens are live today, so this keeps everything.
+    let live = |screen: &Screen| {
+        matches!(
+            screen,
+            Screen::WorkItems
+                | Screen::Factory
+                | Screen::Triggers
+                | Screen::Memory
+                | Screen::MergeGate
+                | Screen::Dora
+                | Screen::Integrations
+                | Screen::Pipelines
+        )
+    };
+    state.mru.prune_stale(live);
+    let target = match direction {
+        MruDirection::Next => state.mru.next(),
+        MruDirection::Prev => state.mru.previous(),
+    };
+    match target {
+        Some(screen) => show_screen(state, screen),
+        None => Vec::new(),
     }
 }
 
@@ -9473,5 +9548,87 @@ mod tests {
             !effects.contains(&Effect::LoadRunning),
             "the closed sheet's re-read stays off: {effects:?}"
         );
+    }
+
+    // ------------------------------------------------ MRU tab history
+
+    /// The MRU is recorded on the navigation path (issue #1707): a
+    /// `ShowScreen` visit moves the screen to the front of the history,
+    /// a repeat visit never duplicates it, and the walk messages land on
+    /// the tab the history points at.
+    #[test]
+    fn the_mru_records_visits_and_walks_the_recent_tabs() {
+        let mut state = AppState::default();
+        // A fresh state's MRU is empty: the default screen has not been
+        // visited through the navigation path yet.
+        assert!(state.mru.history().is_empty());
+
+        // Two visits: the history is the visit order, most recent first.
+        update(&mut state, Msg::ShowScreen(Screen::Factory));
+        update(&mut state, Msg::ShowScreen(Screen::Triggers));
+        assert_eq!(
+            state.mru.history(),
+            &[Screen::Triggers, Screen::Factory][..],
+            "the visit order, most recent first"
+        );
+
+        // Revisit the factory: it jumps to the front, no duplicate.
+        update(&mut state, Msg::ShowScreen(Screen::Factory));
+        assert_eq!(
+            state.mru.history(),
+            &[Screen::Factory, Screen::Triggers][..]
+        );
+
+        // The walk messages follow the MRU, not the fixed screen order:
+        // next tab is the most recently visited other — the triggers.
+        update(&mut state, Msg::SelectNextTab);
+        assert_eq!(state.screen, Screen::Triggers);
+        assert_eq!(state.mru.current(), Some(Screen::Triggers));
+        assert_eq!(
+            state.mru.history(),
+            &[Screen::Triggers, Screen::Factory][..]
+        );
+
+        // And back again: the factory.
+        update(&mut state, Msg::SelectPrevTab);
+        assert_eq!(state.screen, Screen::Factory);
+    }
+
+    /// A tab walk on an empty history is a no-op (issue #1707): nothing
+    /// to walk to, the screen does not move — the walk messages carry no
+    /// effects either.
+    #[test]
+    fn the_tab_walk_is_a_noop_without_history() {
+        let mut state = AppState::default();
+        let effects = update(&mut state, Msg::SelectNextTab);
+        assert!(
+            effects.is_empty(),
+            "no effects on a no-op walk: {effects:?}"
+        );
+        let effects = update(&mut state, Msg::SelectPrevTab);
+        assert!(
+            effects.is_empty(),
+            "no effects on a no-op walk: {effects:?}"
+        );
+        assert_eq!(state.screen, Screen::WorkItems);
+    }
+
+    /// A walk to a stale entry drops it and keeps going (issue #1707):
+    /// `prune_stale` empties the dead tabs out of the history before the
+    /// walk, so the operator never lands on a tab that no longer exists.
+    #[test]
+    fn a_stale_entry_is_pruned_before_the_walk() {
+        let mut state = AppState::default();
+        update(&mut state, Msg::ShowScreen(Screen::Factory));
+        update(&mut state, Msg::ShowScreen(Screen::Triggers));
+        // Retire the factory tab behind the history's back. It is not
+        // the current tab (the triggers are), so the prune can drop it.
+        state.mru.prune_stale(|s| *s != Screen::Factory);
+        assert_eq!(state.mru.history(), &[Screen::Triggers][..]);
+
+        // The walk has nothing else to land on: a no-op, the screen
+        // stays. (The stale entry never made it into a walk target.)
+        update(&mut state, Msg::SelectNextTab);
+        assert_eq!(state.screen, Screen::Triggers);
     }
 }

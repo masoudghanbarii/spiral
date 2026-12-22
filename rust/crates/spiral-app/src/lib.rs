@@ -35,6 +35,10 @@ pub mod instance_lock;
 /// IPC sender validation (issue #362): token-based validation for the egui-to-backend
 /// bridge, ensuring every handler validates the sender before executing privileged ops.
 pub mod ipc_validator;
+/// The app's keybinding table (issue #1707): the declarative registry
+/// of every shortcut, the scope stack the state implies, and the
+/// resolution from one egui key press to the messages it produces.
+pub mod keybindings;
 /// The six first-run onboarding screens (issue #50): paint only — a
 /// `Vec<Msg>` out, never a state change here.
 pub mod onboarding;

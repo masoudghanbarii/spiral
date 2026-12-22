@@ -97,83 +97,41 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     msgs
 }
 
-/// The keys the palette claims while it is open ([A5], issue #31): the
-/// arrows move the row cursor, Enter runs, Escape closes. Cmd+Enter
-/// submits a staged comment (its editor owns those keys otherwise), and
-/// Cmd+K opens the palette from anywhere — both stay live while an edit
-/// field holds the caret. Without the palette (and outside those), the
-/// keys belong to a focused text field; otherwise the arrows move the
-/// selection and Escape clears it (ADR-0001 A2). Each press becomes one
-/// message, and the fold in `spiral_core::app::update` owns what it does.
+/// The keys the app answers to (issue #1707): one egui key press is
+/// resolved against the declarative registry in
+/// [`crate::keybindings`] — the palette owns its keys while it shows,
+/// the agent sheet owns Escape while it shows (issue #1709), the arrows
+/// move the selection and Escape clears it (ADR-0001 A2), and the
+/// global combos (⌘K, ⌘Enter, the MRU tab walks) ride the window scope.
+/// Each press becomes the messages the registry's resolution produced;
+/// the fold in `spiral_core::app::update` owns what they do.
 fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
-    let palette_open = state.palette.open;
-    // The agent sheet (issue #1709) is an overlay too: while it shows,
-    // Escape closes it instead of clearing the selection.
-    let sheet_open = !matches!(state.agent_sheet, spiral_core::app::AgentSheetState::Closed);
     // Read once, before the input lock: a text edit holding the caret
     // silences the plain keys while the palette is closed (ADR-0001 A2).
     let text_edit_focused = ui.ctx().text_edit_focused();
+    let macos = cfg!(target_os = "macos");
     ui.ctx().input(|input| {
-        // The two global combinations stay live everywhere ([A5], issue
-        // #31): Cmd+K opens the palette from anywhere — even over a
-        // focused search field — and Cmd+Enter submits a staged comment.
-        let command_k = input.key_pressed(egui::Key::K) && input.modifiers.command;
-        let command_enter = input.key_pressed(egui::Key::Enter) && input.modifiers.command;
-
-        // While the operator types in a text field the keys belong to the
-        // caret — unless the palette is open over it, or the key is one
-        // of the two global combinations. The sheet has no text field, so
-        // it only silences the plain keys while it shows.
-        if !palette_open && !sheet_open && !command_k && !command_enter && text_edit_focused {
-            return Vec::new();
-        }
-
         let mut msgs = Vec::new();
-        if command_k {
-            msgs.push(Msg::OpenPalette);
-        }
-        if palette_open {
-            // The palette owns these keys while it shows; the fold ignores
-            // the arrows while a comment is staged.
-            if input.key_pressed(egui::Key::ArrowDown) {
-                msgs.push(Msg::PaletteMove(1));
-            }
-            if input.key_pressed(egui::Key::ArrowUp) {
-                msgs.push(Msg::PaletteMove(-1));
-            }
-            if input.key_pressed(egui::Key::Enter) {
-                msgs.push(Msg::PaletteRun);
-            }
-            if input.key_pressed(egui::Key::Escape) {
-                msgs.push(Msg::ClosePalette);
-            }
-            // Submit the staged comment, exactly as the editor holds it.
-            if command_enter {
-                if let Some(draft) = state.palette.pending_text.clone() {
-                    msgs.push(Msg::SubmitText(draft));
-                }
-            }
-        } else if sheet_open {
-            // The sheet owns Escape while it shows (issue #1709); the
-            // arrows and Enter still walk the work items underneath.
-            if input.key_pressed(egui::Key::Escape) {
-                msgs.push(Msg::CloseAgentSheet);
-            }
-            if input.key_pressed(egui::Key::ArrowDown) {
-                msgs.push(Msg::SelectNext);
-            }
-            if input.key_pressed(egui::Key::ArrowUp) {
-                msgs.push(Msg::SelectPrevious);
-            }
-        } else {
-            if input.key_pressed(egui::Key::ArrowDown) {
-                msgs.push(Msg::SelectNext);
-            }
-            if input.key_pressed(egui::Key::ArrowUp) {
-                msgs.push(Msg::SelectPrevious);
-            }
-            if input.key_pressed(egui::Key::Escape) {
-                msgs.push(Msg::ClearSelection);
+        // The registry resolves every key the app answers to; a press
+        // nothing claims (or one a focused text edit owns) produces no
+        // message, and egui's own handling keeps it. The per-event
+        // modifiers are the state at the press, not the frame's — a
+        // ⌘⇧T resolved with the frame's flags would miss the shift.
+        for event in &input.events {
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            {
+                msgs.extend(crate::keybindings::resolve_press(
+                    state,
+                    *key,
+                    modifiers,
+                    text_edit_focused,
+                    macos,
+                ));
             }
         }
         msgs

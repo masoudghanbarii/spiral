@@ -156,6 +156,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         running: None,
         agent_sheet: Default::default(),
         last_live: 0,
+        mru: Default::default(),
     }
 }
 
@@ -3205,4 +3206,165 @@ fn clean_ownership_transfer_on_state_transitions() {
         IndicatorOwner::PlanRow,
         ItemState::Merged
     ));
+}
+
+// ---------------------------------------------------------------------
+// Issue #1707: scope-aware keybindings — the palette's focus gating,
+// the MRU tab walks, and the sheet's Escape, resolved through the
+// declarative registry exactly as the window resolves them.
+
+/// The issue's regression test: while the palette's text input holds the
+/// focus, the tab-switch / timeline / factory bindings must not fire and
+/// the typing passes through to the palette's query. The registry's
+/// scope stack (palette innermost, screen dropped) is what keeps the
+/// screen-scope keys from claiming the press.
+#[test]
+fn palette_open_gates_the_screen_keys_and_the_typing_passes_through() {
+    let mut harness = harness(selected_fleet());
+
+    // Open the palette; its query edit takes the focus (issue #31).
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    harness.run();
+    assert!(harness.state().palette.open);
+    assert!(
+        harness.query_all(the_focused_field()).count() > 0,
+        "the palette's query edit holds the focus"
+    );
+
+    // The tab walks are blocked while the palette shows: the guard
+    // declines them, so nothing lands on the MRU history.
+    let before = harness.state().screen;
+    harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::T,
+    );
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    harness.run();
+    assert_eq!(
+        harness.state().screen,
+        before,
+        "the tab walks stay blocked while the palette is open"
+    );
+
+    // The screen-scope selection keys do not fire either: the palette's
+    // scope stack dropped the screen, so the arrows move the palette's
+    // row cursor instead of the work-item selection.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(
+        harness.state().selected,
+        Some(item("masoudghanbarii/spiral#24")),
+        "the selection did not move while the palette shows"
+    );
+
+    // The typing passes through: the query folds what was typed.
+    palette_field(&harness).type_text("steer");
+    harness.run();
+    assert_eq!(
+        harness.state().palette.query,
+        "steer",
+        "the typed text reached the palette's query"
+    );
+
+    // Escape closes the palette — the palette scope owns it.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().palette.open);
+}
+
+/// The MRU tab walk through the keys: ⌘⇧T / ⌃Tab forward, ⌃⇧Tab back,
+/// over the screens the operator actually visited. The guard declines
+/// the walk when the history holds nothing else — the first press on a
+/// fresh state is a no-op, not a crash. The history is built through
+/// the fold directly (not ⌘-digit): those jumps are mac-reserved and
+/// skipped on macOS, where this test runs.
+#[test]
+fn mru_tab_walks_follow_the_visited_screens() {
+    let mut harness = harness(selected_fleet());
+
+    // A fresh history has nothing to walk to: the guard declines and
+    // the screen stays put.
+    harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::T,
+    );
+    harness.run();
+    assert_eq!(harness.state().screen, Screen::WorkItems);
+
+    // Visit the factory, then triggers: the MRU now holds
+    // [Triggers, Factory] with triggers current.
+    update(harness.state_mut(), Msg::ShowScreen(Screen::Factory));
+    update(harness.state_mut(), Msg::ShowScreen(Screen::Triggers));
+    assert_eq!(harness.state().screen, Screen::Triggers);
+    assert_eq!(
+        harness.state().mru.history(),
+        &[Screen::Triggers, Screen::Factory]
+    );
+
+    // ⌃⇧Tab walks back: the most recent tab that is not the current
+    // one — the factory. The walk records the visit, so the factory is
+    // now the front of the history.
+    harness.key_press_modifiers(
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+        egui::Key::Tab,
+    );
+    harness.run();
+    assert_eq!(harness.state().screen, Screen::Factory);
+    assert_eq!(
+        harness.state().mru.history(),
+        &[Screen::Factory, Screen::Triggers]
+    );
+
+    // ⌘⇧T walks forward: the oldest tab that is not the current one —
+    // back to triggers, the tab the walk just left.
+    harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::T,
+    );
+    harness.run();
+    assert_eq!(harness.state().screen, Screen::Triggers);
+}
+
+/// The agent sheet (issue #1709) owns Escape while it shows: the press
+/// closes the sheet instead of clearing the selection, and the screen
+/// beneath keeps the selection keys.
+#[test]
+fn the_sheet_owns_escape_while_it_shows() {
+    let mut harness = harness(selected_fleet());
+    // Open the sheet through the fold: Loading is enough — the overlay
+    // paints and the scope stack claims the Sheet scope.
+    update(harness.state_mut(), Msg::OpenAgentSheet);
+    assert!(matches!(
+        harness.state().agent_sheet,
+        spiral_core::app::AgentSheetState::Loading
+    ));
+
+    // Escape closes the sheet — and only the sheet: the selection
+    // survives, because the Sheet scope claimed the press before the
+    // screen scope could clear it.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(
+        matches!(
+            harness.state().agent_sheet,
+            spiral_core::app::AgentSheetState::Closed
+        ),
+        "the sheet's Escape closed the sheet"
+    );
+    assert_eq!(
+        harness.state().selected,
+        Some(item("masoudghanbarii/spiral#24")),
+        "the selection survived the sheet's Escape"
+    );
+
+    // With the sheet gone, the next Escape clears the selection again —
+    // the screen scope owns it now.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(
+        harness.state().selected,
+        None,
+        "the screen scope's Escape clears the selection once the sheet is gone"
+    );
 }

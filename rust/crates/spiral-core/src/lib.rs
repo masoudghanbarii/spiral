@@ -69,6 +69,7 @@ pub mod ingest_daemon;
 pub mod intake;
 pub mod intake_registry;
 pub mod intent;
+pub mod keybindings;
 pub mod lifecycle;
 pub mod linkage;
 pub mod loop_guard;
