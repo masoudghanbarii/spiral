@@ -16,12 +16,10 @@ use spiral_core::span::ItemRef;
 use spiral_core::state::{ItemState, ItemView};
 use std::collections::BTreeSet;
 
-mod theme;
-
-use theme::{
-    BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CODE_SIZE, ERROR, GOLD400, GROUND,
-    HEADING_SIZE, LABEL_SIZE, ON_GOLD, SUCCESS, SURFACE1, SURFACE2, TEXT, TEXT_MUTED, TEXT_SOFT,
-    WARNING,
+use spiral_gpui::theme::{
+    BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CODE_SIZE, ERROR, FONT_MONO, FONT_UI, GOLD400,
+    GROUND, HEADING_SIZE, LABEL_SIZE, ON_GOLD, SUCCESS, SURFACE1, SURFACE2, TEXT, TEXT_MUTED,
+    TEXT_SOFT, WARNING,
 };
 
 struct Shell {
@@ -314,9 +312,9 @@ fn main() {
         gpui_component::init(cx);
         {
             let t = gpui_component::Theme::global_mut(cx);
-            t.font_family = theme::FONT_UI.into();
-            t.mono_font_family = theme::FONT_MONO.into();
-            t.font_size = px(theme::BODY_SIZE);
+            t.font_family = FONT_UI.into();
+            t.mono_font_family = FONT_MONO.into();
+            t.font_size = px(BODY_SIZE);
             t.colors.background = rgb(GROUND).into();
             t.colors.foreground = rgb(TEXT).into();
             t.colors.border = rgb(BORDER).into();

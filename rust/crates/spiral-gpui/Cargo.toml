@@ -11,6 +11,10 @@ description = "The Spiral desktop shell, built with GPUI (ADR-0002, SPR-2584 spi
 # rust/Cargo.toml at the Phase 4 egui flip.
 [workspace]
 
+[lib]
+name = "spiral_gpui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "spiral-gpui"
 path = "src/main.rs"

@@ -3,7 +3,6 @@
 //
 // This is the only module allowed to contain raw color values (ADR-0002 /
 // SPR-2586). screens and kit code use these constants.
-#![allow(dead_code)] // the palette is complete; a screen uses a subset
 
 // Color
 pub const GROUND: u32 = 0x09090B;
