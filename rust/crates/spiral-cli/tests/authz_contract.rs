@@ -820,6 +820,13 @@ fn test_route_permission_table_covers_every_route_class() {
         ("read", "workitems", Some("o/r#1"))
     );
     assert!(p.field_scope, "the download route carries the field gate");
+    // The worktree graph route (issue #1775): a dedicated read scope.
+    let p = check("GET", "/api/items/o%2Fr%231/graph", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "graph", Some("o/r#1"))
+    );
+    assert!(!p.field_scope, "the graph route carries no gated fields");
     let p = check("GET", "/api/stream", "item=o%2Fr%231");
     assert_eq!(p.item.as_deref(), Some("o/r#1"));
     assert!(p.stream, "the stream route flags its upgrade");

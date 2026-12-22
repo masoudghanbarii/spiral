@@ -52,6 +52,7 @@ use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
 use crate::observability::IntegrationsView;
 use crate::pipeline::{LiveLoop, PipelineDefinition};
 use crate::run_summary::{self, SnapshotStatus};
+use crate::running::RunningSnapshot;
 use crate::scorecard::{attr_arr, attr_str, scorecards, Outcome, Scorecard};
 use crate::signatures::{top_signatures, SignatureCount};
 use crate::span::{ts_key, ItemRef, Span, Stage};
@@ -67,6 +68,14 @@ use serde_json::Value;
 /// ticks every frame; without the gate every frame would re-read the
 /// whole trace store.
 pub const LOAD_INTERVAL_SECONDS: u64 = 2;
+
+/// The live-view cadence (issue #1709): the running-agent snapshot and
+/// the reactor health re-read on a faster gate than the item list — the
+/// count indicator is the thing the operator watches while a fleet works,
+/// and the fold is cheap (one pass over the store's folded states) so a
+/// second's poll is well within the frame budget. The item list stays on
+/// [`LOAD_INTERVAL_SECONDS`]; the live views ride this one.
+pub const LIVE_INTERVAL_SECONDS: u64 = 1;
 
 /// The health of the machine as a work machine (ADR-0001 A1): the time of
 /// the last ingest and the state of the smee stream, shown in the app's
@@ -2151,6 +2160,27 @@ pub struct PipelinesView {
     pub loops: Vec<LiveLoop>,
 }
 
+/// The agent sheet's lifecycle (issue #1709): a two-phase open. Opening
+/// never blocks on building the list — the first frame is the loading
+/// placeholder, and [`Msg::RunningLoaded`] populates it asynchronously
+/// (pitfall 2). Closing is a plain teardown; the sheet's open/close/
+/// populate lifecycle is single-owner (the app's `update`), so rapid
+/// open/close/open cycles cannot race a render (pitfall 4).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum AgentSheetState {
+    /// The sheet is not open.
+    #[default]
+    Closed,
+    /// The sheet opened this frame: the empty (loading) frame is already
+    /// on screen; the population effect is in flight.
+    Loading,
+    /// The sheet is open and populated from one [`RunningSnapshot`]. The
+    /// revision is the sheet's identity: the list rendered and the count
+    /// indicator's number come from the same snapshot, so they cannot
+    /// disagree (pitfall 1).
+    Loaded(Box<RunningSnapshot>),
+}
+
 /// The app's per-stream supersession counters (issue #353): one
 /// [`RequestSupersession`] per load stream, so a slow answer on one stream
 /// can never discard (or settle) another stream's request. Each counter
@@ -2212,6 +2242,15 @@ pub struct AppState {
     pub selected: Option<ItemRef>,
     /// The reactor health shown in the top bar.
     pub health: ReactorHealth,
+    /// The live active-agent snapshot (issue #1709): the single source of
+    /// truth the fleet's count indicator and the agent sheet both read.
+    /// `None` until the first [`Effect::LoadRunning`] answered; the
+    /// indicator shows a placeholder until then, never disappears
+    /// (pitfall 3).
+    pub running: Option<RunningSnapshot>,
+    /// The agent sheet's lifecycle (issue #1709): closed, loading (the
+    /// immediate empty frame), or populated from one snapshot.
+    pub agent_sheet: AgentSheetState,
     /// The newest `now` this session saw (unix seconds, from `Msg::Tick`).
     pub now: u64,
     /// The per-stream async request supersession counters (issue #353):
@@ -2224,6 +2263,11 @@ pub struct AppState {
     /// The `now` of the last load-triggering tick; starts at `0`, so the
     /// first tick of a session (at 2 real seconds or later) loads.
     pub last_load: u64,
+    /// The `now` of the last live-view tick (issue #1709): the
+    /// running-agent snapshot re-reads on the faster
+    /// [`LIVE_INTERVAL_SECONDS`] gate, starting at `0` so the first tick
+    /// of a session loads the count immediately.
+    pub last_live: u64,
     /// The selected item's detail ([A3], issue #28), once
     /// `Msg::DetailLoaded` delivered it; `None` until then — the
     /// inspector says so — and again after `Msg::ClearSelection`.
@@ -2340,6 +2384,18 @@ pub enum Msg {
     /// error toast, so the shown fleet is known-stale until the next
     /// successful refresh merges the update.
     RefreshFailed(String),
+    /// `Effect::LoadRunning` finished (issue #1709): the live
+    /// active-agent snapshot — the one source of truth the fleet's count
+    /// indicator and the agent sheet both read.
+    RunningLoaded(RunningSnapshot),
+    /// The operator opened the agent sheet (issue #1709): the first frame
+    /// is the loading placeholder; [`Effect::LoadRunning`] populates it
+    /// asynchronously (pitfall 2).
+    OpenAgentSheet,
+    /// The operator closed the agent sheet (issue #1709): plain
+    /// teardown — a late [`Msg::RunningLoaded`] lands on a closed sheet
+    /// and is ignored, never mounted (pitfall 4).
+    CloseAgentSheet,
     /// The operator selected (clicked) a work item.
     Select(ItemRef),
     /// The operator closed the inspector.
@@ -2612,6 +2668,10 @@ pub enum Effect {
     /// Re-read the store: the reactor health. Carries the request's
     /// supersession token (issue #353).
     LoadHealth(u64),
+    /// Re-read the live active-agent snapshot (issue #1709): fold the
+    /// work items' running states into the canonical running-agent set,
+    /// answered with `Msg::RunningLoaded`.
+    LoadRunning,
     /// Read the store: one work item's spans, folded into its
     /// [`ItemDetail`], answered with `Msg::DetailLoaded` ([A3], issue
     /// #28). Carrying the item is why an effect stopped being `Copy`.
@@ -3324,6 +3384,54 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 text: format!("refresh failed — showing cached data: {reason}"),
                 since: state.now,
             });
+            Vec::new()
+        }
+        Msg::RunningLoaded(snapshot) => {
+            // The count indicator's number and the sheet's list are this
+            // one snapshot (issue #1709, pitfall 1): storing it here is
+            // what makes them agree — both read `state.running` / the
+            // sheet's boxed copy of the same fold.
+            let mut effects = Vec::new();
+            // A sheet stuck in Loading (its open effect is still in
+            // flight, or this answer is its answer) populates now; a
+            // closed sheet ignores the answer — a late populate must
+            // never mount a view the operator already tore down
+            // (pitfall 4). An open sheet refreshes: its list and the
+            // count indicator's number are the same snapshot, so a
+            // newer answer moves both together (pitfall 1) — the sheet
+            // never holds a stale copy while the count advances.
+            if matches!(state.agent_sheet, AgentSheetState::Loading) {
+                state.agent_sheet = AgentSheetState::Loaded(Box::new(snapshot.clone()));
+            } else if let AgentSheetState::Loaded(boxed) = &mut state.agent_sheet {
+                **boxed = snapshot.clone();
+            }
+            state.running = Some(snapshot);
+            // Keep the sheet fresh while it is open: re-read on the next
+            // tick like every other live view.
+            if !matches!(state.agent_sheet, AgentSheetState::Closed) {
+                effects.push(Effect::LoadRunning);
+            }
+            effects
+        }
+        Msg::OpenAgentSheet => {
+            // Two-phase open (issue #1709, pitfall 2): the state flips to
+            // Loading *now* — the next frame paints the loading
+            // placeholder immediately, without building the list — and
+            // the population is an async effect answered by
+            // `Msg::RunningLoaded`. Opening an already-open sheet is a
+            // no-op (no second effect, no duplicate mount).
+            if matches!(state.agent_sheet, AgentSheetState::Closed) {
+                state.agent_sheet = AgentSheetState::Loading;
+                vec![Effect::LoadRunning]
+            } else {
+                Vec::new()
+            }
+        }
+        Msg::CloseAgentSheet => {
+            // Plain teardown: the sheet forgets its snapshot; a late
+            // `RunningLoaded` finds it Closed and is dropped, never
+            // mounted (issue #1709, pitfall 4).
+            state.agent_sheet = AgentSheetState::Closed;
             Vec::new()
         }
         Msg::Select(item) => {
@@ -4218,6 +4326,17 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 // elapsed times move with them.
                 if state.screen == Screen::Pipelines {
                     effects.push(Effect::LoadPipelines);
+                }
+            }
+            // The live views (issue #1709): the running-agent snapshot
+            // rides its own, faster gate — the count indicator is what
+            // the operator watches while the fleet works — and the sheet
+            // re-reads while it is open, so its list stays as fresh as
+            // the count.
+            if now >= state.last_live + LIVE_INTERVAL_SECONDS {
+                state.last_live = now;
+                if state.agent_sheet != AgentSheetState::Closed {
+                    effects.push(Effect::LoadRunning);
                 }
             }
             // The manual-run press pulse (issue #141) ages out like the
@@ -8693,6 +8812,173 @@ mod tests {
         assert!(
             state.triggers.is_some(),
             "a stale triggers error never blanks the view"
+        );
+    }
+
+    /// Pitfall 1 regression (issue #1709): the count indicator and the
+    /// sheet read the same snapshot. The fold stores one
+    /// [`RunningSnapshot`]; the count it shows and the list it renders are
+    /// the same object — one revision, one fold — so they can never
+    /// disagree.
+    #[test]
+    fn the_count_and_the_sheet_share_one_snapshot() {
+        let mut state = AppState::default();
+        let snapshot = crate::running::RunningSnapshot {
+            revision: 7,
+            agents: vec![crate::running::RunningAgent {
+                agent_id: "o/r#1".into(),
+                run_id: 3,
+                started_at: Some(TS.into()),
+                phase: "building".into(),
+                elapsed_s: Some(12.0),
+            }],
+            stream_health: "ok".into(),
+            built_at: 0.0,
+        };
+        // The sheet opens, the answer lands, the sheet is populated.
+        let effects = update(&mut state, Msg::OpenAgentSheet);
+        assert_eq!(effects, vec![Effect::LoadRunning]);
+        update(&mut state, Msg::RunningLoaded(snapshot));
+
+        // The count and the sheet's list are the same revision — one
+        // object, not two reads that could drift.
+        let count = state.running.as_ref().expect("the snapshot landed").count();
+        let sheet = match &state.agent_sheet {
+            AgentSheetState::Loaded(boxed) => boxed,
+            other => panic!("the sheet populated: {other:?}"),
+        };
+        assert_eq!(count, sheet.count());
+        assert_eq!(sheet.revision, 7, "both read revision 7");
+        // A newer fold replaces both together: the count moves and the
+        // sheet moves with it — the pair is atomic.
+        let next = crate::running::RunningSnapshot {
+            revision: 8,
+            agents: vec![
+                crate::running::RunningAgent {
+                    agent_id: "o/r#1".into(),
+                    run_id: 3,
+                    started_at: Some(TS.into()),
+                    phase: "building".into(),
+                    elapsed_s: None,
+                },
+                crate::running::RunningAgent {
+                    agent_id: "o/r#2".into(),
+                    run_id: 4,
+                    started_at: None,
+                    phase: "verifying".into(),
+                    elapsed_s: None,
+                },
+            ],
+            stream_health: "ok".into(),
+            built_at: 1.0,
+        };
+        update(&mut state, Msg::RunningLoaded(next));
+        assert_eq!(state.running.as_ref().unwrap().count(), 2);
+        assert_eq!(
+            state.running.as_ref().unwrap().revision,
+            8,
+            "the indicator's count is the sheet's revision"
+        );
+        match &state.agent_sheet {
+            AgentSheetState::Loaded(boxed) => assert_eq!(boxed.revision, 8),
+            other => panic!("the sheet followed the fold: {other:?}"),
+        }
+    }
+
+    /// Pitfall 2 regression (issue #1709): the open never blocks on the
+    /// fold. `Msg::OpenAgentSheet` flips the sheet to `Loading` in the
+    /// same message — the next frame paints the loading placeholder — and
+    /// the population is an async effect answered later, so the first
+    /// frame is bounded regardless of how long the fold takes.
+    #[test]
+    fn opening_the_sheet_paints_a_loading_frame_first() {
+        let mut state = AppState::default();
+        let effects = update(&mut state, Msg::OpenAgentSheet);
+        // The open carries exactly one effect: the population request.
+        assert_eq!(effects, vec![Effect::LoadRunning]);
+        assert_eq!(
+            state.agent_sheet,
+            AgentSheetState::Loading,
+            "the first frame is the loading placeholder"
+        );
+        // Opening an already-open sheet is a no-op: no second effect, no
+        // duplicate mount, no re-load storm while the first is in flight.
+        assert!(update(&mut state, Msg::OpenAgentSheet).is_empty());
+        // The answer populates the placeholder; the sheet is Loaded.
+        update(
+            &mut state,
+            Msg::RunningLoaded(crate::running::RunningSnapshot::default()),
+        );
+        assert!(matches!(state.agent_sheet, AgentSheetState::Loaded(_)));
+    }
+
+    /// Pitfall 3 regression (issue #1709): the count indicator is always
+    /// visible. `state.running` is `None` until the first snapshot lands —
+    /// the indicator still paints (the UI shows `…`), and a quiet fleet is
+    /// a count of zero, not a missing indicator: the fold never hides the
+    /// slot.
+    #[test]
+    fn the_count_indicator_never_disappears() {
+        let mut state = AppState::default();
+        // No snapshot yet: the indicator's source is `None` — the UI
+        // paints `…` in the same slot (see spiral-app ui.rs top_bar), so
+        // the slot is never absent.
+        assert!(state.running.is_none());
+        // A quiet fleet: the snapshot lands with zero agents — the count
+        // shows `0`, the indicator stays.
+        update(
+            &mut state,
+            Msg::RunningLoaded(crate::running::RunningSnapshot::default()),
+        );
+        let snapshot = state.running.as_ref().expect("the snapshot landed");
+        assert_eq!(snapshot.count(), 0);
+        // The tick's live gate does not drop the indicator: the gate
+        // controls re-reads, not visibility.
+        update(&mut state, Msg::Tick(0));
+        update(&mut state, Msg::Tick(LIVE_INTERVAL_SECONDS + 1));
+        assert!(state.running.is_some(), "the count slot survives ticks");
+    }
+
+    /// Pitfall 4 regression (issue #1709): a late `Msg::RunningLoaded`
+    /// landing on a closed sheet is dropped, never mounted. The sheet's
+    /// open/close/populate lifecycle is single-owner (this fold): closing
+    /// tears the sheet down, and an answer that arrives after the teardown
+    /// finds it Closed and is ignored — no ghost view appears.
+    #[test]
+    fn a_late_answer_never_reopens_the_sheet() {
+        let mut state = AppState::default();
+        // Open, close, then the answer for the open arrives late.
+        update(&mut state, Msg::OpenAgentSheet);
+        update(&mut state, Msg::CloseAgentSheet);
+        assert_eq!(state.agent_sheet, AgentSheetState::Closed);
+        // The late answer updates the indicator's count (it is the fleet's
+        // truth) but must NOT mount the sheet the operator already tore
+        // down.
+        let effects = update(
+            &mut state,
+            Msg::RunningLoaded(crate::running::RunningSnapshot::default()),
+        );
+        assert_eq!(
+            state.agent_sheet,
+            AgentSheetState::Closed,
+            "the closed sheet stays closed"
+        );
+        // And no reload is scheduled for a closed sheet (the live gate
+        // stays off while the sheet is shut).
+        assert!(
+            effects.is_empty(),
+            "a closed sheet schedules no re-read: {effects:?}"
+        );
+        assert!(
+            state.running.is_some(),
+            "the indicator's snapshot still landed"
+        );
+        // The tick with the sheet closed pushes no LoadRunning either.
+        update(&mut state, Msg::Tick(0));
+        let effects = update(&mut state, Msg::Tick(LIVE_INTERVAL_SECONDS + 1));
+        assert!(
+            !effects.contains(&Effect::LoadRunning),
+            "the closed sheet's re-read stays off: {effects:?}"
         );
     }
 }

@@ -152,6 +152,9 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         loads: LoadState::default(),
         focused: true,
         artifacts: Default::default(),
+        running: None,
+        agent_sheet: Default::default(),
+        last_live: 0,
     }
 }
 

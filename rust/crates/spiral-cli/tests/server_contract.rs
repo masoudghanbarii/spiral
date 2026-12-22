@@ -4861,3 +4861,207 @@ fn test_workitems_and_lifecycle_carry_the_ambient_credential_source() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+// ------------------------------------------------------------- graph route
+
+/// The fixture the graph route walks (issue #1775): a repo whose home
+/// `local.toml` names, with two worktrees of item 4711 — the newest one
+/// carrying a real branch ref, plus a decoy file literally named `HEAD`
+/// in the older worktree that must never hijack the revision arguments.
+fn graph_home(tag: &str) -> String {
+    let home = tmp_path(tag);
+    let repo = format!("{home}/repo");
+    std::fs::create_dir_all(format!("{repo}/wt")).unwrap();
+    let run = |dir: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run(&repo, &["init", "-q", "-b", "master"]);
+    run(&repo, &["config", "user.email", "test@spiral.local"]);
+    run(&repo, &["config", "user.name", "spiral test"]);
+    std::fs::write(format!("{repo}/base.txt"), "base").unwrap();
+    run(&repo, &["add", "."]);
+    run(&repo, &["commit", "-q", "-m", "base"]);
+    // The worktree with the branch ref (the shape `git worktree add
+    // --no-checkout -b opencode/<name>` leaves): newest by name sort.
+    run(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--no-checkout",
+            "-b",
+            "opencode/issue-4711-261221220000",
+            &format!("{repo}/wt/issue-4711-261221220000"),
+        ],
+    );
+    run(
+        &format!("{repo}/wt/issue-4711-261221220000"),
+        &["commit", "-q", "--allow-empty", "-m", "worktree commit"],
+    );
+    // The decoy: an older worktree whose checked-out file is named HEAD.
+    run(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--no-checkout",
+            "-b",
+            "opencode/issue-4711-261220000000",
+            &format!("{repo}/wt/issue-4711-261220000000"),
+        ],
+    );
+    std::fs::write(
+        format!("{repo}/wt/issue-4711-261220000000/HEAD"),
+        "not a revision\n",
+    )
+    .unwrap();
+    // The home: local.toml names the checkout.
+    std::fs::write(
+        format!("{home}/local.toml"),
+        format!("[repos]\n\"acme/widget\" = \"{}\"\n", repo),
+    )
+    .unwrap();
+    home
+}
+
+#[test]
+fn test_item_graph_route_reports_the_worktree_lanes() {
+    let home = graph_home("item-graph");
+    let port = serve_home(&home);
+    // The item's graph: the newest worktree's branch ref is the revision,
+    // so the commit it holds renders and nothing partial ever can.
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/graph");
+    assert_eq!(status, 200, "the graph of the fixture item: {body:?}");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        payload["capability"].as_str(),
+        Some("graph.v1"),
+        "the capability flag rides the response: {body:?}"
+    );
+    let count = payload["count"].as_u64().unwrap_or(0);
+    assert!(count >= 1, "the worktree commit renders: {body:?}");
+    assert_eq!(count as usize, payload["commits"].as_array().unwrap().len());
+    assert_eq!(payload["truncated"].as_bool(), Some(false));
+    assert_eq!(payload["dropped"].as_u64(), Some(0));
+    assert_eq!(payload["marker"].as_str(), Some(""), "no clip, no marker");
+    assert_eq!(
+        payload["total"].as_u64(),
+        Some(count),
+        "the total matches the rendered count"
+    );
+    // Every record is complete: full-length hash plus its parents.
+    for commit in payload["commits"].as_array().unwrap() {
+        assert_eq!(commit["hash"].as_str().unwrap().len(), 40);
+        assert!(commit["parents"].is_array(), "a record carries parents");
+    }
+    // The item with no repo named in the home degrades to a 404.
+    let (status, _, _) = get(port, "/api/items/acme%2Fother%231/graph");
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn test_item_graph_route_never_hijacks_a_head_named_file() {
+    let home = graph_home("graph-head-file");
+    let port = serve_home(&home);
+    // The `--` terminator keeps the file named HEAD in the worktree out
+    // of the revision arguments: the graph still resolves.
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/graph");
+    assert_eq!(status, 200, "a HEAD-named file must not break the route");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["capability"].as_str(), Some("graph.v1"));
+}
+
+#[test]
+fn test_item_graph_route_caps_a_long_history_and_says_so() {
+    let home = graph_home("item-graph-cap");
+    let port = serve_home(&home);
+    let repo = format!("{home}/repo");
+    let worktree = format!("{repo}/wt/issue-4711-261221220000");
+    // 600 more commits on the item's branch ref: well over the cap. They
+    // are built with plumbing (`commit-tree` + one `update-ref` at the end)
+    // rather than 600 `git commit` spawns: a plain-commit loop trips this
+    // machine's git auto-maintenance, which repacks under the loop and can
+    // drop the commit the ref just moved to ("could not parse HEAD", fsck:
+    // invalid sha1 pointer). Plumbing writes the objects and moves the ref
+    // in one step, so no window in which a concurrent repack can orphan the
+    // branch — and the cap semantics under test (record cap, total,
+    // marker) are unchanged.
+    // The chain builds on the branch tip the fixture left (base + the
+    // worktree commit), so the ref's true total is 2 + 600.
+    let tip = std::process::Command::new("git")
+        .args(["rev-parse", "refs/heads/opencode/issue-4711-261221220000"])
+        .current_dir(&repo)
+        .output()
+        .expect("git runs");
+    assert!(tip.status.success(), "rev-parse tip failed");
+    let mut parent = String::from_utf8_lossy(&tip.stdout).trim().to_string();
+    for i in 0..600 {
+        let msg = format!("deep {i}");
+        let mut args = vec![
+            "commit-tree".to_string(),
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_string(), // the empty tree
+            "-m".to_string(),
+            msg,
+        ];
+        if !parent.is_empty() {
+            args.push("-p".to_string());
+            args.push(parent.clone());
+        }
+        let commit = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&repo)
+            .output()
+            .expect("git runs");
+        assert!(
+            commit.status.success(),
+            "commit-tree {i}: {}",
+            String::from_utf8_lossy(&commit.stderr)
+        );
+        parent = String::from_utf8_lossy(&commit.stdout).trim().to_string();
+    }
+    let update = std::process::Command::new("git")
+        .args([
+            "update-ref",
+            "refs/heads/opencode/issue-4711-261221220000",
+            &parent,
+        ])
+        .current_dir(&repo)
+        .output()
+        .expect("git runs");
+    assert!(
+        update.status.success(),
+        "update-ref: {}",
+        String::from_utf8_lossy(&update.stderr)
+    );
+    let _ = worktree; // the ref lives in the repo; the worktree reads it
+
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/graph");
+    assert_eq!(status, 200, "the capped graph: {body:?}");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["count"].as_u64(), Some(512), "the record cap");
+    assert_eq!(
+        payload["truncated"].as_bool(),
+        Some(true),
+        "honest truncation"
+    );
+    assert_eq!(
+        payload["total"].as_u64(),
+        Some(602),
+        "the true total rides the marker (2 fixture commits + 600)"
+    );
+    assert_eq!(payload["marker"].as_str(), Some("+"), "the '+' marker");
+    assert_eq!(
+        payload["commits"].as_array().unwrap().len(),
+        512,
+        "every rendered record is complete"
+    );
+}

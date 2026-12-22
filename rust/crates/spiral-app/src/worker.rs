@@ -31,6 +31,7 @@ use spiral_core::app::{
     TriggersView, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
 };
 use spiral_core::pipeline::{live_loops, PipelineDefinition};
+use spiral_core::running::RunningSnapshot;
 use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ts_key, ItemRef, Span};
 use spiral_core::state::fold;
@@ -87,6 +88,14 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     token,
                     Box::new(load_detail(&home, &item)),
                 )));
+            }
+            // The live active-agent snapshot (issue #1709): the single
+            // source of truth the count indicator and the agent sheet both
+            // read. Tokenless on purpose — the running stream is tick-driven,
+            // not request-driven, so there is no supersession to check; the
+            // fold keeps the newest answer wholesale.
+            Effect::LoadRunning => {
+                let _ = out.send(Msg::RunningLoaded(load_running(&home)));
             }
             // The factory view ([A6], issue #39): the factory files
             // under the repo root (the checkout the app runs in), the
@@ -1005,6 +1014,43 @@ fn load_health(home: &Path) -> Option<ReactorHealth> {
         last_ingest_ts,
         stream: StreamHealth::NoData,
     })
+}
+
+/// The live active-agent snapshot (issue #1709): the work items whose
+/// folded state is Building/Verifying, stamped with a revision. The app's
+/// fleet view and agent sheet both read this one fold, so the count and
+/// the list cannot disagree (pitfall 1). The source is created fresh per
+/// call (the revision still advances: consecutive snapshots of the same
+/// data are valid "nothing changed" answers), and the app's tick drives
+/// the refresh.
+fn load_running(home: &Path) -> RunningSnapshot {
+    let Some(store) = open_if_present(home) else {
+        return RunningSnapshot::default();
+    };
+    let Ok(items) = store.list_items() else {
+        return RunningSnapshot::default();
+    };
+    let mut states: Vec<(String, String)> = Vec::new();
+    for item in items {
+        let view = fold(&store.read_item(&item).spans);
+        let Some(state) = view.state else { continue };
+        let Some(phase) = spiral_core::running::phase_of_state(state) else {
+            continue;
+        };
+        let Some(agent_id) = view.item.as_ref().map(ToString::to_string) else {
+            continue;
+        };
+        states.push((agent_id, phase.to_string()));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    // No lifecycle payload here (the app runs without the daemon): the
+    // in-flight set is empty, so only the state fold's running items
+    // count — the honest local view of the fleet.
+    let lifecycle = spiral_core::running::empty_lifecycle();
+    spiral_core::running::RunningAgentSource::new().snapshot(now, &lifecycle, &states)
 }
 
 /// Open the store only where it already exists. `TraceStore::open` would

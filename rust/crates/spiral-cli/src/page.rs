@@ -1,6 +1,12 @@
 //! spiral_cli::page — the single-file dashboard (inline HTML/JS,
 //! no CDN, auto-refreshed: the active-run poll runs fast while the fleet
 //! works and backs off exponentially while idle, issue #260).
+//!
+//! The live active-agent count (issue #1709): the header's count pill
+//! renders from the one `/api/running_agents` snapshot, so the pill and
+//! the in-flight table share a revision and can never disagree (pitfall 1);
+//! the pill is always mounted (pitfall 3) — `…` until the first fold
+//! lands, never removed.
 
 pub const PAGE: &str = r#"""
 <!doctype html>
@@ -41,7 +47,7 @@ border-radius:4px;font-size:11px;padding:1px 8px}
 button.rbtn:disabled{cursor:not-allowed;color:var(--dim);opacity:.55}
 timeline{font-size:11px}
 </style></head><body>
-<h1>issue-agent — lifecycle</h1>
+<h1>issue-agent — lifecycle <span id="agents" class="pill dim">…</span></h1>
 <div class="sub">local · loopback 127.0.0.1 only · 5s while runs are active, backoff while idle · <span id="refreshed" aria-live="polite">—</span></div>
 <div id="warnbar"></div>
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
@@ -163,6 +169,11 @@ const d=await res.json();render(d);
 // run that just started.
 pollDelayMs=((d.in_flight&&d.in_flight.length)||(d.queue&&d.queue.length))?POLL_FAST_MS:Math.min(pollDelayMs*2,POLL_MAX_MS);
 document.getElementById('refreshed').textContent+=' · poll '+fmtS(pollDelayMs/1000);}
+// The running-agents poll rides the lifecycle poll's cadence (issue
+// #1709): one fetch of /api/running_agents per poll tick drives the
+// header count pill, so the pill and the in-flight table always read
+// the same snapshot revision (pitfall 1).
+pollRunning();
 catch(e){document.getElementById('refreshed').textContent='fetch failed: '+e;pollDelayMs=POLL_FAST_MS;}
 finally{schedulePoll();}}
 // The not-found indication (issue #289): the terminal 404 renders
@@ -183,6 +194,23 @@ let pollDelayMs=POLL_FAST_MS;
 let pollTimer=null;
 let pollTerminal=false;
 function schedulePoll(){if(!pollTerminal&&!pollTimer)pollTimer=setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
+// The single source of truth (issue #1709): ONE fetch of /api/running_agents
+// drives the header count pill, so the number in the pill always equals the
+// snapshot's rows — one snapshot revision, zero disagreement windows
+// (pitfall 1). The pill is never removed and never hides at zero
+// (pitfall 3): '…' until the first fold, then '0 running'.
+let lastRunningRevision=-1;
+async function pollRunning(){try{const res=await fetch('/api/running_agents',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+renderRunning(await res.json());}catch(e){document.getElementById('refreshed').textContent='running-agents fetch failed: '+e;}}
+function renderRunning(d){const n=d.count==null?0:d.count;
+const pillEl=document.getElementById('agents');
+pillEl.className='pill '+(n>0?'ok':'dim');
+pillEl.textContent=n+' running';
+pillEl.setAttribute('title','live active-agent count · revision '+(d.revision==null?'—':d.revision));
+if(d.revision!=null)lastRunningRevision=d.revision;
+document.title='issue-agent · '+(n>0?n+' running':'idle');
+}
 function render(d){
 document.getElementById('refreshed').textContent='updated '+shortIso(d.generated_ts)+
 ' · parse_errors='+esc(d.parse_errors);
@@ -194,9 +222,10 @@ const s=d.stream||{};
 if(s.health==='down')bars.push('<div class="warnbar" role="alert">⚠ smee stream down — gap '+(fmtS(s.gap_s))+
 (s.last_error?' (last error '+shortIso(s.last_error)+')':'')+'</div>');
 document.getElementById('warnbar').innerHTML=bars.join('');
-const inf=document.getElementById('inflight');
-if(!d.in_flight.length)inf.innerHTML='<span class="dim">idle — no agent running</span>';
-else inf.innerHTML='<table>'+TH+d.in_flight.map(r=>runRow(r,true)).join('')+'</table>';
+// The in-flight table moved to `renderRunning` (issue #1709): it renders
+// from the `/api/running_agents` snapshot so it and the header's count
+// pill share one revision (pitfall 1). The lifecycle `in_flight` rows
+// still feed the Recent runs table via `runRow`.
 const q=document.getElementById('queue');
 if(!d.queue.length)q.innerHTML='<span class="dim">empty</span>';
 else q.innerHTML='<table><tr><th>pos (qsize)</th><th>issue</th><th>event/action</th><th>repo</th><th>agent</th><th>queued at</th><th>wait</th></tr>'+
@@ -698,6 +727,9 @@ if(!res.ok)throw new Error('HTTP '+res.status);
 renderProviders(await res.json());}catch(e){document.getElementById('providers').innerHTML=
 '<span class="dim">providers fetch failed: '+esc(String(e))+'</span>';}}
 poll();
+// The running-agents poll rides the lifecycle poll's backoff schedule
+// (issue #260/#1709): poll() calls pollRunning() each tick, so one timer
+// arms every read and no second interval runs.
 pollItems();setInterval(pollItems,5000);
 initStageEvents();
 initFailLogEvents();

@@ -89,8 +89,10 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     });
 
     // The command palette sits over everything ([A5], issue #31), so it
-    // paints last; it forwards its own messages.
+    // paints last; it forwards its own messages. The agent sheet (issue
+    // #1709) sits over the palette — it is the more specific surface.
     msgs.extend(palette_overlay(state, ui));
+    msgs.extend(agent_sheet_overlay(state, ui));
 
     msgs
 }
@@ -105,6 +107,9 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 /// message, and the fold in `spiral_core::app::update` owns what it does.
 fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
     let palette_open = state.palette.open;
+    // The agent sheet (issue #1709) is an overlay too: while it shows,
+    // Escape closes it instead of clearing the selection.
+    let sheet_open = !matches!(state.agent_sheet, spiral_core::app::AgentSheetState::Closed);
     // Read once, before the input lock: a text edit holding the caret
     // silences the plain keys while the palette is closed (ADR-0001 A2).
     let text_edit_focused = ui.ctx().text_edit_focused();
@@ -117,8 +122,9 @@ fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
 
         // While the operator types in a text field the keys belong to the
         // caret — unless the palette is open over it, or the key is one
-        // of the two global combinations.
-        if !palette_open && !command_k && !command_enter && text_edit_focused {
+        // of the two global combinations. The sheet has no text field, so
+        // it only silences the plain keys while it shows.
+        if !palette_open && !sheet_open && !command_k && !command_enter && text_edit_focused {
             return Vec::new();
         }
 
@@ -147,6 +153,18 @@ fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
                     msgs.push(Msg::SubmitText(draft));
                 }
             }
+        } else if sheet_open {
+            // The sheet owns Escape while it shows (issue #1709); the
+            // arrows and Enter still walk the work items underneath.
+            if input.key_pressed(egui::Key::Escape) {
+                msgs.push(Msg::CloseAgentSheet);
+            }
+            if input.key_pressed(egui::Key::ArrowDown) {
+                msgs.push(Msg::SelectNext);
+            }
+            if input.key_pressed(egui::Key::ArrowUp) {
+                msgs.push(Msg::SelectPrevious);
+            }
         } else {
             if input.key_pressed(egui::Key::ArrowDown) {
                 msgs.push(Msg::SelectNext);
@@ -163,9 +181,16 @@ fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
 }
 
 /// The top bar: the stream health and the time of the last ingest
-/// (ADR-0001 A1), plus the last human action's toast while one is up
-/// ([A5], issue #31) — ✓ or ✗ by how the action leaned, with the
-/// outcome or error text exactly as the worker reported it.
+/// (ADR-0001 A1), the live active-agent count (issue #1709), and the
+/// last human action's toast while one is up ([A5], issue #31) — ✓ or
+/// ✗ by how the action leaned, with the outcome or error text exactly as
+/// the worker reported it.
+///
+/// The count indicator is the always-visible one (pitfall 3): it paints
+/// unconditionally — `—` until the first snapshot lands, never hidden —
+/// and clicking it opens the agent sheet. The number is the sheet's
+/// count's source: both read `state.running`, one snapshot, so they can
+/// never disagree (pitfall 1).
 fn top_bar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     let mut msgs = Vec::new();
     ui.horizontal(|ui| {
@@ -174,6 +199,18 @@ fn top_bar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             "Last ingest: {}",
             state.health.last_ingest_ts.as_deref().unwrap_or("none")
         ));
+        // The live active-agent count (issue #1709): always visible,
+        // never zero-suppressed — a quiet fleet is a count of zero, not
+        // a missing indicator. `—` only while the first fold is in
+        // flight, so the operator always sees the slot.
+        let count_word = match &state.running {
+            Some(snapshot) => format!("{} running", snapshot.count()),
+            None => "… running".to_string(),
+        };
+        let response = ui.button(&count_word);
+        if response.clicked() {
+            msgs.push(Msg::OpenAgentSheet);
+        }
         if let Some(toast) = &state.toast {
             let mark = if toast.ok { "✓" } else { "✗" };
             ui.label(format!("{mark} {}", toast.text));
@@ -189,6 +226,107 @@ fn top_bar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             msgs.push(Msg::ToggleNotifications);
         }
     });
+    msgs
+}
+
+/// The agent sheet (issue #1709): the overlay the top bar's count button
+/// opens, listing the running agents — one row per agent: id, phase,
+/// run, elapsed. Its lifecycle is the two-phase open (pitfall 2): the
+/// first frame paints the loading placeholder immediately and the
+/// population arrives async, so opening never blocks on the fold; the
+/// sheet's list and the count button's number are the same snapshot
+/// (pitfall 1) because both read [`AppState::running`]. Escape closes;
+/// a late answer to a closed sheet is dropped by the fold (pitfall 4).
+/// Painting only: every state transition is a message for
+/// `spiral_core::app::update`.
+fn agent_sheet_overlay(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    use spiral_core::app::AgentSheetState;
+    let mut msgs = Vec::new();
+    let sheet = &state.agent_sheet;
+    if matches!(sheet, AgentSheetState::Closed) {
+        return msgs;
+    }
+
+    // egui writes the window's open state into `open`: the title-bar ✕
+    // flips it to false, and a closed window closes the sheet (pitfall 4's
+    // close side — the late `Msg::RunningLoaded` after this is dropped
+    // by the fold).
+    let mut open = true;
+    egui::Window::new("Agents")
+        .open(&mut open)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .resizable(true)
+        .collapsible(false)
+        .fixed_size(egui::vec2(480.0, 360.0))
+        .show(ui.ctx(), |ui| {
+            // The header: the count, and the close affordance. The count
+            // here and the top bar's come from the same snapshot
+            // (pitfall 1).
+            ui.horizontal(|ui| {
+                ui.heading("Agents");
+                match sheet {
+                    AgentSheetState::Loaded(snapshot) => {
+                        ui.label(format!("{} running", snapshot.count()));
+                    }
+                    _ => {
+                        ui.label("loading…");
+                    }
+                }
+                if ui.button("✕").clicked() {
+                    msgs.push(Msg::CloseAgentSheet);
+                }
+            });
+            ui.separator();
+            match sheet {
+                // The loading frame (pitfall 2): painted immediately,
+                // no fold work this frame — the list arrives with the
+                // answer.
+                AgentSheetState::Loading => {
+                    ui.label("Loading the running agents…");
+                }
+                AgentSheetState::Loaded(snapshot) => {
+                    if snapshot.agents.is_empty() {
+                        ui.label("No agents are running.");
+                    } else {
+                        ScrollArea::vertical()
+                            .id_salt("agents_sheet_rows")
+                            .show(ui, |ui| {
+                                for agent in &snapshot.agents {
+                                    ui.group(|ui| {
+                                        ui.strong(&agent.agent_id);
+                                        let mut line =
+                                            format!("{} · run {}", agent.phase, agent.run_id);
+                                        if let Some(started) = &agent.started_at {
+                                            line.push_str(&format!(" · since {}", started));
+                                        }
+                                        if let Some(elapsed) = agent.elapsed_s {
+                                            line.push_str(&format!(" · {:.0}s elapsed", elapsed));
+                                        }
+                                        ui.label(line);
+                                    });
+                                }
+                            });
+                    }
+                    if snapshot.stream_health != "ok" {
+                        // The warning token, not a hand-set color: the
+                        // screens never paint outside the design system
+                        // (theme_tests pins that).
+                        ui.separator();
+                        ui.colored_label(
+                            crate::theme::tokens::WARNING,
+                            format!(
+                                "Stream health: {} — the view may be stale",
+                                snapshot.stream_health
+                            ),
+                        );
+                    }
+                }
+                AgentSheetState::Closed => {}
+            }
+        });
+    if !open {
+        msgs.push(Msg::CloseAgentSheet);
+    }
     msgs
 }
 
