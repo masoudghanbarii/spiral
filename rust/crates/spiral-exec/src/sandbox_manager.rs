@@ -31,9 +31,13 @@
 use crate::audit::{AuditConfig, AuditShipper};
 use crate::sandbox::{
     sandbox_attr, sandbox_span, Provider, ResourceDefaults, SandboxError, SandboxSpec,
+    SandboxStatus,
 };
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::FleetConfig;
+use spiral_core::runner_image::{
+    ImageProvenance, ATTR_IMAGE_BASE_DIGEST, ATTR_IMAGE_BASE_TAG, ATTR_IMAGE_SDK_VERSION,
+};
 use spiral_core::span::ItemRef;
 use spiral_store::trace::TraceStore;
 use std::collections::BTreeMap;
@@ -132,6 +136,15 @@ pub struct SandboxLease {
     /// destroy. Two leases' equality reads the lifecycle state only —
     /// the shipper is not lease identity.
     pub audit: Option<Arc<AuditShipper>>,
+    /// The runner image the sandbox rides (issue #197), `None` when no
+    /// image pin is configured — the provenance the run metadata
+    /// stamps, exactly as [`ImageProvenance::run_attrs`] spells it.
+    pub image: Option<ImageProvenance>,
+    /// The Spiral-owned log scope the run's host exports its system
+    /// logs to (issue #194), `None` when log export is unconfigured or
+    /// refused — the run metadata's pointer from a run to the host
+    /// logs a post-mortem reconstructs the stop from.
+    pub log_scope: Option<String>,
 }
 
 impl PartialEq for SandboxLease {
@@ -158,6 +171,84 @@ impl SandboxLease {
 
 // -------------------------------------------------------------- runtime
 
+/// The stable reason a rate-limited pull names (issue #205): the 429
+/// (or its `rate_limited` classification) the fleet answers a create
+/// with — and, for the trace, the exact reason the throttled park
+/// carries, never a disk or generic error.
+pub const SANDBOX_RATE_LIMITED_REASON: &str = "sandbox_rate_limited";
+
+/// Why, and for how long, a pull waits (issue #205): the gate's
+/// throttle answer — `reason` is the stable code the parked span
+/// carries, `retry_after_seconds` the window the caller waits out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullWait {
+    /// The stable reason code (`sandbox_rate_limited` for the 429
+    /// class, `pull_budget_full` while the burst budget holds a
+    /// would-be creator).
+    pub reason: String,
+    /// The seconds the caller should wait before asking again.
+    pub retry_after_seconds: u64,
+    /// The throttle strike this wait backs off from (0 the first).
+    pub attempt: u32,
+}
+
+/// The outcome of a gate-aware begin (issue #205): a lease (or the
+/// shipped graceful `None` — the run proceeds on the local worktree),
+/// or a throttle the runner parks the job behind.
+#[derive(Debug, Clone)]
+pub enum SandboxAcquire {
+    /// The begin answered — a lease, or `None` (the record's degrade:
+    /// every non-throttled failure stays exactly as shipped). The
+    /// lease rides the heap (boxed) so the enum's size spread stays
+    /// small next to the throttle answer, whatever fields the lease
+    /// itself grows over time.
+    Ready(Option<Box<SandboxLease>>),
+    /// The pull is throttled: the caller parks the job and asks again
+    /// when the stated window has passed.
+    Throttled(PullWait),
+}
+
+/// The pull gate's policy (issue #205), out of the fleet
+/// configuration: the burst budget (concurrent creates), the first
+/// window a 429 parks the queue behind and the ceiling any window may
+/// reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PullPolicy {
+    /// `fleet.pull_concurrency`.
+    pub concurrency: u32,
+    /// `fleet.pull_backoff_base_seconds`.
+    pub base_backoff_seconds: u64,
+    /// `fleet.pull_backoff_max_seconds`.
+    pub max_backoff_seconds: u64,
+}
+
+impl PullPolicy {
+    /// The policy out of the fleet configuration, the values floored
+    /// at their minimums — a zero budget or window never deadlocks a
+    /// configuration mistake into silence.
+    pub fn from_fleet(fleet: &FleetConfig) -> Self {
+        PullPolicy {
+            concurrency: fleet.pull_concurrency.max(1),
+            base_backoff_seconds: fleet.pull_backoff_base_seconds.max(1),
+            max_backoff_seconds: fleet
+                .pull_backoff_max_seconds
+                .max(fleet.pull_backoff_base_seconds.max(1)),
+        }
+    }
+}
+
+impl Default for PullPolicy {
+    /// The fleet defaults mirrored (issue #205): four concurrent
+    /// creates, a two-second first window, a ten-minute ceiling.
+    fn default() -> Self {
+        PullPolicy {
+            concurrency: 4,
+            base_backoff_seconds: 2,
+            max_backoff_seconds: 600,
+        }
+    }
+}
+
 /// What the runner needs from the sandbox layer (issue #122's
 /// integration step): request a sandbox before dispatch, heartbeat it
 /// during the run, tear it down after — success or failure. A runtime
@@ -182,6 +273,34 @@ pub trait SandboxRuntime: Send {
     /// Tear the sandbox down after the run (success, failure or
     /// timeout — issue #122: reclaim in every outcome).
     fn teardown(&self, lease: SandboxLease, status: &str, now_epoch: f64);
+
+    /// The gate-aware begin (issue #205): the throttled-pull answer
+    /// the runner reads — a [`SandboxAcquire::Throttled`] parks the job
+    /// with its reason instead of degrading the run. The shipped
+    /// default never throttles: every runtime that has not opted in
+    /// answers [`SandboxAcquire::Ready`] from its [`SandboxRuntime::
+    /// begin`], exactly as before.
+    fn begin_gated(
+        &self,
+        item: &ItemRef,
+        run: u64,
+        expected_run_seconds: u64,
+        now_epoch: f64,
+    ) -> SandboxAcquire {
+        SandboxAcquire::Ready(
+            self.begin(item, run, expected_run_seconds, now_epoch)
+                .map(Box::new),
+        )
+    }
+
+    /// The dequeue-time gate (issue #205): the runner asks before it
+    /// starts a run at all — `Ok(())` begins the run exactly as
+    /// shipped, an `Err` parks the job behind the window before any
+    /// credential lease, label or span of the run itself. The shipped
+    /// default never throttles.
+    fn pull_gate(&self, _item: &ItemRef, _now_epoch: f64) -> Result<(), PullWait> {
+        Ok(())
+    }
 }
 
 // -------------------------------------------------------------- manager
@@ -198,6 +317,19 @@ pub struct LifecycleManager {
     store: TraceStore,
     audit: Option<AuditConfig>,
     factory_version: String,
+    /// The pull gate's policy (issue #205): the first window a
+    /// rate-limited create names and the burst budget the pull
+    /// coordinator uses; defaults when the manager is built by hand.
+    pull: PullPolicy,
+    /// The runner image the fleet serves work from (issue #197), the
+    /// configuration's validated pin — `None` when no pin is
+    /// configured, and also `None` (loudly, on stderr) when a pin is
+    /// configured but fails the validation: an image Spiral cannot
+    /// name is an image whose provenance cannot be stamped.
+    image: Option<ImageProvenance>,
+    /// The validated log export's scope (issue #194), `None` when the
+    /// export is off or its offer was refused at the wiring.
+    log_scope: Option<String>,
 }
 
 impl LifecycleManager {
@@ -216,7 +348,37 @@ impl LifecycleManager {
             store,
             audit: None,
             factory_version: factory_version.into(),
+            pull: PullPolicy::default(),
+            image: None,
+            log_scope: None,
         }
+    }
+
+    /// Attach the runner image provenance (issue #197): the validated
+    /// pin every lease records — the `sandbox_created` span and the
+    /// run's metadata carry the SDK's exact version, the floating base
+    /// tag and the base digest.
+    pub fn with_image(mut self, image: Option<ImageProvenance>) -> Self {
+        self.image = image;
+        self
+    }
+
+    /// Attach the validated log export (issue #194): the Spiral-owned
+    /// log scope every lease records — the `sandbox_created` span and
+    /// the run's metadata name it, `None` when the export is off or
+    /// its offer was refused.
+    pub fn with_log_scope(mut self, log_scope: Option<String>) -> Self {
+        self.log_scope = log_scope;
+        self
+    }
+
+    /// Attach the pull policy (issue #205): the first window a
+    /// rate-limited create names when this manager answers the gate
+    /// directly — the [`crate::sandbox_pull::PullCoordinator`] keeps
+    /// its own ladder above it.
+    pub fn with_pull(mut self, pull: PullPolicy) -> Self {
+        self.pull = pull;
+        self
     }
 
     /// Attach the audit configuration (issue #145): a builder step —
@@ -229,13 +391,23 @@ impl LifecycleManager {
     }
 
     /// The shipped manager out of the fleet configuration (issue #122's
-    /// configuration step).
+    /// configuration step). The image pin (issue #197) rides here too:
+    /// a validated pin is carried for every lease; a configured-but-
+    /// broken pin is a loud stderr note and no provenance — the
+    /// configuration error must be seen, the fleet otherwise runs on.
     pub fn from_fleet(
         provider: Box<dyn Provider>,
         fleet: &FleetConfig,
         store: TraceStore,
         factory_version: impl Into<String>,
     ) -> Self {
+        let image = match fleet.image_provenance() {
+            Ok(image) => image,
+            Err(problem) => {
+                eprintln!("spiral sandbox: {problem}; run metadata will not name image provenance");
+                None
+            }
+        };
         Self::new(
             provider,
             TtlPolicy::from_fleet(fleet),
@@ -247,16 +419,29 @@ impl LifecycleManager {
             store,
             factory_version,
         )
+        .with_pull(PullPolicy::from_fleet(fleet))
+        .with_image(image)
     }
 
     /// The sandbox labels a run carries: the managed flag and the run's
     /// identity — the listing's server-side filter vocabulary (issue
-    /// #122) and the fleet janitor's search key.
+    /// #122), the fleet janitor's search key and (issue #197) the
+    /// image's provenance labels, so a fleet can see which images its
+    /// live sandboxes ride.
     fn labels(&self, item: &ItemRef, run: u64) -> BTreeMap<String, String> {
         let mut labels = BTreeMap::new();
         labels.insert("spiral".to_string(), "true".to_string());
         labels.insert("spiral-run".to_string(), run.to_string());
         labels.insert("spiral-item".to_string(), format!("{item}"));
+        if let Some(image) = &self.image {
+            labels.insert("spiral-image-sdk".to_string(), image.sdk_version.clone());
+            labels.insert("spiral-image-digest".to_string(), image.base_digest.clone());
+        }
+        // The host's log scope (issue #194): the fleet sees which scope
+        // a live sandbox's host exports its logs to.
+        if let Some(scope) = &self.log_scope {
+            labels.insert("spiral-log-scope".to_string(), scope.clone());
+        }
         labels
     }
 
@@ -334,22 +519,73 @@ impl LifecycleManager {
             &attrs,
         );
     }
-}
 
-impl SandboxRuntime for LifecycleManager {
-    /// Provision the run's sandbox: TTL sized to the expected run, the
-    /// idempotency key tied to the run, labels for the fleet janitor —
-    /// then one `sandbox_created` span. A failure is one
-    /// `sandbox_error` span and a `None`: the run proceeds on the local
-    /// worktree (the pool is a benefit, never a prerequisite).
-    fn begin(
+    /// The provision's answer (issue #205): the lease — or the graceful
+    /// `None` with the error that failed it, the classification the
+    /// gate-aware begin reads — while [`SandboxRuntime::begin`] keeps
+    /// its shipped shape. One `sandbox_error` span rides every failure
+    /// exactly as before; the throttle decision sits on top, never in
+    /// the span's place.
+    fn begin_result(
         &self,
         item: &ItemRef,
         run: u64,
         expected_run_seconds: u64,
         now_epoch: f64,
-    ) -> Option<SandboxLease> {
+    ) -> (Option<SandboxLease>, Option<SandboxError>) {
         let ttl = self.policy.ttl_for(expected_run_seconds);
+        let ts = iso(Some(now_epoch)).unwrap_or_default();
+        // The pool read first (issue #328): a sandbox the pool already
+        // holds for this item is handed out warm — no provision, no
+        // create call. The list is the pool's own inventory; a failure
+        // to read it is not a provisioning failure, it just means no
+        // warm sandbox was found this round (the create below proceeds
+        // as shipped).
+        if let Some(status) = self.pool_lookup(item, run) {
+            if status.alive() {
+                let mut warm_attrs: Vec<(&str, serde_json::Value)> = vec![
+                    ("sandbox", sandbox_attr(&status.id)),
+                    ("state", serde_json::json!(status.state)),
+                    ("ttl_seconds", serde_json::json!(ttl)),
+                    (
+                        spiral_core::factory::ATTR_SANDBOX_ALLOCATION,
+                        serde_json::json!(spiral_core::factory::SandboxAllocation::Warm),
+                    ),
+                ];
+                self.image_attrs(&mut warm_attrs);
+                self.log_scope_attr(&mut warm_attrs);
+                self.span("sandbox_created", "0", item, run, &ts, &warm_attrs);
+                let audit = self.audit.as_ref().map(|cfg| {
+                    let shipper = Arc::new(cfg.shipper_for(
+                        self.store.clone(),
+                        item,
+                        run,
+                        Some(status.id.clone()),
+                        &self.factory_version,
+                    ));
+                    if cfg.pump_thread {
+                        shipper.spawn_pump(cfg.poll_interval_s);
+                    }
+                    shipper
+                });
+                return (
+                    Some(SandboxLease {
+                        id: status.id,
+                        item: item.clone(),
+                        run,
+                        ttl_seconds: ttl,
+                        created_epoch: now_epoch,
+                        expires_epoch: now_epoch + ttl as f64,
+                        extended_seconds: 0,
+                        expired: false,
+                        audit,
+                        image: self.image.clone(),
+                        log_scope: self.log_scope.clone(),
+                    }),
+                    None,
+                );
+            }
+        }
         let spec = SandboxSpec::resources(
             self.resources.cpu,
             self.resources.memory,
@@ -360,21 +596,20 @@ impl SandboxRuntime for LifecycleManager {
             self.labels(item, run),
             Self::idempotency_key(item, run, now_epoch),
         );
-        let ts = iso(Some(now_epoch)).unwrap_or_default();
         match self.provider.create(&spec) {
             Ok(status) => {
-                self.span(
-                    "sandbox_created",
-                    "0",
-                    item,
-                    run,
-                    &ts,
-                    &[
-                        ("sandbox", sandbox_attr(&status.id)),
-                        ("state", serde_json::json!(status.state)),
-                        ("ttl_seconds", serde_json::json!(ttl)),
-                    ],
-                );
+                let mut created_attrs: Vec<(&str, serde_json::Value)> = vec![
+                    ("sandbox", sandbox_attr(&status.id)),
+                    ("state", serde_json::json!(status.state)),
+                    ("ttl_seconds", serde_json::json!(ttl)),
+                    (
+                        spiral_core::factory::ATTR_SANDBOX_ALLOCATION,
+                        serde_json::json!(spiral_core::factory::SandboxAllocation::Cold),
+                    ),
+                ];
+                self.image_attrs(&mut created_attrs);
+                self.log_scope_attr(&mut created_attrs);
+                self.span("sandbox_created", "0", item, run, &ts, &created_attrs);
                 // The run's audit shipper (issue #145): armed when the
                 // audit configuration rides the manager, spool-tailing
                 // from this moment forward. The heartbeat pumps it, the
@@ -393,22 +628,124 @@ impl SandboxRuntime for LifecycleManager {
                     }
                     shipper
                 });
-                Some(SandboxLease {
-                    id: status.id,
-                    item: item.clone(),
-                    run,
-                    ttl_seconds: ttl,
-                    created_epoch: now_epoch,
-                    expires_epoch: now_epoch + ttl as f64,
-                    extended_seconds: 0,
-                    expired: false,
-                    audit,
-                })
+                (
+                    Some(SandboxLease {
+                        id: status.id,
+                        item: item.clone(),
+                        run,
+                        ttl_seconds: ttl,
+                        created_epoch: now_epoch,
+                        expires_epoch: now_epoch + ttl as f64,
+                        extended_seconds: 0,
+                        expired: false,
+                        audit,
+                        image: self.image.clone(),
+                        log_scope: self.log_scope.clone(),
+                    }),
+                    None,
+                )
             }
             Err(e) => {
                 self.error_span(item, run, 0, "provision", &e, &ts);
-                None
+                (None, Some(e))
             }
+        }
+    }
+
+    /// The image provenance attrs (issue #197, factored for the warm
+    /// and cold create paths — issue #328): the exact SDK version, the
+    /// floating base tag and the base digest ride the sandbox's own
+    /// record — the run metadata the scorecards and failure signatures
+    /// attribute to.
+    fn image_attrs(&self, attrs: &mut Vec<(&str, serde_json::Value)>) {
+        if let Some(image) = &self.image {
+            attrs.push((ATTR_IMAGE_SDK_VERSION, serde_json::json!(image.sdk_version)));
+            attrs.push((ATTR_IMAGE_BASE_DIGEST, serde_json::json!(image.base_digest)));
+            attrs.push((ATTR_IMAGE_BASE_TAG, serde_json::json!(image.base_tag)));
+        }
+    }
+
+    /// The host's log scope attr (issue #194, factored for the warm and
+    /// cold create paths — issue #328): the pointer a post-mortem
+    /// navigates from a run to the host logs the stop is reconstructed
+    /// from.
+    fn log_scope_attr(&self, attrs: &mut Vec<(&str, serde_json::Value)>) {
+        if let Some(scope) = &self.log_scope {
+            attrs.push((
+                spiral_core::runner_log::ATTR_LOG_SCOPE,
+                serde_json::json!(scope),
+            ));
+        }
+    }
+
+    /// The pool read (issue #328): the first sandbox the provider's
+    /// inventory holds for this item's labels, or `None` — a list
+    /// failure is not a provisioning failure, it just means no warm
+    /// sandbox was found this round and the create path proceeds. The
+    /// labels match the run's own (`self.labels`), so a warm hit is a
+    /// sandbox already labeled for this item.
+    fn pool_lookup(&self, item: &ItemRef, run: u64) -> Option<SandboxStatus> {
+        let labels = self.labels(item, run);
+        match self.provider.list(&labels) {
+            Ok(mut found) if !found.is_empty() => {
+                found.sort_by(|a, b| a.id.cmp(&b.id));
+                found.into_iter().next()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the provider's failure is the rate-limit class (issue
+    /// #205): the classifier's `rate_limited` variant or the HTTP 429
+    /// it is derived from — the one failure the pull gate parks the
+    /// queue behind, never a disk or generic error.
+    fn is_rate_limited(error: &SandboxError) -> bool {
+        error.class_name() == Some("rate_limited") || error.http_code() == Some(429)
+    }
+}
+
+impl SandboxRuntime for LifecycleManager {
+    /// Provision the run's sandbox: TTL sized to the expected run, the
+    /// idempotency key tied to the run, labels for the fleet janitor —
+    /// then one `sandbox_created` span. A failure is one
+    /// `sandbox_error` span and a `None`: the run proceeds on the local
+    /// worktree (the pool is a benefit, never a prerequisite).
+    fn begin(
+        &self,
+        item: &ItemRef,
+        run: u64,
+        expected_run_seconds: u64,
+        now_epoch: f64,
+    ) -> Option<SandboxLease> {
+        self.begin_result(item, run, expected_run_seconds, now_epoch)
+            .0
+    }
+
+    /// The gate-aware begin (issue #205): a rate-limited create — the
+    /// [`SandboxError`]'s `rate_limited` class or its HTTP 429 —
+    /// becomes a throttle the runner parks the job behind, naming the
+    /// policy's first window; every other failed provision stays the
+    /// shipped [`SandboxAcquire::Ready`]`(`None`)` degrade (the run
+    /// proceeds on the local worktree) and a success is a lease
+    /// exactly as before.
+    fn begin_gated(
+        &self,
+        item: &ItemRef,
+        run: u64,
+        expected_run_seconds: u64,
+        now_epoch: f64,
+    ) -> SandboxAcquire {
+        let (lease, error) = self.begin_result(item, run, expected_run_seconds, now_epoch);
+        if lease.is_some() {
+            return SandboxAcquire::Ready(lease.map(Box::new));
+        }
+        match error {
+            Some(error) if Self::is_rate_limited(&error) => SandboxAcquire::Throttled(PullWait {
+                reason: SANDBOX_RATE_LIMITED_REASON.to_string(),
+                retry_after_seconds: self.pull.base_backoff_seconds,
+                attempt: 0,
+            }),
+            _ => SandboxAcquire::Ready(None),
         }
     }
 
@@ -566,6 +903,7 @@ pub fn runtime_from_fleet(
     store: TraceStore,
     factory_version: &str,
     audit: Option<AuditConfig>,
+    log_scope: Option<String>,
 ) -> Option<LifecycleManager> {
     let token = std::env::var(&fleet.token_env).ok()?;
     if token.trim().is_empty() {
@@ -576,7 +914,16 @@ pub fn runtime_from_fleet(
         token,
         Box::new(crate::sandbox_http::CurlTransport::new()),
     ));
-    Some(LifecycleManager::from_fleet(provider, fleet, store, factory_version).with_audit(audit))
+    // The log export's validated scope (issue #194): the offer rides
+    // the runner host's local.toml — the validated scope stamps every
+    // lease; a refused offer would be a stderr note at the wiring and
+    // none here, and the export's best-effort posture is the wiring's
+    // `with_log_scope` never gating a lease.
+    Some(
+        LifecycleManager::from_fleet(provider, fleet, store, factory_version)
+            .with_audit(audit)
+            .with_log_scope(log_scope),
+    )
 }
 
 // --------------------------------------------------------- fake (tests)
@@ -655,6 +1002,8 @@ impl SandboxRuntime for FakeSandboxRuntime {
             extended_seconds: 0,
             expired: false,
             audit: None,
+            image: None,
+            log_scope: None,
         })
     }
 

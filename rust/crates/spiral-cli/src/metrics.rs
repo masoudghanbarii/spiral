@@ -127,13 +127,17 @@ pub fn metrics_payload(
         std::path::PathBuf::from(home)
     })
     .map_err(|e| format!("trace store: {e}"))?;
-    let mut spans = Vec::new();
-    for item in store
-        .list_items()
-        .map_err(|e| format!("trace store listing: {e}"))?
-    {
-        spans.extend(store.read_item(&item).spans);
-    }
+    // The batch fetch (issue #179): the whole fleet in one pass — the
+    // same spans in the same order, minus the per-item queries.
+    let spans = match store.read_all_items() {
+        Ok(batch) => batch
+            .into_spans()
+            .0
+            .into_values()
+            .flatten()
+            .collect::<Vec<_>>(),
+        Err(e) => return Err(format!("trace store listing: {e}")),
+    };
     let rows = spiral_core::delivery::delivery_quality_rows(&spans);
     let summary = spiral_core::delivery::delivery_quality_summary(&rows);
     metrics.insert("delivery_quality".into(), summary);
@@ -151,13 +155,15 @@ fn collect_scorecards(home: &str) -> Result<Vec<Scorecard>, String> {
         std::path::PathBuf::from(home)
     };
     let store = TraceStore::open(&home).map_err(|e| format!("trace store: {e}"))?;
-    let list = store
-        .list_items()
+    // The batch fetch (issue #179): the whole fleet in one pass; the
+    // store file's item ref stays authoritative for runless cards.
+    let batch = store
+        .read_all_items()
         .map_err(|e| format!("trace store listing: {e}"))?;
+    let (spans_by_item, _) = batch.into_spans();
     let mut cards: Vec<Scorecard> = Vec::new();
-    for item in list {
-        let trace = store.read_item(&item);
-        for mut card in scorecards(&trace.spans) {
+    for (item, spans) in &spans_by_item {
+        for mut card in scorecards(spans) {
             if card.item.is_none() {
                 card.item = Some(item.clone());
             }

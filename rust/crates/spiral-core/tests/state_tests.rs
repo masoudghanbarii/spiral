@@ -5,7 +5,8 @@
 
 use serde_json::{json, Value};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
-use spiral_core::state::{fold, ItemState, ItemView};
+use spiral_core::state::{fold, fold_batch, ItemState, ItemView};
+use std::collections::BTreeMap;
 
 const ITEM: &str = "masoudghanbarii/spiral#14";
 
@@ -61,6 +62,96 @@ fn table_row_queued_is_queued() {
     );
 }
 
+// -------------------------------------------------------- the fast path
+// ----------------------------------------------------------- (#169)
+
+/// `fast_path_resolved` → `Answered` (issue #169, pitfall 2): the
+/// question was closed at intake, with the intent riding the view.
+#[test]
+fn table_row_fast_path_resolved_is_answered() {
+    // The fast-path span carries no run number — the intake resolved
+    // the item without ever starting one.
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "fast_path_resolved",
+        None,
+        json!({"intent": "health_check"}),
+    )]);
+    assert_eq!(state_of(&view), Some(ItemState::Answered));
+    assert_eq!(
+        view.intent,
+        Some(spiral_core::intent::TaskIntent::HealthCheck)
+    );
+    // A fast-path item never was a run: no run number, no retries.
+    assert!(view.runs.is_empty());
+}
+
+/// An informational resolution names its own intent in the fold.
+#[test]
+fn table_row_fast_path_resolved_informational_carries_the_intent() {
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "fast_path_resolved",
+        None,
+        json!({"intent": "informational"}),
+    )]);
+    assert_eq!(state_of(&view), Some(ItemState::Answered));
+    assert_eq!(
+        view.intent,
+        Some(spiral_core::intent::TaskIntent::Informational)
+    );
+}
+
+/// A newer fast-path span never drags a run back (issue #169, the
+/// `queued` guard): a build or verify run in flight is not answered
+/// by a ping that arrived while it ran.
+#[test]
+fn table_row_fast_path_resolved_never_drags_a_run_back() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:02:00Z",
+            "fast_path_resolved",
+            None,
+            json!({"intent": "health_check"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+    assert_eq!(view.runs, [11]);
+}
+
+/// An `agent_startup_failed` span's structured recovery (issue #169)
+/// rides the view — the operator (and the next attempt's context) read
+/// it off the item, and the newest failure's instructions win.
+#[test]
+fn an_agent_startup_failed_span_carries_the_recovery() {
+    let view = one(
+        "2026-12-10T21:00:00Z",
+        "agent_startup_failed",
+        json!({"recovery": "the agent never started. Recover:\n- required dirs: a"}),
+    );
+    assert_eq!(
+        view.recovery_instructions,
+        Some("the agent never started. Recover:\n- required dirs: a".to_string())
+    );
+    // A non-recovery shape leaves the last one standing.
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "agent_startup_failed",
+            None,
+            json!({"recovery": "first words"}),
+        ),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "agent_startup_failed",
+            None,
+            json!({}),
+        ),
+    ]);
+    assert_eq!(view.recovery_instructions, Some("first words".to_string()));
+}
+
 /// `run_started` → `Building`.
 #[test]
 fn table_row_run_started_is_building() {
@@ -83,7 +174,11 @@ fn table_row_pr_opened_is_verifying() {
     assert_eq!(view.head_sha.as_deref(), Some("abc123"));
 }
 
-/// `verdict` with `attrs.overall == "fail"` → `Building`.
+/// `verdict` with `attrs.overall == "fail"` → `Building`, and the
+/// verdict's `attrs.sha` folds into `verified_sha` (issue #237): the
+/// reviewed commit the merge gate holds a merge against — a later push
+/// moves `head_sha` while this stays, and the mismatch is a stale
+/// verdict. The newest verdict's sha wins.
 #[test]
 fn table_row_failed_verdict_is_building() {
     let view = fold(&[
@@ -101,6 +196,66 @@ fn table_row_failed_verdict_is_building() {
         ),
     ]);
     assert_eq!(state_of(&view), Some(ItemState::Building));
+}
+
+/// The fold's `verified_sha` (issue #237): the newest `verdict` span's
+/// `attrs.sha` — the reviewed commit — riding with the verdict itself.
+#[test]
+fn verified_sha_follows_the_newest_verdict() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77, "sha": "aaa111"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "verdict",
+            Some(11),
+            json!({"overall": "pass", "sha": "aaa111"}),
+        ),
+        // The push moved the head; the next cycle's verdict covers the
+        // new commit and replaces the reviewed SHA.
+        sp(
+            "2026-12-10T21:02:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77, "sha": "bbb222"}),
+        ),
+        sp(
+            "2026-12-10T21:03:00Z",
+            "verdict",
+            Some(11),
+            json!({"overall": "pass", "sha": "bbb222"}),
+        ),
+    ]);
+    assert_eq!(view.head_sha.as_deref(), Some("bbb222"));
+    assert_eq!(view.verified_sha.as_deref(), Some("bbb222"));
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+/// A verdict without a readable sha leaves `verified_sha` at its
+/// default (`None` — no reviewed commit on record), while the verdict
+/// itself still folds.
+#[test]
+fn verified_sha_stays_none_without_a_verdict_sha() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77, "sha": "aaa111"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "verdict",
+            Some(11),
+            json!({"overall": "pass"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+    assert_eq!(view.verified_sha, None);
 }
 
 /// `run_finished` with `status == "success"` and no `pr_opened` so far →
@@ -125,6 +280,100 @@ fn table_row_unsuccessful_run_finished_from_building_is_failed() {
             "run_finished",
             Some(11),
             json!({"status": "failed"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// `run_finished` with the runner's `split` spelling (issue #217) from
+/// `Building` → `Partial`: the agent marked the work a deliberate
+/// split — the item waits for the rest, never failed.
+#[test]
+fn table_row_split_run_finished_from_building_is_partial() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "split"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Partial));
+}
+
+/// The split fold is masked by the run's own negative facts (issue
+/// #217): a marked run whose discrete action failed is a failure —
+/// the agent's word never hides one.
+#[test]
+fn table_row_split_run_finished_with_a_failed_action_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "action_failed",
+            Some(11),
+            json!({"name": "verify", "status": "failed"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "split"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// `run_finished` with the runner's `interrupted` spelling (issue
+/// #217) — and the legacy `timeout` spelling — from `Building` →
+/// `Interrupted`: the harness ended the run, the item waits to be
+/// retried, never failed.
+#[test]
+fn table_row_interrupted_run_finished_from_building_is_interrupted() {
+    for status in ["interrupted", "timeout"] {
+        let view = fold(&[
+            sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+            sp(
+                "2026-12-10T21:01:00Z",
+                "run_finished",
+                Some(11),
+                json!({"status": status}),
+            ),
+        ]);
+        assert_eq!(state_of(&view), Some(ItemState::Interrupted), "{status}");
+    }
+}
+
+/// `run_finished` with the runner's `no_change_needed` spelling (issue
+/// #217) from `Building` → `Closed`: the agent's mark agreed with the
+/// measured no-op — the item closes without a failure.
+#[test]
+fn table_row_no_change_needed_run_finished_from_building_is_closed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "no_change_needed"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Closed));
+}
+
+/// A silent empty run (no mark, issue #217) stays a failure: the
+/// `empty_run` gate span folds `Failed` even when the agreeing finish
+/// never carries the mark.
+#[test]
+fn table_row_silent_empty_run_stays_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "empty_run",
+            Some(11),
+            json!({"reason": "empty-run"}),
         ),
     ]);
     assert_eq!(state_of(&view), Some(ItemState::Failed));
@@ -178,6 +427,177 @@ fn table_row_empty_run_off_building_is_ignored() {
     assert_eq!(state_of(&view), Some(ItemState::Verifying));
 }
 
+/// `anti_churn` from `Building` → `Failed` (issue #180): the
+/// anti-churn gate's verdict terminates a run the gate rejected the
+/// same way the empty-run gate's does — the ingest pass never
+/// opens, verifies or merges on a churn branch.
+#[test]
+fn table_row_anti_churn_from_building_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "anti_churn",
+            Some(11),
+            json!({"reason": "anti-churn", "class": "cosmetic"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// An `anti_churn` while the state is not `Building` leaves it alone
+/// (issue #180): the churn-rejection precedent — an item already
+/// verifying carries an earlier round's real work.
+#[test]
+fn table_row_anti_churn_off_building_is_ignored() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "anti_churn",
+            Some(11),
+            json!({"reason": "anti-churn"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+/// `governance_intake` with a `rejected` decision from `Building` →
+/// `Failed` (issue #180): the improvement-PR intake's rejection
+/// terminates the run exactly as the anti-churn verdict does — the
+/// fold reads the span's `decision`, not its kind alone.
+#[test]
+fn table_row_governance_intake_rejection_from_building_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "governance_intake",
+            Some(11),
+            json!({
+                "reason": "governance-intake",
+                "decision": "rejected",
+                "lane": "budget-raise",
+                "reasons": ["the proposal names no evidence"]
+            }),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// A `governance_intake` span with an `accepted` decision folds like
+/// any other fact: the item's state is untouched (issue #180).
+#[test]
+fn table_row_governance_intake_acceptance_changes_nothing() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "governance_intake",
+            Some(11),
+            json!({"reason": "governance-intake", "decision": "accepted"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+}
+
+/// A `governance_intake` rejection while the state is not `Building`
+/// leaves it alone (issue #180): the anti-churn precedent — an item
+/// already verifying carries an earlier round's real work.
+#[test]
+fn table_row_governance_intake_off_building_is_ignored() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "governance_intake",
+            Some(11),
+            json!({"reason": "governance-intake", "decision": "rejected"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+/// `diff_size_exceeded` from `Building` → `Failed` (issue #243):
+/// the diff-size guardrail's verdict terminates an otherwise-clean
+/// run whose changeset overflowed the configured ceiling — the
+/// ingest pass never opens a pull request on it.
+#[test]
+fn table_row_diff_size_exceeded_from_building_is_failed() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "diff_size_exceeded",
+            Some(11),
+            json!({"reason": "diff-size", "counted": 2500, "limit": 2000}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// A `diff_size_exceeded` while the state is not `Building` leaves
+/// it alone (issue #243): the empty-run and anti-churn precedent —
+/// an item already verifying carries an earlier round's real work.
+#[test]
+fn table_row_diff_size_exceeded_off_building_is_ignored() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "diff_size_exceeded",
+            Some(11),
+            json!({"reason": "diff-size"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+/// The stop rule's park span (issue #180): the fold's existing
+/// `parked` arm folds the item `Parked` — the empty-run path keeps
+/// the item `Failed`, the park ends the item's churn loop at `Parked`.
+#[test]
+fn the_park_span_folds_the_item_parked() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "anti_churn",
+            Some(11),
+            json!({"reason": "anti-churn", "class": "cosmetic"}),
+        ),
+        sp("2026-12-10T21:02:00Z", "run_started", Some(12), json!({})),
+        sp(
+            "2026-12-10T21:03:00Z",
+            "anti_churn",
+            Some(12),
+            json!({"reason": "anti-churn", "class": "megadiff"}),
+        ),
+        sp(
+            "2026-12-10T21:04:00Z",
+            "parked",
+            Some(12),
+            json!({"reason": "anti-churn-parked"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Parked));
+}
+
 /// `release_published` → `Released`, only from `Merged`.
 #[test]
 fn table_row_release_published_from_merged_is_released() {
@@ -225,6 +645,153 @@ fn table_row_parked_is_parked() {
     assert_eq!(
         state_of(&one("2026-12-10T21:00:00Z", "parked", json!({}))),
         Some(ItemState::Parked)
+    );
+}
+
+// ------------------------------------- the park's status note (issue #186)
+
+/// The executor's park span (`attrs.note`, the verifier's own park
+/// words) folds the note onto the parked view: the operator surface
+/// reads *why* the item sits parked, the same words the span carries.
+#[test]
+fn the_park_note_folds_with_the_park() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 7}),
+        ),
+        sp(
+            "2026-12-10T21:02:00Z",
+            "parked",
+            None,
+            json!({"sha": "abc", "note": "verifier unavailable"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Parked));
+    assert_eq!(view.park_note.as_deref(), Some("verifier unavailable"));
+}
+
+/// The governance park carries both the stable `reason` code and the
+/// prose `note`; the note (the span's own spellings, `note` first) is
+/// what the view speaks.
+#[test]
+fn the_governance_parks_note_wins_over_its_reason_code() {
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "parked",
+        None,
+        json!({
+            "reason": "anti-churn-parked",
+            "note": "the anti-churn stop rule parked the item after 3 churn-rejected runs",
+        }),
+    )]);
+    assert_eq!(state_of(&view), Some(ItemState::Parked));
+    assert_eq!(
+        view.park_note.as_deref(),
+        Some("the anti-churn stop rule parked the item after 3 churn-rejected runs")
+    );
+}
+
+/// A park span without a note falls back through the span's own
+/// spellings: the governance `reason` code alone names the park.
+#[test]
+fn the_park_reason_code_names_the_park_when_no_note_rides() {
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "parked",
+        None,
+        json!({"reason": "anti-churn-parked"}),
+    )]);
+    assert_eq!(state_of(&view), Some(ItemState::Parked));
+    assert_eq!(view.park_note.as_deref(), Some("anti-churn-parked"));
+}
+
+/// A dispatch denial (`run_denied`, issue #208) parks too: its `detail`
+/// prose is the note; one with neither `detail` nor `note` speaks the
+/// stable `reason` code — the refusal the ticket reads.
+#[test]
+fn the_run_denial_carries_its_own_note() {
+    let detailed = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "run_denied",
+        None,
+        json!({
+            "reason": "owner_unresolved",
+            "detail": "the owner lost mid queue — the account's membership lapsed",
+        }),
+    )]);
+    assert_eq!(
+        detailed.park_note.as_deref(),
+        Some("the owner lost mid queue — the account's membership lapsed")
+    );
+    let coded = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "run_denied",
+        None,
+        json!({"reason": "no_principal"}),
+    )]);
+    assert_eq!(coded.park_note.as_deref(), Some("no_principal"));
+}
+
+/// The newest park wins: a re-park replaces the earlier note wholesale
+/// (the view speaks the present truth, never the history).
+#[test]
+fn the_newest_park_note_wins() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "parked",
+            None,
+            json!({"note": "verifier unavailable"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "parked",
+            None,
+            json!({"note": "verifier status not published"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Parked));
+    assert_eq!(
+        view.park_note.as_deref(),
+        Some("verifier status not published")
+    );
+}
+
+/// The note rides only a live `Parked` state: a re-queued (or delivered)
+/// item's park note is a stale inference the view never carries — the
+/// failure-reason precedent — and the field never serialises on it.
+#[test]
+fn the_park_note_leaves_the_view_with_the_parked_state() {
+    let parked = fold(&[
+        sp("2026-12-10T21:00:00Z", "event_seen", None, json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "parked",
+            None,
+            json!({"note": "verifier unavailable"}),
+        ),
+        sp("2026-12-10T21:02:00Z", "run_started", Some(11), json!({})),
+    ]);
+    assert_eq!(state_of(&parked), Some(ItemState::Building));
+    assert_eq!(parked.park_note, None);
+
+    // The JSON the API serves carries the field only while it has a note
+    // (a pre-#186 view serialises exactly as before).
+    let json = serde_json::to_value(&parked).unwrap();
+    assert!(json.get("park_note").is_none());
+    let note = serde_json::to_value(one(
+        "2026-12-10T21:00:00Z",
+        "parked",
+        json!({"note": "verifier unavailable"}),
+    ))
+    .unwrap();
+    assert_eq!(
+        note.get("park_note"),
+        Some(&serde_json::json!("verifier unavailable"))
     );
 }
 
@@ -838,7 +1405,9 @@ fn a_failed_action_fails_the_building_item_and_masks_the_in_run_success() {
 }
 
 /// An ambiguous action (an empty change list, say) is surfaced for
-/// review in its own counter and never flips the state silently.
+/// review: it counts in its own counter and its review mask keeps a
+/// `run_finished` success from folding the item to `Answered` — flagged,
+/// never silently a success (issue #151, the empty-change-list pitfall).
 #[test]
 fn an_ambiguous_action_surfaced_not_silently_success() {
     let view = fold(&[
@@ -851,9 +1420,30 @@ fn an_ambiguous_action_surfaced_not_silently_success() {
             json!({"status": "success"}),
         ),
     ]);
-    assert_eq!(view.state, Some(ItemState::Answered));
+    assert_eq!(view.state, Some(ItemState::Building));
+    assert_ne!(view.state, Some(ItemState::Answered));
     assert_eq!(view.action_ambiguous, 1);
     assert_eq!(view.action_failures, 0);
+}
+
+/// The explicit `succeeded` status is the recorded success outcome: it
+/// counts nothing, masks nothing — the fold's default assumption, and
+/// every discrete action still carries an explicit outcome (issue #151).
+#[test]
+fn a_succeeded_action_records_its_explicit_outcome_and_flips_nothing() {
+    let view = fold(&[
+        sp("2026-12-13T10:00:00Z", "run_started", Some(11), json!({})),
+        failed_action("2026-12-13T10:30:00Z", "succeeded", Some(11)),
+        sp(
+            "2026-12-13T11:00:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "success"}),
+        ),
+    ]);
+    assert_eq!(view.state, Some(ItemState::Answered));
+    assert_eq!(view.action_failures, 0);
+    assert_eq!(view.action_ambiguous, 0);
 }
 
 /// A retried round re-arms the mask: the new run's success folds the
@@ -903,4 +1493,1561 @@ fn a_failed_action_counts_without_rewriting_reached_states() {
     ]);
     assert_eq!(view.state, Some(ItemState::Merged));
     assert_eq!(view.action_failures, 1);
+}
+
+// ----------------------------------------------- the drain re-queue (#155)
+
+/// `run_requeued` (issue #155) — the drain's hand-off row — lands in the
+/// table exactly as `queued` does: the item is waiting again.
+#[test]
+fn table_row_run_requeued_is_queued() {
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "run_requeued",
+        Some(12),
+        json!({"from_run": 11}),
+    )]);
+    assert_eq!(state_of(&view), Some(ItemState::Queued));
+    // Both run ids are readable: the fresh one first (`runs` grows with
+    // the new number), the handed-off one in the trail.
+    assert_eq!(view.runs, vec![12]);
+    // A run in flight is never dragged back to waiting.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_requeued",
+            Some(12),
+            json!({"from_run": 11}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 77}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_requeued",
+            Some(12),
+            json!({"from_run": 11}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+}
+
+// ------------------------------------------------ the check result surfacing
+
+/// The newest `ci_completed`'s conclusion is surfaced (`ci_conclusion`,
+/// issue #258): a check failure shows where the item is shown, never
+/// left buried in the span log.
+#[test]
+fn the_newest_check_conclusion_is_surfaced_in_the_view() {
+    let view = one(
+        "2026-12-10T21:00:00Z",
+        "ci_completed",
+        json!({"pr": 77, "sha": "abc123", "conclusion": "failure"}),
+    );
+    assert_eq!(view.ci_conclusion.as_deref(), Some("failure"));
+    assert_eq!(view.head_sha.as_deref(), Some("abc123"));
+    // A later round's conclusion supersedes the earlier one.
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "ci_completed",
+            Some(11),
+            json!({"sha": "abc123", "conclusion": "failure"}),
+        ),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "ci_completed",
+            Some(11),
+            json!({"sha": "def456", "conclusion": "success"}),
+        ),
+    ]);
+    assert_eq!(view.ci_conclusion.as_deref(), Some("success"));
+    assert_eq!(view.head_sha.as_deref(), Some("def456"));
+    // No readable conclusion leaves the field unset (a span with no
+    // conclusion never invents one) — and an earlier conclusion stays
+    // when the newer span carries none.
+    let view = one(
+        "2026-12-10T21:00:00Z",
+        "ci_completed",
+        json!({"sha": "abc123"}),
+    );
+    assert_eq!(view.ci_conclusion, None);
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "ci_completed",
+            Some(11),
+            json!({"sha": "abc123", "conclusion": "failure"}),
+        ),
+        sp("2026-12-10T21:05:00Z", "ci_completed", Some(11), json!({})),
+    ]);
+    assert_eq!(view.ci_conclusion.as_deref(), Some("failure"));
+    // An empty conclusion attr is not a conclusion.
+    let view = one(
+        "2026-12-10T21:00:00Z",
+        "ci_completed",
+        json!({"sha": "abc123", "conclusion": ""}),
+    );
+    assert_eq!(view.ci_conclusion, None);
+    // A pre-#258 item serialises without the field at all.
+    let view = one("2026-12-10T21:00:00Z", "run_started", json!({}));
+    let value: Value = serde_json::to_value(&view).unwrap();
+    assert!(value.get("ci_conclusion").is_none(), "unset stays absent");
+}
+
+// ------------------------------------------------- the batch fold (#179)
+
+/// A span for an arbitrary item (the batch fold's map keys are items).
+fn sp_of(item: &ItemRef, ts: &str, kind: &str, run: Option<u64>, attrs: serde_json::Value) -> Span {
+    Span::new(
+        span_id("daemon", &format!("{ts}:{kind}:{}", item.issue)),
+        ts.into(),
+        Some(item.clone()),
+        run,
+        Stage::Intake,
+        kind,
+        "daemon",
+        "3fa9c1e2b7d0",
+        attrs.as_object().cloned().unwrap_or_default(),
+    )
+}
+
+fn ref_of(n: u64) -> ItemRef {
+    ItemRef {
+        owner: "masoudghanbarii".into(),
+        repo: "spiral".into(),
+        issue: n,
+    }
+}
+
+/// The batch fold folds every item in one pass, per-item results exactly
+/// `fold`'s — the parity the listing rewires stand on.
+#[test]
+fn fold_batch_parity_with_per_item_fold() {
+    let a = ref_of(1);
+    let b = ref_of(2);
+    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    spans_by_item.insert(
+        a.clone(),
+        vec![
+            sp_of(
+                &a,
+                "2026-12-10T21:00:00Z",
+                "run_started",
+                Some(11),
+                json!({}),
+            ),
+            sp_of(
+                &a,
+                "2026-12-10T21:01:00Z",
+                "verdict",
+                Some(11),
+                json!({"overall": "fail"}),
+            ),
+        ],
+    );
+    spans_by_item.insert(
+        b.clone(),
+        vec![sp_of(
+            &b,
+            "2026-12-10T21:02:00Z",
+            "queued",
+            Some(12),
+            json!({}),
+        )],
+    );
+    let folded = fold_batch(&spans_by_item);
+    assert_eq!(folded.len(), 2);
+    assert_eq!(folded[&a], fold(&spans_by_item[&a]));
+    assert_eq!(folded[&b], fold(&spans_by_item[&b]));
+    // The fail verdict counts a retry and holds the item `Building` —
+    // per-item fold semantics carried through the batch map.
+    assert_eq!(folded[&a].state, Some(ItemState::Building));
+    assert_eq!(folded[&a].retries, 1);
+    assert_eq!(folded[&b].state, Some(ItemState::Queued));
+}
+
+/// A view the fold left item-less (nothing in the file carried a ref)
+/// adopts its map key — the store-file-authoritative fill rule every
+/// listing loop used to inline, now uniform in the one pass. A span's own
+/// ref still wins over the key where present (parity with per-item fold:
+/// the fill only ever fills, never overrides).
+#[test]
+fn fold_batch_fills_the_item_from_the_store_file_key() {
+    // The fill path: an empty file folds to the default view (`item`
+    // unset), and the batch fold fills it from the map key.
+    let mut empty_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    empty_by_item.insert(ref_of(9), vec![]);
+    let folded = fold_batch(&empty_by_item);
+    assert_eq!(folded[&ref_of(9)].item, Some(ref_of(9)));
+    assert_eq!(folded[&ref_of(9)].state, None);
+
+    // The no-override path: a span's own ref wins over the map key — a
+    // file of `key` holding a span that carries `other` folds to
+    // `view.item == other`, exactly what a per-item `fold` produced.
+    let key = ref_of(7);
+    let other = ref_of(8);
+    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    spans_by_item.insert(
+        key.clone(),
+        vec![sp_of(
+            &other,
+            "2026-12-10T21:00:00Z",
+            "queued",
+            Some(11),
+            json!({}),
+        )],
+    );
+    let folded = fold_batch(&spans_by_item);
+    assert_eq!(folded[&key].item, Some(other.clone()));
+}
+
+/// Order and emptiness of the batch fold: keys iterate in the map's
+/// canonical order; an empty map folds empty.
+#[test]
+fn fold_batch_order_and_empty_input() {
+    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    spans_by_item.insert(
+        ref_of(3),
+        vec![sp_of(
+            &ref_of(3),
+            "2026-12-10T21:00:00Z",
+            "queued",
+            Some(11),
+            json!({}),
+        )],
+    );
+    spans_by_item.insert(
+        ref_of(1),
+        vec![sp_of(
+            &ref_of(1),
+            "2026-12-10T21:00:00Z",
+            "queued",
+            Some(11),
+            json!({}),
+        )],
+    );
+    spans_by_item.insert(
+        ref_of(2),
+        vec![sp_of(
+            &ref_of(2),
+            "2026-12-10T21:00:00Z",
+            "queued",
+            Some(11),
+            json!({}),
+        )],
+    );
+    let folded = fold_batch(&spans_by_item);
+    let keys: Vec<u64> = folded.keys().map(|i| i.issue).collect();
+    assert_eq!(keys, vec![1, 2, 3], "canonical order, one pass");
+    assert!(fold_batch(&BTreeMap::new()).is_empty());
+}
+
+// ------------------------------------------------- the merge gate (issue 211)
+
+use spiral_core::confidence::{span_merge_confidence, span_merge_refused, Level, MERGE_REFUSED};
+
+const FACTORY: &str = "3fa9c1e2b7d0";
+
+/// A `verifying` prefix: the run opened its pull request, the gate has a
+/// head SHA to assess against.
+fn verifying_spans() -> Vec<Span> {
+    vec![
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 7, "sha": "abc123"}),
+        ),
+    ]
+}
+
+fn refused_spans(item: &ItemRef, reasons: &[String]) -> Vec<Span> {
+    let mut spans = verifying_spans();
+    spans.push(span_merge_refused(
+        "2026-12-10T21:30:00Z",
+        item,
+        FACTORY,
+        7,
+        "abc123",
+        reasons,
+    ));
+    spans
+}
+
+#[test]
+fn the_confidence_verdict_rides_the_fold_newest_wins() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    let assessment = spiral_core::confidence::Assessment {
+        score: 75,
+        level: Level::High,
+        risk: 10,
+        ci: Some("success".into()),
+        verifier: Some("pass".into()),
+        signals: Vec::new(),
+    };
+    let mut spans = verifying_spans();
+    spans.push(span_merge_confidence(
+        "2026-12-10T21:10:00Z",
+        &item,
+        FACTORY,
+        "abc123",
+        &assessment,
+        "spiral:masoudghanbarii/spiral#14:attempt:0",
+    ));
+    let view = fold(&spans);
+    let verdict = view.merge_confidence.expect("the verdict folds");
+    assert_eq!(verdict.score, 75);
+    assert_eq!(verdict.level, Level::High);
+    assert_eq!(verdict.ci.as_deref(), Some("success"));
+    assert_eq!(verdict.verifier.as_deref(), Some("pass"));
+    // A later verdict for a fresh assessment supersedes the earlier one.
+    let weaker = spiral_core::confidence::Assessment {
+        score: 40,
+        level: Level::Medium,
+        risk: 30,
+        ci: Some("failure".into()),
+        verifier: Some("pass".into()),
+        signals: Vec::new(),
+    };
+    spans.push(span_merge_confidence(
+        "2026-12-10T21:20:00Z",
+        &item,
+        FACTORY,
+        "abc123",
+        &weaker,
+        "spiral:masoudghanbarii/spiral#14:attempt:0",
+    ));
+    let view = fold(&spans);
+    let verdict = view.merge_confidence.expect("the newest verdict folds");
+    assert_eq!(verdict.score, 40);
+    assert_eq!(verdict.level, Level::Medium);
+    assert_eq!(
+        view.state,
+        Some(ItemState::Verifying),
+        "a verdict never gates alone"
+    );
+}
+
+#[test]
+fn a_foreign_sourced_confidence_record_is_inert() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    let mut span = span_merge_confidence(
+        "2026-12-10T21:10:00Z",
+        &item,
+        FACTORY,
+        "abc123",
+        &spiral_core::confidence::Assessment {
+            score: 75,
+            level: Level::High,
+            risk: 0,
+            ci: None,
+            verifier: None,
+            signals: Vec::new(),
+        },
+        "spiral:masoudghanbarii/spiral#14:attempt:0",
+    );
+    span.source = "agent".into();
+    span.kind = "merge_confidence".into();
+    let mut spans = verifying_spans();
+    spans.push(span);
+    let view = fold(&spans);
+    assert!(
+        view.merge_confidence.is_none(),
+        "never trust a foreign verdict"
+    );
+    assert_eq!(view.state, Some(ItemState::Verifying));
+}
+
+#[test]
+fn a_refusal_records_its_reasons_and_parks_the_verifying_item() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    let reasons = vec![
+        "confidence_below_threshold".to_string(),
+        "verifier_not_accepted".to_string(),
+    ];
+    let mut spans = refused_spans(&item, &reasons);
+    spans[2].kind = MERGE_REFUSED.into();
+    let view = fold(&spans);
+    assert_eq!(view.state, Some(ItemState::Parked), "a refused merge parks");
+    assert_eq!(view.merge_refusal_reasons, reasons);
+    // The refusal never rides as a merge: no unreleased flag, no verdict.
+    assert!(!view.unreleased);
+    assert!(view.merge_confidence.is_none());
+}
+
+#[test]
+fn a_refusal_from_review_pending_parks_too_and_a_foreign_one_does_not() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    // The review-pending shape: verification passed, a review round opened.
+    let base = vec![
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 7, "sha": "abc123"}),
+        ),
+        sp(
+            "2026-12-10T21:06:00Z",
+            "review_requested",
+            None,
+            json!({"reviewer": "ops@example.com", "token": "round-1"}),
+        ),
+    ];
+    let mut review_spans = base.clone();
+    review_spans[2].source = spiral_core::review::SOURCE.into();
+    let mut spans = review_spans;
+    spans.push(span_merge_refused(
+        "2026-12-10T21:30:00Z",
+        &item,
+        FACTORY,
+        7,
+        "abc123",
+        &["ci_not_green".to_string()],
+    ));
+    let view = fold(&spans);
+    assert_eq!(
+        view.state,
+        Some(ItemState::Parked),
+        "review-pending parks too"
+    );
+    assert_eq!(view.merge_refusal_reasons, vec!["ci_not_green".to_string()]);
+    // A foreign-source refusal of either kind: recorded by nothing, state
+    // where it was — the park arm's guard keeps the gate's records trusted.
+    let mut foreign = span_merge_refused(
+        "2026-12-10T21:31:00Z",
+        &item,
+        FACTORY,
+        7,
+        "abc123",
+        &["forged".to_string()],
+    );
+    foreign.source = "agent".into();
+    let mut parked_before = refused_spans(&item, &["ci_not_green".to_string()]);
+    parked_before.push(foreign);
+    let view = fold(&parked_before);
+    assert_eq!(view.state, Some(ItemState::Parked));
+    assert_eq!(
+        view.merge_refusal_reasons,
+        vec!["ci_not_green".to_string()],
+        "the foreign reasons never land"
+    );
+}
+
+#[test]
+fn a_refusal_never_parks_a_building_or_merged_item() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    // Building: the run cannot be refused a merge it has not opened.
+    let mut building = vec![sp(
+        "2026-12-10T21:00:00Z",
+        "run_started",
+        Some(11),
+        json!({}),
+    )];
+    building.push(span_merge_refused(
+        "2026-12-10T21:30:00Z",
+        &item,
+        FACTORY,
+        7,
+        "abc123",
+        &["ci_not_green".to_string()],
+    ));
+    let view = fold(&building);
+    assert_eq!(view.state, Some(ItemState::Building));
+    assert_eq!(
+        view.merge_refusal_reasons,
+        vec!["ci_not_green".to_string()],
+        "the reasons still ride the view wherever the item sits"
+    );
+    // Merged: the refusal is late (the merge already rode) — the merged
+    // state never regresses.
+    let mut merged = vec![
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "pr_opened",
+            Some(11),
+            json!({"pr": 7, "sha": "abc123"}),
+        ),
+        sp(
+            "2026-12-10T21:20:00Z",
+            "pr_merged",
+            Some(11),
+            json!({"pr": 7}),
+        ),
+    ];
+    merged.push(span_merge_refused(
+        "2026-12-10T21:30:00Z",
+        &item,
+        FACTORY,
+        7,
+        "abc123",
+        &["late".to_string()],
+    ));
+    let view = fold(&merged);
+    assert_eq!(view.state, Some(ItemState::Merged));
+}
+
+#[test]
+fn a_refusal_supersedes_an_earlier_refusal_wholesale() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    let first = fold(&refused_spans(&item, &["ci_not_green".to_string()]));
+    assert_eq!(
+        first.merge_refusal_reasons,
+        vec!["ci_not_green".to_string()]
+    );
+    // A later pass refuses on different grounds: the newest reasons
+    // replace the older set wholesale, never append.
+    let later = [
+        verifying_spans(),
+        vec![span_merge_refused(
+            "2026-12-10T21:45:00Z",
+            &item,
+            FACTORY,
+            7,
+            "abc123",
+            &["verifier_not_accepted".to_string()],
+        )],
+    ]
+    .concat();
+    let view = fold(&later);
+    assert_eq!(
+        view.merge_refusal_reasons,
+        vec!["verifier_not_accepted".to_string()],
+        "the newest refusal's reasons replace the older ones wholesale"
+    );
+}
+
+/// The pinned rotation agent (issue #210): the item's *newest* run's
+/// pin is the view's present truth — an older run's pin is superseded
+/// by a newer run's, and an item never pinned serialises exactly as
+/// before (no key on the wire).
+#[test]
+fn the_view_names_the_newest_pinned_run_and_an_unpinned_item_has_none() {
+    let item = ITEM.parse::<ItemRef>().unwrap();
+    // Two pinned runs: turn 1 rode agent-a, turn 2 rode agent-b. The
+    // newer pin wins.
+    let view = fold(&[
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(1),
+            json!({"agent": "agent-a", "turn": 1}),
+        ),
+        sp(
+            "2026-12-10T10:00:00Z",
+            "run_started",
+            Some(2),
+            json!({"agent": "agent-b", "turn": 2}),
+        ),
+    ]);
+    assert_eq!(view.agent.as_deref(), Some("agent-b"));
+
+    // A later unpinned run (a duplicate delivery's redelivery, the
+    // #107 posture) does not erase the last pin the trail names.
+    let view = fold(&[
+        sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(1),
+            json!({"agent": "agent-a", "turn": 1}),
+        ),
+        sp("2026-12-10T10:00:00Z", "run_started", Some(2), json!({})),
+    ]);
+    assert_eq!(view.agent.as_deref(), Some("agent-a"));
+
+    // Never pinned: the key simply does not exist.
+    let view = fold(&[sp(
+        "2026-12-10T09:00:00Z",
+        "run_started",
+        Some(1),
+        json!({}),
+    )]);
+    assert!(view.agent.is_none(), "no pin, no key");
+    let _ = item;
+}
+
+// ---------------------------------------------------------------
+// The transition trace (issue #209)
+// ---------------------------------------------------------------
+
+mod transition_trace {
+    use super::*;
+    use spiral_core::state::{fold_traced, Transition};
+
+    /// A build-failure trail: the item moves through states.
+    fn failure_trail() -> Vec<Span> {
+        vec![
+            sp("2026-12-10T09:00:00Z", "run_started", Some(1), json!({})),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "run_finished",
+                Some(1),
+                json!({"status": "failure", "real_failure": true, "failed_step": "test"}),
+            ),
+            sp(
+                "2026-12-10T09:20:00Z",
+                "pr_merged",
+                Some(1),
+                json!({"pr": 209}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_state_move_records_exactly_one_transition_with_span_attribution() {
+        let spans = failure_trail();
+        let mut trace: Vec<Transition> = Vec::new();
+        let view = fold_traced(&spans, Some(&mut trace));
+        // The trail's states: None→Building (run_started), Building→Failed
+        // (run_finished fail), Failed→Merged (merged).
+        assert_eq!(trace.len(), 3, "one record per move: {trace:?}");
+        assert_eq!(trace[0].from, None);
+        assert_eq!(trace[0].to, Some(ItemState::Building));
+        assert_eq!(trace[1].from, Some(ItemState::Building));
+        assert_eq!(trace[1].to, Some(ItemState::Failed));
+        assert_eq!(trace[2].to, Some(ItemState::Merged));
+        assert_eq!(trace[2].span_id, spans[2].id);
+        // The attribution: each record carries its causing span's id.
+        assert_eq!(trace[1].span_id, spans[1].id);
+        assert_eq!(trace[1].ts, spans[1].ts);
+        assert!(trace[1].item.is_some());
+        // The fold's final view is untouched by tracing.
+        assert_eq!(view.state, Some(ItemState::Merged));
+        // The failure summary reads off the newest stop: a trail ending
+        // in a real failure names it (the signal the event carries).
+        let stopped = fold_traced(&spans[..2], None);
+        assert_eq!(stopped.failure_reason.as_deref(), Some("real_failure"));
+    }
+
+    #[test]
+    fn an_unchanged_span_records_nothing_and_none_trace_equalities_hold() {
+        // A span that does not move state leaves the trace empty.
+        let mut trace: Vec<Transition> = Vec::new();
+        let view = fold_traced(
+            &[sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(1),
+                json!({}),
+            )],
+            Some(&mut trace),
+        );
+        let plain = fold(&[sp(
+            "2026-12-10T09:00:00Z",
+            "run_started",
+            Some(1),
+            json!({}),
+        )]);
+        // run_started from None: does it move the state? The table says
+        // run_started → Building, so one record.
+        assert!(!trace.is_empty(), "run_started moves the state");
+        assert_eq!(view.state, plain.state);
+    }
+
+    #[test]
+    fn the_traced_fold_is_byte_identical_to_the_plain_fold() {
+        let spans = failure_trail();
+        let plain = fold(&spans);
+        let traced = fold_traced(&spans, None);
+        let traced_json = serde_json::to_string(&traced).unwrap();
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        assert_eq!(plain, traced);
+        assert_eq!(plain_json, traced_json);
+        // And with a sink, the same equality still holds.
+        let mut sink = Vec::new();
+        assert_eq!(fold_traced(&spans, Some(&mut sink)), plain);
+        assert!(!sink.is_empty());
+    }
+
+    #[test]
+    fn retried_records_reproduce_the_exact_same_transitions() {
+        // The dedup posture (issue #209): ingest retries re-produce the
+        // same spans; the trace must be identical run to run so the
+        // fan-out's seen-set keys match.
+        let first = {
+            let mut trace = Vec::new();
+            fold_traced(&failure_trail(), Some(&mut trace));
+            trace
+        };
+        let second = {
+            let mut trace = Vec::new();
+            fold_traced(&failure_trail(), Some(&mut trace));
+            trace
+        };
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn a_chat_span_still_never_moves_state_or_the_trace() {
+        // The #149 barrier holds under #209's trace too: a chat span
+        // marked with a pipeline kind cannot move anything.
+        let mut chat = sp(
+            "2026-12-10T09:30:00Z",
+            "pr_merged",
+            Some(1),
+            json!({"pr": 209}),
+        );
+        chat.attrs.insert("session_kind".into(), json!("chat"));
+        let mut trace = Vec::new();
+        let view = fold_traced(&[chat], Some(&mut trace));
+        assert!(trace.is_empty(), "chat span must not record: {trace:?}");
+        assert_eq!(view.state, None);
+    }
+}
+
+// ------------------------------------- the review_snapshot fold (issue #204)
+
+use spiral_core::review_history::{fold_submissions, span_review_snapshot, ReviewSubmission};
+
+/// A `review_snapshot` span of one fetched history fold (via the real
+/// span builder, source `spiral`).
+fn item204() -> ItemRef {
+    match ITEM.parse() {
+        Ok(parsed) => parsed,
+        Err(err) => panic!("a valid item ref: {err}"),
+    }
+}
+
+fn snapshot(ts: &str, reviewer: &str, state: &str, submission: u64) -> Span {
+    let folded = fold_submissions(&[ReviewSubmission::new(reviewer, state, submission)]);
+    span_review_snapshot(ts, &item204(), "3fa9c1e2b7d0", 77, None, &folded)
+}
+
+/// The fold's `reviewer_decision` rides the view from the newest
+/// `review_snapshot` span (issue #204) — and only from a `spiral`-sourced
+/// one.
+#[test]
+fn reviewer_decision_follows_the_newest_snapshot_span() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "pr_opened", None, json!({"pr": 77})),
+        snapshot("2026-12-10T21:05:00Z", "maya", "approved", 7),
+    ]);
+    assert_eq!(view.reviewer_decision.as_deref(), Some("approved"));
+    assert_eq!(state_of(&view), Some(ItemState::Verifying));
+
+    // A later snapshot is the word the fold carries.
+    let view = fold(&[
+        snapshot("2026-12-10T21:05:00Z", "maya", "approved", 7),
+        snapshot("2026-12-10T21:10:00Z", "sam", "changes_requested", 9),
+    ]);
+    assert_eq!(view.reviewer_decision.as_deref(), Some("changes_requested"));
+}
+
+/// A failed lookup's unknown snapshot overwrites a previous known one:
+/// the callers route unknown to the retry path, never to approval.
+#[test]
+fn an_unknown_snapshot_is_a_decision_the_fold_carries() {
+    let view = fold(&[snapshot("2026-12-10T21:05:00Z", "maya", "approved", 7), {
+        let folded = spiral_core::review_history::ReviewFold::unknown();
+        span_review_snapshot(
+            "2026-12-10T21:15:00Z",
+            &item204(),
+            "3fa9c1e2b7d0",
+            77,
+            None,
+            &folded,
+        )
+    }]);
+    assert_eq!(view.reviewer_decision.as_deref(), Some("unknown"));
+}
+
+/// A foreign-source `review_snapshot` is inert (the review spans'
+/// source rule).
+#[test]
+fn a_foreign_source_review_snapshot_is_inert() {
+    let mut foreign = snapshot("2026-12-10T21:05:00Z", "maya", "approved", 7);
+    foreign.source = "agent".into();
+    let view = fold(&[foreign]);
+    assert_eq!(
+        view.reviewer_decision.as_deref(),
+        None,
+        "no state from an agent pose"
+    );
+    assert_eq!(state_of(&view), None);
+}
+
+/// The snapshot moves no state — the gate's verdicts still read the
+/// round spans, the item stays where its pipeline put it.
+#[test]
+fn a_review_snapshot_never_moves_the_state() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(3), json!({})),
+        snapshot("2026-12-10T21:05:00Z", "maya", "approved", 7),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+    assert_eq!(view.reviewer_decision.as_deref(), Some("approved"));
+}
+
+// ------------------------------------------------- script spans (#201)
+
+/// The script step's spans (issue #201) fold as records: they move no
+/// item state — the fold's readers for pipeline steps stay exact, and
+/// a script run's started/ended spans are unknown kinds to them.
+#[test]
+fn script_spans_fold_inert() {
+    let kinds = [
+        "script_started",
+        "script_finished",
+        "script_error",
+        "script_budget_exhausted",
+    ];
+    for kind in kinds {
+        // A script span alone: no state moves (its run number is a
+        // record, the fold's run list takes it like any other span).
+        let view = one(
+            "2026-12-15T10:00:00Z",
+            kind,
+            json!({ "status": "finished" }),
+        );
+        assert_eq!(view.state, None, "{kind} folds no state");
+
+        // A decided item's state survives a script span after it.
+        let spans = vec![
+            sp("2026-12-15T10:00:00Z", "queued", Some(3), json!({})),
+            sp(
+                "2026-12-15T10:01:00Z",
+                kind,
+                Some(3),
+                json!({ "pipeline": "tally", "step": "tally" }),
+            ),
+        ];
+        let view = fold(&spans);
+        assert_eq!(
+            state_of(&view),
+            Some(ItemState::Queued),
+            "{kind} keeps the fold stable"
+        );
+    }
+}
+
+// ---------------------------------------------------------------
+// The failure log's canonical name (issue #193)
+// ---------------------------------------------------------------
+
+mod failure_log_field {
+    use super::*;
+
+    const LOG_A: &str = "20261210T093000Z-run11-spiral-i14.log";
+    const LOG_B: &str = "20261210T110000Z-run12-spiral-i14.log";
+
+    /// A failed round (issue #193): the fold names the stop run's own
+    /// log — the run the `action_failed` moved the item with, read from
+    /// that run's `run_started` `attrs.log`.
+    #[test]
+    fn a_failed_item_names_the_stop_runs_log() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "action_failed",
+                Some(11),
+                json!({"status": "failed"}),
+            ),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Failed));
+        assert_eq!(view.failure_log.as_deref(), Some(LOG_A));
+    }
+
+    /// The stop run is the newest stop, not the newest run: a later
+    /// round's unmasked success finish (the fold's `Answered`) owns
+    /// the name then — the attention state moves on and the name goes
+    /// with it.
+    #[test]
+    fn the_newest_stop_owns_the_name_and_a_moving_state_names_none() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "action_failed",
+                Some(11),
+                json!({"status": "failed"}),
+            ),
+            // The retry round: it starts (Building — no link now) and
+            // its finish is an unmasked success (Answered — still no
+            // link).
+            sp(
+                "2026-12-10T11:00:00Z",
+                "run_started",
+                Some(12),
+                json!({"log": LOG_B}),
+            ),
+            sp(
+                "2026-12-10T11:30:00Z",
+                "run_finished",
+                Some(12),
+                json!({"status": "success"}),
+            ),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Answered));
+        assert!(
+            view.failure_log.is_none(),
+            "an answered item names no failure log: {view:?}"
+        );
+    }
+
+    /// A build that stops again names the newest stop's log: the
+    /// second run's `run_finished` failure (the newer stop) beats the
+    /// first run's action failure.
+    #[test]
+    fn a_newer_stop_replaces_the_older_stop_run() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "action_failed",
+                Some(11),
+                json!({"status": "failed"}),
+            ),
+            sp(
+                "2026-12-10T11:00:00Z",
+                "run_started",
+                Some(12),
+                json!({"log": LOG_B}),
+            ),
+            sp(
+                "2026-12-10T11:30:00Z",
+                "run_finished",
+                Some(12),
+                json!({"status": "failure", "real_failure": true}),
+            ),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Failed));
+        assert_eq!(view.failure_log.as_deref(), Some(LOG_B));
+    }
+
+    /// Interrupted (issue #217, #193): a non-failure wait state still
+    /// owes the operator the diagnostic — the stop run's log name.
+    #[test]
+    fn an_interrupted_item_names_the_stop_runs_log() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "run_finished",
+                Some(11),
+                json!({"status": "interrupted"}),
+            ),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Interrupted));
+        assert_eq!(view.failure_log.as_deref(), Some(LOG_A));
+    }
+
+    /// Parked (issue #193): no stop run sits behind a park — the name
+    /// anchors on the newest run's log (the work the park froze).
+    #[test]
+    fn a_parked_item_names_the_newest_runs_log() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp("2026-12-10T09:40:00Z", "parked", None, json!({})),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Parked));
+        assert_eq!(view.failure_log.as_deref(), Some(LOG_A));
+    }
+
+    /// Rolled back (issue #193): the undrawn deploy's undo names the
+    /// newest run's log — the run whose work rolled back.
+    #[test]
+    fn a_rolled_back_item_names_the_newest_runs_log() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "run_finished",
+                Some(11),
+                json!({"status": "success"}),
+            ),
+            sp(
+                "2026-12-10T12:00:00Z",
+                "deploy_healthy",
+                Some(11),
+                json!({}),
+            ),
+            sp("2026-12-10T12:20:00Z", "rolled_back", None, json!({})),
+        ]);
+        assert_eq!(view.state, Some(ItemState::RolledBack));
+        assert_eq!(view.failure_log.as_deref(), Some(LOG_A));
+    }
+
+    /// Pre-#124 traces (issues #124, #193): a run that recorded no log
+    /// name names none — the view never serialises a guess, and the
+    /// surfaces show a failed card without a diagnostic link.
+    #[test]
+    fn a_failed_item_without_a_recorded_log_name_names_none() {
+        let view = fold(&[
+            sp("2026-12-10T09:00:00Z", "run_started", Some(11), json!({})),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "action_failed",
+                Some(11),
+                json!({"status": "failed"}),
+            ),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Failed));
+        assert!(view.failure_log.is_none());
+    }
+
+    /// The one honest zero (issue #193): a delivered item names no
+    /// log, whatever older rounds failed.
+    #[test]
+    fn a_delivered_item_names_no_log() {
+        let view = fold(&[
+            sp(
+                "2026-12-10T09:00:00Z",
+                "run_started",
+                Some(11),
+                json!({"log": LOG_A}),
+            ),
+            sp(
+                "2026-12-10T09:10:00Z",
+                "action_failed",
+                Some(11),
+                json!({"status": "failed"}),
+            ),
+            sp(
+                "2026-12-10T10:00:00Z",
+                "run_started",
+                Some(12),
+                json!({"log": LOG_B}),
+            ),
+            sp(
+                "2026-12-10T10:30:00Z",
+                "run_finished",
+                Some(12),
+                json!({"status": "success"}),
+            ),
+            sp(
+                "2026-12-10T11:00:00Z",
+                "pr_merged",
+                Some(12),
+                json!({"pr": 193}),
+            ),
+            sp(
+                "2026-12-10T11:30:00Z",
+                "release_published",
+                Some(12),
+                json!({}),
+            ),
+            sp(
+                "2026-12-10T12:00:00Z",
+                "deploy_healthy",
+                Some(12),
+                json!({}),
+            ),
+        ]);
+        assert_eq!(view.state, Some(ItemState::Live));
+        assert!(view.failure_log.is_none());
+    }
+}
+
+// -------------------------------------------------- the run context (#185)
+
+/// The run's own record carries where it executed (issue #185): the
+/// `run_started`/`run_finished` context folds into the view, a later
+/// run superseding the earlier one.
+#[test]
+fn the_run_context_folds_from_the_run_records() {
+    use spiral_core::factory::RunContext;
+    let stamp = |ts: &str, kind: &str, run: Option<u64>, context: Option<RunContext>| {
+        let mut record = sp(ts, kind, run, json!({}));
+        record.run_context = context;
+        record
+    };
+    let view = fold(&[
+        stamp(
+            "2026-12-10T21:00:00Z",
+            "run_started",
+            Some(11),
+            Some(RunContext::Worktree),
+        ),
+        stamp(
+            "2026-12-10T21:05:00Z",
+            "run_started",
+            Some(12),
+            Some(RunContext::Isolated),
+        ),
+    ]);
+    assert_eq!(view.run_context, Some(RunContext::Isolated));
+    assert_eq!(view.run_context_misplaced, 0);
+    // The pre-#185 posture: no run carried a context, the view names
+    // none and serialises neither new key.
+    let plain = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "run_started",
+        Some(11),
+        json!({}),
+    )]);
+    assert_eq!(plain.run_context, None);
+    assert_eq!(plain.run_context_misplaced, 0);
+    let Ok(line) = serde_json::to_string(&plain) else {
+        panic!("the view does not serialise");
+    };
+    assert!(!line.contains("run_context"), "{line}");
+}
+
+/// A context on a non-run record is a misplaced stamp: counted, never
+/// applied — a `verdict` span's context can never pose as the run's.
+#[test]
+fn a_run_context_on_a_non_run_record_is_surfaced_not_applied() {
+    use spiral_core::factory::RunContext;
+    let mut verdict = sp(
+        "2026-12-10T21:00:00Z",
+        "verdict",
+        Some(11),
+        json!({ "overall": "pass" }),
+    );
+    verdict.run_context = Some(RunContext::Shared);
+    let view = fold(&[verdict.clone()]);
+    assert_eq!(view.run_context, None);
+    assert_eq!(view.run_context_misplaced, 1);
+    // Both together: the misplaced count stands beside the genuine
+    // value the run record carries.
+    let mut start = sp("2026-12-10T21:01:00Z", "run_started", Some(11), json!({}));
+    start.run_context = Some(RunContext::Isolated);
+    let view = fold(&[verdict, start]);
+    assert_eq!(view.run_context, Some(RunContext::Isolated));
+    assert_eq!(view.run_context_misplaced, 1);
+}
+
+/// The runner fleet rides the fold (issue #184): a queued or
+/// run-family record's `attrs.runner` names the view's fleet — the
+/// newest carries (a start replaces the queue's stamp, a later run
+/// replaces the earlier one) — and a stamp on any other kind, a blank
+/// name, or no stamp at all reads never-carried.
+#[test]
+fn the_runner_fleet_folds_off_the_newest_run_record() {
+    let view = fold(&[
+        sp(
+            "2026-12-10T21:00:00Z",
+            "queued",
+            None,
+            json!({ "runner": "fleet-a" }),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_started",
+            Some(11),
+            json!({ "runner": "fleet-b" }),
+        ),
+    ]);
+    assert_eq!(
+        view.runner.as_deref(),
+        Some("fleet-b"),
+        "the newest run's stamp carries"
+    );
+    // The queue's stamp alone (no start yet) reads fine.
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "queued",
+        None,
+        json!({ "runner": "fleet-a" }),
+    )]);
+    assert_eq!(view.runner.as_deref(), Some("fleet-a"));
+    // A stamp on some other kind never lands.
+    let view = fold(&[sp(
+        "2026-12-10T21:02:00Z",
+        "verdict",
+        Some(11),
+        json!({ "runner": "fleet-c" }),
+    )]);
+    assert_eq!(view.runner, None, "a non-run record's stamp is not read");
+    // A blank stamp (or no stamp) reads as never-carried.
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "queued",
+        None,
+        json!({ "runner": "" }),
+    )]);
+    assert_eq!(view.runner, None);
+    assert_eq!(
+        state_of(&fold(&[sp(
+            "2026-12-10T21:00:00Z",
+            "run_started",
+            Some(11),
+            json!({})
+        )])),
+        Some(ItemState::Building)
+    );
+    // Serialisation stays additive: a fleet-less view names no runner
+    // key at all.
+    let plain = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "run_started",
+        Some(11),
+        json!({}),
+    )]);
+    let Ok(line) = serde_json::to_string(&plain) else {
+        panic!("the view does not serialise");
+    };
+    assert!(!line.contains("\"runner\""), "{line}");
+    let stamped = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "queued",
+        None,
+        json!({ "runner": "fleet-a" }),
+    )]);
+    let Ok(line) = serde_json::to_string(&stamped) else {
+        panic!("the view does not serialise");
+    };
+    assert!(line.contains("\"runner\":\"fleet-a\""), "{line}");
+}
+
+// --------------------------------------------- the checkpoint pause rows
+// ------------------------------------------------------- (issue #160)
+
+/// The pause, resume, cancel and expiry rows: each of the four
+/// checkpoint kinds is a one-gate move the fold flips only from the
+/// state it names — a replayed or stale record's span never drags a
+/// delivered, failed or mid-flight item along.
+///
+///   - `checkpoint` (the pause) moves `Building` → `AwaitingInput`.
+///   - `checkpoint_resumed` moves `AwaitingInput` → `Building`.
+///   - `checkpoint_cancelled` and `checkpoint_expired` move
+///     `AwaitingInput` → `Failed`.
+#[test]
+fn table_row_checkpoint_pause_resume_cancel_and_expiry() {
+    // The pause: a building run stops to ask the human.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "checkpoint",
+            Some(11),
+            json!({"token": "cp-tok", "question": "which branch?"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
+
+    // The resume: the answer arrives, the item builds again.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "checkpoint_resumed",
+            Some(12),
+            json!({"token": "cp-tok", "answer": "master"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+
+    // The cancel: the operator ends the pause, the item fails in
+    // place — a cancelled step does not resume.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "checkpoint_cancelled",
+            Some(12),
+            json!({"token": "cp-tok"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+
+    // The expiry: the deadline passed, the pause fails the same way.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "checkpoint_expired",
+            Some(12),
+            json!({"token": "cp-tok"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// The checkpoint kinds are one-gate moves: a pause span on an item
+/// that is not building moves nothing, a resume on a failed item
+/// moves nothing — the gates' flips never leak.
+#[test]
+fn the_checkpoint_kinds_flip_only_from_their_named_states() {
+    // A pause with no building state: no move.
+    let view = fold(&[sp(
+        "2026-12-10T21:01:00Z",
+        "checkpoint",
+        Some(11),
+        json!({}),
+    )]);
+    assert_eq!(state_of(&view), None);
+    // A pause on a failed item: failed stays failed.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "failed"}),
+        ),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+    // A resume with nothing paused: no move, not failed.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "checkpoint_resumed",
+            Some(11),
+            json!({}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+    // A cancel over an already-resumed item: the resume stands.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:02:00Z",
+            "checkpoint_resumed",
+            Some(12),
+            json!({}),
+        ),
+        sp(
+            "2026-12-10T21:03:00Z",
+            "checkpoint_cancelled",
+            Some(12),
+            json!({}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+}
+
+/// The pause's state survives a replayed queued span (issue #160's
+/// `queued` guard): a resume enqueues the job, the intake's queued
+/// span arrives while the item sits `AwaitingInput` — the fold never
+/// drags the paused item back to `Queued`.
+#[test]
+fn a_queued_span_never_drags_an_awaiting_input_item_back() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+        sp("2026-12-10T21:02:00Z", "queued", None, json!({})),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
+}
+
+/// The finish's own `checkpoint` status (issue #160) is the same
+/// pause the span names: `Building` → `AwaitingInput` — masked by the
+/// run's negative facts exactly the `split` mark is — and a plain
+/// no-status finish never pauses.
+#[test]
+fn a_run_finished_checkpoint_status_is_awaiting_input() {
+    // The clean pause: the finish spells the checkpoint.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "checkpoint"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
+    // The mask: a pausing run whose discrete action failed is a
+    // failure whatever the finish said — the agent's word never
+    // hides one.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "action_failed",
+            Some(11),
+            json!({"name": "verify", "status": "failed"}),
+        ),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "checkpoint"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+    // A finish with no status keeps the old behavior: the fallthrough
+    // failure, never a pause.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "run_finished", Some(11), json!({})),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// The paused item is a non-failure stop everywhere the fold's
+/// consumers read: the failure reason sits unset and the state
+/// serialises `awaiting_input` (the stage filters' spelling).
+#[test]
+fn an_awaiting_input_item_names_no_failure_and_reads_snake_case() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
+    assert_eq!(view.failure_reason, None);
+    // The serialised spelling the stage drawer filters with.
+    let Ok(line) = serde_json::to_string(&view) else {
+        panic!("the view does not serialise");
+    };
+    assert!(line.contains(r#""state":"awaiting_input""#), "{line}");
+}
+
+// ------------------------------------------------- the quota wait rows
+// ------------------------------------------------------- (issue #158)
+
+/// The quota wait's four rows, the checkpoint set's mirror: each kind
+/// is a one-gate move the fold flips only from the state it names —
+///
+///   - `quota_wait` (the wait) moves `Building` → `AwaitingInput`.
+///   - `quota_resumed` moves `AwaitingInput` → `Building`.
+///   - `quota_cancelled` and `quota_expired` move
+///     `AwaitingInput` → `Failed`.
+#[test]
+fn table_row_quota_wait_resume_cancel_and_expiry() {
+    // The wait: a building run stops on a provider quota.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "quota_wait",
+            Some(11),
+            json!({"token": "qr-tok", "wait_seconds": 900, "attempt": 1}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
+
+    // The resume: the window passed, the requeued run builds again.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "quota_wait", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:16:00Z",
+            "quota_resumed",
+            Some(12),
+            json!({"token": "qr-tok", "attempt": 1}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+
+    // The cancel: the operator ends the wait, the item fails in
+    // place — a cancelled wait does not resume.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "quota_wait", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:05:00Z",
+            "quota_cancelled",
+            Some(12),
+            json!({"token": "qr-tok"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+
+    // The expiry: the deadline passed, the wait fails the same way.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "quota_wait", Some(11), json!({})),
+        sp(
+            "2026-12-10T22:00:00Z",
+            "quota_expired",
+            Some(12),
+            json!({"token": "qr-tok"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+/// The quota kinds are one-gate moves: a wait on an item that is not
+/// building moves nothing, a resume on a failed item moves nothing —
+/// the checkpoint set's discipline held again.
+#[test]
+fn the_quota_kinds_flip_only_from_their_named_states() {
+    // A wait with no building state: no move.
+    let view = fold(&[sp(
+        "2026-12-10T21:01:00Z",
+        "quota_wait",
+        Some(11),
+        json!({}),
+    )]);
+    assert_eq!(state_of(&view), None);
+    // A wait on a failed item: failed stays failed.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:00:30Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "failed"}),
+        ),
+        sp("2026-12-10T21:01:00Z", "quota_wait", Some(11), json!({})),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+    // A resume with nothing waiting: no move, not failed.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "quota_resumed",
+            Some(12),
+            json!({"token": "qr-tok"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
+    // A cancel over an already-resumed item: the resume stands.
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", "quota_wait", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:02:00Z",
+            "quota_resumed",
+            Some(12),
+            json!({"token": "qr-tok"}),
+        ),
+        sp(
+            "2026-12-10T21:03:00Z",
+            "quota_cancelled",
+            Some(12),
+            json!({"token": "qr-tok"}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Building));
 }

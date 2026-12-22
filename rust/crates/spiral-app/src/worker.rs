@@ -26,16 +26,21 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 use spiral_core::app::{
-    detail, factory_view, Effect, ItemDetail, Msg, ReactorHealth, RunTail, StreamHealth,
-    TriggersCounts, TriggersView, TAIL_MAX_BYTES,
+    detail, factory_view, Effect, FailureSlice, ItemDetail, MergeGateOutcome, MergeGateRuleView,
+    MergeGateView, Msg, PipelinesView, ReactorHealth, RunTail, StreamHealth, TriggersCounts,
+    TriggersView, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
 };
+use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ts_key, ItemRef, Span};
 use spiral_core::state::fold;
 use spiral_core::trigger_engine::TriggerRule;
+use spiral_core::user_state::{self, RemoteEntry, Upsert, UpsertAnswer, WriteOutcome};
 use spiral_exec::github::{GhCli, GhError, GitHub};
 use spiral_store::factory_files::load_factory;
-use spiral_store::run_logs::{find_run_log, snapshot_for_run, tail_lines};
+use spiral_store::run_logs::{
+    anchored_tail, find_log_by_name, find_run_log, snapshot_for_run, tail_lines,
+};
 use spiral_store::trace::TraceStore;
 
 /// The reader thread's whole life: one effect per message, one answer per
@@ -46,12 +51,29 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
     let gh = GhCli::default();
     while let Ok(effect) = effects.recv() {
         match effect {
-            Effect::LoadItems => {
-                let _ = out.send(Msg::ItemsLoaded(load_items(&home)));
-            }
-            Effect::LoadHealth => {
-                let _ = out.send(Msg::HealthLoaded(load_health(&home)));
-            }
+            Effect::LoadItems => match load_items(&home) {
+                // A read that answers (an empty fleet included)
+                // refreshes the fold; a failed read keeps the cached
+                // list and warns (issue #192).
+                Some(items) => {
+                    let _ = out.send(Msg::ItemsLoaded(items));
+                }
+                None => {
+                    let _ = out.send(Msg::RefreshFailed(
+                        "the trace store could not be read".into(),
+                    ));
+                }
+            },
+            Effect::LoadHealth => match load_health(&home) {
+                Some(health) => {
+                    let _ = out.send(Msg::HealthLoaded(health));
+                }
+                None => {
+                    let _ = out.send(Msg::RefreshFailed(
+                        "the trace store health could not be read".into(),
+                    ));
+                }
+            },
             Effect::LoadDetail(item) => {
                 let _ = out.send(Msg::DetailLoaded(Box::new(load_detail(&home, &item))));
             }
@@ -67,14 +89,52 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             Effect::LoadTriggers => {
                 let _ = out.send(Msg::TriggersLoaded(read_triggers(&home)));
             }
+            // The merge-gate view (issue #235): mode, rules, warnings
+            // and recorded outcomes off the traces — reads only, like
+            // everything else this thread answers.
+            Effect::LoadMergeGate => {
+                let _ = out.send(Msg::MergeGateLoaded(read_merge_gate(&home, Path::new("."))));
+            }
+            // The DORA report (issue #239): the whole store's spans
+            // folded into per-repository ISO-week rows — reads only.
+            Effect::LoadDora => {
+                let _ = out.send(Msg::DoraLoaded(read_dora(&home)));
+            }
+            // The integrations view (issue #209): the resolved catalog
+            // plus the persisted delivery health — reads only.
+            Effect::LoadIntegrations => {
+                let _ = out.send(Msg::IntegrationsLoaded(read_integrations(&home)));
+            }
             Effect::CreateTrigger(rule) => {
                 let _ = out.send(Msg::TriggersWritten(create_trigger(&home, &rule)));
             }
             Effect::DeleteTrigger(id) => {
                 let _ = out.send(Msg::TriggersWritten(delete_trigger(&home, &id)));
             }
+            // The pipeline definitions (issue #206): reads answer the
+            // screen's view (definitions plus the live loops the trace
+            // folds); the store/delete write only the `pipelines/`
+            // artifact and answer the toast's words both ways.
+            Effect::LoadPipelines => {
+                let _ = out.send(Msg::PipelinesLoaded(read_pipelines(&home)));
+            }
+            Effect::StorePipeline(definition) => {
+                let _ = out.send(Msg::PipelinesWritten(store_pipeline(&home, &definition)));
+            }
+            Effect::DeletePipeline(name) => {
+                let _ = out.send(Msg::PipelinesWritten(delete_pipeline(&home, &name)));
+            }
             Effect::TailRunLog { item, run, offset } => {
                 let _ = out.send(Msg::RunTailLoaded(tail_run_log(&home, &item, run, offset)));
+            }
+            // The failure panel's anchored window (issue #193): resolve
+            // the bare name the fold recorded through `find_log_by_name`
+            // and read one bounded window — the file's end (or a
+            // page-back's `end`), never a filesystem path on either side.
+            Effect::FailureLog { item, name, end } => {
+                let _ = out.send(Msg::FailureLogLoaded(Box::new(read_failure_slice(
+                    &home, &item, &name, end,
+                ))));
             }
             // The human actions ([A5], issue #31): one gh call, one
             // ActionFinished answer — the toast's words both ways.
@@ -110,6 +170,23 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     .map(|home| crate::discover::scan_projects(&home))
                     .unwrap_or_default();
                 let _ = out.send(Msg::ProjectsFound(projects));
+            }
+            // The user-state store (issue #297): the backend-
+            // authoritative preferences. The fetch answers the merge;
+            // the upserts answer the reconciliation. Both travel the
+            // manual-run road (a curl POST/GET against `spiral serve`),
+            // a server that is not up is simply no answer — the fold
+            // re-asks on its bounded cadence and parks its writes.
+            Effect::LoadUserState => {
+                if let Some(entries) = fetch_user_state(serve_base().as_str()) {
+                    let _ = out.send(Msg::UserStateLoaded(entries));
+                }
+            }
+            Effect::SaveUserState(upserts) => {
+                let outcomes = save_user_state(serve_base().as_str(), &upserts);
+                if !outcomes.is_empty() {
+                    let _ = out.send(Msg::UserStateSaved(outcomes));
+                }
             }
             // The settings file is written on the window thread (the
             // shell's own carry of the fold's effect, issue #50): the
@@ -185,7 +262,8 @@ fn serve_base() -> String {
 /// API's own message, an unreachable serve (no `spiral serve` running,
 /// no `curl` on PATH) says so in plain text.
 fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
-    let url = format!("{}/api/runs/{item}/force-start", base.trim_end_matches('/'));
+    let path = format!("/api/runs/{item}/force-start");
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
     let output = match std::process::Command::new("curl")
         .args([
             "-sS",
@@ -215,7 +293,7 @@ fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
         None => ("", None),
     };
     match code {
-        Some(status) => force_start_answer(status, body),
+        Some(status) => force_start_answer(status, body, &path),
         None => Err(format!(
             "spiral serve on {base} did not answer: {}",
             String::from_utf8_lossy(&output.stderr).trim()
@@ -223,52 +301,202 @@ fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
     }
 }
 
-/// The POST's (status, body) pair as the toast's answer (issue #141):
-/// 200 names the item the manual run queued; every other status carries
-/// the endpoint's own `message` — the gate refusals' words among them —
-/// and a body without one falls back to the bare HTTP status. Pure, so
-/// the tests can cover the words without a server.
-fn force_start_answer(status: u16, body: &str) -> Result<String, String> {
+// -- The user-state store's client (issue #297) ----------------------------
+
+/// The user-state map for this identity (issue #297): the
+/// read-all GET of `GET /api/user_state?ns=app`, answered as the
+/// `Msg::UserStateLoaded` input. An unreachable `spiral serve` (or any
+/// non-2xx) is no answer at all — `None`, the fold re-asks on its
+/// bounded cadence — never an invented empty map.
+fn fetch_user_state(base: &str) -> Option<Vec<RemoteEntry>> {
+    let url = format!("{}/api/user_state?ns=app", base.trim_end_matches('/'));
+    let output = std::process::Command::new("curl")
+        .args(["-sS", "--max-time", "10", "-w", "\n%{http_code}", &url])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (body, code) = text.rsplit_once('\n')?;
+    user_state_answer(code.trim().parse::<u16>().ok()?, body)
+}
+
+/// The GET's (status, body) pair as the merge's input (issue #297).
+/// Pure, so the tests cover the shapes without a server. Only a
+/// well-formed 200 answers entries; anything else is no answer.
+fn user_state_answer(status: u16, body: &str) -> Option<Vec<RemoteEntry>> {
+    if status != 200 {
+        return None;
+    }
+    let value: spiral_core::serde_json::Value = spiral_core::serde_json::from_str(body).ok()?;
+    let entries = value.get("entries")?.as_array()?;
+    Some(
+        entries
+            .iter()
+            .map(|entry| RemoteEntry {
+                namespace: entry
+                    .get("namespace")
+                    .and_then(spiral_core::serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                key: entry
+                    .get("key")
+                    .and_then(spiral_core::serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                value: entry
+                    .get("value")
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "null".into()),
+                ts: entry
+                    .get("ts")
+                    .and_then(spiral_core::serde_json::Value::as_u64)
+                    .unwrap_or_default(),
+            })
+            .collect(),
+    )
+}
+
+/// The upserts' answers (issue #297): one POST per upsert against
+/// `POST /api/user_state`, each answered per the reconciliation. A
+/// `spiral serve` that is not up (or has no `curl` on PATH) is
+/// `UpsertAnswer::Busy` — the honest "no answer, retry" the queue is
+/// for.
+fn save_user_state(base: &str, upserts: &[Upsert]) -> Vec<WriteOutcome> {
+    upserts
+        .iter()
+        .map(|upsert| WriteOutcome {
+            write: upsert.clone(),
+            answer: save_one_user_state(base, upsert),
+        })
+        .collect()
+}
+
+/// One upsert's POST and its answer (issue #297).
+fn save_one_user_state(base: &str, upsert: &Upsert) -> UpsertAnswer {
+    let url = format!("{}/api/user_state", base.trim_end_matches('/'));
+    let value: spiral_core::serde_json::Value = spiral_core::serde_json::from_str(&upsert.value)
+        .unwrap_or(spiral_core::serde_json::Value::Null);
+    let mut body = spiral_core::serde_json::json!({
+        "namespace": user_state::APP_NAMESPACE,
+        "key": upsert.key,
+        "value": value,
+        "ts": upsert.ts,
+    });
+    if let Some(cas) = upsert.cas {
+        body["cas"] = spiral_core::serde_json::json!(cas);
+    }
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            &body.to_string(),
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        // No answer leaves the fold: a `Busy` parks the write in the
+        // offline queue for the bounded replay.
+        Err(_) => return UpsertAnswer::Busy,
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (response, code) = match text.rsplit_once('\n') {
+        Some((response, status)) => (response, status.trim().parse::<u16>().ok()),
+        None => (text.as_ref(), None),
+    };
+    user_state_upsert_answer(code, response)
+}
+
+/// The POST's (status, body) pair as the reconciliation's answer
+/// (issue #297). Pure, so the tests cover the shapes without a server.
+#[must_use]
+pub fn user_state_upsert_answer(code: Option<u16>, body: &str) -> UpsertAnswer {
+    if code.is_none() {
+        return UpsertAnswer::Busy;
+    }
     let value: spiral_core::serde_json::Value =
-        spiral_core::serde_json::from_str(body).unwrap_or_default();
-    match status {
-        200 => {
-            let item = value
-                .get("item")
-                .and_then(|item| item.as_str())
-                .unwrap_or("");
-            Ok(format!("Force-started {item} — the manual run is queued."))
-        }
-        _ => {
-            let message = value
-                .get("message")
-                .and_then(|message| message.as_str())
-                .unwrap_or("")
-                .to_string();
-            if message.is_empty() {
-                Err(format!("the force-start request failed (HTTP {status})"))
-            } else {
-                Err(message)
-            }
-        }
+        spiral_core::serde_json::from_str(body).unwrap_or(spiral_core::serde_json::Value::Null);
+    let ts = || {
+        value
+            .get("ts")
+            .and_then(spiral_core::serde_json::Value::as_u64)
+    };
+    match code {
+        Some(200..=299) => UpsertAnswer::Written {
+            ts: ts().unwrap_or(0),
+        },
+        Some(409) => UpsertAnswer::Conflict {
+            ts: ts().unwrap_or(0),
+            value: value
+                .get("value")
+                .map(|value| {
+                    spiral_core::serde_json::to_string(value).unwrap_or_else(|_| "null".into())
+                })
+                .unwrap_or_else(|| "null".into()),
+        },
+        Some(503) => UpsertAnswer::Busy,
+        Some(_) => UpsertAnswer::Refused(
+            value
+                .get("error")
+                .and_then(spiral_core::serde_json::Value::as_str)
+                .unwrap_or("error")
+                .to_string(),
+        ),
+        None => UpsertAnswer::Busy,
+    }
+}
+
+/// The POST's (status, body) pair as the toast's answer (issue #141):
+/// 200 names the item the manual run queued; every other status is one
+/// structured, capped line from the refresh normalizer (issue #192) —
+/// the API's own `message` for a JSON refusal, the gateway page's
+/// plain-text title and the HTTP status for an HTML interstitial — and
+/// markup never reaches the toast. Pure, so the tests can cover the
+/// words without a server.
+fn force_start_answer(status: u16, body: &str, endpoint: &str) -> Result<String, String> {
+    if status == 200 {
+        let value: spiral_core::serde_json::Value =
+            spiral_core::serde_json::from_str(body).unwrap_or_default();
+        let item = value
+            .get("item")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        Ok(format!("Force-started {item} — the manual run is queued."))
+    } else {
+        Err(
+            spiral_core::refresh::normalize_response(status, None, body.as_bytes(), endpoint)
+                .description,
+        )
     }
 }
 
 /// Fold every item the store holds, in the store's order (owner, repo,
 /// issue). Items whose fold lost their identity (an empty or vanished
-/// file) are dropped: the list only shows items it can name.
-fn load_items(home: &Path) -> Vec<spiral_core::state::ItemView> {
-    let Some(store) = open_if_present(home) else {
-        return Vec::new();
-    };
-    let Ok(items) = store.list_items() else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .map(|item| fold(&store.read_item(item).spans))
-        .filter(|view| view.item.is_some())
-        .collect()
+/// file) are dropped: the list only shows items it can name. `None`
+/// (issue #192) is the failed refresh — the store is present and could
+/// not be read — so the fold keeps the cached list, never the emptied
+/// one. A missing `traces/` directory is the documented empty fleet,
+/// a successful read, not a failure.
+fn load_items(home: &Path) -> Option<Vec<spiral_core::state::ItemView>> {
+    if !home.join("traces").exists() {
+        return Some(Vec::new());
+    }
+    let store = open_if_present(home)?;
+    let items = store.list_items().ok()?;
+    Some(
+        items
+            .iter()
+            .map(|item| fold(&store.read_item(item).spans))
+            .filter(|view| view.item.is_some())
+            .collect(),
+    )
 }
 
 /// One item's detail (ADR-0001 A3, issue #28): the item's spans read
@@ -296,6 +524,137 @@ pub fn load_factory_view(home: &Path, repo_root: &Path) -> Msg {
     };
     let (spans, cards) = read_all_spans(home);
     Msg::FactoryLoaded(Ok(factory_view(&factory, &spans, &cards)))
+}
+
+/// The merge-gate view read (issue #235), the worker side of
+/// `Effect::LoadMergeGate`: the committed `[merge_gate]` definition of
+/// the checkout the app runs in (mode, rules, and the rule set's
+/// glob-gap warnings), plus every recorded gate outcome off the traces
+/// — the fleet spans and the item-bound ones. Fail-soft per the app's
+/// contract (ADR-0001 D15):
+///
+/// - no loadable factory definition is an honest `off` with no rules —
+///   the recorded outcomes still read;
+/// - a store that does not open is the error string the screen shows;
+/// - one unreadable span is skipped, never fatal.
+pub fn read_merge_gate(home: &Path, root: &Path) -> Result<MergeGateView, String> {
+    let (mode, rules, warnings) = match load_factory(root) {
+        Ok((factory, _, _)) => {
+            let mode = spiral_core::merge_gate::mode_word(factory.merge_gate.mode).to_string();
+            let warnings = spiral_core::merge_gate::glob_gap_warnings(&factory.merge_gate);
+            let rules = factory
+                .merge_gate
+                .rules
+                .iter()
+                .map(|rule| MergeGateRuleView {
+                    id: rule.id.clone(),
+                    reason: rule.reason.clone(),
+                    path_globs: rule.path_globs.clone(),
+                    content_patterns: rule.content_patterns.clone(),
+                    max_added: rule.max_added,
+                    max_removed: rule.max_removed,
+                    exclude_paths: rule.exclude_paths.clone(),
+                })
+                .collect();
+            (mode, rules, warnings)
+        }
+        Err(_) => ("off".to_string(), Vec::new(), Vec::new()),
+    };
+    // The recorded outcomes: the fleet spans (the item-less
+    // evaluations) plus every item's spans, in store order.
+    let store = TraceStore::open(home).map_err(|e| e.to_string())?;
+    let mut holds: Vec<MergeGateOutcome> = Vec::new();
+    let mut observations: Vec<MergeGateOutcome> = Vec::new();
+    let mut evaluations = 0_usize;
+    let mut note = |spans: &[Span]| {
+        for span in spans {
+            match span.kind.as_str() {
+                "merge_gate_held" => holds.push(outcome_of(span)),
+                "merge_gate_observed" => observations.push(outcome_of(span)),
+                "merge_gate_evaluated" => evaluations += 1,
+                _ => {}
+            }
+        }
+    };
+    for span in store.fleet_spans() {
+        note(std::slice::from_ref(&span));
+    }
+    match store.read_all_items() {
+        Ok(batch) => {
+            let (spans_by_item, _) = batch.into_spans();
+            for spans in spans_by_item.values() {
+                note(spans);
+            }
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    Ok(MergeGateView {
+        mode,
+        rules,
+        warnings,
+        holds,
+        observations,
+        evaluations,
+    })
+}
+
+/// The DORA report read (issue #239), the worker side of
+/// `Effect::LoadDora`: the whole trace store — every item's spans plus
+/// the fleet file's item-less ones (`attrs.repo`-attributed rollback
+/// records ride there) — folded by [`spiral_core::dora::dora_report`]
+/// into per-repository ISO-week rows. Fail-soft per the app's contract
+/// (ADR-0001 D15): a store that does not open is the error string the
+/// screen shows, never a panic.
+pub fn read_dora(home: &Path) -> Result<spiral_core::dora::DoraReport, String> {
+    let store = TraceStore::open(home).map_err(|e| e.to_string())?;
+    let (spans_by_item, _) = store
+        .read_all_items()
+        .map_err(|e| e.to_string())?
+        .into_spans();
+    let mut spans = spans_by_item.into_values().flatten().collect::<Vec<_>>();
+    spans.extend(store.fleet_spans());
+    Ok(spiral_core::dora::dora_report(&spans))
+}
+
+/// `Effect::LoadIntegrations` (issue #209): the resolved catalog plus
+/// the persisted delivery health, merged per destination by the
+/// store's one assembly ([`ObservabilityStore::integrations_view`]).
+/// Fail-soft per the app's contract (ADR-0001 D15): a store that does
+/// not open is the error string the screen shows, never a panic.
+pub fn read_integrations(
+    home: &Path,
+) -> Result<spiral_core::observability::IntegrationsView, String> {
+    let store = spiral_store::observability_store::ObservabilityStore::open(home)
+        .map_err(|e| e.to_string())?;
+    let resolved = spiral_store::observability_store::resolve_catalog(None);
+    Ok(store.integrations_view(&resolved))
+}
+
+/// One recorded outcome: the span's item text (when it carried one),
+/// its head, fired rule ids, run and stamp.
+fn outcome_of(span: &Span) -> MergeGateOutcome {
+    MergeGateOutcome {
+        item: span.item.as_ref().map(|item| item.to_string()),
+        sha: span
+            .attrs
+            .get("sha")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        rules: span
+            .attrs
+            .get("rules")
+            .and_then(|value| value.as_array())
+            .map(|rules| {
+                rules
+                    .iter()
+                    .filter_map(|rule| rule.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        run: span.run,
+        ts: span.ts.clone(),
+    }
 }
 
 /// The trigger rules' view (issue #131): the rules table, the handoff
@@ -367,6 +726,69 @@ pub fn delete_trigger(home: &Path, id: &str) -> Result<String, String> {
     }
 }
 
+/// The pipelines view (issue #206): the `pipelines/` artifact's
+/// definitions plus the live loop folds the trace holds — the same
+/// fold the control plane's status endpoint makes (item spans and the
+/// fleet file's, folded through [`live_loops`]) over every pipeline,
+/// with `now` pinned to this read's clock. Every read failure — an
+/// absent artifact, an unreadable trace — is honest in the view: an
+/// empty definitions list loops nothing.
+pub fn read_pipelines(home: &Path) -> Result<PipelinesView, String> {
+    let present = spiral_store::pipeline_store::present(home);
+    let definitions = spiral_store::pipeline_store::list(home);
+    let mut spans: Vec<Span> = Vec::new();
+    if let Some(store) = open_if_present(home) {
+        match store.read_all_items() {
+            Ok(items) => {
+                let (per_item, _) = items.into_spans();
+                for item_spans in per_item.into_values() {
+                    spans.extend(item_spans);
+                }
+            }
+            Err(e) => return Err(format!("trace store listing: {e}")),
+        }
+        spans.extend(store.fleet_spans());
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as f64)
+        .unwrap_or_default();
+    let loops = live_loops(&spans, now);
+    Ok(PipelinesView {
+        present,
+        definitions,
+        loops,
+    })
+}
+
+/// Store one pipeline definition (issue #206): the artifact is
+/// opt-in, but unlike the trigger store a store creates its
+/// `pipelines/` directory on the first definition — there is no
+/// migration to refuse. The toast's words name a store and a replace
+/// apart: the artifact either held the definition's name before or it
+/// did not.
+pub fn store_pipeline(home: &Path, definition: &PipelineDefinition) -> Result<String, String> {
+    let name = &definition.name;
+    let existed = spiral_store::pipeline_store::list(home)
+        .iter()
+        .any(|old| &old.name == name);
+    match spiral_store::pipeline_store::upsert(home, definition) {
+        Ok(()) if existed => Ok(format!("Replaced pipeline {name}")),
+        Ok(()) => Ok(format!("Stored pipeline {name}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Delete one pipeline definition by name (issue #206); a name the
+/// artifact does not hold is the failure "no pipeline".
+pub fn delete_pipeline(home: &Path, name: &str) -> Result<String, String> {
+    match spiral_store::pipeline_store::delete(home, name) {
+        Ok(true) => Ok(format!("Deleted pipeline {name}")),
+        Ok(false) => Err(format!("No pipeline of name {name:?}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// The whole fleet's spans, in the store's item order, with the
 /// scorecards folded one item at a time — run numbers restart per item,
 /// so the runs of different items must not share a window. Every
@@ -416,7 +838,14 @@ fn tail_run_log(home: &Path, item: &ItemRef, run: u64, offset: u64) -> RunTail {
     answer.found = true;
     match tail_lines(&log, offset, TAIL_MAX_BYTES) {
         Ok((lines, offset)) => {
-            answer.lines = lines;
+            // Issue #304: the run logs are the daemon's raw transcript
+            // and their tail goes straight to the UI, so it is the one
+            // free-form surface the app renders — scrub it here, at the
+            // same line it leaves the store.
+            answer.lines = lines
+                .into_iter()
+                .map(|line| spiral_core::redact::redact(&line))
+                .collect();
             answer.offset = offset;
         }
         Err(_) => {
@@ -431,6 +860,46 @@ fn tail_run_log(home: &Path, item: &ItemRef, run: u64, offset: u64) -> RunTail {
         answer.offset = skip_oversized_line(&log, offset, TAIL_MAX_BYTES);
     }
     answer
+}
+
+/// One anchored window of a failed run's log (issue #193): the bare log
+/// name the item's fold `failure_log` recorded, resolved through
+/// `find_log_by_name` under the store's `logs/runs/` area and read with
+/// `anchored_tail` — the last [`FAILURE_SLICE_BYTES`] of complete lines
+/// ending at the file's end, or, with an `end` offset, ending there
+/// (the "older lines" page-back). A name is never a path and no caller
+/// path is reconstructed; an unresolvable name (rotated, deleted, or
+/// the item's trace carries none) answers `found: false` and the panel
+/// says the log is gone.
+fn read_failure_slice(home: &Path, item: &ItemRef, name: &str, end: Option<u64>) -> FailureSlice {
+    let mut slice = FailureSlice {
+        item: item.clone(),
+        name: name.to_string(),
+        found: false,
+        lines: Vec::new(),
+        start: 0,
+        end: 0,
+        size: 0,
+        before: false,
+    };
+    let Some(log) = find_log_by_name(home, name) else {
+        return slice;
+    };
+    slice.found = true;
+    match anchored_tail(&log, end, FAILURE_SLICE_BYTES) {
+        Ok(window) => {
+            slice.lines = window.lines;
+            slice.start = window.start;
+            slice.end = window.end;
+            slice.size = window.size;
+            slice.before = window.before;
+        }
+        Err(_) => {
+            slice.found = false;
+            slice.lines = Vec::new();
+        }
+    }
+    slice
 }
 
 /// The offset of the first line break past `offset + max_bytes`
@@ -470,13 +939,12 @@ fn skip_oversized_line(log: &Path, offset: u64, max_bytes: u64) -> u64 {
 /// fleet, and the stream health. The trace store holds no stream spans
 /// yet — the daemon's stream kinds arrive with [F3] — so the stream word
 /// stays the honest `no-data` until then.
-fn load_health(home: &Path) -> ReactorHealth {
-    let Some(store) = open_if_present(home) else {
-        return ReactorHealth::default();
-    };
-    let Ok(items) = store.list_items() else {
-        return ReactorHealth::default();
-    };
+fn load_health(home: &Path) -> Option<ReactorHealth> {
+    if !home.join("traces").exists() {
+        return Some(ReactorHealth::default());
+    }
+    let store = open_if_present(home)?;
+    let items = store.list_items().ok()?;
 
     let mut last_ingest_ts: Option<String> = None;
     for item in items {
@@ -488,10 +956,10 @@ fn load_health(home: &Path) -> ReactorHealth {
         }
     }
 
-    ReactorHealth {
+    Some(ReactorHealth {
         last_ingest_ts,
         stream: StreamHealth::NoData,
-    }
+    })
 }
 
 /// Open the store only where it already exists. `TraceStore::open` would
@@ -520,6 +988,9 @@ fn takes_over(candidate: &str, incumbent: Option<&str>) -> bool {
 mod tests {
     use super::*;
 
+    /// The force-start endpoint, as the toast's records name it.
+    const ENDPOINT: &str = "/api/runs/octo/widget#7/force-start";
+
     /// The queued answer the endpoint sends, as the toast's ok line.
     #[test]
     fn a_queued_answer_names_the_item() {
@@ -527,31 +998,194 @@ mod tests {
             force_start_answer(
                 200,
                 r#"{"ok":true,"item":"octo/widget#7","span":"s1","state":"queued"}"#,
+                ENDPOINT,
             ),
             Ok("Force-started octo/widget#7 — the manual run is queued.".into()),
         );
     }
 
-    /// A gate refusal carries the endpoint's own words, not a bare code.
+    /// A JSON refusal carries the API's own words, the status and the
+    /// endpoint — the structured record's one line (issue #192).
     #[test]
     fn a_refusal_carries_the_apis_words() {
         assert_eq!(
             force_start_answer(
                 409,
                 r#"{"error":"attempt_in_flight","message":"run 9 is still in flight — a manual run would collide with it"}"#,
+                ENDPOINT,
             ),
-            Err("run 9 is still in flight — a manual run would collide with it".into()),
+            Err(concat!(
+                "refresh failed: HTTP 409 from /api/runs/octo/widget#7/force-start — ",
+                "says: run 9 is still in flight — a manual run would collide with it"
+            )
+            .into()),
         );
     }
 
-    /// A body without the envelope (an unexpected proxy page) falls back
-    /// to the bare HTTP status: the words stay honest.
+    /// A body without the envelope — a gateway's HTML interstitial
+    /// (issue #192) — condenses to one structured line: the status, the
+    /// endpoint, the page's plain-text title, never markup.
     #[test]
-    fn an_unknown_body_reads_as_the_bare_status() {
-        assert_eq!(
-            force_start_answer(502, "<html>bad gateway</html>"),
-            Err("the force-start request failed (HTTP 502)".into()),
+    fn a_gateway_502_page_becomes_one_structured_line() {
+        let words = force_start_answer(
+            502,
+            "<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>",
+            ENDPOINT,
+        )
+        .expect_err("a 502 is refused");
+        assert!(words.contains("gateway error"), "{words:?}");
+        assert!(words.contains("HTTP 502"), "{words:?}");
+        assert!(words.contains(ENDPOINT), "{words:?}");
+        assert!(words.contains("Bad Gateway"), "{words:?}");
+        assert!(
+            !words.contains('<'),
+            "no markup reaches the toast: {words:?}"
         );
+        assert!(!words.contains("nginx"), "no page body: {words:?}");
+        assert!(
+            words.len() <= spiral_core::refresh::MAX_DESCRIPTION_BYTES,
+            "{words:?}"
+        );
+    }
+
+    /// A megabyte error body: the toast keeps the capped line only
+    /// (issue #192's telemetry cap).
+    #[test]
+    fn a_huge_error_body_stays_under_the_cap() {
+        let body = format!(
+            "<html><title>503</title><p>{}</p></html>",
+            "x".repeat(1 << 20)
+        );
+        let words = force_start_answer(503, &body, ENDPOINT).expect_err("a 503 is refused");
+        assert!(
+            words.len() <= spiral_core::refresh::MAX_DESCRIPTION_BYTES,
+            "{words:?}"
+        );
+        assert!(!words.contains("xxxx"), "the fill stays out: {words:?}");
+    }
+
+    // -- The user-state client's answer shapes (issue #297) ------------
+
+    /// A 200 map answers its entries as the merge's input (issue #297):
+    /// every row's value kept as the exact JSON text the store stored.
+    #[test]
+    fn a_user_state_map_answers_its_entries() {
+        let entries = user_state_answer(
+            200,
+            r#"{"user":"dashboard","entries":[{"namespace":"app","key":"shell","value":"/bin/zsh","ts":42},
+                {"namespace":"dashboard","key":"other","value":true,"ts":7}]}"#,
+        )
+        .expect("a well-formed map answers");
+        assert_eq!(
+            entries,
+            vec![
+                RemoteEntry {
+                    namespace: "app".into(),
+                    key: "shell".into(),
+                    value: "\"/bin/zsh\"".into(),
+                    ts: 42,
+                },
+                RemoteEntry {
+                    namespace: "dashboard".into(),
+                    key: "other".into(),
+                    value: "true".into(),
+                    ts: 7,
+                },
+            ],
+            "values arrive as the exact JSON text, namespaces included"
+        );
+    }
+
+    /// Anything but a well-formed 200 is no answer (issue #297): an
+    /// unreachable serve or a busy store says nothing, so the fold
+    /// stays unfetched and re-asks on its cadence, never an invented
+    /// empty map overwriting the local cache.
+    #[test]
+    fn anything_but_a_well_formed_200_is_no_answer() {
+        assert!(user_state_answer(503, r#"{"error":"store_busy"}"#).is_none());
+        assert!(user_state_answer(500, "boom").is_none());
+        assert!(user_state_answer(200, "not json").is_none());
+        assert!(user_state_answer(200, r#"{"entries":5}"#).is_none());
+    }
+
+    /// The upsert's answer (issue #297): a written write carries the
+    /// backend's moment, a conflict its current entry, a busy store
+    /// and an unreachable one park, a refusal names the error.
+    #[test]
+    fn an_upsert_answer_kinds_itself() {
+        assert_eq!(
+            user_state_upsert_answer(Some(200), r#"{"ok":true,"ts":900}"#),
+            UpsertAnswer::Written { ts: 900 },
+        );
+        assert_eq!(
+            user_state_upsert_answer(
+                Some(409),
+                r#"{"ok":false,"error":"conflict","ts":800,"value":"older","message":"stale"}"#
+            ),
+            UpsertAnswer::Conflict {
+                ts: 800,
+                value: "\"older\"".into(),
+            },
+            "the conflict's stored value arrives as the exact JSON text"
+        );
+        assert_eq!(
+            user_state_upsert_answer(Some(503), r#"{"error":"store_busy"}"#),
+            UpsertAnswer::Busy,
+        );
+        // No status (curl's own failure, or a body that never carried
+        // the code): no answer.
+        assert_eq!(user_state_upsert_answer(None, ""), UpsertAnswer::Busy,);
+        assert!(matches!(
+            user_state_upsert_answer(Some(422), r#"{"error":"bad_key"}"#),
+            UpsertAnswer::Refused(reason) if reason == "bad_key"
+        ));
+    }
+
+    /// The store reads (issue #192): a missing `traces/` directory is
+    /// the empty fleet (a successful read), an unreadable store is the
+    /// failed refresh (`None` — the fold keeps its cached list).
+    #[test]
+    fn a_missing_store_refreshes_and_an_unreadable_one_fails() {
+        let empty = gate_home("refresh-empty");
+        assert_eq!(load_items(&empty), Some(Vec::new()));
+        assert_eq!(load_health(&empty), Some(ReactorHealth::default()));
+
+        let broken = gate_home("refresh-broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("traces"), "not a directory").unwrap();
+        assert_eq!(load_items(&broken), None, "the failed fleet refresh");
+        assert_eq!(load_health(&broken), None, "the failed health refresh");
+    }
+
+    /// A readable store: the refresh answers the folded items.
+    #[test]
+    fn a_readable_store_refreshes_the_items() {
+        let home = gate_home("refresh-ok");
+        {
+            let store = TraceStore::open(&home).unwrap();
+            store
+                .append(&gate_span(
+                    Some("masoudghanbarii/spiral#192"),
+                    Some(3),
+                    "2026-12-10T10:00:00Z",
+                    "event_seen",
+                    "abc123def4567890",
+                    &[],
+                ))
+                .unwrap();
+        }
+        let items = load_items(&home).expect("a readable store refreshes");
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0]
+                .item
+                .as_ref()
+                .map(|item| item.to_string())
+                .as_deref(),
+            Some("masoudghanbarii/spiral#192"),
+            "the folded item keeps its name"
+        );
+        assert!(load_health(&home).is_some());
     }
 
     /// The base URL: the loopback default, the variable's non-blank
@@ -568,6 +1202,175 @@ mod tests {
             serve_base()
         };
         assert_eq!(url, SERVE_URL);
+    }
+
+    /// Issue #304: the lines the Run tab renders are scrubbed — a run
+    /// log line that carries a secret-shaped token reaches the UI as
+    /// the placeholder, and its neighbours pass through.
+    #[test]
+    fn a_run_log_tail_renders_redacted() {
+        use spiral_core::redact::REDACTED;
+
+        let home = std::env::temp_dir().join(format!("spiral-tail-redact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let dir = home.join("logs/runs");
+        let fixture = std::fs::create_dir_all(&dir).is_ok()
+            && std::fs::write(
+                dir.join("2026-12-18T10:00:00Z-run7-widget-fix-i304.log"),
+                "stepping up\nauth refused for sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6\ndone\n",
+            )
+            .is_ok();
+        assert!(fixture, "the fixture log writes");
+        let item = match ItemRef::parse("octo/widget#304") {
+            Ok(item) => item,
+            Err(e) => panic!("the item parses: {e}"),
+        };
+        let tail = tail_run_log(&home, &item, 7, 0);
+        assert!(tail.found, "the fixture log is found");
+        assert_eq!(tail.lines.len(), 3, "{:?}", tail.lines);
+        assert_eq!(
+            tail.lines[1],
+            format!("auth refused for {REDACTED}"),
+            "the secret line is scrubbed, not dropped"
+        );
+        assert_eq!(tail.lines[0], "stepping up", "the clean neighbour passes");
+        assert!(!tail.lines.iter().any(|line| line.contains("Q1w2E3r4T5y6")));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// One gate span for the read tests (`<owner>__<repo>` item file or
+    /// the fleet file when there is no item).
+    fn gate_span(
+        item: Option<&str>,
+        run: Option<u64>,
+        ts: &str,
+        kind: &str,
+        sha: &str,
+        rules: &[&str],
+    ) -> Span {
+        // `spiral_core` re-exports `serde_json` (the app itself never
+        // depends on the crate — ADR-0001 D13's list): the attrs map
+        // builds from the same json helper the store's readers use.
+        let attrs = spiral_core::serde_json::json!({
+            "sha": sha,
+            "rules": rules,
+        });
+        Span::new(
+            spiral_core::span::span_id("spiral", &format!("{ts}{kind}")),
+            ts.into(),
+            item.map(|item| item.parse().unwrap()),
+            run,
+            spiral_core::span::Stage::Verify,
+            kind,
+            "spiral",
+            "v0",
+            attrs.as_object().cloned().unwrap_or_default(),
+        )
+    }
+
+    /// A fresh temp store home, unique per test.
+    fn gate_home(tag: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("spiral-gate-{}-{tag}", std::process::id(),));
+        let _ = std::fs::remove_dir_all(&home);
+        home
+    }
+
+    /// The gate read collects the recorded outcomes off the traces —
+    /// the fleet hold, the item observation, the evaluated count — and
+    /// reads honest `off` + no rules where no factory definition
+    /// loads (the test crate's directory has none).
+    #[test]
+    fn the_gate_read_collects_the_outcomes_fail_soft() {
+        let home = gate_home("read");
+        {
+            let store = TraceStore::open(&home).unwrap();
+            store
+                .append(&gate_span(
+                    None,
+                    Some(7),
+                    "2026-12-10T10:00:00Z",
+                    "merge_gate_held",
+                    "abc123def4567890",
+                    &["frozen-paths", "oversized-diff"],
+                ))
+                .unwrap();
+            store
+                .append(&gate_span(
+                    Some("masoudghanbarii/spiral#235"),
+                    None,
+                    "2026-12-10T11:00:00Z",
+                    "merge_gate_observed",
+                    "abc123def4567890",
+                    &["workflow-content"],
+                ))
+                .unwrap();
+            for ts in ["2026-12-10T09:00:00Z", "2026-12-10T09:05:00Z"] {
+                store
+                    .append(&gate_span(
+                        None,
+                        None,
+                        ts,
+                        "merge_gate_evaluated",
+                        "feed00",
+                        &[],
+                    ))
+                    .unwrap();
+            }
+            // A work span of another kind never enters the gate's view.
+            store
+                .append(&gate_span(
+                    Some("masoudghanbarii/spiral#235"),
+                    Some(2),
+                    "2026-12-10T12:00:00Z",
+                    "event_seen",
+                    "zz",
+                    &[],
+                ))
+                .unwrap();
+        }
+        let view = read_merge_gate(&home, Path::new(".")).unwrap();
+
+        // No factory definition loads from the test crate's directory:
+        // the tripwire reads honestly off.
+        assert_eq!(view.mode, "off");
+        assert!(view.rules.is_empty());
+        assert!(view.warnings.is_empty());
+
+        // The fleet hold and the item-bound observation, in store
+        // order, and the evaluated count.
+        assert_eq!(view.holds.len(), 1);
+        let hold = &view.holds[0];
+        assert_eq!(hold.item, None);
+        assert_eq!(hold.sha, "abc123def4567890");
+        assert_eq!(
+            hold.rules,
+            vec!["frozen-paths".to_string(), "oversized-diff".to_string()]
+        );
+        assert_eq!(hold.run, Some(7));
+
+        assert_eq!(view.observations.len(), 1);
+        let observation = &view.observations[0];
+        assert_eq!(
+            observation.item,
+            Some("masoudghanbarii/spiral#235".to_string())
+        );
+        assert_eq!(observation.rules, vec!["workflow-content".to_string()]);
+
+        assert_eq!(view.evaluations, 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A store home that cannot open (the path is a file) is the error
+    /// string the screen shows — never a panic, never a half read.
+    #[test]
+    fn a_store_home_that_cannot_open_reads_as_the_error_string() {
+        let block = std::env::temp_dir().join(format!("spiral-gate-file-{}", std::process::id(),));
+        let _ = std::fs::remove_file(&block);
+        std::fs::write(&block, b"not a home").unwrap();
+
+        let error = read_merge_gate(&block, Path::new(".")).unwrap_err();
+        assert!(error.contains("could not create"), "got: {error}");
+        let _ = std::fs::remove_file(&block);
     }
 }
 

@@ -23,10 +23,13 @@ use spiral_core::trigger_engine::{EventKind, HandoffPointer, TriggerAction, Trig
 use spiral_core::{
     app::{
         detail, factory_view, glyph, update, AppState, Effect, FactoryView, Filter, InspectorTab,
-        Msg, PaletteState, ReactorHealth, RunTail, RunView, Screen, StateGroup, StreamHealth,
-        Toast, TriggerDraft, TriggersCounts, TriggersView,
+        MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PaletteState, PipelinesView,
+        ReactorHealth, RunTail, RunView, Screen, Settings, StateGroup, StreamHealth, Toast,
+        TriggerDraft, TriggersCounts, TriggersView,
     },
+    dora::{DoraReport, DoraRow},
     factory::Factory,
+    pipeline::{LiveLoop, PipelineDefinition},
     scorecard::{Outcome, Scorecard},
     serde_json::json,
 };
@@ -116,9 +119,11 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
     AppState {
         onboarding: None,
         settings: AppState::default().settings,
+        user_state: AppState::default().user_state,
         items,
         selected,
         filter: Filter::default(),
+        known_repos: Default::default(),
         health: ReactorHealth {
             last_ingest_ts: Some(TS.into()),
             stream: StreamHealth::Up,
@@ -134,11 +139,14 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         factory: None,
         factory_errors: None,
         triggers: None,
+        pipelines: None,
+        pipeline_body: String::new(),
+        merge_gate: None,
+        dora: None,
+        integrations: None,
         trigger_draft: TriggerDraft::default(),
         toast: None,
         force_start_sent: None,
-        open_row_menu: None,
-        row_in_flight: Default::default(),
     }
 }
 
@@ -217,6 +225,42 @@ fn inspector_appears_when_an_item_is_selected() {
 
     // … plus the only way out of the inspector.
     harness.get_by_label("Close");
+
+    // A non-parked item paints no park note (issue #186): the field is
+    // the parked state's own words, and nothing else names one.
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("park · "))
+            .count(),
+        0,
+        "a non-parked item must not paint a park note"
+    );
+}
+
+/// The parked item's status note (issue #186): the inspector's header
+/// paints the folded park note — the newest park's own words, the same
+/// sentence the executor parked the item with — so the operator reads
+/// the *why* straight from the row's detail, without opening raw spans.
+#[test]
+fn inspector_header_paints_the_park_note() {
+    let detail = spiral_core::app::ItemDetail {
+        view: ItemView {
+            park_note: Some("verifier unavailable".into()),
+            ..view("masoudghanbarii/spiral#186", ItemState::Parked)
+        },
+        groups: Vec::new(),
+        scorecards: Vec::new(),
+        criteria_results: Vec::new(),
+        spans: Vec::new(),
+    };
+    let mut state = state_with(
+        vec![view("masoudghanbarii/spiral#186", ItemState::Parked)],
+        Some(item("masoudghanbarii/spiral#186")),
+    );
+    state.detail = Some(detail);
+
+    let harness = harness(state);
+    harness.get_by_label("park · verifier unavailable");
 }
 
 #[test]
@@ -1340,18 +1384,36 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         run: 1,
         factory: factory_version.to_string(),
         model: None,
+        agent: None,
+        turn: None,
         fallbacks: 0,
         ci_runs: 0,
         ci_red: 0,
         first_pass_ci: None,
         verdicts_failed: 0,
+        action_failures: 0,
+        action_ambiguous: 0,
         duration_s: None,
         time_to_green_s: None,
         outcome: Outcome::Shipped,
+        classification: spiral_core::scorecard::classify_outcome(Outcome::Shipped),
         finished_ts: Some(finished_ts.to_string()),
         escaped: false,
         source_identity: None,
         issue_url: None,
+        failure_reason: None,
+        failed_step: None,
+        runner: None,
+        owner: None,
+        attribution: None,
+        validation_fallback: None,
+        model_requested: None,
+        model_executed: None,
+        reached_sdk: false,
+        peak_context_fill: None,
+        final_context_fill: None,
+        compaction_count: 0,
+        sandbox_allocation: None,
     }
 }
 
@@ -1867,6 +1929,928 @@ fn a_pressed_button_pulses_until_the_trace_answers() {
         Some("spiral serve is not reachable".into())
     );
     assert_eq!(err_state.toast.as_ref().map(|toast| toast.ok), Some(false));
+}
+
+// ------------------------------------------------------------ merge gate (#235)
+
+/// The merge-gate view the worker would have answered with: observe
+/// mode, two rules, one gap warning, one hold and one observation —
+/// every queried text unique in the tree.
+fn merge_gate_view() -> MergeGateView {
+    MergeGateView {
+        mode: "observe".into(),
+        rules: vec![
+            MergeGateRuleView {
+                id: "frozen-paths".into(),
+                reason: "the frozen-paths reason".into(),
+                path_globs: vec!["scripts/ci.sh".into()],
+                content_patterns: Vec::new(),
+                max_added: None,
+                max_removed: None,
+                exclude_paths: Vec::new(),
+            },
+            MergeGateRuleView {
+                id: "oversized-diff".into(),
+                reason: "the oversized-diff reason".into(),
+                path_globs: Vec::new(),
+                content_patterns: Vec::new(),
+                max_added: Some(400),
+                max_removed: None,
+                exclude_paths: Vec::new(),
+            },
+        ],
+        warnings: vec![
+            "no merge-gate rule's path_globs covers docs/design.md (the sensitive configuration)"
+                .into(),
+        ],
+        holds: vec![MergeGateOutcome {
+            item: None,
+            sha: "abcdef1234567890".into(),
+            rules: vec!["frozen-paths".into(), "oversized-diff".into()],
+            run: Some(3),
+            ts: TS.into(),
+        }],
+        observations: vec![MergeGateOutcome {
+            item: Some("masoudghanbarii/spiral#235".into()),
+            sha: "beef9876543210000".into(),
+            rules: vec!["workflow-content".into()],
+            run: None,
+            ts: TS.into(),
+        }],
+        evaluations: 2,
+    }
+}
+
+#[test]
+fn the_merge_gate_screen_lists_the_mode_rules_gaps_and_outcomes() {
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::MergeGate;
+    state.merge_gate = Some(merge_gate_view());
+    // The tall canvas keeps the outcome grids out of the cull.
+    let view = sized_harness(state, egui::vec2(1024.0, 2400.0));
+
+    // The heading (distinct from the sidebar's bare "Merge gate" row).
+    view.get_by_label("Merge gate review");
+    // The observe banner: the rehearsal the operator promotes from.
+    view.get_by_label_contains("Mode: observe");
+    // The rule rows: the ids and each rule's matcher text.
+    view.get_by_label("frozen-paths");
+    view.get_by_label("oversized-diff");
+    view.get_by_label("paths: scripts/ci.sh");
+    view.get_by_label("+400 cap");
+    // The gap warning names the uncovered path.
+    view.get_by_label_contains("docs/design.md");
+    // The outcome tables and the recorded evaluated count.
+    view.get_by_label("Holds (1)");
+    view.get_by_label("Observations (1)");
+    view.get_by_label("Evaluations recorded: 2");
+    // The hold's row: the fleet shape (no item), the truncated head and
+    // the fired rules joined.
+    view.get_by_label("(fleet)");
+    view.get_by_label("abcdef123456");
+    view.get_by_label("frozen-paths, oversized-diff");
+    // The observation's row names the item, its head and its rule.
+    view.get_by_label("masoudghanbarii/spiral#235");
+    view.get_by_label("beef98765432");
+    view.get_by_label("workflow-content");
+}
+
+#[test]
+fn the_merge_gate_screen_names_an_absent_tripwire() {
+    // No view yet: the screen says the read is on its way.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::MergeGate;
+    let view = harness(state);
+    view.get_by_label("Merge gate review");
+    view.get_by_label(
+        "No merge-gate view yet — the checkout's factory and the traces read on entry.",
+    );
+
+    // A view with no definition (mode off, no rules, nothing recorded)
+    // says the tripwire is off.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::MergeGate;
+    state.merge_gate = Some(MergeGateView {
+        mode: "off".into(),
+        ..MergeGateView::default()
+    });
+    let view = sized_harness(state, egui::vec2(1024.0, 768.0));
+    view.get_by_label(
+        "The checkout's factory defines no [merge_gate] rules — the tripwire is off.",
+    );
+}
+
+#[test]
+fn clicking_merge_gate_in_the_sidebar_switches_the_screen() {
+    // The taller canvas keeps the sidebar's newest bottom row clickable.
+    let mut view = sized_harness(state_with(three_items(), None), egui::vec2(1024.0, 1200.0));
+
+    // The sidebar entry switches the central panel to the gate.
+    view.get_by_label("Merge gate").click();
+    view.run();
+
+    assert_eq!(view.state().screen, Screen::MergeGate);
+    // The view arrives with the worker's load; until then the screen
+    // says so.
+    view.get_by_label(
+        "No merge-gate view yet — the checkout's factory and the traces read on entry.",
+    );
+}
+
+#[test]
+fn the_gate_view_folds_in_through_its_message() {
+    let mut state = state_with(three_items(), None);
+    let effects = update(&mut state, Msg::ShowScreen(Screen::MergeGate));
+
+    // Entering the screen asks the worker for the gate's read.
+    assert_eq!(state.screen, Screen::MergeGate);
+    assert_eq!(effects, vec![Effect::LoadMergeGate]);
+    assert_eq!(state.merge_gate, None);
+
+    // A successful read folds in whole.
+    let gate_view = merge_gate_view();
+    update(&mut state, Msg::MergeGateLoaded(Ok(gate_view.clone())));
+    assert_eq!(state.merge_gate, Some(gate_view));
+
+    // A failed read keeps the last good view: a transient read failure
+    // does not blank the screen.
+    update(&mut state, Msg::MergeGateLoaded(Err("store closed".into())));
+    assert!(state.merge_gate.is_some());
+}
+
+// ---------------------------------------------------------------- dora (#239)
+
+/// The DORA report the worker would have answered with: two
+/// repository-weeks — one with the four metrics filled, one clean —
+/// and one unlinked-revert warning. Every queried text unique in the
+/// tree.
+fn dora_report() -> DoraReport {
+    DoraReport {
+        rows: vec![
+            DoraRow {
+                repo: "masoudghanbarii/spiral".into(),
+                week: "2026-W49".into(),
+                iso_year: 2026,
+                iso_week: 49,
+                deployment_frequency: 2,
+                failed_changes: 1,
+                change_failure_rate: Some(0.5),
+                lead_time_median_s: Some(133_200.0),
+                lead_time_incomplete: 0,
+                incomplete_items: 1,
+                reverts: 1,
+                unlinked_reverts: 0,
+                restorations: 1,
+                time_to_restore_median_s: Some(172_800.0),
+                time_to_restore_incomplete: 0,
+            },
+            DoraRow {
+                repo: "octo/lib".into(),
+                week: "2026-W50".into(),
+                iso_year: 2026,
+                iso_week: 50,
+                deployment_frequency: 1,
+                failed_changes: 0,
+                change_failure_rate: Some(0.0),
+                lead_time_median_s: None,
+                lead_time_incomplete: 1,
+                incomplete_items: 0,
+                reverts: 0,
+                unlinked_reverts: 0,
+                restorations: 1,
+                time_to_restore_median_s: Some(3_600.0),
+                time_to_restore_incomplete: 0,
+            },
+        ],
+        warnings: vec![
+            "unlinked revert span abcd1234 (no item ref): no revert_of and no resolvable item; \
+             excluded from change-failure-rate aggregation (issue #239)"
+                .into(),
+        ],
+    }
+}
+
+#[test]
+fn the_dora_screen_lists_the_weekly_rows_and_their_warnings() {
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Dora;
+    state.dora = Some(dora_report());
+    let view = sized_harness(state, egui::vec2(1024.0, 2400.0));
+
+    // The heading, distinct from the sidebar's bare "DORA" row.
+    view.get_by_label("DORA metrics");
+    // The first row's four metrics: rate and medians as painted.
+    view.get_by_label("masoudghanbarii/spiral");
+    view.get_by_label("2026-W49");
+    view.get_by_label("2");
+    view.get_by_label("133200.0s");
+    view.get_by_label("50.0%");
+    view.get_by_label("172800.0s");
+    // The second repository's row: the median its population lacks
+    // paints `n/a`, never a silent zero.
+    view.get_by_label("octo/lib");
+    view.get_by_label("n/a");
+    view.get_by_label("3600.0s");
+    // The warning names the excluded revert verbatim.
+    view.get_by_label("Warnings (1)");
+    view.get_by_label_contains("unlinked revert span abcd1234");
+}
+
+#[test]
+fn the_dora_screen_names_an_absent_report() {
+    // No report yet: the screen says the fold is on its way.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Dora;
+    let view = harness(state);
+    view.get_by_label("DORA metrics");
+    view.get_by_label("No DORA report yet — the whole trace store folds on entry.");
+
+    // An empty store folds to no rows: the ingest hint.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Dora;
+    state.dora = Some(DoraReport {
+        rows: Vec::new(),
+        warnings: Vec::new(),
+    });
+    let view = harness(state);
+    view.get_by_label("No deployments or reverts in the traces yet — run `spiral ingest`.");
+}
+
+#[test]
+fn clicking_dora_in_the_sidebar_switches_the_screen() {
+    // The taller canvas keeps the sidebar's newest bottom row clickable.
+    let mut view = sized_harness(state_with(three_items(), None), egui::vec2(1024.0, 1200.0));
+
+    // The sidebar entry switches the central panel to the metrics.
+    view.get_by_label("DORA").click();
+    view.run();
+
+    assert_eq!(view.state().screen, Screen::Dora);
+    view.get_by_label("No DORA report yet — the whole trace store folds on entry.");
+}
+
+#[test]
+fn the_dora_report_folds_in_through_its_message() {
+    let mut state = state_with(three_items(), None);
+    let effects = update(&mut state, Msg::ShowScreen(Screen::Dora));
+
+    // Entering the screen asks the worker for the whole-store fold.
+    assert_eq!(state.screen, Screen::Dora);
+    assert_eq!(effects, vec![Effect::LoadDora]);
+    assert_eq!(state.dora, None);
+
+    // A successful fold lands whole.
+    let report = dora_report();
+    update(&mut state, Msg::DoraLoaded(Ok(report.clone())));
+    assert_eq!(state.dora, Some(report));
+
+    // A failed fold keeps the last good report: a transient store
+    // failure does not blank the screen.
+    update(&mut state, Msg::DoraLoaded(Err("store closed".into())));
+    assert!(state.dora.is_some());
+}
+
+// -- The pipelines screen (issue #206) ------------------------------------
+
+/// One definition, as the worker would have answered
+/// `Msg::PipelinesLoaded` with: a run probe wrapped in an
+/// expression-breaking loop, capped at five iterations.
+fn pipeline_definition() -> PipelineDefinition {
+    spiral_core::serde_json::from_str(PIPELINE_DOCUMENT).expect("the pipeline definition parses")
+}
+
+/// The pipelines screen's document: the JSON the definition form types
+/// and the definition the fold carries out.
+const PIPELINE_DOCUMENT: &str = r#"{
+  "schema": 1,
+  "name": "retry-loop",
+  "steps": [
+    {
+      "kind": "loop",
+      "name": "iterate",
+      "body": [
+        {"kind": "run", "name": "probe", "run": "probe"}
+      ],
+      "break_when": {"when": "expression", "condition": "passed"},
+      "max_iterations": 5
+    }
+  ]
+}"#;
+
+/// One live loop, as the trace fold would answer with: the third
+/// iteration of the definition's loop, in flight on item #206's run 7
+/// for 90 seconds.
+fn live_loop() -> LiveLoop {
+    LiveLoop {
+        pipeline: "retry-loop".into(),
+        loop_name: "iterate".into(),
+        item: Some("masoudghanbarii/spiral#206".into()),
+        run: Some(7),
+        iteration: 3,
+        status: "ran".into(),
+        break_when: Some("expression=passed".into()),
+        elapsed_s: 90.0,
+        done: false,
+    }
+}
+
+/// The pipelines view under one stored definition and one live loop.
+fn pipelines_view() -> PipelinesView {
+    PipelinesView {
+        present: true,
+        definitions: vec![pipeline_definition()],
+        loops: vec![live_loop()],
+    }
+}
+
+/// The pipelines screen's state (issue #206): the view the worker would
+/// have answered with, on the Pipelines screen.
+fn pipelines_state() -> AppState {
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Pipelines;
+    state.pipelines = Some(pipelines_view());
+    state
+}
+
+#[test]
+fn the_pipelines_screen_lists_the_definitions_and_their_live_loops() {
+    let view = sized_harness(pipelines_state(), egui::vec2(1024.0, 1600.0));
+
+    view.get_by_label("Pipeline definitions");
+    // The one definition's row: name, step count, loop count, delete.
+    view.get_by_label("Definitions (1)");
+    // The definition's name paints twice — the definitions row and
+    // the live loop's pipeline cell.
+    assert_eq!(
+        view.query_all(By::new().label("retry-loop")).count(),
+        2,
+        "the definition and its live loop both name it"
+    );
+    view.get_by_label("Delete");
+    // The live loop's row, whole: identity, iteration, in-flight
+    // status and its running elapsed time.
+    view.get_by_label("Live loops (1)");
+    view.get_by_label("iterate");
+    view.get_by_label("masoudghanbarii/spiral#206");
+    view.get_by_label("3");
+    view.get_by_label("ran");
+    view.get_by_label("90s");
+    // The definition form, ready for the operator's document.
+    view.get_by_label("Definition");
+    view.get_by_label("Store definition");
+    view.get_by_label_contains("steps");
+}
+
+#[test]
+fn the_pipelines_screen_hints_when_the_artifact_is_absent_or_the_view_is_away() {
+    // A view answered but `present: false`: the artifact is strictly
+    // opt-in and the screen says what creates it.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Pipelines;
+    state.pipelines = Some(PipelinesView {
+        present: false,
+        definitions: Vec::new(),
+        loops: Vec::new(),
+    });
+    let view = harness(state);
+    view.get_by_label_contains("Storing a definition creates it");
+    view.get_by_label("No definitions stored yet.");
+    view.get_by_label("No loop runs recorded yet.");
+
+    // Without any view yet (the worker has not answered) the screen
+    // says so instead.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Pipelines;
+    let view = harness(state);
+    view.get_by_label("No pipelines loaded yet.");
+}
+
+#[test]
+fn clicking_pipelines_in_the_sidebar_switches_the_screen() {
+    let mut view = sized_harness(state_with(three_items(), None), egui::vec2(1024.0, 1200.0));
+
+    // The sidebar entry switches the central panel to the pipelines.
+    view.get_by_label("Pipelines").click();
+    view.run();
+
+    assert_eq!(view.state().screen, Screen::Pipelines);
+    // The view arrives with the worker's load; until then the screen
+    // says so.
+    view.get_by_label("No pipelines loaded yet.");
+
+    // And with a view answered, the definitions show.
+    let mut state = state_with(three_items(), None);
+    update(&mut state, Msg::ShowScreen(Screen::Pipelines));
+    update(&mut state, Msg::PipelinesLoaded(Ok(pipelines_view())));
+    let view = harness(state);
+    view.get_by_label("Pipeline definitions");
+    assert_eq!(
+        view.query_all(By::new().label("retry-loop")).count(),
+        2,
+        "the definition and its live loop both name it"
+    );
+}
+
+#[test]
+fn storing_a_valid_document_toasts_and_empties_the_form() {
+    let mut view = sized_harness(pipelines_state(), egui::vec2(1024.0, 1600.0));
+
+    // The operator types the whole document into the definition form
+    // (its one multiline field), then stores it.
+    view.get_by_role(Role::MultilineTextInput).focus();
+    view.run();
+    view.get_by_role(Role::MultilineTextInput)
+        .type_text(PIPELINE_DOCUMENT);
+    view.run();
+    view.get_by_label("Store definition").click();
+    view.run();
+
+    // The fold carried the parsed definition out and emptied the form;
+    // the toast says the store is underway.
+    assert_eq!(view.state().pipeline_body, String::new());
+    assert!(view
+        .state()
+        .toast
+        .as_ref()
+        .is_some_and(|toast| toast.ok && toast.text.contains("Storing pipeline retry-loop")));
+}
+
+#[test]
+fn an_invalid_document_stays_on_the_form_with_the_folds_words() {
+    let mut view = sized_harness(pipelines_state(), egui::vec2(1024.0, 1600.0));
+
+    // A loop step without its body: a parse-shaped document the
+    // engine's own validator refuses.
+    view.get_by_role(Role::MultilineTextInput).focus();
+    view.run();
+    view.get_by_role(Role::MultilineTextInput).type_text(
+        r#"{"schema":1,"name":"retry-loop","steps":[{"kind":"loop","name":"iterate","break_when":{"when":"expression","condition":"passed"},"max_iterations":5}]}"#,
+    );
+    view.run();
+    view.get_by_label("Store definition").click();
+    view.run();
+
+    // The refusal is the toast; the document stays on the form.
+    let toast = view.state().toast.clone().expect("the refusal toasts");
+    assert!(!toast.ok, "the refusal toast is an error: {}", toast.text);
+    assert!(
+        toast.text.contains("body"),
+        "the toast names the missing body: {}",
+        toast.text
+    );
+    assert!(
+        !view.state().pipeline_body.is_empty(),
+        "the invalid document stayed on the form"
+    );
+}
+
+// ---------------------------------------------------------------------
+// The failure panel (issue #193): the Run tab's diagnostic above the
+// transcript — one click, auto-opened for a failed item, the position
+// and the page-back visible in the tree, and the missing-log finding
+// announced instead of an empty panel.
+
+/// The failed item's Run tab with its answered failure slice installed
+/// — the shape after the worker read the folded `failure_log` name.
+fn state_with_failure(found: bool, folded: bool) -> AppState {
+    let mut state = state_with_detail(&[
+        sp(
+            "2026-12-01T09:00:00Z",
+            "run_started",
+            Some(11),
+            json!({ "log": "20261201T093000Z-run11-spiral-i24.log" }),
+        ),
+        sp(
+            "2026-12-01T09:10:00Z",
+            "action_failed",
+            Some(11),
+            json!({ "status": "failed" }),
+        ),
+    ]);
+    state.tab = InspectorTab::Run;
+    state.run = RunView {
+        run: Some(11),
+        failure: Some(spiral_core::app::FailureSlice {
+            item: item(REF),
+            name: "20261201T093000Z-run11-spiral-i24.log".to_string(),
+            found,
+            lines: vec![
+                "FATAL: the verify step failed (exit 101)".to_string(),
+                "FINISHED: status=failed".to_string(),
+            ],
+            start: 120_000,
+            end: 120_480,
+            size: 921_600,
+            before: true,
+        }),
+        failure_open: !folded,
+        ..RunView::default()
+    };
+    state
+}
+
+#[test]
+fn an_open_failure_panel_paints_the_reason_and_its_page_back() {
+    let harness = harness(state_with_failure(true, false));
+
+    // The header names the window's log …
+    harness.get_by_label_contains("failure log · 20261201T093000Z-run11-spiral-i24.log");
+    // … the body carries the failure reason the fold distilled …
+    harness.get_by_label_contains("FATAL: the verify step failed (exit 101)");
+    // … the position is honest (this window is one page of many) …
+    harness.get_by_label_contains("showing bytes 120000–120480 of 921600");
+    // … and the page-back is the one click to the older lines.
+    harness.get_by_label_contains("older lines…");
+}
+
+#[test]
+fn a_folded_failure_panel_hides_its_body_until_the_header_click() {
+    // A parked item's panel: one click, folded until the operator asks.
+    let mut harness = harness(state_with_failure(true, true));
+    harness.get_by_label_contains("failure log · 20261201T093000Z-run11-spiral-i24.log");
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("FINISHED: status=failed"))
+            .count(),
+        0,
+        "a folded panel paints no body"
+    );
+
+    // The header's click forwards the toggle: the panel unfolds.
+    harness.get_by_label_contains("failure log ·").click();
+    harness.run();
+    assert!(
+        harness.state().run.failure_open,
+        "the click unfolded the panel"
+    );
+}
+
+#[test]
+fn a_missing_failure_log_says_the_log_is_gone() {
+    // The worker couldn't resolve the folded name (rotated or deleted):
+    // the finding, not silence — and the gone message names the log.
+    let harness = harness(state_with_failure(false, false));
+    harness.get_by_label_contains(
+        "is gone from the store (rotated or deleted): 20261201T093000Z-run11-spiral-i24.log",
+    );
+}
+
+#[test]
+fn a_named_log_whose_read_is_out_says_reading() {
+    // The detail just named the log; no slice answered yet: the honest
+    // in-between, not an invisible panel.
+    let mut state = state_with_detail(&[
+        sp(
+            "2026-12-01T09:00:00Z",
+            "run_started",
+            Some(11),
+            json!({ "log": "20261201T093000Z-run11-spiral-i24.log" }),
+        ),
+        sp(
+            "2026-12-01T09:10:00Z",
+            "action_failed",
+            Some(11),
+            json!({ "status": "failed" }),
+        ),
+    ]);
+    state.tab = InspectorTab::Run;
+    state.run = RunView {
+        run: Some(11),
+        ..RunView::default()
+    };
+    let harness = harness(state);
+    harness
+        .get_by_label_contains("Reading the failure log (20261201T093000Z-run11-spiral-i24.log)");
+}
+
+// -- The notifications opt-in (issue #298) -------------------------------
+
+/// The top bar's Notifications checkbox forwards the fold message: the
+/// click flips the pure state — which is what owns the settings write and
+/// the issue #297 write-through — exactly like the Follow toggle does.
+#[test]
+fn the_notifications_toggle_moves_the_core_state() {
+    let mut harness = harness(AppState::default());
+
+    assert!(
+        !harness.state().settings.notifications_enabled,
+        "off is the default"
+    );
+    harness.get_by_label("Notifications").click();
+    harness.run();
+    assert!(
+        harness.state().settings.notifications_enabled,
+        "the click opts in"
+    );
+
+    harness.get_by_label("Notifications").click();
+    harness.run();
+    assert!(
+        !harness.state().settings.notifications_enabled,
+        "the click opts back out"
+    );
+}
+
+// -- The fleet sidebar's group tree (issue #302) -------------------------
+
+/// One folded view in a named workspace, for the tree fleet.
+fn view_ws(ref_: &str, state: ItemState, workspace: &str, last_ts: &str) -> ItemView {
+    ItemView {
+        workspace: Some(workspace.into()),
+        ..view_ts(ref_, state, last_ts)
+    }
+}
+
+/// The mock fleet of issue #302's handoff step 8: 3 containers × 2
+/// workspaces × 9 items = 54 items, past [`TREE_THRESHOLD`], so the
+/// group tree is the sidebar's default presentation. Every workspace
+/// name is unique per container, so a query naming one workspace can
+/// only match its container's items — deterministic group visibility.
+/// The item references run `corp/<repo>#1..54` in fixture order, so the
+/// leaf at `corp/gateway#19` is (container `runner`, workspace `gamma`).
+fn tree_fleet() -> Vec<ItemView> {
+    const CONTAINERS: [(&str, [&str; 2]); 3] = [
+        ("gateway", ["alpha", "beta"]),
+        ("runner", ["gamma", "delta"]),
+        ("store", ["echo", "foxtrot"]),
+    ];
+
+    let mut items = Vec::new();
+    let mut issue = 0;
+    for (repo, workspaces) in CONTAINERS {
+        for ws in workspaces {
+            for _ in 0..9 {
+                issue += 1;
+                items.push(view_ws(
+                    &format!("corp/{repo}#{issue}"),
+                    ItemState::Building,
+                    ws,
+                    "2026-12-01T10:00:00Z",
+                ));
+            }
+        }
+    }
+    items
+}
+
+/// A taller-than-default window still shows every sidebar row: the
+/// ScrollArea holding the tree clips below the fold otherwise.
+fn tree_harness(state: AppState) -> Harness<'static, AppState> {
+    sized_harness(state, egui::vec2(1024.0, 2400.0))
+}
+
+/// A fleet past the threshold renders the group tree — headers with
+/// the name and the item count, the leaves nested under them — and a
+/// leaf selects its item.
+#[test]
+fn a_fleet_past_the_threshold_renders_the_group_tree() {
+    let mut harness = tree_harness(state_with(tree_fleet(), None));
+
+    // The container headers, each with the name and its subtree count.
+    harness.get_by_label("▾ gateway · 18");
+    harness.get_by_label("▾ runner · 18");
+    harness.get_by_label("▾ store · 18");
+    // The workspace headers, and one leaf nested under them.
+    harness.get_by_label("▾ alpha · 9");
+    harness.get_by_label("▾ beta · 9");
+    harness.get_by_label("▾ gamma · 9");
+    harness.get_by_label("▾ delta · 9");
+    harness.get_by_label("▾ echo · 9");
+    harness.get_by_label("▾ foxtrot · 9");
+    harness.get_by_label("● corp/gateway#1");
+
+    // A leaf is a real row: clicking it selects the item.
+    harness.get_by_label("● corp/gateway#1").click();
+    harness.run();
+    assert_eq!(
+        harness.state().selected,
+        Some(item("corp/gateway#1")),
+        "the click must select the clicked leaf's item"
+    );
+}
+
+/// The flat rows stay the default beneath the threshold: no group
+/// headers, no sidebar-shaped leaf rows (issue #302 pitfall (f)).
+#[test]
+fn the_sidebar_stays_flat_beneath_the_threshold() {
+    let harness = harness(state_with(
+        vec![view_ws("corp/portal#1", ItemState::Building, "alpha", TS)],
+        None,
+    ));
+
+    // The threshold reads the whole fleet, not the visible slice: one
+    // item shows no tree, no matter what it carries.
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("▾ portal · "))
+            .count(),
+        0,
+        "a small fleet must not render group headers"
+    );
+    assert_eq!(
+        harness
+            .query_all(By::new().label("● corp/portal#1"))
+            .count(),
+        0,
+        "a small fleet must not render sidebar leaf rows"
+    );
+    // The flat presentation is intact: the repo row and the central row.
+    harness.get_by_label_contains("portal · ");
+    harness.get_by_label(central_row("corp/portal#1", ItemState::Building, 1, 0).as_str());
+}
+
+/// Collapsing a group node hides its whole subtree but touches only
+/// its own key: its children keep their state (issue #302 pitfall (a))
+/// and every sibling group is untouched.
+#[test]
+fn collapsing_a_group_hides_its_subtree_and_its_key_alone() {
+    let mut harness = tree_harness(state_with(tree_fleet(), None));
+
+    harness.get_by_label("▾ gateway · 18").click();
+    harness.run();
+
+    // The header shows collapsed…
+    harness.get_by_label("▸ gateway · 18");
+    // …its subtree is hidden…
+    assert_eq!(
+        harness.query_all(By::new().label("▾ alpha · 9")).count(),
+        0,
+        "the collapsed container must hide its workspace headers"
+    );
+    assert_eq!(
+        harness
+            .query_all(By::new().label("● corp/gateway#1"))
+            .count(),
+        0,
+        "the collapsed container must hide its leaves"
+    );
+    // …and its siblings are untouched.
+    harness.get_by_label("▾ runner · 18");
+    harness.get_by_label("▾ gamma · 9");
+    harness.get_by_label("● corp/runner#19");
+
+    // Only the container's own key carried the collapse.
+    assert_eq!(
+        harness.state().settings.tree_collapsed,
+        std::collections::BTreeSet::from(["container:gateway".to_string()]),
+        "the collapse must be persisted by the parent's semantic key alone"
+    );
+}
+
+/// Re-expanding a collapsed parent restores its children to the state
+/// they kept while hidden (issue #302 pitfall (b)): a workspace
+/// collapsed before its parent stays collapsed after the re-expand.
+#[test]
+fn reexpanding_a_parent_restores_children_state() {
+    let mut harness = tree_harness(state_with(tree_fleet(), None));
+
+    // Collapse one workspace, then its whole container.
+    harness.get_by_label("▾ gamma · 9").click();
+    harness.run();
+    harness.get_by_label("▸ gamma · 9");
+    harness.get_by_label("▾ gateway · 18").click();
+    harness.run();
+    harness.get_by_label("▸ gateway · 18");
+
+    // Re-expand the container.
+    harness.get_by_label("▸ gateway · 18").click();
+    harness.run();
+
+    // The workspace collapsed before the parent hides: it is still
+    // collapsed.
+    harness.get_by_label("▸ gamma · 9");
+    assert_eq!(
+        harness
+            .query_all(By::new().label("● corp/runner#19"))
+            .count(),
+        0,
+        "the re-expanded parent must not un-collapse the child"
+    );
+
+    // Its sibling workspace, never toggled, is exactly as expanded as
+    // it was.
+    harness.get_by_label("▾ delta · 9");
+    harness.get_by_label("● corp/runner#28");
+
+    // A different container, untouched by every click here on
+    // `gamma` and `gateway`.
+    harness.get_by_label("▾ store · 18");
+
+    // Both toggles folded: the container's key left the set on the
+    // re-expand, and the workspace's stayed — the collapsed set is
+    // exactly the still-collapsed group.
+    assert_eq!(
+        harness.state().settings.tree_collapsed,
+        std::collections::BTreeSet::from(["container:runner|workspace:gamma".to_string()]),
+        "the re-expansion removes the parent's key and nothing else"
+    );
+}
+
+/// The filter runs before the tree build: groups with no visible
+/// children are not rendered at all (issue #302 pitfall (c)).
+#[test]
+fn a_filter_hides_empty_groups() {
+    let mut harness = tree_harness(state_with(tree_fleet(), None));
+
+    // Type into the sidebar's filter field (the window's one text
+    // field): `gamma` names one workspace only.
+    let field = harness.get_by_role(Role::TextInput);
+    field.focus();
+    harness.run();
+    harness.get_by_role(Role::TextInput).type_text("gamma");
+    harness.run();
+
+    // The matching container keeps its matched workspace…
+    harness.get_by_label("▾ gamma · 9");
+    harness.get_by_label("▾ runner · 9");
+    harness.get_by_label("● corp/runner#19");
+    // …its sibling workspace has no visible children and is hidden…
+    assert_eq!(
+        harness.query_all(By::new().label("▾ delta · 9")).count(),
+        0,
+        "a workspace with no visible children must not render"
+    );
+    // …and so are the containers with nothing under the filter.
+    assert_eq!(
+        harness.query_all(By::new().label("▾ gateway · 9")).count(),
+        0,
+        "a container with no visible children must not render"
+    );
+    assert_eq!(
+        harness.query_all(By::new().label("▾ store · 18")).count(),
+        0
+    );
+
+    // The sidebar says nothing is wrong when a query empties the whole
+    // tree — a wider query would, and the fold owns the count.
+    harness.get_by_label("9 items");
+}
+
+/// A query matching one child keeps the whole chain: the container and
+/// workspace headers stay, carrying the narrowed counts (issue #302
+/// pitfall (d)) — the hierarchy is never flattened by the filter.
+#[test]
+fn a_filter_keeps_matched_children_nested() {
+    let mut harness = tree_harness(state_with(tree_fleet(), None));
+
+    let field = harness.get_by_role(Role::TextInput);
+    field.focus();
+    harness.run();
+    harness
+        .get_by_role(Role::TextInput)
+        .type_text("corp/runner#19");
+    harness.run();
+
+    // The matched leaf nests under headers that narrowed to it.
+    harness.get_by_label("▾ runner · 1");
+    harness.get_by_label("▾ gamma · 1");
+    harness.get_by_label("● corp/runner#19");
+    // The sibling workspace has nothing matching and is hidden.
+    assert_eq!(harness.query_all(By::new().label("▾ delta · 1")).count(), 0);
+    // The other containers have nothing matching and are hidden.
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("▾ gateway"))
+            .count(),
+        0
+    );
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("▾ store"))
+            .count(),
+        0
+    );
+}
+
+/// The collapse state the tree persists by semantic keys comes back
+/// collapsed after a restart: the saved settings read back through
+/// `Msg::SettingsLoaded` and the fold applies them (issue #302's
+/// persistence criterion) — and a key that outlives the items it names
+/// reads as dormant, never as corruption.
+#[test]
+fn collapse_state_survives_a_restart_by_semantic_keys() {
+    // The saved file's content, as a restart's boot reads it.
+    let settings = Settings {
+        onboarding_done: true,
+        tree_collapsed: std::collections::BTreeSet::from([
+            "container:gateway".to_string(),
+            "container:gone|workspace:phantom".to_string(),
+        ]),
+        ..Settings::default()
+    };
+    let mut state = state_with(tree_fleet(), None);
+    update(&mut state, Msg::SettingsLoaded(settings));
+
+    let harness = tree_harness(state);
+    harness.get_by_label("▸ gateway · 18");
+    assert_eq!(
+        harness.query_all(By::new().label("▾ alpha · 9")).count(),
+        0,
+        "the container comes back collapsed, hiding its workspaces"
+    );
+    // The dormant key changed nothing about the other containers.
+    harness.get_by_label("▾ runner · 18");
+    harness.get_by_label("▾ store · 18");
 }
 
 // ---------------------------------------------------------------------------

@@ -69,7 +69,18 @@ const SAMPLE_LIMIT: usize = 5;
 ///   - `verdict` with `overall` of `fail` or `error`,
 ///   - `action_failed`, `parked`, `rolled_back`, `escaped_defect`,
 ///   - `empty_run` (issue #177), the empty-run gate's no-commits
-///     verdict, signing on its `reason` alone.
+///     verdict, signing on its `reason` alone,
+///   - `anti_churn` (issue #180), the anti-churn gate's rejected-diff
+///     verdict, its detail the class's reason the `note` spells,
+///   - `run_denied` (issue #208), the dispatch-time refusal — the
+///     mid-queue owner re-validation or the fleet's access check —
+///     signing on its stable `reason` code alone,
+///   - `diff_size_exceeded` (issue #243), the diff-size guardrail's
+///     oversized-changeset verdict, signing on its `reason` alone,
+///   - `commit_attribution_violation` (issue #203), the commit
+///     authorship policy's reject, signing on its `reason` alone,
+///   - `delivery_decode_failure` (issue #175), the worker delivery's
+///     over-bound refusal, signing on its `reason` alone.
 ///
 /// The detail is the first of `attrs.error`, `attrs.status`,
 /// `attrs.note`, `attrs.reason` that exists, normalised (digits, hashes
@@ -92,6 +103,19 @@ pub fn signature(span: &Span) -> Option<String> {
         ),
         "action_failed" | "parked" | "rolled_back" | "escaped_defect" => true,
         "empty_run" => true,
+        "anti_churn" => true,
+        // The dispatch-time denial (issue #208): the run was refused
+        // before it started, on the reason alone — the same refusal
+        // always carries the same signature.
+        "run_denied" => true,
+        "diff_size_exceeded" => true,
+        // The commit-attribution policy's reject (issue #203): the
+        // run's commits carry an author nothing approved, on the
+        // reason alone.
+        "commit_attribution_violation" => true,
+        // The worker delivery's refusal (issue #175): the attempt's
+        // payload the bound measured over, on the reason alone.
+        "delivery_decode_failure" => true,
         _ => false,
     };
     if !failing {

@@ -5,15 +5,16 @@
   "private": true,
   "scripts": {
     "dev": "astro dev",
-    "build": "astro build",
+    "sync-features": "node scripts/sync-features.mjs",
+    "build": "npm run sync-features && astro build",
     "preview": "astro preview",
     "validate": "node scripts/validate.mjs",
     "test": "node --test tests/docs-guards.mjs",
-    "checks": "npm run validate && npm test && astro build && node scripts/check_links.mjs"
+    "checks": "npm run sync-features && npm run validate && npm test && npm run build && node scripts/check_links.mjs"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.32.6",
-    "astro": "^4.16.18"
+    "astro": "^5.18.2"
   },
   "devDependencies": {
     "yaml": "^2.5.0",

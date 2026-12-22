@@ -288,6 +288,23 @@ pub enum HookState {
     /// but not finished — the interrupted-cleanup state [`recover`]
     /// completes or the edge deletes.
     Retiring,
+    /// The last provisioning attempt failed (issue #202): the class
+    /// name rides the record's `failure` field — the stderr and every
+    /// secret stay at the edge. The claim released with the failure, so
+    /// a retry claims the slot at once; a success clears the failure.
+    Failed,
+}
+
+/// One provisioning failure (issue #202): the class name only — a
+/// static kind (`create_failed`, `update_failed`, `secret_failed`,
+/// `list_failed`), never the stderr underneath, never secret material —
+/// and when it was recorded. Cleared by the next successful sync.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HookFailure {
+    /// The failure's class name.
+    pub kind: String,
+    /// When the failure was recorded (epoch seconds).
+    pub at_s: f64,
 }
 
 /// One record's claim (issue #108): one holder at a time, its own touch
@@ -336,6 +353,11 @@ pub struct ManagedHook {
     /// intake recorded it — the readiness freshness input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_delivery_s: Option<f64>,
+    /// The last provisioning failure, when one was recorded (issue
+    /// #202); the next successful sync clears it. Old ledgers without
+    /// the field degrade to none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<HookFailure>,
     /// The record's last touch of any kind (a mutation, a delivery) —
     /// the recovery sweep's input, never the claim's.
     pub updated_at: f64,
@@ -343,7 +365,7 @@ pub struct ManagedHook {
 
 impl ManagedHook {
     /// A record for a hook not yet provisioned: fresh, no claim, no
-    /// secret, no hook id.
+    /// secret, no hook id, no failure.
     fn new(repo: &str, webhook_url: &str, updated_at: f64) -> Self {
         ManagedHook {
             repo: repo.to_string(),
@@ -354,6 +376,7 @@ impl ManagedHook {
             claim: None,
             workspaces: BTreeSet::new(),
             last_delivery_s: None,
+            failure: None,
             updated_at,
         }
     }
@@ -654,6 +677,7 @@ pub fn apply_hook_created(
     record.hook_id = Some(hook_id);
     record.secret = Some(secret);
     record.state = HookState::Active;
+    record.failure = None;
     record.claim = None;
     record.updated_at = now;
     Ok(())
@@ -675,6 +699,42 @@ pub fn apply_hook_shared(
         return Err(StaleCleanup);
     }
     record.claim = None;
+    record.failure = None;
+    record.updated_at = now;
+    Ok(())
+}
+
+/// Record one provisioning failure (issue #202): the same short
+/// transaction face as the other applies — the caller must still hold
+/// the claim it planned under, or a takeover in between answers
+/// [`StaleCleanup`] and the failure is the winner's to record. The kind
+/// only — the static class name the flow's outcome carried; the stderr
+/// and every secret stay at the edge, never in the ledger. The claim
+/// releases with the failure, so a retry claims the slot at once: the
+/// retry-reset, no staleness wait.
+pub fn apply_hook_failed(
+    ledger: &mut HookLedger,
+    repo: &str,
+    holder: &str,
+    kind: &str,
+    now: f64,
+) -> Result<(), StaleCleanup> {
+    let Some(record) = ledger.hooks.get_mut(repo) else {
+        return Err(StaleCleanup);
+    };
+    if !record.claim_held_by(holder) {
+        return Err(StaleCleanup);
+    }
+    let kind = kind.trim();
+    if kind.is_empty() {
+        return Err(StaleCleanup);
+    }
+    record.state = HookState::Failed;
+    record.failure = Some(HookFailure {
+        kind: kind.to_string(),
+        at_s: now,
+    });
+    record.claim = None;
     record.updated_at = now;
     Ok(())
 }
@@ -684,13 +744,16 @@ pub fn apply_hook_shared(
 /// marks the hook for re-provisioning and returns the holder it
 /// displaced, so the operator's report names it. The displaced worker's
 /// finishing touch will find no claim: its apply answers abort, and the
-/// new claim serialises from here. The record must exist (the sync flow
+/// new claim serialises from here. A recorded failure clears with the
+/// force (issue #202): the operator's call is the retry-reset.
+/// The record must exist (the sync flow
 /// ensures it); `None` is only a stop for a caller that skipped that.
 pub fn force_provision(ledger: &mut HookLedger, repo: &str, now: f64) -> Option<String> {
     let record = ledger.hooks.get_mut(repo)?;
     let displaced = record.claim.as_ref().map(|claim| claim.holder.clone());
     record.claim = None;
     record.state = HookState::Provisioning;
+    record.failure = None;
     record.updated_at = now;
     displaced
 }
@@ -898,6 +961,10 @@ pub fn recover(ledger: &mut HookLedger, now: f64) -> Vec<RecoveryAction> {
                 }
             }
             HookState::Active => {}
+            // A failed provision waits unclaimed for the sync's next
+            // run (issue #202): the failure is honest state to surface,
+            // not interrupted work to rewrite.
+            HookState::Failed => {}
         }
     }
     actions
@@ -980,6 +1047,12 @@ pub struct RepoReadiness {
     /// Ready for event delivery: a hook in place, the secret set, the
     /// references live.
     pub ready: bool,
+    /// The last provisioning failure's class name, when one is
+    /// recorded (`create_failed`, …) — the class only, no failure
+    /// material of any kind (issue #202).
+    pub failure_kind: Option<String>,
+    /// When the failure was recorded (epoch seconds).
+    pub failed_at_s: Option<f64>,
 }
 
 /// The readiness projection of a whole ledger (issue #108 step 8), one
@@ -1013,6 +1086,7 @@ pub fn readiness(ledger: &HookLedger, now: f64, fresh_window_s: f64) -> HooksRea
                     HookState::Provisioning => "provisioning",
                     HookState::Active => "active",
                     HookState::Retiring => "retiring",
+                    HookState::Failed => "failed",
                 }
                 .to_string(),
                 hook_exists,
@@ -1022,6 +1096,8 @@ pub fn readiness(ledger: &HookLedger, now: f64, fresh_window_s: f64) -> HooksRea
                 delivery_age_s,
                 delivery_fresh,
                 ready: hook_exists && secret_configured && !record.workspaces.is_empty(),
+                failure_kind: record.failure.as_ref().map(|failure| failure.kind.clone()),
+                failed_at_s: record.failure.as_ref().map(|failure| failure.at_s),
             }
         })
         .collect();
@@ -1069,5 +1145,144 @@ mod tests {
             ),
             Err(SecretError::BadFormat)
         );
+    }
+
+    // -----------------------------------------------------------------
+    // Provisioning-failure surfacing (issue #202)
+    // -----------------------------------------------------------------
+
+    /// A ledger with one workspace interested in `octo/app`, whose
+    /// provisioning claim `holder` holds.
+    fn claimed_ledger(holder: &str) -> HookLedger {
+        let mut ledger = HookLedger::new();
+        ledger.add_workspace("octo/app", "https://relay", "ws", 10.0);
+        assert!(matches!(
+            provision_plan(&mut ledger, "octo/app", "https://relay", "ws", holder, 20.0),
+            ProvisionPlan::Create { .. }
+        ));
+        ledger
+    }
+
+    #[test]
+    fn a_claimed_failure_records_its_class_and_releases_the_claim() {
+        let mut ledger = claimed_ledger("worker");
+        apply_hook_failed(&mut ledger, "octo/app", "worker", "create_failed", 30.0)
+            .expect("the claim holder records the failure");
+        let record = ledger.get("octo/app").expect("managed");
+        assert_eq!(record.state, HookState::Failed);
+        assert_eq!(
+            record.failure,
+            Some(HookFailure {
+                kind: "create_failed".into(),
+                at_s: 30.0,
+            })
+        );
+        assert!(
+            record.claim.is_none(),
+            "the claim released with the failure"
+        );
+
+        // The readiness projection carries the class name and the
+        // timestamp — and nothing else of the failure.
+        let readiness = readiness(&ledger, 30.0, DEFAULT_DELIVERY_FRESH_S);
+        let row = &readiness.repos[0];
+        assert_eq!(row.state, "failed");
+        assert_eq!(row.failure_kind.as_deref(), Some("create_failed"));
+        assert_eq!(row.failed_at_s, Some(30.0));
+        assert!(!row.ready, "a failed provision is not ready");
+
+        // The retry-reset: the slot is free, the next sync claims it at
+        // once — no staleness wait.
+        assert!(matches!(
+            provision_plan(
+                &mut ledger,
+                "octo/app",
+                "https://relay",
+                "ws",
+                "worker",
+                40.0
+            ),
+            ProvisionPlan::Create { .. }
+        ));
+    }
+
+    #[test]
+    fn a_failure_needs_the_holders_claim_and_an_empty_kind_refuses() {
+        let mut ledger = claimed_ledger("worker");
+        // A takeover won the slot first: the displaced worker records
+        // nothing.
+        assert!(
+            apply_hook_failed(&mut ledger, "octo/app", "other", "create_failed", 30.0).is_err()
+        );
+        let record = ledger.get("octo/app").expect("managed");
+        assert_eq!(record.state, HookState::Provisioning);
+        assert_eq!(record.failure, None);
+        assert!(record.claim_held_by("worker"), "the claim never moved");
+        // A blank class name is no class name: the claim survives, the
+        // record does not decay into an unnamed failure.
+        assert!(apply_hook_failed(&mut ledger, "octo/app", "worker", "   ", 30.0).is_err());
+        assert_eq!(ledger.get("octo/app").unwrap().failure, None);
+    }
+
+    #[test]
+    fn a_successful_sync_clears_the_failure() {
+        let mut ledger = claimed_ledger("worker");
+        apply_hook_failed(&mut ledger, "octo/app", "worker", "update_failed", 30.0).unwrap();
+        // The retry claims at once (the state reset is the plan's) ...
+        provision_plan(
+            &mut ledger,
+            "octo/app",
+            "https://relay",
+            "ws",
+            "worker",
+            40.0,
+        );
+        // ... and the create turns the record active and the failure
+        // forgotten.
+        let cipher = encrypt_secret("key", "plaintext", 41).expect("encrypts");
+        apply_hook_created(&mut ledger, "octo/app", "worker", 7, cipher, 42.0).expect("applies");
+        let record = ledger.get("octo/app").expect("managed");
+        assert_eq!(record.state, HookState::Active);
+        assert_eq!(record.failure, None);
+        assert_eq!(readiness(&ledger, 42.0, 3600.0).repos[0].failure_kind, None);
+
+        // The shared path clears too: adopt/share over an old failure.
+        let mut ledger = claimed_ledger("worker");
+        apply_hook_failed(&mut ledger, "octo/app", "worker", "list_failed", 30.0).unwrap();
+        provision_plan(
+            &mut ledger,
+            "octo/app",
+            "https://relay",
+            "ws",
+            "worker",
+            40.0,
+        );
+        apply_hook_shared(&mut ledger, "octo/app", "worker", 42.0).expect("applies");
+        assert_eq!(ledger.get("octo/app").unwrap().failure, None);
+    }
+
+    #[test]
+    fn the_forced_retry_resets_a_failure() {
+        let mut ledger = claimed_ledger("worker");
+        apply_hook_failed(&mut ledger, "octo/app", "worker", "secret_failed", 30.0).unwrap();
+        assert!(ledger.get("octo/app").unwrap().claim.is_none());
+        // A retry claims the freed slot, `--force` displaces the claim
+        // and resets the record for another pass.
+        provision_plan(
+            &mut ledger,
+            "octo/app",
+            "https://relay",
+            "ws",
+            "worker",
+            40.0,
+        );
+        assert_eq!(
+            force_provision(&mut ledger, "octo/app", 50.0),
+            Some("worker".into()),
+            "the displaced holder is what the sync reports"
+        );
+        let record = ledger.get("octo/app").expect("managed");
+        assert_eq!(record.state, HookState::Provisioning);
+        assert_eq!(record.failure, None);
     }
 }

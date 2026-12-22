@@ -65,6 +65,10 @@ fn job_with_payload(queued_epoch: f64) -> IntakeJob {
         })),
         owner: None,
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
+        model: None,
+        runner: Option::None,
     }
 }
 
@@ -79,23 +83,49 @@ fn home() -> spiral_core::runner::RunnerHome {
         label: "agent-run".into(),
         marker: spiral_core::runner::DEFAULT_MARKER.into(),
         opencode_path: String::new(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
     }
 }
 
 /// A config with `chain` and the loop tests' template.
 fn config(chain: &[&str]) -> RunnerConfig {
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: chain.iter().map(|m| m.to_string()).collect(),
         run_minutes: 40,
+        command_deadline_seconds: 300,
+        // The quota pause's budget (issue #158): the tests' factory
+        // count, one pause over it fails clean.
+        quota_retries: 3,
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
+        permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        effort: None,
+        advisor: None,
+        advisors: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
+        skills: Default::default(),
+        diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
+        commit_attribution: None,
+        delivery: Default::default(),
+        backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
     }
 }
 
@@ -228,10 +258,29 @@ fn the_agent_receives_the_envelope_file_and_the_dispatch_is_recorded() {
     assert_eq!(attr(assembled, "schema"), &serde_json::json!(1));
     assert!(attr(assembled, "fields").as_str().unwrap().contains("item"));
     assert_eq!(assembled.run, Some(7));
-    // The kinds: the dispatch's record between the run start and exit.
+    // The kinds: the dispatch's record between the run start and exit,
+    // and the skill router's decision beside it (issue #153). The
+    // registry is empty here, so the decision is `none` — recorded,
+    // still no skill rides the envelope.
     assert_eq!(
         item_kinds(&store),
-        ["run_started", "context_assembled", "agent_exit"]
+        [
+            "run_started",
+            "context_assembled",
+            "skill_decision",
+            "agent_exit"
+        ]
+    );
+    let decided = trail
+        .iter()
+        .find(|span| span.kind == "skill_decision")
+        .expect("the decision was recorded");
+    assert_eq!(attr(decided, "outcome"), &serde_json::json!("none"));
+    assert_eq!(attr(decided, "skill"), &serde_json::json!("none"));
+    assert!(decided.attrs.get("version").is_none());
+    assert!(
+        envelope.get("skill").is_none(),
+        "an empty registry injects no skill: {envelope}"
     );
 }
 
@@ -307,18 +356,24 @@ fn the_envelope_reflects_the_current_attempt_on_a_retry() {
     );
     assert!(history.contains(&"agent_exit"));
     assert!(history.contains(&"model_retry"));
-    // The trail: two dispatches, one per attempt.
+    // The trail: two dispatches, one per attempt, each with its skill
+    // decision beside it (issue #153).
     assert_eq!(
         item_kinds(&store),
         [
             "run_started",
             "context_assembled",
+            "skill_decision",
             "agent_exit",
             "model_retry",
             "context_assembled",
+            "skill_decision",
             "agent_exit"
         ]
     );
+    // The second attempt's history carries the first attempt's
+    // decision, the routing evidence a fresh attempt reads.
+    assert!(history.contains(&"skill_decision"), "history: {history:?}");
 }
 
 #[test]
