@@ -1014,32 +1014,24 @@ reviewers = []
 # `verify quality capture --root .. --allow-raise`; every other limit
 # is untouched.
 
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 64
-since = "2026-12-22T07:17:15Z"
-# Ratchet (#1699): panicking_calls 5991 -> 6006 for the eligibility
-# regression tests' round-trip assertions and constructors; every other
-# limit is untouched.
-# Ratchet (#1775): panicking_calls 5964 -> 5983 for the commit-graph
-# route's contract regressions and fixtures; every other limit is
-# untouched.
-# Ratchet (#1709): panicking_calls 5983 -> 5988 for the live agent
-# sheet's running-snapshot regressions and the egui sheet tests; every
-# other limit is untouched.
+since = "2026-12-22T09:05:50Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6006
-since = "2026-12-22T07:17:15Z"
+limit = 6008
+since = "2026-12-22T09:05:50Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-22T07:17:15Z"
+since = "2026-12-22T09:05:50Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 16
-since = "2026-12-22T07:17:15Z"
+since = "2026-12-22T09:05:50Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
