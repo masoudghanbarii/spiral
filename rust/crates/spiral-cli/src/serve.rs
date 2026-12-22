@@ -8666,6 +8666,211 @@ fn api_session_detail(options: &Options, session_id: &str) -> Vec<u8> {
     )
 }
 
+// ------------------------------------------------- work-session API (#1646)
+
+/// The work-session routes (issue #1646): `GET /api/work-sessions` (with
+/// optional `?repo=` and `?status=` narrows) and `GET
+/// /api/work-sessions/{id}`. Both are thin edges over the pure
+/// [`spiral_core::work_session`] fold — one session per issue, keyed by
+/// the stable `ws-…` id of the issue's identity, grouped by normalized
+/// repo identity. Distinct from the chat-session routes above: the names
+/// never collide and the data never mixes.
+fn work_session_json_value(session: &spiral_core::work_session::WorkSession) -> Value {
+    serde_json::to_value(session).unwrap_or(Value::Null)
+}
+
+/// Every work session the store records — one per issue that ever had a
+/// run, newest first — plus the count of unreadable item traces (the same
+/// fail-soft accounting the work-items endpoint keeps). `repo` narrows to
+/// one normalized repo identity; `states` narrows to lifecycle badges.
+fn collect_work_sessions(
+    store: &TraceStoreReader,
+    repo: Option<&str>,
+    states: &[ItemState],
+) -> (Vec<spiral_core::work_session::WorkSession>, usize) {
+    // The batch query layer (issue #179): the whole fleet in one bulk
+    // pass — never one store query per item.
+    let (spans_by_item, parse_errors) = match store.read_all_items() {
+        Ok(batch) => batch.into_spans(),
+        Err(_) => (Default::default(), 0),
+    };
+    let sessions = spiral_core::work_session::fold_work_sessions_batch(&collect_items(&spans_by_item));
+    // The narrows (issue #1646): `?repo=` keeps the sessions of one
+    // normalized identity (the fold's own normalization reads it), and
+    // `?status=` keeps the sessions of the asked lifecycle badges.
+    let sessions: Vec<_> = sessions
+        .into_iter()
+        .filter(|session| match repo {
+            Some(wanted) => session.repo == spiral_core::work_session::normalize_repo(wanted),
+            None => true,
+        })
+        .filter(|session| states.is_empty() || states.contains(&session.state))
+        .collect();
+    (sessions, parse_errors)
+}
+
+/// The `(ItemRef, Vec<Span>)` pairs of a span map, in the map's order —
+/// the shape the work-session batch fold reads.
+fn collect_items(
+    spans_by_item: &std::collections::BTreeMap<ItemRef, Vec<Span>>,
+) -> Vec<(ItemRef, Vec<Span>)> {
+    spans_by_item
+        .iter()
+        .map(|(item, spans)| (item.clone(), spans.clone()))
+        .collect()
+}
+
+/// The `?status=` filter of the work-sessions read (issue #1646): the
+/// parsed item states, or an empty vec when the request names none. The
+/// words are the fold's own event spellings ([`ItemState::parse_event`]),
+/// the same vocabulary `/api/workitems` speaks.
+fn parse_work_session_filter(query: &str) -> (Option<String>, Result<Vec<ItemState>, String>) {
+    let repo = parse_query(query)
+        .iter()
+        .find(|(name, _)| name == "repo")
+        .map(|(_, value)| percent_decode(value))
+        .filter(|repo| !repo.is_empty());
+    let mut states: Vec<ItemState> = Vec::new();
+    let mut error = Ok(states.clone());
+    for (name, value) in parse_query(query) {
+        if name != "status" {
+            continue;
+        }
+        for word in percent_decode(&value).split(',') {
+            let word = word.trim();
+            if word.is_empty() {
+                continue;
+            }
+            match ItemState::parse_event(word) {
+                Some(state) => {
+                    if !states.contains(&state) {
+                        states.push(state);
+                    }
+                }
+                None => {
+                    error = Err(format!(
+                        "unknown status '{word}' — the accepted spellings are the item-state \
+                         names: seen, queued, building, verifying, review_pending, merged, \
+                         released, live, closed, answered, failed, parked, rolled_back, \
+                         interrupted, partial, archived"
+                    ));
+                }
+            }
+        }
+    }
+    match error {
+        Ok(_) => (repo, Ok(states)),
+        Err(message) => (repo, Err(message)),
+    }
+}
+
+/// `GET /api/work-sessions` and its `?repo=` / `?status=` narrows (issue
+/// #1646): the session-centric fleet listing — one session per issue,
+/// grouped by repo identity and lifecycle badge, newest first.
+fn api_work_sessions_list(options: &Options, credential: &RequestCredential, query: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let (repo, states) = parse_work_session_filter(query);
+    let states = match states {
+        Ok(states) => states,
+        Err(message) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_status", "message": message}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let reader = TraceStoreReader::open(&home);
+    let (sessions, parse_errors) = collect_work_sessions(&reader, repo.as_deref(), &states);
+    // The sidebar's grouping: repo sections (pitfall 4 — one normalized
+    // identity per repo) and, inside each, the lifecycle badges.
+    let groups = spiral_core::work_session::group_sessions(&sessions);
+    let repos = spiral_core::work_session::group_sessions_by_repo(&sessions);
+    let mut payload = serde_json::Map::new();
+    payload.insert(
+        "sessions".into(),
+        Value::Array(sessions.iter().map(work_session_json_value).collect()),
+    );
+    payload.insert(
+        "groups".into(),
+        Value::Array(groups.iter().map(|group| json!({
+            "key": group.key,
+            "label": group.label,
+            "state": group.state.as_name(),
+            "count": group.sessions.len(),
+            "sessions": group.sessions.iter().map(work_session_json_value).collect::<Vec<_>>(),
+        })).collect()),
+    );
+    payload.insert(
+        "repos".into(),
+        Value::Array(repos.iter().map(|group| json!({
+            "key": group.key,
+            "count": group.sessions.len(),
+            "sessions": group.sessions.iter().map(work_session_json_value).collect::<Vec<_>>(),
+        })).collect()),
+    );
+    payload.insert("parse_errors".into(), json!(parse_errors));
+    let mut value = Value::Object(payload);
+    // The field gate rides the caller's credential like /api/workitems.
+    gate_provenance(&mut value, credential);
+    json(200, value)
+}
+
+/// `GET /api/work-sessions/{id}` (issue #1646): one work session's detail
+/// — the session, its lifecycle group's siblings and its repo group's
+/// siblings (404 without it). The id is the stable `ws-…` hash of the
+/// issue's identity: a worktree deletion changes nothing, and no session
+/// ever carries another's id.
+fn api_work_session_detail(options: &Options, session_id: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let home = resolve_home(options);
+    let reader = TraceStoreReader::open(&home);
+    let (sessions, _) = collect_work_sessions(&reader, None, &[]);
+    let Some(found) = sessions.iter().find(|session| session.id == session_id) else {
+        return json(
+            404,
+            serde_json::json!({"error": "not_found", "message": format!("no work session {session_id}")}),
+        );
+    };
+    let groups = spiral_core::work_session::group_sessions(&sessions);
+    let repos = spiral_core::work_session::group_sessions_by_repo(&sessions);
+    let group = groups
+        .iter()
+        .find(|group| group.state == found.state)
+        .map(|group| json!({
+            "key": group.key,
+            "label": group.label,
+            "count": group.sessions.len(),
+        }));
+    let repo = repos
+        .iter()
+        .find(|repo| repo.key == found.repo)
+        .map(|repo| json!({
+            "key": repo.key,
+            "count": repo.sessions.len(),
+        }));
+    json(
+        200,
+        serde_json::json!({
+            "session": work_session_json_value(found),
+            "group": group,
+            "repo": repo,
+        }),
+    )
+}
+
 /// The conversation-route body: exactly one JSON object of the shape the
 /// route documents — an oversized body is refused unread, an unparsable
 /// one refused before any effect (the review route's precedents).
@@ -10629,7 +10834,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 46] = [
+pub const DASHBOARD_SCOPES: [&str; 47] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -10734,6 +10939,10 @@ pub const DASHBOARD_SCOPES: [&str; 46] = [
     // state, and the editor's YAML document travels the factory write
     // resource (no automations write route of its own).
     "read:automations",
+    // The work-session console (issue #1646): the dashboard's
+    // session-centric fleet list — sessions grouped by repo identity,
+    // independent of the worktrees they ran in.
+    "read:work_sessions",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -10822,6 +11031,11 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/dora") => resource_route("dora"), // issue #239
         ("GET", "/api/integrations") => resource_route("integrations"), // issue #209
         ("GET", "/api/sessions") => resource_route("sessions"), // issue #149
+        // The work-session list (issue #1646): the session-centric fleet
+        // view — one session per issue, grouped by normalized repo
+        // identity, independent of worktrees. Distinct from the chat
+        // session routes above.
+        ("GET", "/api/work-sessions") => resource_route("work_sessions"),
         ("GET", "/api/batch") => resource_route("batch"), // issue #264
         ("GET", "/api/pipelines") => resource_route("pipelines"), // issue #206
         // The user-state store (issue #297): one identity's persisted
@@ -11203,6 +11417,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                 return Some(RoutePermission {
                     action: "read",
                     resource: "sessions",
+                    item: None,
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The work-session detail route (issue #1646): one session's
+            // `{id}` segment — the stable `ws-…` id of a work campaign.
+            if path.starts_with("/api/work-sessions/") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "work_sessions",
                     item: None,
                     stream: false,
                     field_scope: false,
@@ -12695,6 +12920,28 @@ fn handle_conn(
                 "application/json; charset=utf-8",
             ),
         }
+    } else if path == "/api/work-sessions" {
+        // The work-session list (issue #1646): the session-centric fleet
+        // view — one session per issue, grouped by normalized repo
+        // identity. Distinct from the chat-session route above.
+        match credential {
+            Some(ref credential) => api_work_sessions_list(options, credential, &query),
+            None => send(
+                500,
+                serde_json::json!({"error": "authorization_state",
+                    "message": "the work-sessions route reached dispatch without its credential"})
+                .to_string()
+                .as_bytes(),
+                "application/json; charset=utf-8",
+            ),
+        }
+    } else if let Some(session_id) = path
+        .strip_prefix("/api/work-sessions/")
+        .filter(|id| !id.is_empty())
+    {
+        // One work session's detail (issue #1646). No sub-path ever
+        // collides with a `ws-…` id, so the 404 is honest.
+        api_work_session_detail(options, &percent_decode(session_id))
     } else if let Some(session_id) = path
         .strip_prefix("/api/sessions/")
         .filter(|id| !id.is_empty())

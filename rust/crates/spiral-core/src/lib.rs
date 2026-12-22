@@ -164,6 +164,7 @@ pub mod user_state;
 pub mod verify;
 pub mod version_registry;
 pub mod watch;
+pub mod work_session;
 pub mod workspace;
 pub mod workspace_scope;
 
