@@ -17,6 +17,7 @@ Tokens are in [`tokens/tokens.md`](tokens/tokens.md); machine-readable mapping i
 
 | Page | Frame | File | Tier |
 |---|---|---|---|
+| Main window | Branding — Logo & App Icon | [`frames/branding-logo-app-icon.html`](frames/branding-logo-app-icon.html) | Tier 1 |
 | Main window | Main — New agent conversation | [`frames/main-new-agent-conversation.html`](frames/main-new-agent-conversation.html) | Tier 1 |
 | Main window | Main — Terminal blocks | [`frames/main-terminal-blocks.html`](frames/main-terminal-blocks.html) | Tier 1 |
 | Main window | Design System — Components | [`frames/design-system-components.html`](frames/design-system-components.html) | Tier 1 |
