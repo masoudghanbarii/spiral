@@ -683,9 +683,45 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             // this is just paint-side care.
             let Some(item) = &view.item else { continue };
             let selected = state.selected.as_ref() == Some(item);
-            let response = ui.selectable_label(selected, row_text(view, state));
-            if response.clicked() {
-                msgs.push(Msg::Select(item.clone()));
+            let in_flight = state.row_in_flight.contains(item);
+            
+            // Paint the row with the menu trigger button.
+            ui.horizontal(|ui| {
+                let response = ui.selectable_label(selected, row_text(view, state));
+                if response.clicked() {
+                    msgs.push(Msg::Select(item.clone()));
+                }
+                
+                // The row menu trigger (⋮ button).
+                let is_open = state.open_row_menu.as_ref() == Some(item);
+                if crate::components::row_menu_trigger(ui, is_open, in_flight) {
+                    if is_open {
+                        msgs.push(Msg::CloseRowMenu);
+                    } else {
+                        msgs.push(Msg::OpenRowMenu(item.clone()));
+                    }
+                }
+            });
+            
+            // Paint the menu popup if this row's menu is open.
+            if state.open_row_menu.as_ref() == Some(item) {
+                if let Some(action) = crate::components::row_menu_popup(
+                    ui.ctx(),
+                    &item.to_string(),
+                    in_flight,
+                ) {
+                    match action {
+                        crate::components::RowAction::RunNow => {
+                            msgs.push(Msg::RunNow(item.clone()));
+                        }
+                        crate::components::RowAction::Edit => {
+                            msgs.push(Msg::EditItem(item.clone()));
+                        }
+                        crate::components::RowAction::Remove => {
+                            msgs.push(Msg::RemoveItem(item.clone()));
+                        }
+                    }
+                }
             }
         }
     });

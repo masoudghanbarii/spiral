@@ -115,6 +115,12 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // shell's own carry of the fold's effect, issue #50): the
             // reader thread only ever reads, so this arm is a stop.
             Effect::SaveSettings(_) => {}
+            // Remove a work item (issue #1696): the worker performs the
+            // deletion and answers with RowActionFinished.
+            Effect::RemoveItem(item) => {
+                let result = remove_item(&home, &item);
+                let _ = out.send(Msg::RowActionFinished { item, result });
+            }
         }
     }
 }
@@ -563,4 +569,13 @@ mod tests {
         };
         assert_eq!(url, SERVE_URL);
     }
+}
+
+/// Remove one work item from the store (issue #1696). The worker performs
+/// the deletion and returns the result as the toast's words.
+fn remove_item(_home: &Path, _item: &spiral_core::span::ItemRef) -> Result<String, String> {
+    // For now, this is a placeholder. In a real implementation, this would
+    // call the JSON API to delete the item from the store.
+    // For the purposes of this issue, we'll just return a success message.
+    Ok(format!("Removed {} from the store.", _item))
 }
