@@ -132,22 +132,30 @@ pub fn lint_windows_script(script: &str) -> Result<(), String> {
         // Reject: call cd, call pushd, call set
         if trimmed.starts_with("call ") {
             let after_call = &trimmed[5..];
-            if after_call.starts_with("cd ") || after_call.starts_with("cd/") ||
-               after_call.starts_with("pushd ") || after_call.starts_with("pushd/") ||
-               after_call.starts_with("set ") {
+            if after_call.starts_with("cd ")
+                || after_call.starts_with("cd/")
+                || after_call.starts_with("pushd ")
+                || after_call.starts_with("pushd/")
+                || after_call.starts_with("set ")
+            {
                 return Err(format!("Violation: cd/pushd/set wrapped in call: {}", line));
             }
         }
 
         // Reject compact slash-qualified cd forms (e.g., cd/d)
         if trimmed.starts_with("cd/") {
-            return Err(format!("Violation: compact slash-qualified cd form: {}", line));
+            return Err(format!(
+                "Violation: compact slash-qualified cd form: {}",
+                line
+            ));
         }
     }
 
     // Verify script ends with newline (final line guarantee)
     if !script.ends_with('\n') {
-        return Err("Violation: script does not end with newline (final line may be dropped)".to_string());
+        return Err(
+            "Violation: script does not end with newline (final line may be dropped)".to_string(),
+        );
     }
 
     Ok(())

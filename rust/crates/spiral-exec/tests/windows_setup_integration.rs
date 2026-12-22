@@ -63,7 +63,11 @@ fn test_pitfall_3_final_line_survives() {
     assert!(!lines.is_empty());
 
     let last_line = lines.last().unwrap();
-    assert!(last_line.contains("npm run build"), "Final command missing: {}", last_line);
+    assert!(
+        last_line.contains("npm run build"),
+        "Final command missing: {}",
+        last_line
+    );
 
     // Lint should pass
     assert!(lint_windows_script(&script).is_ok());
@@ -84,9 +88,21 @@ fn test_no_call_wrapping_in_generated_script() {
     // Verify no cd/pushd/set is wrapped in call
     for line in script.lines() {
         let trimmed = line.trim();
-        assert!(!trimmed.contains("call cd"), "Found call-wrapped cd: {}", trimmed);
-        assert!(!trimmed.contains("call pushd"), "Found call-wrapped pushd: {}", trimmed);
-        assert!(!trimmed.contains("call set"), "Found call-wrapped set: {}", trimmed);
+        assert!(
+            !trimmed.contains("call cd"),
+            "Found call-wrapped cd: {}",
+            trimmed
+        );
+        assert!(
+            !trimmed.contains("call pushd"),
+            "Found call-wrapped pushd: {}",
+            trimmed
+        );
+        assert!(
+            !trimmed.contains("call set"),
+            "Found call-wrapped set: {}",
+            trimmed
+        );
     }
 
     // Lint should pass
