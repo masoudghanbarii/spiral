@@ -130,8 +130,7 @@ pub fn lint_windows_script(script: &str) -> Result<(), String> {
         let trimmed = line.trim();
 
         // Reject: call cd, call pushd, call set
-        if trimmed.starts_with("call ") {
-            let after_call = &trimmed[5..];
+        if let Some(after_call) = trimmed.strip_prefix("call ") {
             if after_call.starts_with("cd ")
                 || after_call.starts_with("cd/")
                 || after_call.starts_with("pushd ")
