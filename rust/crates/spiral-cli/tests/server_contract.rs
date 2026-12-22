@@ -5065,3 +5065,335 @@ fn test_item_graph_route_caps_a_long_history_and_says_so() {
         "every rendered record is complete"
     );
 }
+
+// ------------------------------------------------------ desktop control (#1695)
+
+/// The desktop-control route permissions (issue #1695): the commands
+/// poll is a read (`read:desktop`), the register, open-folder and
+/// result POSTs are writes (`write:desktop`), and both scopes are in
+/// the shipped vocabulary.
+#[test]
+fn test_desktop_route_permissions() {
+    let poll =
+        server::route_permission("GET", "/api/desktop/commands", "").expect("a GET permission");
+    assert_eq!(poll.action, "read");
+    assert_eq!(poll.resource, "desktop");
+    let register =
+        server::route_permission("POST", "/api/desktop/register", "").expect("a POST permission");
+    assert_eq!(register.action, "write");
+    assert_eq!(register.resource, "desktop");
+    let open = server::route_permission("POST", "/api/desktop/open-folder", "")
+        .expect("a POST permission");
+    assert_eq!(open.action, "write");
+    assert_eq!(open.resource, "desktop");
+    let result =
+        server::route_permission("POST", "/api/desktop/result", "").expect("a POST permission");
+    assert_eq!(result.action, "write");
+    assert_eq!(result.resource, "desktop");
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:desktop"));
+    assert!(server::DASHBOARD_SCOPES.contains(&"write:desktop"));
+}
+
+/// A desktop home with the known dirs a request may name: the store's
+/// `traces/` and the daemon's `logs/`, both inside the home the
+/// path validation canonicalizes against. The home path is the
+/// canonical one the server itself reports (`/tmp` is a symlink on
+/// macOS), so the path assertions compare like with like.
+fn desktop_home(tag: &str) -> String {
+    let home = tmp_path(tag);
+    std::fs::create_dir_all(format!("{home}/traces")).unwrap();
+    std::fs::create_dir_all(format!("{home}/logs/runs")).unwrap();
+    std::fs::canonicalize(&home)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A registered host: the POST that stamps it live.
+fn register_host(port: u16, id: &str, name: &str) {
+    let body = format!(r#"{{"id": "{id}", "name": "{name}"}}"#);
+    let (status, _, _) = post(port, "/api/desktop/register", body.as_bytes());
+    assert_eq!(status, 200);
+}
+
+/// The open-folder request against the plain dashboard (issue #1695):
+/// no host registered, the request is not delivered — `ok: false`,
+/// `status: no-host`, a fresh command id, and the path echoed back.
+#[test]
+fn test_desktop_open_folder_without_a_host_is_not_delivered() {
+    let home = desktop_home("desktop-no-host");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let body = format!(r#"{{"path": "{home}/traces", "item": "masoudghanbarii/spiral#1695"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(false));
+    assert_eq!(payload["status"], serde_json::json!("no-host"));
+    assert_eq!(payload["path"], serde_json::json!(format!("{home}/traces")));
+    let command_id = payload["command_id"].as_str().unwrap().to_string();
+    assert!(!command_id.is_empty());
+
+    // Nothing was queued: the commands poll is empty, so a host that
+    // starts up never opens a stale folder.
+    let (status, body, _) = get(port, "/api/desktop/commands");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["commands"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The open-folder path gate (issue #1695): only the home's own `traces/`
+/// and `logs/` trees are openable. A path outside them — a system
+/// directory, the home root, a file, a nonexistent path — is refused
+/// 400 `path_refused` with the reason in the message, and no command
+/// is queued.
+#[test]
+fn test_desktop_open_folder_refuses_paths_outside_the_known_dirs() {
+    let home = desktop_home("desktop-refused");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The home root itself: not a known dir.
+    let body = format!(r#"{{"path": "{home}"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("path_refused"));
+    assert!(payload["message"]
+        .as_str()
+        .unwrap()
+        .contains("not under a known Spiral directory"));
+
+    // A system directory: outside every known dir.
+    let (status, body, _) = post(port, "/api/desktop/open-folder", br#"{"path": "/etc"}"#);
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("path_refused"));
+
+    // A path that does not exist: refused, not silently accepted.
+    let body = format!(r#"{{"path": "{home}/traces/does-not-exist"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("path_refused"));
+
+    // Nothing was queued for any of them.
+    let (status, body, _) = get(port, "/api/desktop/commands");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["commands"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The delivered flow (issue #1695): a registered host polls, claims
+/// the one queued command, opens the folder and reports the result —
+/// the open-folder request answers `ok: true`, `status: delivered`,
+/// the poll hands the command over exactly once, the result lands, and
+/// a second report of the same command is a 409 (already finished).
+#[test]
+fn test_desktop_delivered_flow_with_a_registered_host() {
+    let home = desktop_home("desktop-delivered");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The host registers: the dashboard answers with the live-host count.
+    let (status, body, _) = post(
+        port,
+        "/api/desktop/register",
+        br#"{"id": "mac", "name": "hmac"}"#,
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["live_hosts"], serde_json::json!(1));
+
+    // The request: a live host, so the command is delivered.
+    let body = format!(r#"{{"path": "{home}/logs", "item": "masoudghanbarii/spiral#1695"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["status"], serde_json::json!("delivered"));
+    assert_eq!(payload["path"], serde_json::json!(format!("{home}/logs")));
+    let command_id = payload["command_id"].as_str().unwrap().to_string();
+
+    // The poll claims exactly the one command, with the path it was
+    // asked to open.
+    let (status, body, _) = get(port, "/api/desktop/commands");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let commands = payload["commands"].as_array().unwrap();
+    assert_eq!(commands.len(), 1, "exactly one command is claimed");
+    assert_eq!(commands[0]["id"], serde_json::json!(command_id));
+    assert_eq!(
+        commands[0]["path"],
+        serde_json::json!(format!("{home}/logs"))
+    );
+
+    // The poll is empty again: the command is claimed, not re-delivered.
+    let (status, body, _) = get(port, "/api/desktop/commands");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["commands"], serde_json::json!([]));
+
+    // The host reports the verdict; the result endpoint accepts it.
+    let result =
+        format!(r#"{{"command_id": "{command_id}", "status": "delivered", "host": "hmac"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/result", result.as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["status"], serde_json::json!("delivered"));
+
+    // A second report of the same command is a conflict: the command
+    // is finished, and a duplicate is not a re-delivery.
+    let (status, body, _) = post(port, "/api/desktop/result", result.as_bytes());
+    assert_eq!(status, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("unknown_command"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The result endpoint's refusals (issue #1695): a result naming an
+/// unknown command id is 409 `unknown_command`; a result whose status
+/// is neither `delivered` nor `host_error` is 400 `bad_body`; and a
+/// result body that is not JSON at all is 400.
+#[test]
+fn test_desktop_result_refusals() {
+    let home = desktop_home("desktop-result-refusals");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    register_host(port, "mac", "hmac");
+
+    // An unknown command id: nothing pending under that name.
+    let (status, body, _) = post(
+        port,
+        "/api/desktop/result",
+        br#"{"command_id": "nope", "status": "delivered"}"#,
+    );
+    assert_eq!(status, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("unknown_command"));
+
+    // A queued command, then a result with a status outside the
+    // vocabulary: refused, and the command stays pending.
+    let body = format!(r#"{{"path": "{home}/traces"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let command_id = payload["command_id"].as_str().unwrap().to_string();
+    let result = format!(r#"{{"command_id": "{command_id}", "status": "shrug"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/result", result.as_bytes());
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+
+    // A non-JSON result body: refused the same way.
+    let (status, _, _) = post(port, "/api/desktop/result", b"not json");
+    assert_eq!(status, 400);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The desktop spans on the record (issue #1695): the open-folder
+/// request appends `desktop_open_requested` (status `no-host` when no
+/// host is live), a delivered result appends `desktop_open_delivered`
+/// (status `delivered`), and both carry the command id, the path and
+/// the status on their attrs — on the item's trace when the request
+/// named one. The state fold is not broken by the unknown kinds: the
+/// item's fold is unchanged.
+#[test]
+fn test_desktop_spans_land_on_the_record() {
+    let home = desktop_home("desktop-spans");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // One span on the item's trace before the request, so the fold has
+    // a state to be unchanged from.
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let item = "masoudghanbarii/spiral#1695";
+        store
+            .append(&work_span(
+                item,
+                None,
+                "2026-12-20T09:00:00Z",
+                "event_seen",
+                serde_json::json!({"event": "issues", "action": "opened"}),
+            ))
+            .unwrap();
+    }
+
+    // No host: the request span says `no-host`.
+    let body = format!(r#"{{"path": "{home}/traces", "item": "masoudghanbarii/spiral#1695"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let command_id = payload["command_id"].as_str().unwrap().to_string();
+
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let trace = store.read_item(&"masoudghanbarii/spiral#1695".parse().unwrap());
+        let span = trace
+            .spans
+            .iter()
+            .find(|s| s.kind == "desktop_open_requested")
+            .expect("the request span is on the item's trace");
+        assert_eq!(span.attrs["command_id"], serde_json::json!(command_id));
+        assert_eq!(
+            span.attrs["path"],
+            serde_json::json!(format!("{home}/traces"))
+        );
+        assert_eq!(span.attrs["status"], serde_json::json!("no-host"));
+        // The fold is unchanged by the unknown kind: still the Seen
+        // state the one `event_seen` span left.
+        let fold = spiral_core::state::fold(&trace.spans);
+        assert_eq!(
+            fold.state,
+            Some(spiral_core::state::ItemState::Seen),
+            "the desktop span does not move the item's state"
+        );
+    }
+
+    // A host comes up and a second request lands: the delivery span
+    // says `delivered` on the item's trace.
+    register_host(port, "mac", "hmac");
+    let body = format!(r#"{{"path": "{home}/logs", "item": "masoudghanbarii/spiral#1695"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let command_id = payload["command_id"].as_str().unwrap().to_string();
+    let result =
+        format!(r#"{{"command_id": "{command_id}", "status": "delivered", "host": "hmac"}}"#);
+    let (status, _, _) = post(port, "/api/desktop/result", result.as_bytes());
+    assert_eq!(status, 200);
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let trace = store.read_item(&"masoudghanbarii/spiral#1695".parse().unwrap());
+        let span = trace
+            .spans
+            .iter()
+            .find(|s| s.kind == "desktop_open_delivered")
+            .expect("the delivery span is on the item's trace");
+        assert_eq!(span.attrs["command_id"], serde_json::json!(command_id));
+        assert_eq!(span.attrs["status"], serde_json::json!("delivered"));
+        assert_eq!(span.attrs["host"], serde_json::json!("hmac"));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}

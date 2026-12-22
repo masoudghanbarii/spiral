@@ -1013,25 +1013,32 @@ reviewers = []
 # panicking-call-free outside its tests), captured with
 # `verify quality capture --root .. --allow-raise`; every other limit
 # is untouched.
-
+# issue #1695: the ratchet moves for the desktop-control channel
+# (docs/features/1695-desktop-control-channel.md): the serve registry's
+# lock/unwrap paths and the app-side host worker's HTTP/JSON plumbing,
+# plus the desktop contract tests — every panicking call is a test
+# verdict, a fixture or a registry lock unwrap (the server's established
+# style); the pure path gate and the span builders are panicking-call-
+# free. Captured with `verify quality capture --root .. --allow-raise`;
+# every other limit is untouched.
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 64
-since = "2026-12-22T09:05:50Z"
+since = "2026-12-22T13:57:59Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6008
-since = "2026-12-22T09:05:50Z"
+limit = 6063
+since = "2026-12-22T13:57:59Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-22T09:05:50Z"
+since = "2026-12-22T13:57:59Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 16
-since = "2026-12-22T09:05:50Z"
+since = "2026-12-22T13:57:59Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

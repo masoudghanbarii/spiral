@@ -44,13 +44,49 @@ use spiral_store::run_logs::{
 };
 use spiral_store::trace::TraceStore;
 
+/// The desktop-control poll (issue #1695): how often the worker's
+/// effect wait gives way to a `GET /api/desktop/commands` — every two
+/// seconds, well inside the registry's liveness window (a poll IS the
+/// heartbeat: it re-stamps every host) and the command TTL, so a
+/// delivered command is claimed long before it can expire.
+const DESKTOP_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The reader thread's whole life: one effect per message, one answer per
 /// effect, until the app drops its end and the channel closes.
+///
+/// Between effects the thread gives way to the desktop-control poll
+/// (issue #1695): every [`DESKTOP_POLL_INTERVAL`] it polls
+/// `GET /api/desktop/commands` — the poll doubles as the host
+/// heartbeat — and any claimed command rides to the fold as
+/// [`Msg::DesktopCommand`] for the window thread to carry out in the
+/// foreground.
 pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
     // The one gh client the actions go through (issue #31); the token is
     // `gh`'s own, found on PATH (ADR-0001 D12).
     let gh = GhCli::default();
-    while let Ok(effect) = effects.recv() {
+    let mut next_poll = std::time::Instant::now();
+    loop {
+        // The wait gives way to the desktop-control poll (issue #1695):
+        // an idle worker polls every two seconds so a desktop-control
+        // command never waits longer than that. `Disconnected` means
+        // the app dropped its end: the thread ends with the app, as it
+        // always has. A timeout is not an error — it is the poll's cue.
+        let effect = match effects.recv_timeout(DESKTOP_POLL_INTERVAL) {
+            Ok(effect) => effect,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                poll_desktop_commands(serve_base().as_str(), &out);
+                next_poll = std::time::Instant::now();
+                continue;
+            }
+        };
+        // After every effect the elapsed-time check re-arms (issue
+        // #1695): a busy worker still polls, just less often than the
+        // idle one.
+        if next_poll.elapsed() >= DESKTOP_POLL_INTERVAL {
+            poll_desktop_commands(serve_base().as_str(), &out);
+            next_poll = std::time::Instant::now();
+        }
         match effect {
             // Each load effect carries the request's supersession token
             // (issue #353); every answer echoes it back so the fold can
@@ -185,9 +221,44 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     item,
                 });
             }
+            // The desktop-control channel (issue #1695): the
+            // folder-open request rides the same subprocess edge — one
+            // POST against the serve process's desktop endpoint, one
+            // DesktopOpenFinished answer. A request with no live host
+            // answers the not-delivered verdict as text.
+            Effect::RequestDesktopOpen(path) => {
+                let _ = out.send(Msg::DesktopOpenFinished(desktop_open_request(
+                    serve_base().as_str(),
+                    &path,
+                )));
+            }
+            // The desktop host's announcement (issue #1695): one POST
+            // against the serve process's register endpoint — the
+            // heartbeat the registry's liveness window watches. Silent
+            // either way: a serve that is not up answers on the next
+            // poll.
+            Effect::RegisterDesktopHost => {
+                desktop_register(serve_base().as_str());
+            }
+            // The desktop result report (issue #1695): the window thread
+            // opened the folder (or could not); one POST against the
+            // serve process's result endpoint retires the claimed
+            // command. Silent either way — the server expires what
+            // never arrives.
+            Effect::ReportDesktopResult {
+                command_id,
+                status,
+                host,
+            } => {
+                desktop_result(serve_base().as_str(), &command_id, &status, &host);
+            }
             // Never reaches this thread: the shell opens the browser from
-            // the paint pass ([A5], issue #31).
+            // the paint pass ([A5], issue #31). The folder-open effect
+            // never reaches this thread either: the window thread opens
+            // the folder from the paint pass (issue #1695) — the reader
+            // thread only ever talks to the serve process.
             Effect::OpenUrl(_) => {}
+            Effect::OpenFolder { .. } => {}
             // The onboarding flow's two reads (issue #50): the shells the
             // Shell screen offers and the repos the Project screen lists.
             // Both are answered once, both read-only, both on this thread.
@@ -348,6 +419,243 @@ fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         )),
     }
+}
+
+// -- The desktop-control channel (issue #1695) ------------------------------
+
+/// One desktop-control poll (issue #1695): `GET /api/desktop/commands`
+/// against the serve process — the poll doubles as the host heartbeat,
+/// re-stamping every live host's liveness — and every claimed command
+/// rides to the fold as [`Msg::DesktopCommand`] for the window thread
+/// to open in the foreground. Silent either way: an unreachable serve
+/// costs nothing, the next poll tries again, and the command TTL
+/// expires what could not be claimed.
+fn poll_desktop_commands(base: &str, out: &Sender<Msg>) {
+    let url = format!("{}/api/desktop/commands", base.trim_end_matches('/'));
+    let output = match std::process::Command::new("curl")
+        .args(["-sS", "--max-time", "5", "-X", "GET", &url])
+        .output()
+    {
+        Ok(output) => output,
+        Err(_) => return,
+    };
+    let body = String::from_utf8_lossy(&output.stdout).to_string();
+    for command in desktop_commands(&body) {
+        let _ = out.send(Msg::DesktopCommand {
+            command_id: command.id,
+            path: command.path,
+        });
+    }
+}
+
+/// One command a poll claimed (issue #1695): the id the result POST
+/// names and the folder path the window thread opens.
+pub struct DesktopCommandClaim {
+    /// The command's id.
+    pub id: String,
+    /// The folder path, canonicalized by the endpoint.
+    pub path: String,
+}
+
+/// Parse the commands poll's answer (issue #1695): the `commands`
+/// array of `{id, path, item}` entries, in the server's order. A body
+/// that is not JSON, has no `commands`, or carries entries without an
+/// id or path yields no commands — the poll is best-effort by design.
+/// Pure, so the tests cover the parse without a server.
+pub fn desktop_commands(body: &str) -> Vec<DesktopCommandClaim> {
+    let value: spiral_core::serde_json::Value = match spiral_core::serde_json::from_str(body) {
+        Ok(value) => value,
+        Err(_) => return Vec::new(),
+    };
+    let Some(commands) = value
+        .get("commands")
+        .and_then(|commands| commands.as_array())
+    else {
+        return Vec::new();
+    };
+    commands
+        .iter()
+        .filter_map(|command| {
+            let id = command
+                .get("id")
+                .and_then(|id| id.as_str())
+                .filter(|id| !id.is_empty())?
+                .to_string();
+            let path = command
+                .get("path")
+                .and_then(|path| path.as_str())
+                .filter(|path| !path.is_empty())?
+                .to_string();
+            Some(DesktopCommandClaim { id, path })
+        })
+        .collect()
+}
+
+/// The host's announcement name (issue #1695): the machine's own
+/// hostname, or `desktop` when it cannot be read. The registry keys
+/// liveness per host id, so a stable, honest name is enough. The fold's
+/// verdicts carry the same name, read here and passed in.
+fn desktop_host_name() -> String {
+    let name = std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .or_else(|| std::env::var("HOST").ok());
+    spiral_core::app::desktop_host_name(name.as_deref())
+}
+
+/// This app's desktop-control host (issue #1695): announce it to the
+/// serve process's register endpoint with `curl` — the same subprocess
+/// edge the manual run rides, no credential headers. The answer is
+/// silent: registration is a heartbeat, and the poll loop's next tick
+/// re-announces it. An unreachable serve costs nothing — the worker
+/// keeps polling, the operator keeps seeing nothing.
+fn desktop_register(base: &str) {
+    let url = format!("{}/api/desktop/register", base.trim_end_matches('/'));
+    let host = desktop_host_name();
+    let body = format!(r#"{{"id":"{host}","name":"{host}"}}"#);
+    let _ = std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "5",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-o",
+            "/dev/null",
+            "-d",
+            &body,
+            &url,
+        ])
+        .output();
+}
+
+/// One folder-open request (issue #1695): POST the path to the serve
+/// process's desktop endpoint with `curl` — the same edge as the manual
+/// run, the same loopback trust. The endpoint answers the delivery
+/// verdict both ways: `delivered` names the host that claimed it,
+/// `no-host` is the not-delivered verdict in the API's own words, and a
+/// path outside the known dirs is the refusal's own message.
+fn desktop_open_request(base: &str, path: &str) -> Result<String, String> {
+    let url = format!("{}/api/desktop/open-folder", base.trim_end_matches('/'));
+    // The path goes through `jq`-free JSON escaping: backslash, quote,
+    // and the control characters JSON forbids raw.
+    let escaped = path
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t");
+    let body = format!(r#"{{"path":"{escaped}"}}"#);
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            &body,
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the folder open: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    let (body, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) => desktop_open_answer(status, body),
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// The POST's (status, body) pair as the toast's answer (issue #1695):
+/// 200 carries the verdict — the delivered line says the folder is
+/// handed to a desktop host, the `no-host` line is the not-delivered
+/// verdict — and every other status carries the endpoint's own
+/// `message`, the path-refusal's words among them. Pure, so the tests
+/// cover the words without a server.
+fn desktop_open_answer(status: u16, body: &str) -> Result<String, String> {
+    let value: spiral_core::serde_json::Value =
+        spiral_core::serde_json::from_str(body).unwrap_or_default();
+    match status {
+        200 => {
+            let delivered = value.get("ok").and_then(|ok| ok.as_bool()).unwrap_or(false);
+            if delivered {
+                Ok("Folder handed to the desktop host — it opens in the foreground.".into())
+            } else {
+                let message = value
+                    .get("message")
+                    .and_then(|message| message.as_str())
+                    .unwrap_or("no live desktop host is registered");
+                Err(message.to_string())
+            }
+        }
+        _ => {
+            let message = value
+                .get("message")
+                .and_then(|message| message.as_str())
+                .unwrap_or("")
+                .to_string();
+            if message.is_empty() {
+                Err(format!("the folder-open request failed (HTTP {status})"))
+            } else {
+                Err(message)
+            }
+        }
+    }
+}
+
+/// The result report (issue #1695): POST the command's outcome to the
+/// serve process's result endpoint with `curl` — the registry drops the
+/// command and the endpoint appends the delivery span, the trace's
+/// record either way. Silent: the toast already rode the fold, and an
+/// unreachable serve costs nothing (the command expires on its TTL).
+fn desktop_result(base: &str, command_id: &str, status: &str, host: &str) {
+    let url = format!("{}/api/desktop/result", base.trim_end_matches('/'));
+    let escaped = status
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    let escaped_host = host
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    let escaped_id = command_id
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    let body =
+        format!(r#"{{"command_id":"{escaped_id}","status":"{escaped}","host":"{escaped_host}"}}"#);
+    let _ = std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "5",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-o",
+            "/dev/null",
+            "-d",
+            &body,
+            &url,
+        ])
+        .output();
 }
 
 // -- The user-state store's client (issue #297) ----------------------------
@@ -1462,5 +1770,76 @@ mod tests {
         let error = read_merge_gate(&block, Path::new(".")).unwrap_err();
         assert!(error.contains("could not create"), "got: {error}");
         let _ = std::fs::remove_file(&block);
+    }
+
+    /// The commands poll's parse (issue #1695): the `commands` array in
+    /// the server's order, each entry's id and path.
+    #[test]
+    fn the_poll_parse_reads_the_command_array() {
+        let claims = desktop_commands(
+            r#"{"ok":true,"commands":[{"id":"c1","path":"/tmp/a","item":"x#1"},{"id":"c2","path":"/tmp/b"}],"dropped":[],"live_hosts":1}"#,
+        );
+        assert_eq!(claims.len(), 2);
+        assert_eq!(claims[0].id, "c1");
+        assert_eq!(claims[0].path, "/tmp/a");
+        assert_eq!(claims[1].id, "c2");
+        assert_eq!(claims[1].path, "/tmp/b");
+    }
+
+    /// A body that is not JSON, has no `commands`, or carries entries
+    /// without an id or path yields no commands: the poll is
+    /// best-effort by design.
+    #[test]
+    fn the_poll_parse_refuses_malformed_answers() {
+        assert!(desktop_commands("not json").is_empty());
+        assert!(desktop_commands(r#"{"ok":true}"#).is_empty());
+        assert!(desktop_commands(
+            r#"{"commands":[{"id":"c1"},{"path":"/p"},{"id":"","path":"/p2"}]}"#
+        )
+        .is_empty());
+    }
+
+    /// The delivered verdict (issue #1695): the folder is handed to a
+    /// desktop host, and the toast says so.
+    #[test]
+    fn the_open_answer_names_the_delivered_folder() {
+        assert_eq!(
+            desktop_open_answer(200, r#"{"ok":true,"status":"delivered","command_id":"c1"}"#),
+            Ok("Folder handed to the desktop host — it opens in the foreground.".into()),
+        );
+    }
+
+    /// The not-delivered verdict: `ok: false` with no message falls
+    /// back to the registered-hosts line — the request never opened
+    /// anything in the background.
+    #[test]
+    fn the_no_host_answer_is_not_a_success() {
+        assert_eq!(
+            desktop_open_answer(200, r#"{"ok":false,"status":"no-host","command_id":"c1"}"#),
+            Err("no live desktop host is registered".into()),
+        );
+    }
+
+    /// A refusal carries the endpoint's own words, the path-refusal's
+    /// among them.
+    #[test]
+    fn the_open_refusal_carries_the_apis_words() {
+        assert_eq!(
+            desktop_open_answer(
+                400,
+                r#"{"error":"path_refused","message":"/etc is not under a known Spiral directory"}"#,
+            ),
+            Err("/etc is not under a known Spiral directory".into()),
+        );
+    }
+
+    /// A body without the envelope (an unexpected proxy page) falls
+    /// back to the bare HTTP status: the words stay honest.
+    #[test]
+    fn the_open_unknown_body_reads_as_the_bare_status() {
+        assert_eq!(
+            desktop_open_answer(502, "<html>bad gateway</html>"),
+            Err("the folder-open request failed (HTTP 502)".into()),
+        );
     }
 }

@@ -1578,6 +1578,16 @@ pub fn commands() -> Vec<Command> {
             needs_item: false,
             needs_text: false,
         },
+        // The desktop-control channel (issue #1695): the palette's
+        // query is the folder path — typed, not guessed — and the
+        // verdict rides the API edge as a toast. One entry, no
+        // integrations screen: the channel is the point.
+        Command {
+            id: "open_folder",
+            title: "Open folder in Finder",
+            needs_item: false,
+            needs_text: false,
+        },
     ]
 }
 
@@ -1659,6 +1669,20 @@ pub struct Toast {
 /// How long a [`Toast`] stays up (ADR-0001 A5, issue #31): five seconds,
 /// then the next `Msg::Tick` clears it.
 pub const TOAST_SECONDS: u64 = 5;
+
+/// The desktop-control channel's host name (issue #1695): the machine's
+/// own hostname, or `desktop` when it cannot be read. The fold stays
+/// pure (ADR-0001 D2), so the name arrives from the shell, which reads
+/// `/etc/hostname` once and passes it in with [`Msg::DesktopResult`];
+/// `None` is the fallback. The worker's registration and result POSTs
+/// use the same name.
+pub fn desktop_host_name(hostname: Option<&str>) -> String {
+    hostname
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("desktop")
+        .to_string()
+}
 
 /// How long the manual-run button's press pulse stands (issue #141):
 /// four seconds, then the next `Msg::Tick` ages it out — long enough to
@@ -2679,6 +2703,43 @@ pub enum Msg {
     /// the item's current state before dropping it — a run that came back
     /// in flight while its teardown waited keeps its view and tooling.
     ArtifactUnloaded(ItemRef, u64),
+    // -- The desktop-control channel (issue #1695) ------------------------
+    /// The operator ran `open_folder` in the palette (issue #1695):
+    /// the query was a folder path. The fold turns it into
+    /// [`Effect::RequestDesktopOpen`] — the endpoint validates the
+    /// path and queues the command for a live desktop host.
+    OpenFolderRequested(String),
+    /// `Effect::RequestDesktopOpen` finished (issue #1695): the API's
+    /// verdict as the toast's words — delivered, no host, or the
+    /// refusal. A refusal keeps the path in the palette draft for a
+    /// correction.
+    DesktopOpenFinished(Result<String, String>),
+    /// A desktop-control command arrived from the serve process
+    /// (issue #1695): the worker polled `GET /api/desktop/commands`
+    /// and got one to carry out in the foreground — here, as
+    /// [`Effect::OpenFolder`] for the window thread. The registry
+    /// has already claimed it; the shell reports the verdict back
+    /// with `Msg::DesktopResult`.
+    DesktopCommand {
+        /// The desktop command's id.
+        command_id: String,
+        /// The folder to reveal.
+        path: String,
+    },
+    /// The window thread reported a desktop command's outcome
+    /// (issue #1695): the worker posts it to `POST /api/desktop/result`
+    /// — the trace's record either way. The toast rides on the same
+    /// answer. `host` is the machine's own name, read once on the shell
+    /// (the fold stays pure, ADR-0001 D2); `None` falls back to
+    /// `desktop`.
+    DesktopResult {
+        /// The command's id.
+        command_id: String,
+        /// The outcome: `Ok` is delivered, `Err` the refusal words.
+        result: Result<String, String>,
+        /// The host machine's name, `None` falling back to `desktop`.
+        host: Option<String>,
+    },
     /// Time passed: `now` is unix seconds. Tick carries the only time the
     /// app ever sees (ADR-0001 D2).
     Tick(u64),
@@ -2843,6 +2904,36 @@ pub enum Effect {
     /// #297), answered with `Msg::UserStateLoaded`; the fold merges it
     /// remote-first and replays the offline queue.
     LoadUserState,
+    // -- The desktop-control channel (issue #1695) ------------------------
+    /// The operator ran `open_folder` in the palette (issue #1695): the
+    /// worker posts the path to `POST /api/desktop/open-folder` and
+    /// reports the verdict back with `Msg::DesktopOpenFinished` (the
+    /// verdict: delivered, or the refusal's words).
+    RequestDesktopOpen(String),
+    /// The window thread should open a folder in the OS file manager
+    /// (issue #1695): a claimed desktop command's path. The verdict
+    /// goes back with [`Msg::DesktopResult`].
+    OpenFolder {
+        /// The desktop command's id.
+        command_id: String,
+        /// The folder to reveal.
+        path: String,
+    },
+    /// The worker posts `register`, the registry marks the host live,
+    /// and every later poll (issue #1695) is its heartbeat. Silent:
+    /// a failed announce retries on the next launch, never a toast.
+    RegisterDesktopHost,
+    /// The worker posts `result`, the registry drops the command and
+    /// the trace's span is finished (issue #1695): the verdict already
+    /// rode the fold's `Msg::DesktopResult`.
+    ReportDesktopResult {
+        /// The command's id.
+        command_id: String,
+        /// The outcome's status word: `delivered` or `host_error`.
+        status: String,
+        /// The reporting host's name.
+        host: String,
+    },
     /// Upsert namespaced user-state entries (issue #297), answered with
     /// `Msg::UserStateSaved`: the write-through of changed settings,
     /// the offline queue's replay, or a conflict's last-write-wins
@@ -4135,6 +4226,62 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 Vec::new()
             }
         },
+        // -- The desktop-control channel (issue #1695) ---------------------
+        Msg::OpenFolderRequested(path) => {
+            // The palette's typed path rides the JSON API edge: the
+            // worker posts it, the endpoint validates and queues. The
+            // verdict comes back as `Msg::DesktopOpenFinished`.
+            vec![Effect::RequestDesktopOpen(path)]
+        }
+        Msg::DesktopOpenFinished(result) => {
+            // One toast for the verdict: delivered names the folder,
+            // no-host says the request could not ride, a refusal
+            // carries the endpoint's words. The path stays typed in the
+            // palette draft either way — a refusal is a correction away.
+            let (ok, text) = match result {
+                Ok(text) => (true, text),
+                Err(text) => (false, text),
+            };
+            state.toast = Some(Toast {
+                ok,
+                text,
+                since: state.now,
+            });
+            Vec::new()
+        }
+        Msg::DesktopCommand { command_id, path } => {
+            // The worker claimed a command from the serve process: the
+            // folder opens on the window thread — the same foreground
+            // path a local user's double-click takes — and the shell
+            // reports the verdict back.
+            vec![Effect::OpenFolder { command_id, path }]
+        }
+        Msg::DesktopResult {
+            command_id,
+            result,
+            host,
+        } => {
+            // The window thread carried the command out: the verdict
+            // toasts here, and the worker's POST of the result (the
+            // trace's record) goes back over the JSON API edge —
+            // delivered on success, host_error on failure. The host
+            // name rides along: `None` falls back to `desktop`
+            // (issue #1695).
+            let (ok, text) = match result {
+                Ok(text) => (true, text),
+                Err(text) => (false, text),
+            };
+            state.toast = Some(Toast {
+                ok,
+                text,
+                since: state.now,
+            });
+            vec![Effect::ReportDesktopResult {
+                command_id,
+                status: if ok { "delivered" } else { "host_error" }.into(),
+                host: desktop_host_name(host.as_deref()),
+            }]
+        }
         // -- First-run onboarding (design system D6, issue #50) -----------
         Msg::OnboardingNext => onboarding_next(state),
         Msg::OnboardingBack => onboarding_back(state),
@@ -4229,17 +4376,27 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // `Msg::UserStateLoaded`, remote values winning and the
             // offline queue replaying on top. The ask rides the boot's
             // released effects the way `LoadShells` does.
+            // The desktop-control channel (issue #1695): every launch
+            // announces the host, live or not — the registry's entry
+            // rides the worker's poll cadence, and an announce that
+            // fails (serve not up) retries on the next launch. It
+            // precedes the Shell read: the announce is one POST, the
+            // shells read the scan the Project screen waits behind.
+            let mut effects = vec![Effect::RegisterDesktopHost];
             if first_launch && state.onboarding.is_none() {
                 state.onboarding = Some(OnboardingState {
                     scanning: false,
                     ..OnboardingState::default()
                 });
-                return vec![Effect::LoadShells, Effect::LoadUserState];
+                effects.push(Effect::LoadShells);
+                effects.push(Effect::LoadUserState);
+                return effects;
             }
             if !first_launch {
                 state.onboarding = None;
             }
-            vec![Effect::LoadUserState]
+            effects.push(Effect::LoadUserState);
+            effects
         }
         Msg::UserStateLoaded(entries) => {
             // The merge is remote-first (issue #297): the backend's
@@ -4532,6 +4689,19 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
             "show_work_items" => show_screen(state, Screen::WorkItems),
             "show_memory" => show_screen(state, Screen::Memory), // issue #342
             "show_integrations" => show_screen(state, Screen::Integrations),
+            // The desktop-control channel (issue #1695): the palette's
+            // query is the folder path. An empty query is a no-op —
+            // nothing to open — and the verdict (delivered, no host,
+            // or the endpoint's refusal) rides the toast; the typed
+            // path stays in the draft either way.
+            "open_folder" => {
+                let path = state.palette.query.trim().to_string();
+                if path.is_empty() {
+                    return Vec::new();
+                }
+                close_palette(state);
+                vec![Effect::RequestDesktopOpen(path)]
+            }
             _ => Vec::new(),
         }
     }
@@ -6971,6 +7141,7 @@ mod tests {
                 "show_pipelines",
                 "show_work_items",
                 "show_memory",
+                "open_folder",
             ]
         );
         // Without one, only the view and upkeep commands show.
@@ -6985,7 +7156,8 @@ mod tests {
                 "show_triggers",
                 "show_pipelines",
                 "show_work_items",
-                "show_memory"
+                "show_memory",
+                "open_folder"
             ]
         );
     }
@@ -7024,6 +7196,7 @@ mod tests {
                 "clear_filters",
                 "filter_attention",
                 "steer",
+                "open_folder",
             ]
         );
         // Without a selection the item commands drop out, ranks kept —
@@ -7036,7 +7209,8 @@ mod tests {
                 "show_work_items",
                 "show_factory",
                 "clear_filters",
-                "filter_attention"
+                "filter_attention",
+                "open_folder"
             ]
         );
     }
@@ -7814,15 +7988,20 @@ mod tests {
         let mut state = AppState::default();
         assert_eq!(state.onboarding, None);
 
-        // A first launch: the flow shows and only the shells read is
-        // asked for at once — the project scan stays behind the Project
-        // screen, for a fresh install must open without a prompt. The
-        // user-state fetch rides both launches (issue #297).
+        // A first launch: the flow shows, the desktop host announces
+        // itself, and only the shells read is asked for at once — the
+        // project scan stays behind the Project screen, for a fresh
+        // install must open without a prompt. The user-state fetch
+        // rides both launches (issue #297).
         let effects = update(&mut state, Msg::SettingsLoaded(Settings::default()));
         assert_eq!(
             effects,
-            vec![Effect::LoadShells, Effect::LoadUserState],
-            "the Shell read is asked for at once; the scan is not"
+            vec![
+                Effect::RegisterDesktopHost,
+                Effect::LoadShells,
+                Effect::LoadUserState
+            ],
+            "the host announcement, the Shell read and the user-state fetch are asked for at once; the scan is not"
         );
         assert_eq!(
             state.onboarding.as_ref().map(|flow| flow.step),
@@ -7834,8 +8013,9 @@ mod tests {
             "no scan runs before the Project screen shows"
         );
 
-        // A later launch: no flow, but the user-state fetch still rides
-        // (issue #297) — the backend's map folds behind the answer.
+        // A later launch: no flow, but the host announcement and the
+        // user-state fetch still ride (issues #1695, #297) — the
+        // backend's map folds behind the answer.
         let mut state = AppState::default();
         let settings = Settings {
             onboarding_done: true,
@@ -7843,7 +8023,10 @@ mod tests {
         };
         assert!(!needs_onboarding(&settings));
         let effects = update(&mut state, Msg::SettingsLoaded(settings));
-        assert_eq!(effects, vec![Effect::LoadUserState]);
+        assert_eq!(
+            effects,
+            vec![Effect::RegisterDesktopHost, Effect::LoadUserState]
+        );
         assert_eq!(state.onboarding, None, "an old hand lands on the fleet");
         assert!(state.settings.onboarding_done);
     }
