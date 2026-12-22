@@ -158,6 +158,7 @@ pub mod tracker;
 pub mod transcript;
 pub mod trigger_engine;
 pub mod turn_activity;
+pub mod ui_state;
 pub mod usage;
 pub mod user_state;
 pub mod verify;
