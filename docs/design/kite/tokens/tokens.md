@@ -4,7 +4,7 @@ Exported from the Kite design system **Spiral** (`2d4b92d2-c3f8-4647-8317-12961a
 collection `Spiral`, mode `dark` only. 39 base variables (color, font, space, radius,
 control) plus the alpha, motion and elevation groups; 7 text styles.
 
-`design/tokens.json` is the token source of truth (ADR-0002, SPR-2586). This file mirrors it;
+`design/tokens.json` is the token source of truth (SPR-2586). This file mirrors it;
 Kite's design system mirrors both. If they diverge, `design/tokens.json` wins and the Kite
 system is corrected.
 
@@ -57,7 +57,7 @@ system is corrected.
 | font/ui | `--font-ui` | Inter |
 | font/mono | `--font-mono` | JetBrains Mono |
 
-## Spacing (6) — 4px grid
+## Spacing (7) — 4px grid
 
 | Token | CSS variable | Value |
 |---|---|---|
@@ -78,7 +78,7 @@ system is corrected.
 | radius/lg | `--radius-lg` | 12px |
 | radius/xl | `--radius-xl` | 16px |
 
-## Controls (3)
+## Controls (4)
 
 | Token | CSS variable | Value |
 |---|---|---|
