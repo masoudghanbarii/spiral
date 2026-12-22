@@ -11,7 +11,8 @@ These rules bind every implementation agent and human working on the Spiral desk
   and tiers, and `docs/design/kite/tokens/tokens.md` for tokens.
 - Kite is the editable master. **Never edit the exported files by hand.** A frame change is
   re-exported in its own PR.
-- If the spec and a ticket disagree, stop and ask; do not improvise a screen.
+- If the spec and a ticket directly contradict each other, record the evidence on the Kite
+  frame and the Jira ticket and work the next ticket; do not improvise a screen.
 
 ## Implement exactly what is drawn
 
@@ -46,8 +47,7 @@ GPUI cannot match and why.
   ≤ 0.5%, tests.
 - An independent reviewer pass is required before merge.
 - Human gates: **gallery snapshot baseline approval (SPR-2590)** and **the final egui
-  flip (SPR-2610)**. ADR-0002 was accepted on 2026-12-22; everything else proceeds
-  unattended and reports per phase.
+  flip (SPR-2610)**. Everything else proceeds unattended and reports per phase.
 
 ## Build prerequisites
 
