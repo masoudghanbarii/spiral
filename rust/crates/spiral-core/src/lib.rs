@@ -48,6 +48,7 @@ pub mod transcript;
 pub mod trigger_engine;
 pub mod verify;
 pub mod watch;
+pub mod worktree_cache;
 pub mod workspace;
 pub mod workspace_scope;
 
