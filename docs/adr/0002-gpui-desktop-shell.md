@@ -1,6 +1,6 @@
 # ADR-0002: The desktop shell moves from egui to GPUI
 
-- **Status:** Proposed — requires owner approval before implementation merges (human gate).
+- **Status:** Accepted (owner approval, 2026-12-22).
 - **Supersedes:** ADR-0001 D15 (Spiral is a desktop app, built with egui).
 - **Amends:** ADR-0001 D2 (crate list) and D13 (dependency policy).
 - **Drives:** SPR-2583, SPR-2584 (spike), SPR-2585 (rules), and the Phase 1–4 tickets.
