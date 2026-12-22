@@ -31,9 +31,11 @@ These rules bind every implementation agent and human working on the Spiral desk
 
 ## Deviations
 
-A deviation from a frame requires a comment on that Kite frame **and the owner's
-approval** before code is written. No approval means implement as drawn. "The framework
-made it hard" is not an approval.
+Choose the option closest to the frame and tokens, document it in the PR body under
+**Decisions**, and keep moving. A direct contradiction between a frame, its ticket and
+the tokens stops that ticket: record the evidence on the Kite frame and the Jira ticket,
+then work the next ticket. "The framework made it hard" is not a decision — state what
+GPUI cannot match and why.
 
 ## PR discipline
 
@@ -43,8 +45,9 @@ made it hard" is not an approval.
 - CI must be green: `fmt`, `clippy -D warnings`, token validator, hex audit, snapshot diff
   ≤ 0.5%, tests.
 - An independent reviewer pass is required before merge.
-- Human gates: **ADR approval, kit gallery baseline approval, and the final egui flip.**
-  Everything else proceeds unattended and reports per phase.
+- Human gates: **gallery snapshot baseline approval (SPR-2590)** and **the final egui
+  flip (SPR-2610)**. ADR-0002 was accepted on 2026-12-22; everything else proceeds
+  unattended and reports per phase.
 
 ## Build prerequisites
 
@@ -55,6 +58,9 @@ made it hard" is not an approval.
   (see ADR-0002: egui and GPUI pin incompatible `unicode-properties` versions).
 
 ## Crate layout (`rust/crates/spiral-gpui`)
+
+The kit, screens and gallery arrive with SPR-2589/SPR-2590. Until then the shell keeps
+its single `main.rs`; do not create empty modules ahead of the tickets that fill them.
 
 ```
 src/
