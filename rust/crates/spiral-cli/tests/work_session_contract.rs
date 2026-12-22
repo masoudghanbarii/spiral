@@ -132,7 +132,9 @@ fn request(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, ser
     if let Some(body) = body {
         write!(stream, "{body}").unwrap_or_else(|error| panic!("write body failed: {error}"));
     }
-    stream.flush().unwrap_or_else(|error| panic!("flush failed: {error}"));
+    stream
+        .flush()
+        .unwrap_or_else(|error| panic!("flush failed: {error}"));
     let mut buf = Vec::new();
     stream
         .read_to_end(&mut buf)
@@ -153,7 +155,6 @@ fn request(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, ser
     (status, body)
 }
 
-
 fn get(port: u16, path: &str) -> (u16, serde_json::Value) {
     request(port, "GET", path, None)
 }
@@ -165,7 +166,8 @@ fn get(port: u16, path: &str) -> (u16, serde_json::Value) {
 #[test]
 fn work_sessions_are_first_class_and_survive_the_worktree() {
     let home = temp_home("first-class");
-    std::fs::create_dir_all(&home).unwrap_or_else(|error| panic!("temp home create failed: {error}"));
+    std::fs::create_dir_all(&home)
+        .unwrap_or_else(|error| panic!("temp home create failed: {error}"));
     let a: Option<ItemRef> = item("owner/repo#1");
     // A worktree run, then the worktree is gone: the session is keyed by
     // the item, so it stays visible — the deletion never reached it.
@@ -193,14 +195,25 @@ fn work_sessions_are_first_class_and_survive_the_worktree() {
     // Pitfall 3: a no-isolation task — a run with no worktree context —
     // is a fully visible session.
     let b = item("owner/other#2");
-    fact(&home, "n1", "2026-12-02T00:00:00Z", b, 2, "run_started", &[]);
+    fact(
+        &home,
+        "n1",
+        "2026-12-02T00:00:00Z",
+        b,
+        2,
+        "run_started",
+        &[],
+    );
     let port = spawn(&home);
 
     let (status, body) = get(port, "/api/work-sessions");
     assert_eq!(status, 200, "the list route serves");
     let sessions = sessions_of(&body);
     assert_eq!(sessions.len(), 2, "both items are sessions");
-    let ids: Vec<&str> = sessions.iter().map(|session| field(session, "id")).collect();
+    let ids: Vec<&str> = sessions
+        .iter()
+        .map(|session| field(session, "id"))
+        .collect();
     assert!(
         ids.iter().all(|id| id.starts_with("ws-")),
         "session ids are the stable ws-… hash: {ids:?}"
@@ -261,7 +274,8 @@ fn work_sessions_are_first_class_and_survive_the_worktree() {
 #[test]
 fn repo_identity_normalization_merges_spellings() {
     let home = temp_home("normalization");
-    std::fs::create_dir_all(&home).unwrap_or_else(|error| panic!("temp home create failed: {error}"));
+    std::fs::create_dir_all(&home)
+        .unwrap_or_else(|error| panic!("temp home create failed: {error}"));
     // The same repository spelled four ways: an https clone, an ssh
     // remote, a bare local path and a plain slug — with a case wobble.
     let spellings = [
@@ -270,7 +284,8 @@ fn repo_identity_normalization_merges_spellings() {
         "/Users/someone/code/Owner/Repo",
         "OWNER/REPO",
     ];
-    let store = TraceStore::open(&home).unwrap_or_else(|error| panic!("store open failed: {error}"));
+    let store =
+        TraceStore::open(&home).unwrap_or_else(|error| panic!("store open failed: {error}"));
     for (index, _spelling) in spellings.iter().enumerate() {
         // A distinct issue per spelling, so the sessions are distinct
         // but share the repo identity.
@@ -299,8 +314,10 @@ fn repo_identity_normalization_merges_spellings() {
     assert_eq!(status, 200);
     let sessions = sessions_of(&body);
     assert_eq!(sessions.len(), 4, "four issues, four sessions");
-    let repos: std::collections::BTreeSet<&str> =
-        sessions.iter().map(|session| field(session, "repo")).collect();
+    let repos: std::collections::BTreeSet<&str> = sessions
+        .iter()
+        .map(|session| field(session, "repo"))
+        .collect();
     assert_eq!(
         repos.len(),
         1,
@@ -320,8 +337,10 @@ fn repo_identity_normalization_merges_spellings() {
 #[test]
 fn large_session_sets_group_without_loss() {
     let home = temp_home("grouping");
-    std::fs::create_dir_all(&home).unwrap_or_else(|error| panic!("temp home create failed: {error}"));
-    let store = TraceStore::open(&home).unwrap_or_else(|error| panic!("store open failed: {error}"));
+    std::fs::create_dir_all(&home)
+        .unwrap_or_else(|error| panic!("temp home create failed: {error}"));
+    let store =
+        TraceStore::open(&home).unwrap_or_else(|error| panic!("store open failed: {error}"));
     // 200 sessions across 4 repos and a mix of run outcomes.
     for repo_index in 0..4 {
         for issue in 1..=50 {
@@ -352,8 +371,8 @@ fn large_session_sets_group_without_loss() {
                 .unwrap_or_default(),
             );
             store
-            .append(&span)
-            .unwrap_or_else(|error| panic!("append failed: {error}"));
+                .append(&span)
+                .unwrap_or_else(|error| panic!("append failed: {error}"));
         }
     }
     let port = spawn(&home);
@@ -366,7 +385,10 @@ fn large_session_sets_group_without_loss() {
     let groups = body["groups"]
         .as_array()
         .unwrap_or_else(|| panic!("the answer has a groups array: {body}"));
-    let grouped: usize = groups.iter().map(|group| group_array(group, "sessions").len()).sum();
+    let grouped: usize = groups
+        .iter()
+        .map(|group| group_array(group, "sessions").len())
+        .sum();
     assert_eq!(grouped, 200, "no session is lost by the grouping");
     // The repo grouping: 4 groups of 50.
     let repos = body["repos"]

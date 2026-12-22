@@ -8694,7 +8694,8 @@ fn collect_work_sessions(
         Ok(batch) => batch.into_spans(),
         Err(_) => (Default::default(), 0),
     };
-    let sessions = spiral_core::work_session::fold_work_sessions_batch(&collect_items(&spans_by_item));
+    let sessions =
+        spiral_core::work_session::fold_work_sessions_batch(&collect_items(&spans_by_item));
     // The narrows (issue #1646): `?repo=` keeps the sessions of one
     // normalized identity (the fold's own normalization reads it), and
     // `?status=` keeps the sessions of the asked lifecycle badges.
@@ -8767,7 +8768,11 @@ fn parse_work_session_filter(query: &str) -> (Option<String>, Result<Vec<ItemSta
 /// `GET /api/work-sessions` and its `?repo=` / `?status=` narrows (issue
 /// #1646): the session-centric fleet listing — one session per issue,
 /// grouped by repo identity and lifecycle badge, newest first.
-fn api_work_sessions_list(options: &Options, credential: &RequestCredential, query: &str) -> Vec<u8> {
+fn api_work_sessions_list(
+    options: &Options,
+    credential: &RequestCredential,
+    query: &str,
+) -> Vec<u8> {
     let json = |code: u16, value: Value| {
         send(
             code,
@@ -8849,18 +8854,22 @@ fn api_work_session_detail(options: &Options, session_id: &str) -> Vec<u8> {
     let group = groups
         .iter()
         .find(|group| group.state == found.state)
-        .map(|group| json!({
-            "key": group.key,
-            "label": group.label,
-            "count": group.sessions.len(),
-        }));
+        .map(|group| {
+            json!({
+                "key": group.key,
+                "label": group.label,
+                "count": group.sessions.len(),
+            })
+        });
     let repo = repos
         .iter()
         .find(|repo| repo.key == found.repo)
-        .map(|repo| json!({
-            "key": repo.key,
-            "count": repo.sessions.len(),
-        }));
+        .map(|repo| {
+            json!({
+                "key": repo.key,
+                "count": repo.sessions.len(),
+            })
+        });
     json(
         200,
         serde_json::json!({

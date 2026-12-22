@@ -116,12 +116,7 @@ pub fn session_id(item: &ItemRef) -> String {
     // wobble in the owner never splits one issue's sessions. The repo
     // half is the item's own repo name (ItemRef.repo is the repo name,
     // never `owner/repo`), so the identity is exactly one `owner/repo`.
-    let identity = format!(
-        "{}/{}#{}",
-        item.owner.to_lowercase(),
-        item.repo,
-        item.issue
-    );
+    let identity = format!("{}/{}#{}", item.owner.to_lowercase(), item.repo, item.issue);
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in identity.as_bytes() {
         hash ^= u64::from(*byte);
@@ -167,7 +162,9 @@ pub fn normalize_repo(repo: &str) -> String {
     // segment is already the owner.
     let has_host = without_scheme.starts_with(['h', 'g', 's', 'w'])
         && !without_scheme.contains("//")
-        && without_scheme.find(':').is_some_and(|colon| !without_scheme[..colon].contains('/'));
+        && without_scheme
+            .find(':')
+            .is_some_and(|colon| !without_scheme[..colon].contains('/'));
     let path = if has_host {
         match without_scheme.find(':') {
             Some(colon) => &without_scheme[colon + 1..],
@@ -201,10 +198,7 @@ pub fn item_repo(item: &ItemRef) -> String {
 /// The repo identity of a folded item view, normalized (pitfall 4: two
 /// checkouts of one repo — one local, one remote — are one identity).
 pub fn view_repo(item: &ItemView) -> String {
-    item.item
-        .as_ref()
-        .map(item_repo)
-        .unwrap_or_default()
+    item.item.as_ref().map(item_repo).unwrap_or_default()
 }
 
 /// The run contexts of a span stream, in first-seen order: the isolation
@@ -283,10 +277,7 @@ pub fn fold_work_sessions(item: &ItemRef, spans: &[Span]) -> Vec<WorkSession> {
         run_contexts: run_contexts_of(spans),
         worktrees: worktrees_of(spans),
         item_count: 1,
-        run_spans: runs
-            .iter()
-            .map(|span| span.id.clone())
-            .collect(),
+        run_spans: runs.iter().map(|span| span.id.clone()).collect(),
         updated_at,
     }]
 }
@@ -370,10 +361,7 @@ pub struct RepoGroup {
 pub fn group_sessions_by_repo(sessions: &[WorkSession]) -> Vec<RepoGroup> {
     let mut groups: Vec<RepoGroup> = Vec::new();
     for session in sessions {
-        match groups
-            .iter_mut()
-            .find(|group| group.key == session.repo)
-        {
+        match groups.iter_mut().find(|group| group.key == session.repo) {
             Some(group) => group.sessions.push(session.clone()),
             None => groups.push(RepoGroup {
                 key: session.repo.clone(),
@@ -461,11 +449,18 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         let session = &sessions[0];
         // Pitfall 1: one session, not one per worktree.
-        assert_eq!(session.worktrees, vec!["/home/dev/o/r-wt1", "/home/dev/o/r-wt2"]);
+        assert_eq!(
+            session.worktrees,
+            vec!["/home/dev/o/r-wt1", "/home/dev/o/r-wt2"]
+        );
         // Pitfall 3: the no-isolation run is in the same session.
         assert_eq!(
             session.run_contexts,
-            vec![RunContext::Worktree, RunContext::Shared, RunContext::Isolated]
+            vec![
+                RunContext::Worktree,
+                RunContext::Shared,
+                RunContext::Isolated
+            ]
         );
         assert_eq!(session.run_spans.len(), 3);
         // Pitfall 2: the session's history is the spans — deleting a
@@ -522,7 +517,8 @@ mod tests {
     #[test]
     fn grouping_keeps_lifecycle_order_and_drops_nothing() {
         let item = item();
-        let mut sessions = fold_work_sessions(&item, &[run_span(1, Some(RunContext::Shared), None)]);
+        let mut sessions =
+            fold_work_sessions(&item, &[run_span(1, Some(RunContext::Shared), None)]);
         sessions[0].state = ItemState::Building;
         sessions.push(WorkSession {
             id: "ws-other".to_owned(),
@@ -551,7 +547,8 @@ mod tests {
         let item = item();
         let local = fold_work_sessions(&item, &[run_span(1, Some(RunContext::Worktree), None)]);
         let remote_item = ref_of("o/r#9");
-        let mut remote = fold_work_sessions(&remote_item, &[run_span(2, Some(RunContext::Shared), None)]);
+        let mut remote =
+            fold_work_sessions(&remote_item, &[run_span(2, Some(RunContext::Shared), None)]);
         // The two sessions carry the same normalized identity even though
         // their items' raw spellings differ in case.
         assert_eq!(local[0].repo, remote[0].repo);
@@ -578,7 +575,12 @@ mod tests {
         // A large session set still groups: 60 sessions across 4 states
         // keep all 60 and order the groups.
         let mut sessions: Vec<WorkSession> = Vec::new();
-        let states = [ItemState::Building, ItemState::Verifying, ItemState::Merged, ItemState::Failed];
+        let states = [
+            ItemState::Building,
+            ItemState::Verifying,
+            ItemState::Merged,
+            ItemState::Failed,
+        ];
         for index in 0..60u64 {
             let item = ref_of(&format!("o/r#{index}"));
             sessions.push(WorkSession {
@@ -594,7 +596,14 @@ mod tests {
             });
         }
         let groups = group_sessions(&sessions);
-        assert_eq!(sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>().len(), 60);
+        assert_eq!(
+            sessions
+                .iter()
+                .map(|s| s.id.clone())
+                .collect::<Vec<_>>()
+                .len(),
+            60
+        );
         let grouped: usize = groups.iter().map(|g| g.sessions.len()).sum();
         assert_eq!(grouped, sessions.len(), "every session lands in a group");
         // The groups are in SESSION_STATES order.
