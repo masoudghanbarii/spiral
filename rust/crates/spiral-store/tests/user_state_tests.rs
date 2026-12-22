@@ -138,6 +138,42 @@ fn a_stale_compare_and_swap_token_is_a_conflict_with_the_current_entry() {
 }
 
 #[test]
+fn a_same_millisecond_second_write_still_advances_the_stamp() {
+    // Two upserts landing in the same wall-clock millisecond must not
+    // leave the stored moment unchanged: the stamp is a
+    // last-modified moment, so it strictly advances (monotonic grace),
+    // which keeps every same-millisecond compare-and-swap caller
+    // deterministic instead of racing the clock.
+    let store = open("same-ms");
+    let first = store
+        .upsert("u", "app", "flag", json!("first"), None, 5_000)
+        .expect("written");
+    assert_eq!(first, UpsertOutcome::Written { ts: 5_000 });
+    // The second write arrives with the *same* millisecond as the
+    // first — and a token matching the stored moment.
+    let second = store
+        .upsert("u", "app", "flag", json!("second"), Some(5_000), 5_000)
+        .expect("written");
+    assert_eq!(
+        second,
+        UpsertOutcome::Written { ts: 5_001 },
+        "the stamp advances past a same-millisecond write",
+    );
+    // A token written against the *old* moment is now stale: the CAS
+    // semantics stay exact.
+    let stale = store
+        .upsert("u", "app", "flag", json!("third"), Some(5_000), 6_000)
+        .expect("the upsert runs");
+    assert_eq!(
+        stale,
+        UpsertOutcome::Conflict {
+            ts: 5_001,
+            value: json!("second"),
+        }
+    );
+}
+
+#[test]
 fn two_users_never_share_a_row() {
     let store = open("users");
     put(&store, "a@x.dev", "app", "flag", json!("a"));

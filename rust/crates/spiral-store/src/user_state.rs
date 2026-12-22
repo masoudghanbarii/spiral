@@ -236,6 +236,14 @@ impl UserStateStore {
     /// written and [`UpsertOutcome::Conflict`] answers with the current
     /// entry. The read-modify-write runs under the row lock, so two
     /// writers cannot interleave (the atomicity the issue asks for).
+    ///
+    /// `now` comes from the caller's wall clock, so two writes can land
+    /// in the same millisecond. The stamp is a last-modified moment, so
+    /// it must strictly advance: an incoming `now` that is not newer
+    /// than the stored one is stamped one millisecond past it (the same
+    /// monotonic grace the ci-poll clock uses). A same-millisecond
+    /// second writer then wins deterministically instead of racing the
+    /// clock.
     pub fn upsert(
         &self,
         user: &str,
@@ -279,8 +287,8 @@ impl UserStateStore {
                     }
                 }
                 entry.value = value;
-                entry.ts = now;
-                UpsertOutcome::Written { ts: now }
+                entry.ts = now.max(entry.ts.saturating_add(1));
+                UpsertOutcome::Written { ts: entry.ts }
             }
             None => {
                 // A caller whose token names a state the store never
@@ -299,13 +307,22 @@ impl UserStateStore {
                     namespace: namespace.to_string(),
                     key: key.to_string(),
                     value,
-                    ts: now,
+                    ts: now.max(
+                        doc.entries
+                            .iter()
+                            .map(|entry| entry.ts)
+                            .max()
+                            .unwrap_or(0)
+                            .saturating_add(1),
+                    ),
                 });
                 doc.entries.sort_by(|a, b| {
                     (a.namespace.as_str(), a.key.as_str())
                         .cmp(&(b.namespace.as_str(), b.key.as_str()))
                 });
-                UpsertOutcome::Written { ts: now }
+                UpsertOutcome::Written {
+                    ts: doc.entries.last().map_or(now, |entry| entry.ts),
+                }
             }
         };
         self.write_document(user, &doc)?;
