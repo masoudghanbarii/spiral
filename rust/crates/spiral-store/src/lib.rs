@@ -3,6 +3,7 @@
 //! between the pure core (which it depends on) and `spiral-exec` (which
 //! depends on it). Process spawning lives in `spiral-exec`, never here.
 
+pub mod alias_store;
 pub mod assignment_store;
 pub mod automation_store;
 pub mod catalog_store;

@@ -32,6 +32,40 @@ use spiral_core::{
 };
 use spiral_exec::github::{CommentCall, FakeGitHub, LabelCall};
 
+#[test]
+fn aliases_rename_the_rows_and_the_inspector() {
+    // Issue #1673: the table holds one alias — spiral#11 becomes
+    // "spiral core" — and the app paints it where it names the item:
+    // the central row, the inspector header. The other rows keep their
+    // references; the alias never replaces the reference in state.
+    let mut state = state_with(three_items(), Some(item("masoudghanbarii/spiral#11")));
+    let mut aliases = std::collections::BTreeMap::new();
+    aliases.insert(
+        "masoudghanbarii/spiral#11".to_string(),
+        "spiral core".to_string(),
+    );
+    state.aliases = aliases;
+
+    let harness = harness(state);
+
+    // The aliased row shows the alias, not the reference.
+    harness.get_by_label(central_row("spiral core", ItemState::Queued, 1, 0).as_str());
+
+    // The unaliased rows keep their references, verbatim.
+    harness
+        .get_by_label(central_row("masoudghanbarii/spiral#24", ItemState::Building, 1, 0).as_str());
+    harness.get_by_label(central_row("masoudghanbarii/acme#5", ItemState::Failed, 1, 0).as_str());
+
+    // The inspector header is the alias too.
+    harness.get_by_label("spiral core");
+
+    // The reference still travels in state: selection is untouched.
+    assert_eq!(
+        harness.state().selected,
+        Some(item("masoudghanbarii/spiral#11"))
+    );
+}
+
 /// The fixed `last_ts` the default test rows carry.
 const TS: &str = "2026-12-01T10:00:00Z";
 
@@ -137,6 +171,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         trigger_draft: TriggerDraft::default(),
         toast: None,
         force_start_sent: None,
+        aliases: std::collections::BTreeMap::new(),
     }
 }
 
@@ -1107,6 +1142,7 @@ fn cmd_k_opens_the_palette_over_the_window() {
         .count();
     assert_eq!(rows, 1, "the row paints once");
     harness.get_by_label("▶ Steer: comment on the selected issue");
+    harness.get_by_label("Alias: rename the selected item");
     harness.get_by_label("Hold: add the hold label");
     harness.get_by_label("Release hold: remove the hold label");
     harness.get_by_label("Retrigger: add and remove the agent-run label");
@@ -1117,7 +1153,7 @@ fn cmd_k_opens_the_palette_over_the_window() {
     harness.run();
     assert_eq!(
         harness
-            .query_all(By::new().label("▶ Hold: add the hold label"))
+            .query_all(By::new().label("▶ Alias: rename the selected item"))
             .count(),
         1,
         "ArrowDown moves the cursor to the next row"
