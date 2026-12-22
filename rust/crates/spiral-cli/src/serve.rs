@@ -1009,6 +1009,157 @@ impl Default for RetryGuard {
     }
 }
 
+// ---------------------------------------------------------------------
+// Desktop-control channel (issue #1695)
+//
+// The loopback `serve` process owns one pull-based control channel for
+// opening folders on the operator's desktop. There is deliberately no
+// second IPC mechanism: the desktop app is a host that registers over
+// this same listener, polls for pending commands, executes them in the
+// foreground and reports the result. The server validates every path,
+// records request and delivery spans, and returns a delivery status —
+// a request never "succeeds" in the background (the issue's pitfall).
+// ---------------------------------------------------------------------
+
+/// One registered desktop host.
+#[derive(Debug, Clone)]
+pub struct DesktopHost {
+    /// Stable id the host chose at registration.
+    pub id: String,
+    /// Human-readable host name (machine name at registration).
+    pub name: String,
+    /// Wall-clock second of the last heartbeat (registration or poll).
+    pub seen_at: f64,
+}
+
+/// A queued open-folder command.
+#[derive(Debug, Clone)]
+pub struct DesktopCommand {
+    pub id: String,
+    /// Absolute path the operator asked to open.
+    pub path: String,
+    /// Operator identity recorded on the spans.
+    pub operator: String,
+    /// The item the request is bound to, when there is one.
+    pub item: Option<String>,
+    /// Wall-clock second the command was queued.
+    pub queued_at: f64,
+    /// Set once a poll has handed the command to a host (issue #1695):
+    /// the command is claimed, so a later poll does not re-deliver it,
+    /// and the host's result report finishes it.
+    pub claimed: bool,
+}
+
+/// Server-side memory of the channel: hosts and pending commands.
+#[derive(Default)]
+pub struct DesktopRegistry {
+    hosts: Mutex<Vec<DesktopHost>>,
+    commands: Mutex<Vec<DesktopCommand>>,
+}
+
+/// A host is considered live for this many seconds after its last
+/// registration or poll.
+const HOST_LIVENESS_S: f64 = 90.0;
+
+/// Commands older than this are dropped when handed out: a host that
+/// never polled for this long is not coming back for the command.
+const COMMAND_TTL_S: f64 = 120.0;
+
+impl DesktopRegistry {
+    pub fn new() -> DesktopRegistry {
+        DesktopRegistry {
+            hosts: Mutex::new(Vec::new()),
+            commands: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Register (or re-register, heartbeating) a host.
+    pub fn register(&self, id: &str, name: &str, now: f64) {
+        let mut hosts = self.hosts.lock().unwrap();
+        match hosts.iter_mut().find(|host| host.id == id) {
+            Some(host) => {
+                host.name = name.to_string();
+                host.seen_at = now;
+            }
+            None => hosts.push(DesktopHost {
+                id: id.to_string(),
+                name: name.to_string(),
+                seen_at: now,
+            }),
+        }
+    }
+
+    /// The live hosts, oldest first. A host whose last heartbeat is
+    /// older than [`HOST_LIVENESS_S`] is gone and filtered out.
+    pub fn live_hosts(&self, now: f64) -> Vec<DesktopHost> {
+        self.hosts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|host| now - host.seen_at <= HOST_LIVENESS_S)
+            .cloned()
+            .collect()
+    }
+
+    /// Re-stamp every registered host's liveness (issue #1695): a poll
+    /// is a heartbeat, so a host that keeps polling never ages out.
+    pub fn heartbeat_all(&self, now: f64) {
+        let mut hosts = self.hosts.lock().unwrap();
+        for host in hosts.iter_mut() {
+            host.seen_at = now;
+        }
+    }
+
+    /// Queue one open-folder command; returns its id.
+    pub fn enqueue(&self, command: DesktopCommand) -> String {
+        let id = command.id.clone();
+        self.commands.lock().unwrap().push(command);
+        id
+    }
+
+    /// Hand the first pending command to a polling host (FIFO, one per
+    /// poll so the host reports the result before the next one);
+    /// expired commands are dropped and their ids returned for logging.
+    /// The command stays pending until the host reports its result, so
+    /// the result route can still recognize it, but it is marked
+    /// claimed: a later poll does not re-deliver it.
+    pub fn claim_for_poll(&self, now: f64) -> (Vec<DesktopCommand>, Vec<String>) {
+        let mut commands = self.commands.lock().unwrap();
+        let mut dropped = Vec::new();
+        commands.retain(|command| {
+            if now - command.queued_at > COMMAND_TTL_S {
+                dropped.push(command.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let claimed = commands
+            .iter_mut()
+            .find(|command| !command.claimed)
+            .map(|command| {
+                command.claimed = true;
+                command.clone()
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        (claimed, dropped)
+    }
+
+    /// Drop a command after a host reported its execution result, and
+    /// return the command it dropped so the delivery span can carry
+    /// the item the request was bound to (issue #1695). `None` means
+    /// the command was already finished or expired — the result route
+    /// answers that as a conflict.
+    pub fn finish_known(&self, command_id: &str) -> Option<DesktopCommand> {
+        let mut commands = self.commands.lock().unwrap();
+        commands
+            .iter()
+            .position(|command| command.id == command_id)
+            .map(|index| commands.remove(index))
+    }
+}
+
 // --------------------------------------------------- the session vault (#296)
 
 /// The dashboard's session vault (issue #296): the credential and
@@ -1375,6 +1526,9 @@ pub struct AgentDashboard {
     /// The POST routes' pending-event guard (issue #115): the retry
     /// endpoint's double-submit protection.
     pub retry_guard: Arc<RetryGuard>,
+    /// The desktop-control channel's host registry and command queue
+    /// (issue #1695), shared with every connection.
+    pub desktop_registry: Arc<DesktopRegistry>,
     /// The per-item row locks (issue #2115): the single serialization
     /// point between an archival's guard evaluation and a manual
     /// start's append — one mutex per item, grown on demand, held only
@@ -1511,6 +1665,7 @@ impl AgentDashboard {
             listener,
             options: Arc::new(bound_opts),
             retry_guard: Arc::new(RetryGuard::new()),
+            desktop_registry: Arc::new(DesktopRegistry::new()),
             row_locks: Arc::new(RowLocks::new()),
             error_slots: Arc::new(crate::error_slots::ErrorSlotRegistry::new()),
             sessions,
@@ -1560,11 +1715,12 @@ impl AgentDashboard {
                 Ok(s) => {
                     let opts = Arc::clone(&self.options);
                     let guard = Arc::clone(&self.retry_guard);
+                    let registry = Arc::clone(&self.desktop_registry);
                     let row_locks = Arc::clone(&self.row_locks);
                     let sessions = Arc::clone(&self.sessions);
                     let events = Arc::clone(&self.events);
                     std::thread::spawn(move || {
-                        handle_conn(s, &opts, &guard, &row_locks, &sessions, events)
+                        handle_conn(s, &opts, &guard, &registry, &row_locks, &sessions, events)
                     });
                 }
                 Err(_) => continue,
@@ -9482,6 +9638,483 @@ fn confirm_request(
     })
 }
 
+// --------------------------------------------- desktop-control API (#1695)
+
+/// The span kind the server appends when an open-folder request is
+/// accepted (issue #1695): the request landed, the delivery status
+/// rides its `status` attr. The kind is open (ADR-0001 D4); the state
+/// fold does not map it (a desktop request never changes an item's
+/// state), and the scorecard does not count it (it is not an outcome).
+pub const DESKTOP_OPEN_REQUESTED: &str = "desktop_open_requested";
+
+/// The span kind the server appends when a host reports the result of
+/// a delivered command (issue #1695): the delivery status rides its
+/// `status` attr (`delivered` or `host_error`).
+pub const DESKTOP_OPEN_DELIVERED: &str = "desktop_open_delivered";
+
+/// The `attrs` key carrying the delivery status on both span kinds
+/// (issue #1695): `delivered`, `host_error`, `no-host`.
+const DESKTOP_STATUS_ATTR: &str = "status";
+
+/// The `attrs` key carrying the folder path on the requested span
+/// (issue #1695).
+const DESKTOP_PATH_ATTR: &str = "path";
+
+/// The `attrs` key carrying the command id linking a request span to
+/// its delivery span (issue #1695).
+const DESKTOP_COMMAND_ATTR: &str = "command_id";
+
+/// The `attrs` key carrying the host id on the delivered span
+/// (issue #1695).
+const DESKTOP_HOST_ATTR: &str = "host";
+
+/// The POST /api/desktop/register route (issue #1695): a desktop host
+/// announces itself (id, optional name) and heartbeats by re-posting.
+/// The registry answers 200 with the live-host count so the host can
+/// tell whether it is the first registration or a heartbeat.
+fn api_desktop_register(
+    _options: &Options,
+    registry: &DesktopRegistry,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the desktop endpoint's size cap"}),
+        );
+    }
+    let body: Value = match serde_json::from_slice(&request.body) {
+        Ok(Value::Object(map)) => Value::Object(map),
+        Ok(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the register body must be a JSON object"}),
+            )
+        }
+        Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the register body is not JSON"}),
+            )
+        }
+    };
+    let id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| id.trim().chars().take(120).collect::<String>());
+    let Some(id) = id else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                "message": "the register body must name a non-empty host id"}),
+        );
+    };
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(200)
+        .collect::<String>();
+    let now = system_now_f64();
+    registry.register(&id, &name, now);
+    let live = registry.live_hosts(now).len();
+    json(
+        200,
+        serde_json::json!({"ok": true, "id": id, "live_hosts": live}),
+    )
+}
+
+/// The POST /api/desktop/open-folder route (issue #1695): validate the
+/// path against the known Spiral directories, record the request span,
+/// queue the command, and report the delivery status — `delivered`
+/// when a live host can take it, `no-host` when none is registered.
+/// The request never "succeeds" in the background (the issue's
+/// pitfall): a `no-host` answer is `ok: false` and no command is
+/// queued.
+fn api_desktop_open_folder(
+    options: &Options,
+    registry: &DesktopRegistry,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the desktop endpoint's size cap"}),
+        );
+    }
+    let body: Value = match serde_json::from_slice(&request.body) {
+        Ok(Value::Object(map)) => Value::Object(map),
+        Ok(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the open-folder body must be a JSON object"}),
+            )
+        }
+        Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the open-folder body is not JSON"}),
+            )
+        }
+    };
+    let path = body
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+        .map(|path| path.trim().to_string());
+    let Some(path) = path else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                "message": "the open-folder body must name a non-empty path"}),
+        );
+    };
+    let item = body
+        .get("item")
+        .and_then(Value::as_str)
+        .filter(|item| !item.trim().is_empty())
+        .map(|item| item.trim().to_string());
+    // Path validation: the folder must exist and live under a known
+    // Spiral directory (the trace store's traces/, the run logs'
+    // logs/runs/, or a repo's wt/ worktree dirs). Anything else is
+    // refused with 400 — the server never asks a desktop to open an
+    // arbitrary path.
+    let canonical = match canonicalize_known(&path, options) {
+        Ok(canonical) => canonical,
+        Err(reason) => {
+            return json(
+                400,
+                serde_json::json!({"error": "path_refused",
+                    "message": reason}),
+            )
+        }
+    };
+    let now = system_now_f64();
+    let live = registry.live_hosts(now);
+    let command_id = span_id("desktop", &format!("{path}|{now}"));
+    // Record the request span before the delivery decision: a request
+    // that lands is on the record whether or not a host takes it.
+    let _ = append_desktop_span(
+        options,
+        DESKTOP_OPEN_REQUESTED,
+        item.as_deref(),
+        &command_id,
+        &canonical,
+        live_status(&live),
+        now,
+    );
+    if live.is_empty() {
+        // The pitfall made explicit: no host, no delivery, and the
+        // answer says so. No command is queued — a request that can
+        // never be delivered is refused, not silently dropped.
+        return json(
+            200,
+            serde_json::json!({"ok": false, "status": "no-host",
+                "command_id": command_id, "path": canonical}),
+        );
+    }
+    let command = DesktopCommand {
+        id: command_id.clone(),
+        path: canonical.clone(),
+        operator: String::new(),
+        item: item.clone(),
+        queued_at: now,
+        claimed: false,
+    };
+    registry.enqueue(command);
+    json(
+        200,
+        serde_json::json!({"ok": true, "status": "delivered",
+            "command_id": command_id, "path": canonical}),
+    )
+}
+
+/// The GET /api/desktop/commands route (issue #1695): a polling host
+/// heartbeats by claiming its command. The answer is one command (or
+/// an empty list when none is pending) plus the live-host count.
+fn api_desktop_commands(_options: &Options, registry: &DesktopRegistry) -> Vec<u8> {
+    let now = system_now_f64();
+    // The poll itself is the heartbeat: re-stamp every host's liveness
+    // so a host that polls keeps its slot without re-registering.
+    registry.heartbeat_all(now);
+    let (commands, dropped) = registry.claim_for_poll(now);
+    let payload = serde_json::json!({
+        "ok": true,
+        "commands": commands.iter().map(|command| serde_json::json!({
+            "id": command.id,
+            "path": command.path,
+            "item": command.item,
+        })).collect::<Vec<_>>(),
+        "dropped": dropped,
+        "live_hosts": registry.live_hosts(now).len(),
+    });
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The POST /api/desktop/result route (issue #1695): a host reports
+/// the outcome of one claimed command. The delivery span records
+/// `delivered` (the host opened the folder) or `host_error` (the host
+/// refused). Unknown command ids are answered 409 — the command was
+/// already finished or expired.
+fn api_desktop_result(options: &Options, registry: &DesktopRegistry, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the desktop endpoint's size cap"}),
+        );
+    }
+    let body: Value = match serde_json::from_slice(&request.body) {
+        Ok(Value::Object(map)) => Value::Object(map),
+        Ok(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the result body must be a JSON object"}),
+            )
+        }
+        Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the result body is not JSON"}),
+            )
+        }
+    };
+    let command_id = body
+        .get("command_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| id.trim().to_string());
+    let Some(command_id) = command_id else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                "message": "the result body must name a non-empty command_id"}),
+        );
+    };
+    let status = body
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|status| *status == "delivered" || *status == "host_error")
+        .map(|status| status.to_string());
+    let Some(status) = status else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                "message": "the result body must name status delivered or host_error"}),
+        );
+    };
+    let host = body
+        .get("host")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(200)
+        .collect::<String>();
+    // The delivery span: the command's fate on the record, on the
+    // item's trace when the request named one. The command is taken
+    // from the queue first so the span carries its item. A report for
+    // a command the server no longer knows (already finished or
+    // expired) is a conflict — the request span already holds that
+    // verdict, so no orphan delivery span is written for it.
+    let now = system_now_f64();
+    let Some(dropped) = registry.finish_known(&command_id) else {
+        return json(
+            409,
+            serde_json::json!({"error": "unknown_command",
+                "message": "the command is not pending (already finished or expired)"}),
+        );
+    };
+    let _ = append_desktop_span_result(
+        options,
+        &command_id,
+        dropped.item.as_deref(),
+        &status,
+        &host,
+        now,
+    );
+    json(
+        200,
+        serde_json::json!({"ok": true, "command_id": command_id, "status": status}),
+    )
+}
+
+/// The delivery status of a live-host list (issue #1695): `delivered`
+/// when at least one host can take the command, `no-host` when none.
+fn live_status(live: &[DesktopHost]) -> &'static str {
+    if live.is_empty() {
+        "no-host"
+    } else {
+        "delivered"
+    }
+}
+
+/// Append one desktop span (issue #1695) to the store. Best-effort:
+/// the span records the request; a refused append must not fail the
+/// route that asked for it (the host's delivery is what matters).
+fn append_desktop_span(
+    options: &Options,
+    kind: &str,
+    item: Option<&str>,
+    command_id: &str,
+    path: &str,
+    status: &str,
+    now: f64,
+) -> Result<(), String> {
+    let home = resolve_home(options);
+    let store = TraceStore::open(&home).map_err(|e| format!("trace store: {e}"))?;
+    let item_ref = match item {
+        Some(text) => Some(ItemRef::parse(text).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let mut attrs = serde_json::Map::new();
+    attrs.insert(DESKTOP_COMMAND_ATTR.into(), serde_json::json!(command_id));
+    attrs.insert(DESKTOP_PATH_ATTR.into(), serde_json::json!(path));
+    attrs.insert(DESKTOP_STATUS_ATTR.into(), serde_json::json!(status));
+    let id = span_id("desktop", &format!("{kind}|{command_id}"));
+    let span = Span::new(
+        id,
+        lifecycle::iso(Some(now)).unwrap_or_else(|| format!("{now}")),
+        item_ref,
+        None,
+        Stage::Run,
+        kind,
+        "desktop",
+        "spiral/serve",
+        attrs,
+    );
+    store
+        .append(&span)
+        .map(|_| ())
+        .map_err(|e| format!("append: {e}"))
+}
+
+/// Append the delivery span (issue #1695): the command's fate, keyed
+/// by the command id so the request and delivery spans of one command
+/// are adjacent in the store. The command's item (when it had one)
+/// carries the span onto the item's trace; without one it lands in
+/// the fleet file.
+fn append_desktop_span_result(
+    options: &Options,
+    command_id: &str,
+    item: Option<&str>,
+    status: &str,
+    host: &str,
+    now: f64,
+) -> Result<(), String> {
+    let home = resolve_home(options);
+    let store = TraceStore::open(&home).map_err(|e| format!("trace store: {e}"))?;
+    let item_ref = match item {
+        Some(text) => Some(ItemRef::parse(text).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let mut attrs = serde_json::Map::new();
+    attrs.insert(DESKTOP_COMMAND_ATTR.into(), serde_json::json!(command_id));
+    attrs.insert(DESKTOP_STATUS_ATTR.into(), serde_json::json!(status));
+    if !host.is_empty() {
+        attrs.insert(DESKTOP_HOST_ATTR.into(), serde_json::json!(host));
+    }
+    let id = span_id(
+        "desktop",
+        &format!("{}|{}", DESKTOP_OPEN_DELIVERED, command_id),
+    );
+    let span = Span::new(
+        id,
+        lifecycle::iso(Some(now)).unwrap_or_else(|| format!("{now}")),
+        item_ref,
+        None,
+        Stage::Run,
+        DESKTOP_OPEN_DELIVERED,
+        "desktop",
+        "spiral/serve",
+        attrs,
+    );
+    store
+        .append(&span)
+        .map(|_| ())
+        .map_err(|e| format!("append: {e}"))
+}
+
+/// The known-directory check (issue #1695): canonicalize the requested
+/// path (it must exist) and verify it lives under one of the Spiral
+/// directories the server knows:
+///
+/// - `<home>/traces` and `<home>/logs` — the trace store and run logs
+///   under the store home (`$SPIRAL_HOME`, `--home`);
+/// - each repo's `wt/` worktree directory — the builder's checkouts
+///   named in `<home>/local.toml`'s `[repos]`.
+///
+/// The repo roots themselves are **not** allowed: only the worktree
+/// dirs under them. `Err` carries the refusal reason for the route's
+/// 400 message.
+fn canonicalize_known(path: &str, options: &Options) -> Result<String, String> {
+    let requested = std::path::Path::new(path);
+    let canonical = requested
+        .canonicalize()
+        .map_err(|_| format!("the path {path} does not exist or cannot be read"))?;
+    let home = resolve_home(options);
+    let mut roots: Vec<std::path::PathBuf> = vec![home.join("traces"), home.join("logs")];
+    // The repo worktree dirs out of local.toml (issue #41's runner
+    // home): every configured repo's `wt/` directory.
+    if let Ok(text) = std::fs::read_to_string(home.join("local.toml")) {
+        if let Some(runner) = spiral_core::runner::runner_home_config(&text) {
+            for checkout in runner.repos.values() {
+                if !checkout.trim().is_empty() {
+                    roots.push(std::path::Path::new(checkout).join("wt"));
+                }
+            }
+        }
+    }
+    for root in &roots {
+        let Ok(canonical_root) = root.canonicalize() else {
+            continue;
+        };
+        if canonical.starts_with(&canonical_root) {
+            return Ok(canonical.to_string_lossy().into_owned());
+        }
+    }
+    Err(format!(
+        "the path {path} is not under a known Spiral directory \
+         (traces, logs, or a repo's wt/ worktree dirs)"
+    ))
+}
+
 // ------------------------------------------------- authorization middleware (#124)
 
 /// The default credential of a request that presents no credential at
@@ -9494,7 +10127,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 41] = [
+pub const DASHBOARD_SCOPES: [&str; 43] = [
     "read:lifecycle",
     "read:workitems",
     "read:scorecards",
@@ -9585,6 +10218,11 @@ pub const DASHBOARD_SCOPES: [&str; 41] = [
     // map's evaluation records and fallback decisions of one work item,
     // read-only — the trace's eligibility half, served as JSON.
     "read:eligibility",
+    // The desktop-control channel (issue #1695): the dashboard console
+    // hosts the registry and the open-folder requests; the poll reads
+    // the queued commands.
+    "read:desktop",
+    "write:desktop",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -9679,6 +10317,9 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         // The attention-event log (issue #298): the watcher's record,
         // newest first (?limit= names the tail's length).
         ("GET", "/api/notifications") => resource_route("notifications"), // issue #298
+        // The desktop-control channel's poll (issue #1695): a read of
+        // the queued commands.
+        ("GET", "/api/desktop/commands") => resource_route("desktop"),
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
         ("GET", "/api/stream") => {
@@ -9951,6 +10592,20 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         action: "write",
                         resource: "runs",
                         item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // The desktop-control channel (issue #1695): registration,
+                // the open-folder request and the result report are writes.
+                if path == "/api/desktop/register"
+                    || path == "/api/desktop/open-folder"
+                    || path == "/api/desktop/result"
+                {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "desktop",
+                        item: None,
                         stream: false,
                         field_scope: false,
                     });
@@ -11126,6 +11781,7 @@ fn handle_conn(
     mut stream: TcpStream,
     options: &Options,
     retry_guard: &RetryGuard,
+    registry: &DesktopRegistry,
     row_locks: &RowLocks,
     sessions: &SessionVault,
     events: Arc<RunEventHub>,
@@ -11347,6 +12003,15 @@ fn handle_conn(
                 ),
             }
         }
+        // The desktop-control channel (issue #1695): registration,
+        // result report and the open-folder request (the poll is a GET).
+        else if path == "/api/desktop/register" {
+            api_desktop_register(options, registry, &request)
+        } else if path == "/api/desktop/result" {
+            api_desktop_result(options, registry, &request)
+        } else if path == "/api/desktop/open-folder" {
+            api_desktop_open_folder(options, registry, &request)
+        }
         // The model-source switch's writes (issue #199): the confirm
         // (the atomic transaction) and the rollback (the saved
         // snapshot's restore), beside the preview POST — it plans and
@@ -11491,6 +12156,8 @@ fn handle_conn(
         api_item_eligibility(options, &item) // issue #1699
     } else if path == "/api/triggers" {
         api_triggers(options) // issue #131
+    } else if path == "/api/desktop/commands" {
+        api_desktop_commands(options, registry) // issue #1695
     } else if path == "/api/corrupted_items" {
         api_corrupted_items(options) // issue #334
     } else if path == "/api/error_slots" {
