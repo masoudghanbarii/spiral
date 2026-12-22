@@ -1025,23 +1025,33 @@ reviewers = []
 
 
 
+
+# issue #1668: the ratchet moves for the bounded UI state architecture
+# (docs/features/1668-bounded-ui-state.md): the two `#[allow(dead_code)]`
+# attributes are the regression-test fixtures that prove the frame-scope
+# borrow contract (the fields exist only to be observed by tests, and
+# removing them would remove the proof); the panicking calls are
+# `ItemRef::parse(...).unwrap()` fixture builders and test verdicts in
+# the ui_state tests — every one is a test path, none is a production
+# path. Captured with `verify quality capture --root .. --allow-raise`;
+# every other limit is untouched.
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 65
-since = "2026-12-22T15:30:22Z"
+limit = 67
+since = "2026-12-22T15:45:52Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6138
-since = "2026-12-22T15:30:22Z"
+limit = 6150
+since = "2026-12-22T15:45:52Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-22T15:30:22Z"
+since = "2026-12-22T15:45:52Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 16
-since = "2026-12-22T15:30:22Z"
+since = "2026-12-22T15:45:52Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
