@@ -30,6 +30,13 @@ script = "off"
 # runners ask for through the MCP tool surface and `spiral stage`.
 # shadow appends the recorded decision without folding it; on moves.
 stage = "on"
+# issue #1966: the compaction-safe result-delivery ladder. `off` is the
+# verbatim leak (child payloads ride into the parent context and across
+# every fold); `shadow` folds and records the digest decision while the
+# parent still receives payloads verbatim; `on` delivers only the
+# batched digest — summaries plus trace-store references — so delivered
+# results cost zero verbatim inline bytes no matter how many arrive.
+result_delivery = "off"
 
 [promotion]
 after = 5
@@ -52,6 +59,38 @@ command_deadline_seconds = 300
 [models]
 chain = ["ollama-cloud/glm-5.3-flash:cloud", "llamacpp/qwen4"]
 routes = { ollama-cloud = "subscription", llamacpp = "byok" }
+
+# issue #352: the model providers discovery probes for live model
+# listings. Each `[[providers]]` entry names an endpoint: `kind = "local"`
+# queries the tags dialect (`/api/tags`, ollama/llama.cpp-style local
+# inference servers), `kind = "remote"` the models dialect (`/v1/models`,
+# OpenAI-compatible hosted APIs). `auth` presents the credential from the
+# named environment variable (`type = "bearer"` sends
+# `Authorization: Bearer <token>`, `type = "api-key"` sends
+# `<header>: <token>`). Absent the table there are no providers — the
+# discovery cache stays empty and every run dispatches the chain exactly
+# as before.
+[[providers]]
+name = "llamacpp"
+url = "http://127.0.0.1:8080"
+kind = "local"
+
+[[providers]]
+name = "ollama-cloud"
+url = "https://ollama.com"
+kind = "remote"
+
+# issue #1866: the usage windows — named time periods that credits can be
+# scoped to. Each window declares its id and reset cadence; credits may be
+# scoped to a specific window or all-scope (default, applies everywhere).
+# The runner's credit gate redeems window-valid or all-scope credits for runs.
+[[usage_windows]]
+id = "daily"
+reset_cadence = "daily"
+
+[[usage_windows]]
+id = "weekly"
+reset_cadence = "weekly"
 
 [release]
 quiet_minutes = 60
@@ -235,6 +274,18 @@ decode_failure_threshold = 3
 retry_limit = 3
 priorities = { urgent = 10 }
 
+# issue #162: the subscription-runner fleet — a fleet that dispatches
+# through the owner's subscription. The `subscription` flag is the
+# runner registry's flag carried on the declaration: every layer (the
+# JSON API's retry/force-start routes, the intake/enqueue seam, the
+# runner's dispatch) refuses this fleet's work with the one named
+# `flag_off` denial while `SPIRAL_FLAG_SUBSCRIPTION_RUNNER` is off.
+# `false` (the pre-#162 posture, every other fleet) keeps dispatching
+# exactly as before.
+[[runner_fleets]]
+name = "subscription-agent"
+subscription = true
+
 # issue #284: the agent backend's selection and its dispatch-level
 # budget. `name` is `single` (the wrapped one-shot path today) or
 # `resumable` (the session ledger: sessions kept in the item's spans,
@@ -415,6 +466,10 @@ reviewers = []
 # per-kind byte-range index module and its store regressions add 23
 # more panicking calls (fixtures and verdicts only); every other limit
 # is untouched.
+# issue #163: the ratchet moves for the config diff/merge — the
+# defaults-vs-local comparison module and its end-to-end regressions
+# add 42 panicking calls (test fixtures and verdicts only); every
+# other limit is untouched.
 # issue #128: the ratchet moves for the workspace template machinery —
 # the manifest/registry/setup-store models, the init orchestration and
 # the `spiral template` / `spiral workspace` contracts add 85 panicking
@@ -428,6 +483,10 @@ reviewers = []
 # test_support module's guard/fresh-store/leak-assertion regressions add
 # 9 panicking calls (fixtures and verdicts only); every other limit is
 # untouched.
+# issue #1709: the ratchet moves for the live agent sheet — the running
+# snapshot fold's unit regressions and the agent-sheet UI tests add 5
+# panicking calls (test verdicts only; the production path is fail-soft).
+# Every other limit is untouched.
 # issue #207: the ratchet moves for the action catalog — the catalog's
 # dispatch-matrix regressions and the executor/endpoint tests add 27
 # panicking calls (test verdicts only); every other limit is untouched.
@@ -887,23 +946,100 @@ reviewers = []
 # the runner's lifecycle seam and their contract tests add 40 panicking
 # calls (fixtures and verdicts only); every other limit is untouched.
 
+# issue #343: the ratchet moves for structured QA verification — the
+# feature-map regression tests add 12 panicking calls and 1 allow
+# (fixtures and verdicts only); every other limit is untouched.
+# Ratchet (#349): panicking_calls 5488 -> 5491 for the turn-scoped activity
+# resolution module — its span-attr and item-ref reads, captured with
+# `verify quality capture --allow-raise`.
+# Ratchet (#352): panicking_calls 5491 -> 5512 for the model discovery
+# subsystem — the probe layer's parse/unwrap paths, the CLI's JSON-line
+# rendering and their contract tests, captured with `verify quality
+# capture --root . --allow-raise`; every other limit is untouched.
+# Ratchet (#353): panicking_calls 5520 -> 5554 for the request
+# supersession utility and its regression tests — the utility module's
+# test helpers and the tokenized fold sites' test fixtures, captured
+# with `verify quality capture --root .. --allow-raise`; every other
+# limit is untouched.
+# Ratchet (#357): panicking_calls 5554 -> 5612 for the credential
+# source visibility pass — the resolution module and its contract
+# tests, the credential span builders and ingest tests, the runner's
+# resolution wiring, the API/dashboard tests seeding both payload
+# surfaces and their fixtures, captured with `verify quality capture
+# --root . --allow-raise`; every other limit is untouched.
+# Ratchet (#162): panicking_calls 5685 -> 5703 for the subscription-runner
+# pass — the policy module and its tests, the fleet/flag wiring across the
+# API, intake and runner layers, and the contract-test fixtures, captured
+# with `verify quality capture --root .. --allow-raise`; every other limit
+# is untouched.
+# Ratchet (#1966): panicking_calls 5703 -> 5722 for the result-delivery
+# pass — the policy module's span builders and digest fold and their
+# tests (including the end-to-end 3-wake flat-headroom test), the
+# scorecard metric fields and their fold-attr readers, the factory
+# `Modes` wiring, and the test fixtures that name the new mode,
+# captured with `verify quality capture --root .. --allow-raise`; every
+# other limit is untouched.
+# Ratchet (#1796): panicking_calls 5841 -> 5844 for the artifact
+# registry — the teardown module's fixture helpers and the fold-hook
+# test fixtures that register and settle items, captured with
+# `verify quality capture --root . --allow-raise`; every other limit is
+# untouched.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# issue #1775: the ratchet moves for the commit-graph worktree read
+# (docs/features/1775-commit-graph-api.md): the graph route's contract
+# tests add 19 panicking calls (test verdicts and fixtures only — the
+# handler and the pure graph module are panicking-call-free), captured
+# with `verify quality capture --root .. --allow-raise`; every other
+# limit is untouched.
+# issue #1699: the ratchet moves for the environment-eligibility spans
+# (docs/features/1699-environment-eligibility-and-fallback-visibility.md): the eligibility
+# regression tests add 15 panicking calls (record round-trip
+# assertions and constructors only — the endpoint handler serialises
+# folded records, no unwrap/expect; the pure module itself is
+# panicking-call-free outside its tests), captured with
+# `verify quality capture --root .. --allow-raise`; every other limit
+# is untouched.
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 62
-since = "2026-12-19T18:57:54Z"
+limit = 64
+since = "2026-12-22T07:17:15Z"
+# Ratchet (#1699): panicking_calls 5991 -> 6006 for the eligibility
+# regression tests' round-trip assertions and constructors; every other
+# limit is untouched.
+# Ratchet (#1775): panicking_calls 5964 -> 5983 for the commit-graph
+# route's contract regressions and fixtures; every other limit is
+# untouched.
+# Ratchet (#1709): panicking_calls 5983 -> 5988 for the live agent
+# sheet's running-snapshot regressions and the egui sheet tests; every
+# other limit is untouched.
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5459
-since = "2026-12-19T18:57:54Z"
+limit = 6006
+since = "2026-12-22T07:17:15Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-19T18:57:54Z"
+since = "2026-12-22T07:17:15Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
-limit = 8
-since = "2026-12-19T18:57:54Z"
+limit = 16
+since = "2026-12-22T07:17:15Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

@@ -5,3 +5,149 @@
   --spiral-warn: #d29922;
   --spiral-bad: #f85149;
 }
+
+/* Proposed GitHub + Jira flow diagrams on /jira/. */
+.jira-flow {
+  margin: 2rem 0;
+  overflow-x: auto;
+}
+
+.jira-flow figcaption {
+  margin-top: 0.6rem;
+  color: var(--sl-color-gray-3);
+  font-size: var(--sl-text-sm, 0.875rem);
+  text-align: center;
+}
+
+.jf-svg {
+  display: block;
+  width: 100%;
+  min-width: 720px;
+  height: auto;
+  font-family: inherit;
+}
+
+.jf-svg .jf-card {
+  fill: var(--sl-color-bg);
+  stroke: var(--sl-color-hairline);
+  stroke-width: 1.5;
+}
+
+.jf-svg .jf-card-public {
+  stroke: var(--spiral-ok);
+}
+
+.jf-svg .jf-card-private {
+  stroke: var(--spiral-warn);
+}
+
+.jf-svg .jf-card-bad {
+  stroke: var(--spiral-bad);
+}
+
+.jf-svg .jf-title {
+  fill: var(--sl-color-white);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.jf-svg .jf-sub {
+  fill: var(--sl-color-gray-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.jf-svg .jf-sub-public {
+  fill: var(--spiral-ok);
+}
+
+.jf-svg .jf-sub-private {
+  fill: var(--spiral-warn);
+}
+
+.jf-svg .jf-text {
+  fill: var(--sl-color-text);
+  font-size: 14px;
+}
+
+.jf-svg .jf-muted {
+  fill: var(--sl-color-gray-3);
+  font-size: 13px;
+}
+
+.jf-svg .jf-line {
+  stroke: var(--sl-color-hairline);
+  stroke-width: 1;
+}
+
+.jf-svg .jf-arrow,
+.jf-svg .jf-arrow2 {
+  fill: none;
+  stroke: var(--sl-color-gray-3);
+  stroke-width: 2;
+}
+
+.jf-svg .jf-arrow {
+  marker-end: url(#jf-a-gray);
+}
+
+.jf-svg .jf-arrow-both {
+  marker-start: url(#jf-a-gray);
+  marker-end: url(#jf-a-gray);
+}
+
+.jf-svg .jf-link-accent {
+  fill: none;
+  stroke: var(--spiral-accent);
+  stroke-width: 2;
+  marker-end: url(#jf-a-accent);
+}
+
+.jf-svg .jf-arrow2 {
+  marker-end: url(#jf-b-gray);
+}
+
+.jf-svg .jf-arrow2-both {
+  fill: none;
+  stroke: var(--sl-color-gray-3);
+  stroke-width: 2;
+  marker-start: url(#jf-b-gray);
+  marker-end: url(#jf-b-gray);
+}
+
+.jf-svg .jf-arrow2-accent {
+  fill: none;
+  stroke: var(--spiral-accent);
+  stroke-width: 2;
+  marker-end: url(#jf-b-accent);
+}
+
+.jf-svg .jf-link-bad {
+  fill: none;
+  stroke: var(--spiral-bad);
+  stroke-width: 2;
+  marker-end: url(#jf-b-bad);
+}
+
+.jf-svg .jf-arrowhead {
+  fill: var(--sl-color-gray-3);
+}
+
+.jf-svg .jf-arrowhead-accent {
+  fill: var(--spiral-accent);
+}
+
+.jf-svg .jf-arrowhead-bad {
+  fill: var(--spiral-bad);
+}
+
+.jf-svg .jf-badge {
+  fill: var(--spiral-accent);
+}
+
+.jf-svg .jf-badge-text {
+  fill: #081120;
+  font-size: 12px;
+  font-weight: 700;
+}

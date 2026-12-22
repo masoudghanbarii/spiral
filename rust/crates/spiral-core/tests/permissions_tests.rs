@@ -448,6 +448,8 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
     spiral_core::factory::Factory {
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
+        providers: Vec::new(),
+        usage_windows: Vec::new(),
         merge_policy: Default::default(),
         pipeline: Default::default(),
         switch: Default::default(),
@@ -475,6 +477,8 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
             improve: Mode::Shadow,
             intake: Mode::On,
             stage: Mode::On,
+            result_delivery: Mode::Off,
+            agent_archive: Mode::Off,
         },
         promotion: Promotion { after: 5 },
         budgets: Budgets {
@@ -486,6 +490,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
             runs_per_hour: 10,
             cooldown_seconds: 420,
             max_pending: 12,
+            max_artifact_inflated_bytes: 1_073_741_824,
         },
         models: Models {
             chain: vec!["claude/six".to_string()],

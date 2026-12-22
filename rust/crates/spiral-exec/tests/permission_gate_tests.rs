@@ -109,6 +109,9 @@ fn config_with_manifest(manifest_toml: &str) -> RunnerConfig {
         delivery: Default::default(),
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 
@@ -257,8 +260,15 @@ fn a_denied_run_attempts_nothing_and_names_the_path_to_enable() {
     assert!(fail.body.contains("permissions.workflow-edit.opt_in"));
     // The trail: the run's own record exists and is attributable —
     // the gate verdict rides the item's trace, the finish is failed.
-    assert_eq!(item_kinds(&store), ["run_started", "permission_denied"]);
-    let denied = &store.read_item(&item()).spans[1];
+    assert_eq!(
+        item_kinds(&store),
+        ["run_started", "credential_resolved", "permission_denied"]
+    );
+    let spans = store.read_item(&item()).spans;
+    let denied = spans
+        .iter()
+        .find(|span| span.kind == "permission_denied")
+        .expect("the gate verdict span");
     assert_eq!(
         attr(denied, "capability"),
         &serde_json::json!("workflow-edit")
@@ -427,6 +437,7 @@ fn a_factory_with_no_manifest_runs_exactly_as_before() {
         kinds,
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit"

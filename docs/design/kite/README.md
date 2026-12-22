@@ -4,7 +4,7 @@ Source of truth: Kite file **"Spiral — Warp parity desktop UI"** (https://kite
 These files are a read-only export for implementation agents. Kite stays the editable master;
 a frame change is re-exported in a dedicated PR. Do not edit these files by hand.
 
-Each file in `frames/` is the complete HTML of one frame as drawn (inline styles, `data-id` node ids).
+Each file in `frames/` is one frame's complete markup as drawn: a `div` fragment with inline styles and `data-id` node ids (not a standalone document).
 Tokens are in [`tokens/tokens.md`](tokens/tokens.md); machine-readable mapping in [`manifest.json`](manifest.json).
 
 ## Tiers

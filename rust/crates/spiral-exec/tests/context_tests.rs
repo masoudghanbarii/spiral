@@ -126,6 +126,9 @@ fn config(chain: &[&str]) -> RunnerConfig {
         delivery: Default::default(),
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 
@@ -258,14 +261,15 @@ fn the_agent_receives_the_envelope_file_and_the_dispatch_is_recorded() {
     assert_eq!(attr(assembled, "schema"), &serde_json::json!(1));
     assert!(attr(assembled, "fields").as_str().unwrap().contains("item"));
     assert_eq!(assembled.run, Some(7));
-    // The kinds: the dispatch's record between the run start and exit,
-    // and the skill router's decision beside it (issue #153). The
-    // registry is empty here, so the decision is `none` — recorded,
-    // still no skill rides the envelope.
+    // The kinds: the run start, its credential resolution (issue #357),
+    // the dispatch's record, and the skill router's decision beside it
+    // (issue #153). The registry is empty here, so the decision is
+    // `none` — recorded, still no skill rides the envelope.
     assert_eq!(
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit"
@@ -356,12 +360,14 @@ fn the_envelope_reflects_the_current_attempt_on_a_retry() {
     );
     assert!(history.contains(&"agent_exit"));
     assert!(history.contains(&"model_retry"));
-    // The trail: two dispatches, one per attempt, each with its skill
-    // decision beside it (issue #153).
+    // The trail: the run start and its credential resolution, then two
+    // dispatches, one per attempt, each with its skill decision beside
+    // it (issue #153).
     assert_eq!(
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit",

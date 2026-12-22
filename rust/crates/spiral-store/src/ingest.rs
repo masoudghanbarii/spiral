@@ -80,8 +80,15 @@ pub fn ingest_daemon(
     store: &TraceStore,
     daemon_dir: &Path,
     factory_version: &str,
+    environment: Option<&str>,
 ) -> io::Result<IngestReport> {
-    ingest_daemon_capped(store, daemon_dir, factory_version, LOG_PASS_CAP)
+    ingest_daemon_capped(
+        store,
+        daemon_dir,
+        factory_version,
+        LOG_PASS_CAP,
+        environment,
+    )
 }
 
 /// One ingest pass with an explicit per-file byte cap on the JSONL log
@@ -101,9 +108,16 @@ pub fn ingest_daemon_capped(
     daemon_dir: &Path,
     factory_version: &str,
     log_pass_cap: u64,
+    environment: Option<&str>,
 ) -> io::Result<IngestReport> {
     let reader = store.reader();
-    match plan_daemon_sync(&reader, daemon_dir, factory_version, log_pass_cap) {
+    match plan_daemon_sync(
+        &reader,
+        daemon_dir,
+        factory_version,
+        log_pass_cap,
+        environment,
+    ) {
         Ok(plan) => apply_daemon_sync(store, plan, daemon_dir),
         // The error's detail (never the safe message) is the log
         // spelling: the attempt id rides along, so a failed pass is
@@ -319,12 +333,12 @@ mod tests {
         )
         .expect("cursor");
 
-        let first = ingest_daemon(&store, &daemon_dir, "test").expect("first pass");
+        let first = ingest_daemon(&store, &daemon_dir, "test", None).expect("first pass");
         assert_eq!(first.read, 1, "bump must re-read from 0");
         assert_eq!(first.appended, 1, "the issue_closed span appends");
         assert_eq!(first.parse_errors, 0);
 
-        let second = ingest_daemon(&store, &daemon_dir, "test").expect("second pass");
+        let second = ingest_daemon(&store, &daemon_dir, "test", None).expect("second pass");
         assert_eq!(second.read, 0, "cursor consumed after the bump pass");
         assert_eq!(second.appended, 0, "idempotent");
 

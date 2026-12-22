@@ -175,7 +175,7 @@ pub fn run(flags: &[String]) -> i32 {
             Some(dir) => PathBuf::from(dir),
             None => PathBuf::from("no-daemon-directory-found"),
         };
-        if let Err(e) = ingest_daemon(&store, &dir, &factory_version) {
+        if let Err(e) = ingest_daemon(&store, &dir, &factory_version, None) {
             eprintln!("spiral run: daemon ingest: {e}");
         }
 

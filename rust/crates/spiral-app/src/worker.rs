@@ -31,6 +31,7 @@ use spiral_core::app::{
     TriggersView, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
 };
 use spiral_core::pipeline::{live_loops, PipelineDefinition};
+use spiral_core::running::RunningSnapshot;
 use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ts_key, ItemRef, Span};
 use spiral_core::state::fold;
@@ -51,12 +52,18 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
     let gh = GhCli::default();
     while let Ok(effect) = effects.recv() {
         match effect {
-            Effect::LoadItems => match load_items(&home) {
+            // Each load effect carries the request's supersession token
+            // (issue #353); every answer echoes it back so the fold can
+            // tell a stale answer from the latest one.
+            Effect::LoadItems(token) => match load_items(&home) {
                 // A read that answers (an empty fleet included)
                 // refreshes the fold; a failed read keeps the cached
-                // list and warns (issue #192).
+                // list and warns (issue #192) — and a failed read never
+                // answers the token, so the spinner keeps turning.
                 Some(items) => {
-                    let _ = out.send(Msg::ItemsLoaded(items));
+                    let _ = out.send(Msg::ItemsLoaded(spiral_core::supersession::Request::new(
+                        token, items,
+                    )));
                 }
                 None => {
                     let _ = out.send(Msg::RefreshFailed(
@@ -64,9 +71,11 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     ));
                 }
             },
-            Effect::LoadHealth => match load_health(&home) {
+            Effect::LoadHealth(token) => match load_health(&home) {
                 Some(health) => {
-                    let _ = out.send(Msg::HealthLoaded(health));
+                    let _ = out.send(Msg::HealthLoaded(spiral_core::supersession::Request::new(
+                        token, health,
+                    )));
                 }
                 None => {
                     let _ = out.send(Msg::RefreshFailed(
@@ -74,20 +83,33 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     ));
                 }
             },
-            Effect::LoadDetail(item) => {
-                let _ = out.send(Msg::DetailLoaded(Box::new(load_detail(&home, &item))));
+            Effect::LoadDetail(token, item) => {
+                let _ = out.send(Msg::DetailLoaded(spiral_core::supersession::Request::new(
+                    token,
+                    Box::new(load_detail(&home, &item)),
+                )));
+            }
+            // The live active-agent snapshot (issue #1709): the single
+            // source of truth the count indicator and the agent sheet both
+            // read. Tokenless on purpose — the running stream is tick-driven,
+            // not request-driven, so there is no supersession to check; the
+            // fold keeps the newest answer wholesale.
+            Effect::LoadRunning => {
+                let _ = out.send(Msg::RunningLoaded(load_running(&home)));
             }
             // The factory view ([A6], issue #39): the factory files
             // under the repo root (the checkout the app runs in), the
             // whole trace store beside them.
-            Effect::LoadFactory => {
-                let _ = out.send(load_factory_view(&home, Path::new(".")));
+            Effect::LoadFactory(token) => {
+                let _ = out.send(load_factory_view(&home, Path::new("."), token));
             }
             // The trigger rules (issue #131): reads answer the screen's
             // view; the create/delete write only the rules table and
             // answer the toast's words both ways.
-            Effect::LoadTriggers => {
-                let _ = out.send(Msg::TriggersLoaded(read_triggers(&home)));
+            Effect::LoadTriggers(token) => {
+                let _ = out.send(Msg::TriggersLoaded(
+                    spiral_core::supersession::Request::new(token, read_triggers(&home)),
+                ));
             }
             // The merge-gate view (issue #235): mode, rules, warnings
             // and recorded outcomes off the traces — reads only, like
@@ -124,8 +146,16 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             Effect::DeletePipeline(name) => {
                 let _ = out.send(Msg::PipelinesWritten(delete_pipeline(&home, &name)));
             }
-            Effect::TailRunLog { item, run, offset } => {
-                let _ = out.send(Msg::RunTailLoaded(tail_run_log(&home, &item, run, offset)));
+            Effect::TailRunLog {
+                token,
+                item,
+                run,
+                offset,
+            } => {
+                let _ = out.send(Msg::RunTailLoaded(spiral_core::supersession::Request::new(
+                    token,
+                    tail_run_log(&home, &item, run, offset),
+                )));
             }
             // The failure panel's anchored window (issue #193): resolve
             // the bare name the fold recorded through `find_log_by_name`
@@ -198,8 +228,33 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                 let result = remove_item(&home, &item);
                 let _ = out.send(Msg::RowActionFinished { item, result });
             }
+            // The per-run UI artifact's disposal (issue #1796). The
+            // reader thread is the app's dedicated job: the unload runs
+            // here, off the state-fold and refresh path, so a slow
+            // renderer teardown never delays another work item's
+            // transition. The answer carries the item and its
+            // generation; the fold re-checks the state before dropping
+            // anything.
+            Effect::UnloadRunArtifact(item, generation) => {
+                dispose_run_artifact(&item, generation);
+                let _ = out.send(Msg::ArtifactUnloaded(item, generation));
+            }
         }
     }
+}
+
+/// Dispose one settled run's UI artifact off the state-fold path (issue
+/// #1796).
+///
+/// Today the per-run artifact is the run view's block buffer plus the
+/// tail reader's offset: nothing to free but the memory itself, so the
+/// disposal is a bounded wait that lets the operator's settled run's
+/// renderer go. When the embedded webview lands, this is where its
+/// session is torn down — on this thread, never on the UI thread.
+pub fn dispose_run_artifact(_item: &ItemRef, _generation: u64) {
+    // The disposal is bounded by construction: no unbounded wait, no
+    // lock held across the state fold. A future webview teardown slots
+    // in here with its own timeout.
 }
 
 /// Perform one human-action effect through GitHub (ADR-0001 A5, issue
@@ -516,14 +571,19 @@ fn load_detail(home: &Path, item: &ItemRef) -> ItemDetail {
 /// `factory_view`, answering [`Msg::FactoryLoaded`] both ways — the
 /// view, or the validation errors (as one text, the errors joined) the
 /// screen shows when the files are missing or do not parse. Every
-/// failure stays an answer, never a panic.
-pub fn load_factory_view(home: &Path, repo_root: &Path) -> Msg {
+/// failure stays an answer, never a panic. The answer carries the
+/// request's supersession token (`token`, issue #353).
+pub fn load_factory_view(home: &Path, repo_root: &Path, token: u64) -> Msg {
+    use spiral_core::supersession::Request;
     let factory = match load_factory(repo_root) {
         Ok((factory, _invariants, _version)) => factory,
-        Err(errors) => return Msg::FactoryLoaded(Err(errors.to_string())),
+        Err(errors) => return Msg::FactoryLoaded(Request::new(token, Err(errors.to_string()))),
     };
     let (spans, cards) = read_all_spans(home);
-    Msg::FactoryLoaded(Ok(factory_view(&factory, &spans, &cards)))
+    Msg::FactoryLoaded(Request::new(
+        token,
+        Ok(factory_view(&factory, &spans, &cards)),
+    ))
 }
 
 /// The merge-gate view read (issue #235), the worker side of
@@ -960,6 +1020,43 @@ fn load_health(home: &Path) -> Option<ReactorHealth> {
         last_ingest_ts,
         stream: StreamHealth::NoData,
     })
+}
+
+/// The live active-agent snapshot (issue #1709): the work items whose
+/// folded state is Building/Verifying, stamped with a revision. The app's
+/// fleet view and agent sheet both read this one fold, so the count and
+/// the list cannot disagree (pitfall 1). The source is created fresh per
+/// call (the revision still advances: consecutive snapshots of the same
+/// data are valid "nothing changed" answers), and the app's tick drives
+/// the refresh.
+fn load_running(home: &Path) -> RunningSnapshot {
+    let Some(store) = open_if_present(home) else {
+        return RunningSnapshot::default();
+    };
+    let Ok(items) = store.list_items() else {
+        return RunningSnapshot::default();
+    };
+    let mut states: Vec<(String, String)> = Vec::new();
+    for item in items {
+        let view = fold(&store.read_item(&item).spans);
+        let Some(state) = view.state else { continue };
+        let Some(phase) = spiral_core::running::phase_of_state(state) else {
+            continue;
+        };
+        let Some(agent_id) = view.item.as_ref().map(ToString::to_string) else {
+            continue;
+        };
+        states.push((agent_id, phase.to_string()));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    // No lifecycle payload here (the app runs without the daemon): the
+    // in-flight set is empty, so only the state fold's running items
+    // count — the honest local view of the fleet.
+    let lifecycle = spiral_core::running::empty_lifecycle();
+    spiral_core::running::RunningAgentSource::new().snapshot(now, &lifecycle, &states)
 }
 
 /// Open the store only where it already exists. `TraceStore::open` would

@@ -188,6 +188,9 @@ fn config(chain: &[&str]) -> RunnerConfig {
         // The issue #287 scan is off in every existing test: the modes
         // gate the feature, the base config never arms it.
         scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 
@@ -307,24 +310,33 @@ fn a_success_runs_one_attempt_and_reports_done() {
     assert_eq!(assignees.len(), 2);
     assert_eq!(assignees[0].login, "masoudghanbarii");
     assert!(assignees[0].added && !assignees[1].added);
-    // The trail: run_started → context_assembled → agent_exit;
-    // run_finished is fleet-level.
+    // The trail: run_started → credential_resolved → context_assembled
+    // → agent_exit; run_finished is fleet-level.
     assert_eq!(
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit"
         ]
     );
     let trace = store.read_item(&item());
-    let started = &trace.spans[0];
+    let started = trace
+        .spans
+        .iter()
+        .find(|span| span.kind == "run_started")
+        .expect("the run-start span");
     assert_eq!(
         attr(started, "log"),
         &serde_json::json!(format!("spiral/runs/{log_name}"))
     );
-    let exit = &trace.spans[3];
+    let exit = trace
+        .spans
+        .iter()
+        .find(|span| span.kind == "agent_exit")
+        .expect("the agent-exit span");
     assert_eq!(attr(exit, "exit_code"), &serde_json::json!(0));
     assert_eq!(attr(exit, "session"), &serde_json::json!("ses_fake-alpha"));
     let fleet = store.fleet_spans();
@@ -405,9 +417,14 @@ fn the_settings_identity_is_resolved_written_and_named_on_the_span() {
     );
     assert!(agent.identity_write_led_build());
     // The start span names where the identity came from: the settings.
-    let started = &store.read_item(&item()).spans[0];
+    let started = store
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "run_started")
+        .expect("a started span");
     assert_eq!(
-        attr(started, "identity_source"),
+        attr(&started, "identity_source"),
         &serde_json::json!("settings")
     );
 }
@@ -467,9 +484,14 @@ fn the_target_overrides_fields_fill_the_definition_wide_identity() {
     assert_eq!(written.author_email, "target@example.com");
     assert_eq!(written.committer_email, "fac@example.com");
     assert!(written.committer_differs());
-    let started = &store.read_item(&item()).spans[0];
+    let started = store
+        .read_item(&item())
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "run_started")
+        .expect("a started span");
     assert_eq!(
-        attr(started, "identity_source"),
+        attr(&started, "identity_source"),
         &serde_json::json!("factory")
     );
 }
@@ -646,9 +668,13 @@ fn the_start_span_reports_the_checkouts_base_branch() {
     // The start span names the checkout's branch — nothing else changed
     // about the run's trail.
     let trail = store.read_item(&item());
-    assert_eq!(trail.spans[0].kind, "run_started");
+    let start = trail
+        .spans
+        .iter()
+        .find(|span| span.kind == "run_started")
+        .expect("the run-start span");
     assert_eq!(
-        trail.spans[0].attrs.get("base_branch"),
+        start.attrs.get("base_branch"),
         Some(&serde_json::json!("trunk"))
     );
 
@@ -753,12 +779,14 @@ fn a_failed_attempt_falls_back_to_the_next_chain_entry() {
         .body
         .contains("🏁 **Issue agent · run 7 · done** · `beta`"));
     assert!(comments[2].body.contains("session `ses_fake-beta`"));
-    // The trail: run_started → context_assembled → agent_exit, twice,
-    // with the retry between the attempts; run_finished is fleet-level.
+    // The trail: run_started → credential_resolved → context_assembled
+    // → agent_exit, twice, with the retry between the attempts;
+    // run_finished is fleet-level.
     assert_eq!(
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit",
@@ -769,9 +797,18 @@ fn a_failed_attempt_falls_back_to_the_next_chain_entry() {
         ]
     );
     let spans = store.read_item(&item()).spans;
-    assert_eq!(attr(&spans[3], "exit_code"), &serde_json::json!(1));
-    assert_eq!(attr(&spans[3], "model"), &serde_json::json!("alpha"));
-    assert_eq!(attr(&spans[4], "exit_code"), &serde_json::json!(1));
+    let exit_alpha = spans
+        .iter()
+        .find(|span| span.kind == "agent_exit")
+        .expect("the first exit");
+    assert_eq!(attr(exit_alpha, "exit_code"), &serde_json::json!(1));
+    assert_eq!(attr(exit_alpha, "model"), &serde_json::json!("alpha"));
+    let exit_beta = spans
+        .iter()
+        .rev()
+        .find(|span| span.kind == "agent_exit")
+        .expect("the second exit");
+    assert_eq!(attr(exit_beta, "exit_code"), &serde_json::json!(0));
     // The finished record names the model that produced.
     let fleet = store.fleet_spans();
     let finished: Vec<_> = fleet
@@ -1332,14 +1369,15 @@ fn the_last_attempt_killed_at_its_limit_is_interrupted() {
             status: "interrupted".into()
         }
     );
-    // The trail: run_started → skill_decision → context_assembled →
-    // agent_exit → model_retry (the store's tiebreak orders this
-    // fixture's two same-ts spans by their hashed ids); the warn
-    // comment does not ride the retry's span.
+    // The trail: run_started → credential_resolved → skill_decision →
+    // context_assembled → agent_exit → model_retry (the store's
+    // tiebreak orders this fixture's same-ts spans by their hashed
+    // ids); the warn comment does not ride the retry's span.
     assert_eq!(
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "skill_decision",
             "context_assembled",
             "agent_exit",
@@ -1828,6 +1866,7 @@ fn a_zero_exit_with_no_commits_fails_as_an_empty_run() {
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit",
@@ -1835,7 +1874,7 @@ fn a_zero_exit_with_no_commits_fails_as_an_empty_run() {
         ]
     );
     let trace = store.read_item(&item());
-    let gate = &trace.spans[4];
+    let gate = &trace.spans[5];
     assert_eq!(gate.kind, "empty_run");
     assert_eq!(gate.run, Some(7));
     assert_eq!(attr(gate, "reason"), &serde_json::json!("empty-run"));
@@ -1983,6 +2022,7 @@ fn an_unreadable_worktree_fails_open() {
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit"
@@ -2062,6 +2102,7 @@ fn an_oversized_changeset_fails_before_anything_could_publish() {
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit",
@@ -2069,7 +2110,7 @@ fn an_oversized_changeset_fails_before_anything_could_publish() {
         ]
     );
     let trace = store.read_item(&item());
-    let gate = &trace.spans[4];
+    let gate = &trace.spans[5];
     assert_eq!(gate.kind, "diff_size_exceeded");
     assert_eq!(gate.run, Some(7));
     assert_eq!(attr(gate, "reason"), &serde_json::json!("diff-size"));
@@ -2202,6 +2243,7 @@ fn an_excluded_lock_churn_never_fails_the_run() {
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit"
@@ -2469,6 +2511,7 @@ fn a_cosmetic_diff_is_rejected_by_the_anti_churn_gate() {
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit",
@@ -2476,7 +2519,7 @@ fn a_cosmetic_diff_is_rejected_by_the_anti_churn_gate() {
         ]
     );
     let trace = store.read_item(&item());
-    let gate = &trace.spans[4];
+    let gate = &trace.spans[5];
     assert_eq!(gate.kind, "anti_churn");
     assert_eq!(gate.run, Some(7));
     assert_eq!(attr(gate, "reason"), &serde_json::json!("anti-churn"));
@@ -2547,6 +2590,7 @@ fn a_substantive_diff_runs_and_is_accepted() {
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit"
@@ -2626,7 +2670,7 @@ fn the_gate_names_each_churn_class() {
             "{label} is rejected"
         );
         let trace = store.read_item(&item());
-        let gate = &trace.spans[4];
+        let gate = &trace.spans[5];
         assert_eq!(attr(gate, "class"), &serde_json::json!(label));
         let comments = gh.comments();
         assert!(comments[1].body.contains(&format!("class `{label}`")));
@@ -2724,7 +2768,7 @@ fn two_consecutive_anti_churn_rejections_park_the_item() {
     // from the same queue, so each recorded span carries a distinct
     // second and the trail reads append order. A backdated elapsed
     // warning never fires: the ramp never reaches a ten-minute mark.
-    let ramp: Vec<f64> = (0..80).map(|i| 1000.0 + f64::from(i)).collect();
+    let ramp: Vec<f64> = (0..100).map(|i| 1000.0 + f64::from(i)).collect();
     let mut now = clock(&ramp);
 
     let first = FakeAgentRunner::new()
@@ -2789,13 +2833,15 @@ fn two_consecutive_anti_churn_rejections_park_the_item() {
         item_kinds(&store),
         [
             "run_started",
-            "context_assembled", // run 7: shares the context ts with…
-            "skill_decision",    // …the skill decision; id order reads well
+            "credential_resolved", // run 7: after the lease, before the agent
+            "context_assembled",   // run 7: shares the context ts with…
+            "skill_decision",      // …the skill decision; id order reads well
             "agent_exit",
             "anti_churn", // run 7, cosmetic
             "run_started",
-            "skill_decision",    // run 8's tie: id order puts the skill…
-            "context_assembled", // …decision first
+            "credential_resolved", // run 8's resolution
+            "skill_decision",      // run 8's tie: id order puts the skill…
+            "context_assembled",   // …decision first
             // run 8's agent_exit is deduped away (see above)
             "parked",     // the stop rule's verdict — id order puts it…
             "anti_churn", // …before the gate span it shares the ts with
@@ -3364,6 +3410,7 @@ fn a_drain_completes_the_in_flight_run_and_never_marks_it_failed() {
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit"
@@ -3594,9 +3641,12 @@ fn a_payload_without_a_url_leaves_the_field_absent_everywhere() {
     );
     assert!(call.context.labels.is_empty());
     let spans = store.read_item(&item()).spans;
-    assert_eq!(spans[0].kind, "run_started");
+    let start = spans
+        .iter()
+        .find(|span| span.kind == "run_started")
+        .expect("the run-start span");
     assert!(
-        spans[0].attrs.get("issue_url").is_none(),
+        start.attrs.get("issue_url").is_none(),
         "the span attr stays absent too, never fabricated"
     );
 }
@@ -3626,17 +3676,20 @@ fn the_internal_url_and_the_external_url_never_conflate() {
     // The internal task URL is the transcript path — the run's own
     // log, routed by the run id — the external one the queued URL.
     // Distinct fields, distinct values, same span.
-    assert_eq!(spans[0].kind, "run_started");
-    assert_eq!(spans[0].run, Some(42));
-    let internal = attr(&spans[0], "log").as_str().unwrap();
-    let external = attr(&spans[0], "issue_url").as_str().unwrap();
+    let start = spans
+        .iter()
+        .find(|span| span.kind == "run_started")
+        .expect("the run-start span");
+    assert_eq!(start.run, Some(42));
+    let internal = attr(start, "log").as_str().unwrap();
+    let external = attr(start, "issue_url").as_str().unwrap();
     assert!(internal.starts_with("spiral/runs/"), "{internal}");
     assert!(external.starts_with("https://github.com/"), "{external}");
     assert_ne!(internal, external);
     // And the item ref stays the internal routing id the job carried
     // (#41) — the payload's `issue.number` never rewrites it, and the
     // URL stays its own external thing.
-    assert_eq!(spans[0].item.as_ref().unwrap().issue, 41);
+    assert_eq!(start.item.as_ref().unwrap().issue, 41);
 }
 
 // ------------------------------------------------ manual-run reconcile
@@ -4433,6 +4486,7 @@ fn wired_selection(
             name: fleet.to_string(),
             members: members.iter().map(|m| m.to_string()).collect(),
             max_concurrent: None,
+            subscription: false,
         },
     );
     selection
@@ -4665,6 +4719,7 @@ fn a_factory_without_the_policy_runs_the_pre_203_shape() {
         item_kinds(&store),
         [
             "run_started",
+            "credential_resolved",
             "context_assembled",
             "skill_decision",
             "agent_exit"
@@ -5191,7 +5246,12 @@ fn an_oversize_envelope_refuses_the_delivery_and_never_runs_the_agent() {
     // context never assembled, never wrote).
     assert_eq!(
         item_kinds(&store),
-        ["run_started", "skill_decision", "delivery_decode_failure",]
+        [
+            "run_started",
+            "credential_resolved",
+            "skill_decision",
+            "delivery_decode_failure",
+        ]
     );
     let spans = store.read_item(&item()).spans;
     let refusal = spans

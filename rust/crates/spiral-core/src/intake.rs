@@ -721,6 +721,14 @@ pub enum SkipReason {
     /// every time; the size and the bound ride the skip's span as
     /// `payload_bytes` and `max_payload_bytes`.
     PayloadTooLarge,
+    /// The subscription runner's flag is off (issue #162): the event
+    /// names a subscription runner the deployment has not opened — the
+    /// flag (`SPIRAL_FLAG_SUBSCRIPTION_RUNNER`) gates the whole path at
+    /// the intake edge, so the event drops with this reason instead of
+    /// queueing a run the dispatch would refuse anyway. Deterministic:
+    /// the same flag state refuses every time; one code, `flag_off`,
+    /// the same spelling every layer carries.
+    SubscriptionRunnerFlagOff,
 }
 
 impl SkipReason {
@@ -730,7 +738,8 @@ impl SkipReason {
     /// `bad_signature`, `not_routed`, `claimed_elsewhere`,
     /// `registry_unavailable`, `owner_unresolved`, `agent_self_identity`,
     /// `bot_identity`, `runs_per_item`, `bad_repo_slug`, `already_admitted`,
-    /// `admission_unavailable`, `fleet_unauthorized`, `payload_too_large`.
+    /// `admission_unavailable`, `fleet_unauthorized`, `payload_too_large`,
+    /// `flag_off`.
     pub fn as_str(&self) -> &'static str {
         match self {
             SkipReason::RepoNotWatched => "repo_not_watched",
@@ -754,6 +763,7 @@ impl SkipReason {
             SkipReason::AdmissionUnavailable => "admission_unavailable",
             SkipReason::FleetUnauthorized => "fleet_unauthorized",
             SkipReason::PayloadTooLarge => "payload_too_large",
+            SkipReason::SubscriptionRunnerFlagOff => "flag_off",
         }
     }
 

@@ -26,16 +26,20 @@ use serde_json::{json, Value};
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
 use spiral_core::context::ContextPropagationConfig;
+use spiral_core::credential_resolution::{
+    resolve as resolve_credential, CredentialCandidate, CredentialSourceKind,
+};
 use spiral_core::diff_guard::{assess, diff_size_exceeded_span, Assessment, GuardConfig};
 use spiral_core::governance::{classify, stop_rule, ChurnClass};
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::runner::{
     agent_exit_span, checkpoint_cancelled_span, checkpoint_expired_span, checkpoint_resumed_span,
-    checkpoint_span, display_model, empty_run_span, model_retry_span, next_model,
-    parse_checkpoint_request, render_builder_prompt, report_comment, run_denied_span,
-    run_elapsed_warning_span, run_finished_span, run_log_name, run_started_span, worktree_name,
-    BuilderJob, Phase, RunnerHome, CHECKPOINT_FILE, RUNNER_PROMPT_MAX_CHARS, STATUS_CHECKPOINT,
+    checkpoint_span, credential_divergence_warning_span, credential_resolved_span, display_model,
+    empty_run_span, model_retry_span, next_model, parse_checkpoint_request, render_builder_prompt,
+    report_comment, run_denied_span, run_elapsed_warning_span, run_finished_span, run_log_name,
+    run_started_span, worktree_name, BuilderJob, Phase, RunnerHome, CHECKPOINT_FILE,
+    RUNNER_PROMPT_MAX_CHARS, STATUS_CHECKPOINT,
 };
 use spiral_core::runner_resolve::{RunnerSelection, RunnerSelector};
 use spiral_core::scheduler::{self as scheduler, SchedItem};
@@ -265,6 +269,24 @@ pub struct RunnerConfig {
     /// layer wrote. `None` is no entry (and the resolution's ambient
     /// fallback, unless the factory table demands error).
     pub identity_settings: Option<spiral_core::git_identity::GitIdentity>,
+    /// The run's credential binding (issue #357): each target's
+    /// `credential_binding` from the factory definition, keyed by the
+    /// target's `owner/repo` the same map [`RunnerConfig::identity_targets`]
+    /// keys by. A target with no entry (or an empty one) carries no
+    /// binding — the credential resolution runs without a `RunOverride`
+    /// candidate, exactly as before the field existed; a binding present
+    /// arms the `RunOverride` candidate and the divergence warning.
+    pub credential_binding: BTreeMap<String, String>,
+    /// The credit ledger's home directory (issue #1866): the spiral home's
+    /// `credits/` path, where usage-credit records live. `None` (an unwired
+    /// ledger) means no credit gating — every run dispatches exactly as
+    /// before the feature existed. When set, the runner gates dequeued jobs
+    /// on window-valid credits before they start.
+    pub credit_ledger_home: Option<std::path::PathBuf>,
+    /// The factory's declared usage windows (issue #1866): the window IDs
+    /// that credits may be scoped to. Empty (no windows declared) means all
+    /// credits are all-scope by default.
+    pub usage_windows: Vec<String>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -1159,6 +1181,41 @@ pub fn run_one(
     // span's attr is simply absent), never blocked.
     let base_branch = checkout_base_branch(repo_dir);
 
+    // The subscription-runner flag gate (issue #162): the dispatch
+    // layer resolves the canonical flag itself. When the job's resolved
+    // fleet dispatches through the owner's subscription and the flag is
+    // off, the run is denied here — before any credential lease, label
+    // or comment — with the one named `flag_off` denial every layer
+    // returns. A job whose fleet is not a subscription fleet (the
+    // pre-#162 posture) walks on unchanged.
+    let subscription_fleet = match (job.runner.as_deref(), config.runner_selection.as_ref()) {
+        (Some(runner), Some(selection)) => selection
+            .fleets
+            .get(runner)
+            .map(|fleet| fleet.subscription)
+            .unwrap_or(false),
+        _ => false,
+    };
+    if subscription_fleet && spiral_core::subscription_runner::require_flag_env().is_err() {
+        let ts = iso(Some(now())).unwrap_or_default();
+        append(
+            store,
+            &run_denied_span(
+                item,
+                run,
+                &ts,
+                &config.factory_version,
+                SUBSCRIPTION_FLAG_OFF_REASON,
+                job.owner.as_deref(),
+                spiral_core::subscription_runner::FLAG_OFF_REASON,
+            ),
+        );
+        return RunOutcome::Denied {
+            repo: repo_full,
+            reason: SUBSCRIPTION_FLAG_OFF_REASON.to_string(),
+        };
+    }
+
     // The commit attribution (issue #203): the [commit_attribution]
     // policy resolved once per run, against the account directory the
     // owner re-validation reads. The resolved env rides every builder
@@ -1775,6 +1832,74 @@ pub fn run_one(
         None => None,
     };
 
+    // The credential resolution (issue #357): which source funded the
+    // run, computed once the lease is held and the receipt confirmed —
+    // after both, so a refused lease or receipt leaves the item's trail
+    // empty, exactly as before. The candidates walk the contract's
+    // priority order: the factory's `credential_binding` (the run's own
+    // named binding, `run_override`) first, the leased credential
+    // (the daemon's store's answer, `saved_secret`) second, the ambient
+    // default (`environment_default`) last — the first that matches
+    // wins and no later source overrides it. The spans record the
+    // winning kind and the non-sensitive identifier only: never the
+    // secret value, by construction. A binding that names one
+    // credential and the resolution picks another spells a
+    // `credential_divergence_warning` — the visible record of the
+    // divergence, the two names and nothing else. The spans are
+    // stamped with `ts0` — the same instant the `run_started` span
+    // carries — plus a fixed half-second fraction, so the trace's
+    // chronological sort (by `ts`, then `id`) orders them after the
+    // start regardless of the hash tiebreak: the trail's order is the
+    // append order — the start leads, the resolution rides behind it.
+    let binding = config
+        .credential_binding
+        .get(&repo_full)
+        .map(|b| b.trim())
+        .filter(|b| !b.is_empty());
+    let leased_credential = config.proxy.as_ref().map(|proxy| {
+        pinned
+            .map(|p| p.credential.as_str())
+            .unwrap_or(&proxy.credential_id)
+            .to_string()
+    });
+    let mut candidates: Vec<CredentialCandidate> = Vec::new();
+    if let Some(binding) = binding {
+        candidates.push(CredentialCandidate::RunOverride {
+            identifier: binding.to_string(),
+        });
+    }
+    if let Some(credential) = leased_credential.as_deref() {
+        candidates.push(CredentialCandidate::SavedSecret {
+            identifier: credential.to_string(),
+        });
+    }
+    if candidates.is_empty() {
+        candidates.push(CredentialCandidate::EnvironmentDefault {
+            identifier: "ambient".to_string(),
+        });
+    }
+    let resolution = resolve_credential(&candidates, &ts0);
+    // The spans' stamp: `ts0` with a half-second fraction. Same
+    // second, later nanos — the store's sort is by `ts` then `id`, and
+    // the span ids are FNV hashes, so without the fraction the
+    // credential span could hash below the start and sort ahead of it
+    // (issue #357). `.5` is valid RFC 3339 (validate_ts takes the
+    // fraction) and orders after any whole-second `ts`.
+    let credential_ts = format!("{}.5+00:00", &ts0[..ts0.len() - 6]);
+    // The started span's `credential_source` attr (issue #357): the
+    // winning source kind, so the run's own record — and the fold that
+    // reads it — answers "where did this run's credential come from"
+    // without reading the trace. The ambient default is the pre-#357
+    // invisible case, spelled out here.
+    let credential_source = resolution
+        .as_ref()
+        .map(|r| r.source_kind.as_str().to_string())
+        .unwrap_or_else(|| {
+            CredentialSourceKind::EnvironmentDefault
+                .as_str()
+                .to_string()
+        });
+
     let version = &config.factory_version;
     // The fleet sandbox (issue #122): requested before the run goes
     // live, its TTL sized to the expected run (`run_minutes`, the
@@ -1949,7 +2074,49 @@ pub fn run_one(
     started
         .attrs
         .insert("identity_source".into(), json!(identity_source));
+    // The credential source (issue #357): where the run's credential
+    // came from — the resolution's winning source kind, the same answer
+    // the `credential_resolved` span carries. `environment_default`
+    // when nothing named one: the ambient default, spelled out so a run
+    // that resolved implicitly reads no differently from one that
+    // resolved by name.
+    started
+        .attrs
+        .insert("credential_source".into(), json!(credential_source));
     append(store, &started);
+    // The resolution's own spans (issue #357) ride behind the start:
+    // `run_started` still leads the trail, the `credential_resolved`
+    // (and any `credential_divergence_warning`) follow it — and a
+    // refused lease or receipt, which returned before any of this,
+    // leaves the item's trail empty.
+    if let Some(resolution) = &resolution {
+        append(
+            store,
+            &credential_resolved_span(
+                item,
+                run,
+                resolution.source_kind.as_str(),
+                &resolution.identifier,
+                &credential_ts,
+                &config.factory_version,
+            ),
+        );
+        if let Some(binding) = binding {
+            if binding != resolution.identifier {
+                append(
+                    store,
+                    &credential_divergence_warning_span(
+                        item,
+                        run,
+                        binding,
+                        resolution.source_kind.as_str(),
+                        &credential_ts,
+                        &config.factory_version,
+                    ),
+                );
+            }
+        }
+    }
 
     // In-flight visibility, warn-only like the daemon's apply.
     let _ = github.add_label(&repo_full, item.issue, &config.home.label);
@@ -4121,6 +4288,13 @@ fn append(store: &TraceStore, span: &spiral_core::span::Span) {
 /// repeated refusal carries one signature.
 pub const OWNER_UNRESOLVED_REASON: &str = "owner_unresolved";
 
+/// The stable reason the subscription-runner flag gate denies with
+/// (issue #162): the dispatch layer resolves the canonical flag itself
+/// and refuses a subscription fleet's job when it is off — one code on
+/// every span the check produces, so the repeated refusal carries one
+/// signature.
+pub const SUBSCRIPTION_FLAG_OFF_REASON: &str = "flag_off";
+
 /// The identity refusal's stable reason (issue #291): the configuration
 /// demanded a git identity (`fallback = "error"`) and the resolution
 /// could not produce one — the same spelling on every such denial, the
@@ -5184,6 +5358,19 @@ pub fn serve(
                 continue;
             }
         }
+        // The credit redemption gate (issue #1866): before the run starts,
+        // redeem one window-valid credit from the ledger. The gate is
+        // opt-in — an unwired ledger (`credit_ledger_home: None`) dispatches
+        // every run exactly as before. When wired, the runner reads the
+        // ledger, filters for credits valid for this job's target window
+        // (or all-scope), redeems one, and records a span with the redeemed
+        // credit's id. A run with no valid credits to redeem still dispatches
+        // (the gate is permissive — credits are a bonus, not a blocker).
+        let _redeemed_credit_id = if let Some(ref ledger_home) = config.credit_ledger_home {
+            redeem_credit_for_run(store, config, &job, run, ledger_home, now())
+        } else {
+            None
+        };
         let outcome = run_one(
             github,
             agent,
@@ -5654,6 +5841,128 @@ fn delivery_parked_span(
         None,
         spiral_core::span::Stage::Plan,
         "parked",
+        "spiral",
+        factory,
+        attrs,
+    )
+}
+
+// ------------------------------------------------- credit redemption (#1866)
+
+/// Redeem one window-valid credit for a run (issue #1866).
+///
+/// This function is the credit redemption gate: it reads the credit ledger,
+/// filters for credits valid for the job's target window (or all-scope),
+/// redeems one, and records a span with the redeemed credit's id. The gate
+/// is permissive — a run with no valid credits to redeem still dispatches
+/// (credits are a bonus, not a blocker).
+///
+/// # Arguments
+/// * `store` - The trace store for recording the redemption span
+/// * `config` - The runner configuration (contains usage windows)
+/// * `job` - The job being dispatched
+/// * `run` - The run id
+/// * `ledger_home` - The credit ledger's home directory
+/// * `now` - The current timestamp as f64 (unix epoch seconds)
+///
+/// # Returns
+/// `Some(credit_id)` if a credit was redeemed, `None` otherwise.
+fn redeem_credit_for_run(
+    store: &TraceStore,
+    config: &RunnerConfig,
+    job: &IntakeJob,
+    run: u64,
+    ledger_home: &std::path::Path,
+    now: f64,
+) -> Option<String> {
+    use spiral_core::credits::{filter_redeemable_credits, redeem_credit};
+    use spiral_store::credit_ledger::CreditLedgerStore;
+
+    // Open the credit ledger store.
+    let ledger = match CreditLedgerStore::open(ledger_home) {
+        Ok(ledger) => ledger,
+        Err(e) => {
+            eprintln!("spiral runner: credit ledger open failed: {e}");
+            return None;
+        }
+    };
+
+    // Read all credits from the ledger.
+    let entry = match ledger.read_all() {
+        Ok(entry) => entry,
+        Err(e) => {
+            eprintln!("spiral runner: credit ledger read failed: {e}");
+            return None;
+        }
+    };
+
+    if entry.credits.is_empty() {
+        return None;
+    }
+
+    // Determine the target window for this job. For now, we use the first
+    // configured usage window if any exist; otherwise, we treat it as
+    // all-scope (no window filtering). In a future iteration, the job's
+    // payload could carry a specific window target.
+    let target_window = config.usage_windows.first().map(|s| s.as_str());
+
+    // Convert the f64 timestamp to RFC 3339 UTC string.
+    let now_str = iso(Some(now)).unwrap_or_default();
+
+    // Filter for redeemable credits (valid for the target window and active).
+    let redeemable =
+        filter_redeemable_credits(&entry.credits, target_window.unwrap_or(""), &now_str);
+
+    if redeemable.is_empty() {
+        return None;
+    }
+
+    // Redeem the first available credit.
+    let credit = &redeemable[0];
+    let redeemed = match redeem_credit(credit, run, &now_str, target_window) {
+        Ok(redeemed) => redeemed,
+        Err(e) => {
+            eprintln!("spiral runner: credit redemption failed: {e}");
+            return None;
+        }
+    };
+
+    // Record the redemption span.
+    let ts = iso(Some(now)).unwrap_or_default();
+    let span = credit_redeemed_span(&job.item, run, &redeemed.id, &ts, &config.factory_version);
+    append(store, &span);
+
+    Some(redeemed.id)
+}
+
+/// The credit redemption span (issue #1866): records that a run redeemed
+/// a usage credit. The span carries the credit's id, the run id, and the
+/// item being worked on.
+fn credit_redeemed_span(
+    item: &ItemRef,
+    run: u64,
+    credit_id: &str,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("item".into(), json!(item.to_string()));
+    attrs.insert("run".into(), json!(run));
+    attrs.insert("credit_id".into(), json!(credit_id));
+    attrs.insert(
+        "note".into(),
+        json!(format!("redeemed usage credit {credit_id} for run {run}")),
+    );
+    Span::new(
+        spiral_core::span::span_id(
+            "spiral",
+            &format!("credit_redeemed:{item}:{run}:{credit_id}"),
+        ),
+        ts.to_string(),
+        Some(item.clone()),
+        None,
+        spiral_core::span::Stage::Plan,
+        "credit_redeemed",
         "spiral",
         factory,
         attrs,

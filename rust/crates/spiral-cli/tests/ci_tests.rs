@@ -214,13 +214,13 @@ fn manifest_of_the_committed_tree_passes() {
         .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
         .unwrap_or_default();
     assert!(unresolved.is_empty(), "{report:?}");
-    // The declared count: the seven workspace members plus the five
+    // The declared count: the eight workspace members plus the five
     // frozen paths of the committed definition (the count grew by one
-    // with the script SDK crate, issue #201).
+    // with the activity crate, issue #1857).
     assert_eq!(
         report.get("declared").and_then(|v| v.as_u64()),
-        Some(12),
-        "7 members + 5 frozen paths: {report:?}"
+        Some(13),
+        "8 members + 5 frozen paths: {report:?}"
     );
 }
 

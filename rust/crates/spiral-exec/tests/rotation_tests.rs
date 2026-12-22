@@ -19,7 +19,7 @@ use spiral_exec::rotation::{
 use spiral_exec::runner::{run_one, JobQueue, RunOutcome, RunnerConfig};
 use spiral_store::trace::TraceStore;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -861,6 +861,9 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         delivery: Default::default(),
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 
@@ -1089,9 +1092,13 @@ fn failed_renewal_halts_the_run_before_any_agent_call() {
             .any(|c| c.body.contains("Token renewal failed")),
         "the halt is announced: {comments:?}"
     );
-    // The trail: the run started (the token was held); the finished
+    // The trail: the run started (the token was held), its credential
+    // resolution recorded behind the start (issue #357); the finished
     // record is run-scoped, not an item span.
-    assert_eq!(item_kinds(&store), vec!["run_started".to_string()]);
+    assert_eq!(
+        item_kinds(&store),
+        vec!["run_started".to_string(), "credential_resolved".to_string()]
+    );
     // Nothing long-lived outlives the halted run.
     assert!(!Path::new(&dir).join("token").exists());
     assert!(!Path::new(&dir).join("receipt").exists());

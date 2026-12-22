@@ -38,6 +38,7 @@ fn fleet(name: &str, members: &[&str]) -> std::collections::BTreeMap<String, Run
             max_concurrent: None,
             name: name.to_string(),
             members: members.iter().map(|m| m.to_string()).collect(),
+            subscription: false,
         },
     );
     map

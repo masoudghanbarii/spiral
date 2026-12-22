@@ -54,6 +54,9 @@ struct Shell {
     /// onboarding ever writes, written on this thread so the reader
     /// stays read-only (ADR-0001 D15).
     home: PathBuf,
+    /// The IPC token for this session (issue #362). Every message sent to
+    /// the backend must carry this; messages without it are rejected.
+    ipc_token: u64,
 }
 
 /// Open the window: run the [`Shell`] until it is closed.
@@ -116,6 +119,10 @@ impl Shell {
             }
         }
 
+        // Initialize the IPC token for this session (issue #362).
+        crate::ipc_validator::init_token();
+        let ipc_token = crate::ipc_validator::token();
+
         let reader_home = home.clone();
         std::thread::Builder::new()
             .name("spiral-app:store-reader".into())
@@ -140,12 +147,22 @@ impl Shell {
             effects,
             msgs,
             home,
+            ipc_token,
         }
     }
 
     /// Send one effect to the reader thread. A closed channel (thread
     /// gone) is not an error for the UI; it just has nothing to run.
+    /// Every effect is sent with the IPC token (issue #362); the receiver
+    /// must validate it before executing.
     fn request(&self, effect: Effect) {
+        // The session token is checked against the live one before the
+        // effect goes out (issue #362): an effect carrying a stale or
+        // missing token never reaches the reader thread.
+        if !crate::ipc_validator::validate(self.ipc_token) {
+            eprintln!("spiral: dropping an effect with a stale IPC token");
+            return;
+        }
         let _ = self.effects.send(effect);
     }
 
@@ -219,4 +236,52 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A shell wired to a channel pair the test owns, holding the given
+    /// IPC token. The home path is never touched by [`Shell::request`].
+    fn shell_with_token(token: u64) -> (Shell, Receiver<Effect>) {
+        let (effects, effects_rx) = mpsc::channel();
+        let (_msgs_tx, msgs) = mpsc::channel();
+        let shell = Shell {
+            state: AppState::default(),
+            effects,
+            msgs,
+            home: PathBuf::from("/nonexistent"),
+            ipc_token: token,
+        };
+        (shell, effects_rx)
+    }
+
+    #[test]
+    fn an_effect_from_an_unvalidated_sender_never_reaches_the_reader() {
+        // The live token is per-process and never 0 (issue #362); a
+        // shell holding 0 is exactly the unvalidated sender the gate
+        // exists for. init_token is first-call-wins, so calling it here
+        // only guarantees the live token is already set — the token 0
+        // can never match it.
+        crate::ipc_validator::init_token();
+        let (shell, effects_rx) = shell_with_token(0);
+        shell.request(Effect::LoadItems(1));
+        assert!(
+            effects_rx.try_recv().is_err(),
+            "an effect without the session token must be dropped"
+        );
+    }
+
+    #[test]
+    fn the_session_token_carries_the_effect_through_the_gate() {
+        crate::ipc_validator::init_token();
+        let (shell, effects_rx) = shell_with_token(crate::ipc_validator::token());
+        shell.request(Effect::LoadItems(7));
+        assert_eq!(
+            effects_rx.try_recv(),
+            Ok(Effect::LoadItems(7)),
+            "the gate lets a validated sender through"
+        );
+    }
 }

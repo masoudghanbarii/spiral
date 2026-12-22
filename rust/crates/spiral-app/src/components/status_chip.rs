@@ -46,6 +46,7 @@ fn state_word(state: ItemState) -> &'static str {
     match state {
         ItemState::Seen => "Seen",
         ItemState::Queued => "Queued",
+        ItemState::Planning => "Planning",
         ItemState::Building => "Building",
         ItemState::Verifying => "Verifying",
         ItemState::ReviewPending => "ReviewPending",

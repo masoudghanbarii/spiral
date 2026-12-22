@@ -1799,3 +1799,84 @@ fn the_tracker_table_round_trips_and_the_absent_one_exports_nothing() {
         "the absent tables stay out of the export: {exported:?}"
     );
 }
+
+// -------------------------------------------- the discovery providers (#352)
+
+/// A factory body with the `[[providers]]` table appended after
+/// `[models]`.
+fn providers_factory(providers: &str) -> String {
+    factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
+        "[models]\nchain = [\"m1\", \"m2\"]",
+        &format!("[models]\nchain = [\"m1\", \"m2\"]\n{providers}"),
+    )
+}
+
+const PROVIDERS_OK: &str = "\
+[[providers]]\nname = \"llamacpp\"\nurl = \"http://127.0.0.1:8080\"\nkind = \"local\"\n\
+[[providers]]\nname = \"openai\"\nurl = \"https://api.openai.com/v1\"\nkind = \"remote\"\n\
+[providers.auth]\ntype = \"bearer\"\nenv = \"OPENAI_API_KEY\"";
+
+#[test]
+fn the_providers_table_parses_and_round_trips() {
+    let factory = parse_factory(&providers_factory(PROVIDERS_OK));
+    assert_eq!(factory.providers.len(), 2);
+    let local = &factory.providers[0];
+    assert_eq!(local.name, "llamacpp");
+    assert_eq!(local.url, "http://127.0.0.1:8080");
+    assert!(matches!(
+        local.kind,
+        spiral_core::model_discovery::ProviderKind::Local
+    ));
+    assert_eq!(local.auth, spiral_core::model_discovery::ProviderAuth::None);
+    let remote = &factory.providers[1];
+    assert_eq!(remote.name, "openai");
+    assert!(matches!(
+        remote.kind,
+        spiral_core::model_discovery::ProviderKind::Remote
+    ));
+    assert_eq!(
+        remote.auth,
+        spiral_core::model_discovery::ProviderAuth::Bearer {
+            env: "OPENAI_API_KEY".into()
+        }
+    );
+    // Round-trip: export and re-parse, the providers survive.
+    let back = parse_factory(&export(&factory));
+    assert_eq!(back.providers, factory.providers);
+}
+
+#[test]
+fn providers_absent_means_an_empty_vec_and_validates() {
+    let factory = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
+    assert!(factory.providers.is_empty());
+    no_errors(&factory, &invariants_ok());
+}
+
+#[test]
+fn the_providers_validate_unique_names_and_urls() {
+    let invariants = invariants_ok();
+    let factory = parse_factory(&providers_factory(PROVIDERS_OK));
+    no_errors(&factory, &invariants);
+
+    // Duplicate names are caught.
+    let dup = providers_factory(
+        "\
+[[providers]]\nname = \"llamacpp\"\nurl = \"http://127.0.0.1:8080\"\nkind = \"local\"\n\
+[[providers]]\nname = \"llamacpp\"\nurl = \"http://127.0.0.1:9090\"\nkind = \"local\"",
+    );
+    one_error_matching(&invariants, &dup, "declared twice");
+
+    // Empty URLs are caught.
+    let blank = providers_factory(
+        "\
+[[providers]]\nname = \"llamacpp\"\nurl = \"\"\nkind = \"local\"",
+    );
+    one_error_matching(&invariants, &blank, "url is empty");
+
+    // Empty names are caught.
+    let blank_name = providers_factory(
+        "\
+[[providers]]\nname = \"\"\nurl = \"http://127.0.0.1:8080\"\nkind = \"local\"",
+    );
+    one_error_matching(&invariants, &blank_name, "name must not be empty");
+}

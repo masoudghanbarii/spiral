@@ -11,6 +11,7 @@ pub mod checkpoint_store;
 pub mod corrupted;
 pub mod credentials;
 pub mod credentials_secure;
+pub mod credit_ledger;
 pub mod factory_files;
 pub mod factory_specs;
 pub mod health;
@@ -18,6 +19,7 @@ pub mod hooks;
 pub mod ingest;
 pub mod intake_admissions;
 pub mod intake_claims;
+pub mod memory_store;
 pub mod migrate;
 pub mod notifications;
 pub mod observability_store;
@@ -31,7 +33,19 @@ pub mod profile_store;
 pub mod provenance;
 pub mod regressions;
 pub mod retry_store;
+/// The versioned run journal (issue #2031): capability declaration,
+/// append-style allocation, fence-gated guarded writes, incremental
+/// folds, and the snapshot fallback's visible warning.
+pub mod run_journal;
 pub mod run_logs;
+/// The workflow output persistence for finished runs (issue #2033): the
+/// top-level output value captured at terminal states, not a step record.
+pub mod run_results;
+/// The session-scoped fold cache (issue #1777): lookups keyed by
+/// `(session id, factory version)`, per-session generation counters,
+/// narrow invalidation, a settled-session reaper, and per-session
+/// hit/miss counters for the JSON metrics surface.
+pub mod session_cache;
 pub mod setup_store;
 pub mod stage_actions;
 pub mod stage_history;

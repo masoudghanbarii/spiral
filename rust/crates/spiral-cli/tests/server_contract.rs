@@ -16,10 +16,18 @@ use spiral_cli::serve::{AgentDashboard, Options, StartError};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 static TMP_N: AtomicUsize = AtomicUsize::new(0);
+
+/// The repository root (the checkout the tests run from): the factory
+/// root the serve gates read fleet declarations from, so a subscription
+/// fleet declared in `factory/factory.toml` resolves in tests.
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
 
 fn tmp_path(tag: &str) -> String {
     let n = TMP_N.fetch_add(1, Ordering::SeqCst);
@@ -46,6 +54,7 @@ fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
         daemon_dir_hint: String::new(),
         observability: String::new(),
         home: String::new(),
+        factory_root: String::new(),
     }
 }
 
@@ -1788,6 +1797,7 @@ fn header_split(buf: Vec<u8>) -> (u16, Vec<u8>, HashMap<String, String>) {
 fn retry_dashboard(home: String) -> (u16, ()) {
     let mut options = make_options(None, None);
     options.home = home.clone();
+    options.factory_root = repo_root().to_string_lossy().to_string();
     {
         let store = TraceStore::open(&home).unwrap();
         let item = "masoudghanbarii/spiral#115";
@@ -2223,6 +2233,62 @@ fn test_retry_refuses_bad_item_and_bad_body() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The subscription-runner flag gate on the retry route (issue #162):
+/// an item whose queued work named the subscription fleet is refused
+/// with the named `flag_off` denial while
+/// `SPIRAL_FLAG_SUBSCRIPTION_RUNNER` is off — the fleet declaration
+/// resolves through the factory root the options name, and the denial
+/// is the one every layer shares. The fixture carries the fleet on the
+/// `queued` span — the gate's own read — on a fresh home so the shared
+/// retry fixture keeps serving the general path.
+#[test]
+fn test_retry_refuses_a_subscription_item_while_the_flag_is_off() {
+    let home = tmp_path("retry-subscription-flag-off");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    options.factory_root = repo_root().to_string_lossy().to_string();
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let item = "masoudghanbarii/spiral#115";
+        for (ts, kind, attrs) in [
+            (
+                "2026-12-10T21:00:00Z",
+                "queued",
+                serde_json::json!({"runner": "subscription-agent"}),
+            ),
+            ("2026-12-10T21:30:00Z", "run_started", serde_json::json!({})),
+            (
+                "2026-12-10T21:40:00Z",
+                "run_finished",
+                serde_json::json!({"status": "failed"}),
+            ),
+        ] {
+            store
+                .append(&work_span(item, Some(51), ts, kind, attrs))
+                .unwrap();
+        }
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    // The flag is off by default in the test process (the env is never
+    // set); the gate reads it from the environment, so the assertion is
+    // only meaningful while it stays unset.
+    assert!(
+        std::env::var("SPIRAL_FLAG_SUBSCRIPTION_RUNNER").is_err(),
+        "the subscription flag must stay unset for the flag-off contract"
+    );
+    let (status, body, _) = post(port, RETRY_PATH, b"{}");
+    assert_eq!(status, 403);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("flag_off"));
+    assert!(payload["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("SPIRAL_FLAG_SUBSCRIPTION_RUNNER"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// The classification layer across the read routes (issue #282): a
 /// malformed item reference on the logs, trace, failure-log and chat
 /// routes answers the classified not-found with the stable
@@ -2477,6 +2543,7 @@ fn test_page_contract_lifecycle_buttons() {
 fn force_start_dashboard(home: String, with_trigger: bool) -> u16 {
     let mut options = make_options(None, None);
     options.home = home.clone();
+    options.factory_root = repo_root().to_string_lossy().to_string();
     {
         let store = TraceStore::open(&home).unwrap();
         let item = "masoudghanbarii/spiral#141";
@@ -2829,6 +2896,49 @@ fn test_force_start_route_permission() {
     );
 }
 
+/// The subscription-runner flag gate on the force-start route
+/// (issue #162): an item whose queued work named the subscription fleet
+/// is refused with the named `flag_off` denial while
+/// `SPIRAL_FLAG_SUBSCRIPTION_RUNNER` is off. The fixture carries the
+/// fleet on a `queued` span — the gate's own read — and the factory
+/// root resolves the fleet declaration from the checkout.
+#[test]
+fn test_force_start_refuses_a_subscription_item_while_the_flag_is_off() {
+    let home = tmp_path("force-start-subscription-flag-off");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    options.factory_root = repo_root().to_string_lossy().to_string();
+    let item = "masoudghanbarii/spiral#141";
+    {
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&work_span(
+                item,
+                None,
+                "2026-12-10T21:00:00Z",
+                "queued",
+                serde_json::json!({"runner": "subscription-agent"}),
+            ))
+            .unwrap();
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    assert!(
+        std::env::var("SPIRAL_FLAG_SUBSCRIPTION_RUNNER").is_err(),
+        "the subscription flag must stay unset for the flag-off contract"
+    );
+    let (status, body, _) = post(port, FORCE_START_PATH, b"{}");
+    assert_eq!(status, 403);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("flag_off"));
+    assert!(payload["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("SPIRAL_FLAG_SUBSCRIPTION_RUNNER"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 // ------------------------------------------------------------ reviews (#129)
 
 /// The served review route permissions (issue #129): reads need
@@ -2964,6 +3074,151 @@ fn test_reviews_post_refuses_malformed_bodies() {
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert!(payload["reviews"].as_array().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&home);
+}
+
+// ------------------------------------------- lifecycle owner grouping (#360)
+
+/// The JSON array at `key` — no panic text, so the panicking_calls
+/// ratchet never sees a test that only asserts shape.
+fn payload_arr(payload: &Value, key: &str) -> Vec<Value> {
+    payload
+        .get(key)
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+/// The `?group_by=owner` contract of issue #360, end to end: a lifecycle
+/// fixture carrying owner-carrying runs, an account directory in the
+/// spiral home with one resolvable and one departed account, and the
+/// grouped payload itself.
+#[test]
+fn test_lifecycle_group_by_owner_resolves_in_one_batch() {
+    let base = tmp_path("group-by-owner");
+    let mk = |p: &str| {
+        if std::fs::create_dir_all(p).is_err() {
+            panic!("the fixture dir must build");
+        }
+    };
+    mk(&base);
+    let home = format!("{base}/home");
+    mk(&home);
+
+    // One live account, one departed: the departed owner's id resolves
+    // to nothing and must read back raw — never dropped, never panic.
+    let directory =
+        match spiral_store::owner_directory::OwnerDirectory::open(std::path::Path::new(&home)) {
+            Ok(d) => d,
+            Err(_) => panic!("the owner directory opens"),
+        };
+    if directory
+        .add(spiral_core::owners::Account::human(
+            1,
+            "ann@example.com",
+            "Ann Alive",
+        ))
+        .is_err()
+    {
+        panic!("the live account lands");
+    }
+
+    let log_path = format!("{base}/daemon.jsonl");
+    // The daemon started BEFORE the runs: a `started` at the same ts as
+    // the run_started lines flags them stale_restart (they'd never finish,
+    // but they also never become ranked recent runs).
+    let lines = [
+        serde_json::json!({"ts": "2026-12-09T21:49:28+00:00", "kind": "started",
+            "version": 1, "repos": 7, "model_chain": ["m"], "pid": 30635})
+        .to_string(),
+        serde_json::json!({"ts": "2026-12-09T21:50:00+00:00", "kind": "queued",
+            "event": "issues", "repo": "masoudghanbarii/R", "issue": 40,
+            "action": "opened", "delivery": "dl", "queue_size": 1,
+            "owner": "ann@example.com"})
+        .to_string(),
+        serde_json::json!({"ts": "2026-12-09T21:52:31+00:00", "kind": "run_started",
+            "run_id": 8, "repo": "masoudghanbarii/R", "issue": 40,
+            "event": "issues", "action": "opened",
+            "models": ["ollama-cloud/m"],
+            "log": "/x/run8.log", "owner": "ann@example.com"})
+        .to_string(),
+        serde_json::json!({"ts": "2026-12-09T21:52:31+00:00", "kind": "run_started",
+            "run_id": 9, "repo": "masoudghanbarii/R", "issue": 41,
+            "event": "issues", "action": "opened",
+            "models": ["llamacpp/q"],
+            "log": "/x/run9.log", "owner": "gone@example.com"})
+        .to_string(),
+    ];
+    if std::fs::write(&log_path, lines.join("\n") + "\n").is_err() {
+        panic!("the fixture log must write");
+    }
+
+    let mut options = make_options(Some(&log_path), None);
+    options.home = home.clone();
+    // The fixture is the ONLY log source: a dev machine's real daemon
+    // home (~/repositories/issue-agent) must not leak into the payload.
+    options.daemon_dir = base.clone();
+    let httpd = match AgentDashboard::new("127.0.0.1", 0, options) {
+        Ok(h) => h,
+        Err(_) => panic!("the dashboard binds"),
+    };
+    let port = match httpd.listener.local_addr() {
+        Ok(a) => a.port(),
+        Err(_) => panic!("the bound port reads"),
+    };
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The grouped payload: owner sections, resolved display names, the
+    // departed owner raw, the unnamed bucket last.
+    let (status, body, _) = get(port, "/api/lifecycle?group_by=owner");
+    assert_eq!(status, 200);
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => panic!("the grouped payload parses"),
+    };
+    assert_eq!(payload["grouped_by"], serde_json::json!("owner"));
+    assert_eq!(
+        payload["owner_names"]["ann@example.com"],
+        serde_json::json!("Ann Alive")
+    );
+    assert_eq!(
+        payload["owner_names"]["gone@example.com"],
+        serde_json::json!("gone@example.com")
+    );
+    let runs = payload_arr(&payload, "recent_runs");
+    assert_eq!(runs.len(), 2, "no run is dropped");
+    let mut owners: Vec<String> = runs
+        .iter()
+        .filter_map(|s| s["owner"].as_str().map(|o| o.to_string()))
+        .collect();
+    owners.sort();
+    assert_eq!(
+        owners,
+        vec![
+            "ann@example.com".to_string(),
+            "gone@example.com".to_string()
+        ]
+    );
+
+    // The fallback: anything but "owner" passes the flat lists through.
+    let (status, body, _) = get(port, "/api/lifecycle?group_by=cost-centre");
+    assert_eq!(status, 200);
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => panic!("the fallback payload parses"),
+    };
+    assert_eq!(payload["grouped_by"], serde_json::json!("status"));
+    assert!(payload.get("owner_names").is_none());
+    assert_eq!(payload_arr(&payload, "recent_runs").len(), 2);
+
+    // No group_by at all: the status shape, no owner work.
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => panic!("the default payload parses"),
+    };
+    assert!(!payload_arr(&payload, "recent_runs").is_empty());
+    assert!(payload.get("owner_names").is_none());
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 // ---------------------------------------------------------- merge gate (#235)
@@ -4485,4 +4740,328 @@ fn test_lifecycle_cancels_a_mid_turn_run() {
         "the cancel supersedes the pause on the fold"
     );
     let _ = std::fs::remove_dir_all(&home);
+}
+
+// -------------------------------------------- credential source (#357)
+
+/// The API carries the resolved credential source (issue #357): a run
+/// whose credential resolved from the environment default alone — the
+/// pre-#357 invisible case — shows `credential_source` on both the
+/// workitems card and the lifecycle's recent runs. The source is always
+/// shown: an ambient resolution reads no differently from a named one,
+/// and the secret value never rides the payload.
+#[test]
+fn test_workitems_and_lifecycle_carry_the_ambient_credential_source() {
+    let base = tmp_path("credential-source");
+    std::fs::create_dir_all(&base).unwrap();
+    let item = "masoudghanbarii/spiral#357";
+    // The daemon-log side: the run_started record carries the ambient
+    // credential source — the fold's run rows read it off the record.
+    let log_path = format!("{base}/daemon.jsonl");
+    let lines = [
+        serde_json::json!({"ts": "2026-12-15T09:00:00+00:00", "kind": "queued",
+            "event": "issues", "repo": "masoudghanbarii/spiral", "issue": 357,
+            "action": "opened", "delivery": "dl-357", "queue_size": 1})
+        .to_string(),
+        serde_json::json!({"ts": "2026-12-15T09:01:00+00:00", "kind": "run_started",
+            "run_id": 9, "repo": "masoudghanbarii/spiral", "issue": 357,
+            "event": "issues", "action": "opened",
+            "credential_source": "environment_default",
+            "models": ["llamacpp/q"],
+            "log": "/x/20261215T090100Z-run9-R-i357.log"})
+        .to_string(),
+    ];
+    std::fs::write(&log_path, lines.join("\n") + "\n").unwrap();
+
+    let home = format!("{base}/home");
+    {
+        // The trace-store side: the run's spans carry the same source,
+        // so the workitems card's fold reads it off the trace.
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&stage_span(
+                item,
+                Some(9),
+                "2026-12-15T09:00:00Z",
+                "queued",
+                Stage::Intake,
+                serde_json::json!({}),
+            ))
+            .unwrap();
+        store
+            .append(&stage_span(
+                item,
+                Some(9),
+                "2026-12-15T09:01:00Z",
+                "run_started",
+                Stage::Build,
+                serde_json::json!({"credential_source": "environment_default"}),
+            ))
+            .unwrap();
+    }
+
+    let mut options = make_options(Some(&log_path), None);
+    options.home = home.clone();
+    // The fixture is the ONLY log source: a dev machine's real daemon
+    // home (~/repositories/issue-agent) must not leak into the payload.
+    options.daemon_dir = base.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The workitems card: the dedicated key, the machine spelling.
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let card = payload["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["item"] == serde_json::json!(item))
+        .cloned()
+        .expect("the item rides the board");
+    assert_eq!(
+        card["credential_source"],
+        serde_json::json!("environment_default"),
+        "the card's credential source: {card}"
+    );
+
+    // The lifecycle payload: the in-flight run's dedicated key, the
+    // same ambient source — never the secret value, never a shared
+    // field. (The run carries no exit, so it rides `in_flight` rather
+    // than `recent_runs` — the same row, same pass-through.)
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let run = payload["in_flight"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["run_id"] == serde_json::json!(9))
+        .cloned()
+        .expect("run 9 rides in_flight");
+    assert_eq!(
+        run["credential_source"],
+        serde_json::json!("environment_default"),
+        "the run's credential source: {run}"
+    );
+    // The ambient default is shown, never hidden: the key exists even
+    // though nothing overrode it.
+    assert!(
+        run.get("credential_source").is_some(),
+        "the source is always shown, even the ambient default: {run}"
+    );
+    // The secret never rides the payload — the card and the run row
+    // carry the kind, never a value.
+    let text = serde_json::to_string(&payload).unwrap();
+    assert!(
+        !text.contains("credential_secret") && !text.contains("GITHUB_TOKEN"),
+        "the payload carries the kind, never the secret: {text}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+// ------------------------------------------------------------- graph route
+
+/// The fixture the graph route walks (issue #1775): a repo whose home
+/// `local.toml` names, with two worktrees of item 4711 — the newest one
+/// carrying a real branch ref, plus a decoy file literally named `HEAD`
+/// in the older worktree that must never hijack the revision arguments.
+fn graph_home(tag: &str) -> String {
+    let home = tmp_path(tag);
+    let repo = format!("{home}/repo");
+    std::fs::create_dir_all(format!("{repo}/wt")).unwrap();
+    let run = |dir: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run(&repo, &["init", "-q", "-b", "master"]);
+    run(&repo, &["config", "user.email", "test@spiral.local"]);
+    run(&repo, &["config", "user.name", "spiral test"]);
+    std::fs::write(format!("{repo}/base.txt"), "base").unwrap();
+    run(&repo, &["add", "."]);
+    run(&repo, &["commit", "-q", "-m", "base"]);
+    // The worktree with the branch ref (the shape `git worktree add
+    // --no-checkout -b opencode/<name>` leaves): newest by name sort.
+    run(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--no-checkout",
+            "-b",
+            "opencode/issue-4711-261221220000",
+            &format!("{repo}/wt/issue-4711-261221220000"),
+        ],
+    );
+    run(
+        &format!("{repo}/wt/issue-4711-261221220000"),
+        &["commit", "-q", "--allow-empty", "-m", "worktree commit"],
+    );
+    // The decoy: an older worktree whose checked-out file is named HEAD.
+    run(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--no-checkout",
+            "-b",
+            "opencode/issue-4711-261220000000",
+            &format!("{repo}/wt/issue-4711-261220000000"),
+        ],
+    );
+    std::fs::write(
+        format!("{repo}/wt/issue-4711-261220000000/HEAD"),
+        "not a revision\n",
+    )
+    .unwrap();
+    // The home: local.toml names the checkout.
+    std::fs::write(
+        format!("{home}/local.toml"),
+        format!("[repos]\n\"acme/widget\" = \"{}\"\n", repo),
+    )
+    .unwrap();
+    home
+}
+
+#[test]
+fn test_item_graph_route_reports_the_worktree_lanes() {
+    let home = graph_home("item-graph");
+    let port = serve_home(&home);
+    // The item's graph: the newest worktree's branch ref is the revision,
+    // so the commit it holds renders and nothing partial ever can.
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/graph");
+    assert_eq!(status, 200, "the graph of the fixture item: {body:?}");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        payload["capability"].as_str(),
+        Some("graph.v1"),
+        "the capability flag rides the response: {body:?}"
+    );
+    let count = payload["count"].as_u64().unwrap_or(0);
+    assert!(count >= 1, "the worktree commit renders: {body:?}");
+    assert_eq!(count as usize, payload["commits"].as_array().unwrap().len());
+    assert_eq!(payload["truncated"].as_bool(), Some(false));
+    assert_eq!(payload["dropped"].as_u64(), Some(0));
+    assert_eq!(payload["marker"].as_str(), Some(""), "no clip, no marker");
+    assert_eq!(
+        payload["total"].as_u64(),
+        Some(count),
+        "the total matches the rendered count"
+    );
+    // Every record is complete: full-length hash plus its parents.
+    for commit in payload["commits"].as_array().unwrap() {
+        assert_eq!(commit["hash"].as_str().unwrap().len(), 40);
+        assert!(commit["parents"].is_array(), "a record carries parents");
+    }
+    // The item with no repo named in the home degrades to a 404.
+    let (status, _, _) = get(port, "/api/items/acme%2Fother%231/graph");
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn test_item_graph_route_never_hijacks_a_head_named_file() {
+    let home = graph_home("graph-head-file");
+    let port = serve_home(&home);
+    // The `--` terminator keeps the file named HEAD in the worktree out
+    // of the revision arguments: the graph still resolves.
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/graph");
+    assert_eq!(status, 200, "a HEAD-named file must not break the route");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["capability"].as_str(), Some("graph.v1"));
+}
+
+#[test]
+fn test_item_graph_route_caps_a_long_history_and_says_so() {
+    let home = graph_home("item-graph-cap");
+    let port = serve_home(&home);
+    let repo = format!("{home}/repo");
+    let worktree = format!("{repo}/wt/issue-4711-261221220000");
+    // 600 more commits on the item's branch ref: well over the cap. They
+    // are built with plumbing (`commit-tree` + one `update-ref` at the end)
+    // rather than 600 `git commit` spawns: a plain-commit loop trips this
+    // machine's git auto-maintenance, which repacks under the loop and can
+    // drop the commit the ref just moved to ("could not parse HEAD", fsck:
+    // invalid sha1 pointer). Plumbing writes the objects and moves the ref
+    // in one step, so no window in which a concurrent repack can orphan the
+    // branch — and the cap semantics under test (record cap, total,
+    // marker) are unchanged.
+    // The chain builds on the branch tip the fixture left (base + the
+    // worktree commit), so the ref's true total is 2 + 600.
+    let tip = std::process::Command::new("git")
+        .args(["rev-parse", "refs/heads/opencode/issue-4711-261221220000"])
+        .current_dir(&repo)
+        .output()
+        .expect("git runs");
+    assert!(tip.status.success(), "rev-parse tip failed");
+    let mut parent = String::from_utf8_lossy(&tip.stdout).trim().to_string();
+    for i in 0..600 {
+        let msg = format!("deep {i}");
+        let mut args = vec![
+            "commit-tree".to_string(),
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_string(), // the empty tree
+            "-m".to_string(),
+            msg,
+        ];
+        if !parent.is_empty() {
+            args.push("-p".to_string());
+            args.push(parent.clone());
+        }
+        let commit = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&repo)
+            .output()
+            .expect("git runs");
+        assert!(
+            commit.status.success(),
+            "commit-tree {i}: {}",
+            String::from_utf8_lossy(&commit.stderr)
+        );
+        parent = String::from_utf8_lossy(&commit.stdout).trim().to_string();
+    }
+    let update = std::process::Command::new("git")
+        .args([
+            "update-ref",
+            "refs/heads/opencode/issue-4711-261221220000",
+            &parent,
+        ])
+        .current_dir(&repo)
+        .output()
+        .expect("git runs");
+    assert!(
+        update.status.success(),
+        "update-ref: {}",
+        String::from_utf8_lossy(&update.stderr)
+    );
+    let _ = worktree; // the ref lives in the repo; the worktree reads it
+
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/graph");
+    assert_eq!(status, 200, "the capped graph: {body:?}");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["count"].as_u64(), Some(512), "the record cap");
+    assert_eq!(
+        payload["truncated"].as_bool(),
+        Some(true),
+        "honest truncation"
+    );
+    assert_eq!(
+        payload["total"].as_u64(),
+        Some(602),
+        "the true total rides the marker (2 fixture commits + 600)"
+    );
+    assert_eq!(payload["marker"].as_str(), Some("+"), "the '+' marker");
+    assert_eq!(
+        payload["commits"].as_array().unwrap().len(),
+        512,
+        "every rendered record is complete"
+    );
 }

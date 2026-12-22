@@ -225,6 +225,7 @@ pub fn plan_daemon_sync(
     daemon_dir: &Path,
     factory_version: &str,
     log_pass_cap: u64,
+    environment: Option<&str>,
 ) -> Result<DaemonSyncPlan, SyncPlanFailure> {
     let attempt = new_sync_attempt_id();
 
@@ -342,7 +343,7 @@ pub fn plan_daemon_sync(
             // decode only repairs bytes the daemon already wrote broken.
             let segment = String::from_utf8_lossy(&window[..complete]).into_owned();
             for line in segment.split_inclusive('\n') {
-                ingest_line(&mut plan, line, factory_version, daemon_dir);
+                ingest_line(&mut plan, line, factory_version, daemon_dir, environment);
             }
         }
         offsets.insert(rel.to_string(), json!(start + complete as u64));
@@ -371,7 +372,7 @@ pub fn plan_daemon_sync(
     };
     for row in ledger_rows(&doc) {
         plan.read += 1;
-        if let Some(span) = ledger_run_to_span(row, factory_version) {
+        if let Some(span) = ledger_run_to_span(row, factory_version, environment) {
             plan.spans.push(span);
         }
     }
@@ -402,10 +403,11 @@ fn ingest_line(
     raw_line: &str,
     factory_version: &str,
     daemon_dir: &Path,
+    environment: Option<&str>,
 ) {
     let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
     let line = line.strip_suffix('\r').unwrap_or(line);
-    match daemon_line_to_span(line, factory_version) {
+    match daemon_line_to_span(line, factory_version, environment) {
         Ok(None) => {}
         Ok(Some(span)) => {
             plan.read += 1;

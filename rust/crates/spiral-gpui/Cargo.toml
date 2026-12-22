@@ -20,3 +20,6 @@ spiral-core = { path = "../spiral-core" }
 # ADR-0002: the UI framework, pinned to one exact published version.
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
+# ADR-0002 D13: styled component library, wrapped behind our kit; screens
+# never import it directly.
+gpui-component = "=1.1.0"

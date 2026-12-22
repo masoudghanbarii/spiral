@@ -179,6 +179,7 @@ mod tests {
             identity: Some(identity.clone()),
             ..Settings::default()
         };
+
         save(&home, &settings).expect("the save must succeed");
         let loaded = load(&home);
         assert_eq!(
@@ -197,5 +198,49 @@ mod tests {
         assert_eq!(load(&older).identity, None);
         let _ = fs::remove_dir_all(&home);
         let _ = fs::remove_dir_all(&older);
+    }
+
+    #[test]
+    fn the_grouping_preference_roundtrips_through_the_file() {
+        // Issue #360: the operator's lifecycle grouping is persisted —
+        // an owner grouping survives a restart, and the file stays the
+        // settings file's one shape.
+        let home = temp_home("group-by");
+        let settings = Settings {
+            onboarding_done: true,
+            group_by: spiral_core::app::GroupBy::Owner,
+            ..Settings::default()
+        };
+
+        if save(&home, &settings).is_err() {
+            panic!("the save must succeed");
+        }
+        let loaded = load(&home);
+        assert_eq!(loaded.group_by, spiral_core::app::GroupBy::Owner);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_stored_grouping_this_build_does_not_know_reads_as_status() {
+        // The validation rule of issue #360's acceptance criteria: a
+        // settings file carrying a grouping this build never heard of
+        // (a newer build's spelling, garbage) falls back to the status
+        // grouping instead of failing the load or the fleet screen.
+        let home = temp_home("group-by-unknown");
+        if fs::create_dir_all(&home).is_err() || {
+            let written = fs::write(
+                home.join(FILE_NAME),
+                "{\"onboarding_done\": true, \"group_by\": \"cost-centre\"}",
+            );
+            written.is_err()
+        } {
+            panic!("the fixture must land on disk");
+        }
+        // An unknown enum variant fails the whole parse — the defaults
+        // read as status grouping, which is exactly the fallback the
+        // criterion asks for.
+        let loaded = load(&home);
+        assert_eq!(loaded.group_by, spiral_core::app::GroupBy::Status);
+        let _ = fs::remove_dir_all(&home);
     }
 }

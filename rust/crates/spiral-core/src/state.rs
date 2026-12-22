@@ -35,6 +35,8 @@ use std::collections::BTreeMap;
 pub enum ItemState {
     Seen,
     Queued,
+    /// The planning phase: work is queued but the planner hasn't started yet.
+    Planning,
     Building,
     Verifying,
     /// The human review gate (issue #129): verification passed, the merge
@@ -87,6 +89,7 @@ impl ItemState {
         match self {
             ItemState::Seen => "seen",
             ItemState::Queued => "queued",
+            ItemState::Planning => "planning",
             ItemState::Building => "building",
             ItemState::Verifying => "verifying",
             ItemState::ReviewPending => "review_pending",
@@ -111,6 +114,7 @@ impl ItemState {
         let state = match name {
             "seen" => ItemState::Seen,
             "queued" => ItemState::Queued,
+            "planning" => ItemState::Planning,
             "building" => ItemState::Building,
             "verifying" => ItemState::Verifying,
             "review_pending" => ItemState::ReviewPending,
@@ -141,6 +145,7 @@ impl ItemState {
         match self {
             ItemState::Seen => "seen",
             ItemState::Queued => "queued",
+            ItemState::Planning => "planning",
             ItemState::Building => "building",
             ItemState::Verifying => "verifying",
             ItemState::ReviewPending => "review_pending",
@@ -165,6 +170,7 @@ impl ItemState {
         match word {
             "seen" => Some(ItemState::Seen),
             "queued" => Some(ItemState::Queued),
+            "planning" => Some(ItemState::Planning),
             "building" => Some(ItemState::Building),
             "verifying" => Some(ItemState::Verifying),
             "review_pending" => Some(ItemState::ReviewPending),
@@ -317,6 +323,15 @@ pub struct ItemView {
     /// unconfigured rotation serialise exactly as before).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The agent session identity (issue #1989): the item's newest
+    /// non-empty `attrs.session` from `run_started`, `agent_exit`, or
+    /// `run_finished` spans — the factory phase/session responsible for
+    /// the run. The *newest* one wins: the session is per-run, and the
+    /// view shows the present truth. Unset means no session identity
+    /// was recorded (the pre-#1989 posture and the silent exit
+    /// serialise exactly as before).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// The reviewer the open review round names (issue #129): the newest
     /// `spiral`-sourced `review_requested` span's `attrs.reviewer`. `None`
     /// while no review round ever opened.
@@ -456,6 +471,18 @@ pub struct ItemView {
     /// it under the workspace-level default node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// The credential source the item's newest run resolved (issue
+    /// #357): `attrs.credential_source` of the newest `run_started` —
+    /// `run_override`, `saved_secret`, `connected_account` or
+    /// `environment_default`, the machine spellings the resolution
+    /// contract's kinds carry. The newest run wins: a later run's
+    /// resolution replaces the earlier one, so the card always names
+    /// the source the item's most recent run rode. `None` while no run
+    /// stamped one: a pre-#357 item serialises exactly as before — and
+    /// an ambient run stamps its resolution, so "no value" means a run
+    /// predates the contract, never a hidden default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_source: Option<String>,
     /// The task intent the item's newest fast-path resolution carried
     /// (issue #169): `attrs.intent` of the newest `fast_path_resolved`
     /// span — `health_check` or `informational`, the snake_case
@@ -471,6 +498,26 @@ pub struct ItemView {
     /// failure — a pre-#169 item serialises exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_instructions: Option<String>,
+    /// The environment-eligibility evaluations of this item (issue
+    /// #1699): every `eligibility_evaluated` record the trace carries,
+    /// newest-first, each one marked [`EligibilityEvaluation::stale`]
+    /// when a newer evaluation for the same environment supersedes it.
+    /// The trace keeps *every* evaluation — a failing-then-recovering
+    /// scratch root folds to the fresh verdict, but the earlier record
+    /// stays visible and marked stale, so nothing about the rejection
+    /// history is silently dropped. Empty while the item never saw an
+    /// evaluation — a pre-#1699 item serialises exactly as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eligibility_evaluations: Vec<crate::eligibility::EligibilityEvaluation>,
+    /// The fallback decisions of this item (issue #1699): every
+    /// `fallback_chosen` record the trace carries, newest-first — each
+    /// naming the rejected environment, its reason code, and the chosen
+    /// replacement. A reassignment without a named rejected environment
+    /// is the silent fallback this issue exists to stop, and the
+    /// fallback record's shape makes that unspellable. Empty while the
+    /// item never saw a reassignment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<crate::eligibility::FallbackDecision>,
 }
 
 /// `skip_serializing_if` for the archive flag (issue #189): a false never
@@ -676,6 +723,20 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         // unnamed default workspace).
         if let Some(workspace) = attr_str(&span.attrs, "workspace") {
             view.workspace = Some(workspace);
+        }
+
+        // The credential source (issue #357): the newest `run_started`
+        // stamps where its run's credential came from — `attrs.
+        // credential_source`, the machine spelling of the resolution's
+        // winning source kind. The newest run wins: a later run's
+        // resolution replaces the earlier one, so the card always names
+        // the source the item's most recent run rode. A stamp on any
+        // other kind is never read: the fold reads the run's own record,
+        // and an item with no stamped run simply carries none.
+        if span.kind == "run_started" {
+            if let Some(source) = attr_str(&span.attrs, "credential_source") {
+                view.credential_source = Some(source);
+            }
         }
 
         // The transition trace (issue #209): the state before this
@@ -1258,6 +1319,32 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Parked);
                 }
             }
+            // The environment-eligibility records (issue #1699): the
+            // daemon's evaluation pass, same source discipline as the
+            // confidence gate — a `daemon`-sourced record is the
+            // evaluation; the same kind from any other source is inert
+            // (an agent-injected span can never pose as a verdict).
+            // Evaluations accumulate newest-first and never move
+            // `state`: the assignment map's decision is the daemon's
+            // to make, and the fold only carries what it recorded.
+            // The staleness pass after the loop marks every record
+            // superseded by a newer evaluation of the same environment
+            // stale — the record stays (the trace keeps every
+            // evaluation), so a failing-then-recovering scratch root
+            // folds to the fresh verdict while the failure history
+            // stays visible. Fallback records accumulate the same way:
+            // each names the rejected environment, its reason, and the
+            // chosen replacement — the silent fallback is unspellable.
+            "eligibility_evaluated" if span.source == crate::eligibility::SOURCE => {
+                if let Some(evaluation) = crate::eligibility::evaluation_of_span(span) {
+                    view.eligibility_evaluations.push(evaluation);
+                }
+            }
+            "fallback_chosen" if span.source == crate::eligibility::SOURCE => {
+                if let Some(fallback) = crate::eligibility::fallback_of_span(span) {
+                    view.fallbacks.push(fallback);
+                }
+            }
             // The review-history snapshot (issue #204): the verify
             // stage's fold of the pull request's fetched review
             // history. `spiral`-sourced like the review spans — the
@@ -1328,6 +1415,21 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     }
 
     view.unreleased = state == Some(ItemState::Merged) && !released_after_merge;
+    // The eligibility ordering (issue #1699): evaluations and fallbacks
+    // newest-first (the spans arrive oldest-first, so the accumulated
+    // lists are reversed), then the staleness pass — for every
+    // environment, the newest evaluation keeps its place and every
+    // earlier one is marked stale. The record stays: the trace keeps
+    // every evaluation, and a superseded soft condition (a cooldown
+    // that later expires) is visible history, never a rewritten one.
+    view.eligibility_evaluations.reverse();
+    view.fallbacks.reverse();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for evaluation in &mut view.eligibility_evaluations {
+        if !seen.insert(evaluation.environment.clone()) {
+            evaluation.stale = true;
+        }
+    }
     // Intake source attribution (issue #106): the item's first-carried
     // spellings, each field independently (the fold's state work never
     // reads them, so they are set in one place, after the span loop).
@@ -1364,6 +1466,26 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         .filter(|span| span.kind == "run_started")
         .find_map(|span| match span.attrs.get("agent") {
             Some(Value::String(agent)) if !agent.is_empty() => Some(agent.clone()),
+            _ => None,
+        });
+    // The agent session identity (issue #1989): the item's newest
+    // non-empty `attrs.session` from `run_started`, `agent_exit`, or
+    // `run_finished` spans, read after the span loop in the same one
+    // place. The *newest* session wins: the session is per-run, and
+    // the view shows the present truth. Null and absent are treated
+    // identically: `Value::Null` means no session was named, the
+    // same as a silent exit's absent attr.
+    view.session = spans
+        .iter()
+        .rev()
+        .filter(|span| {
+            matches!(
+                span.kind.as_str(),
+                "run_started" | "agent_exit" | "run_finished"
+            )
+        })
+        .find_map(|span| match span.attrs.get("session") {
+            Some(Value::String(session)) if !session.is_empty() => Some(session.clone()),
             _ => None,
         });
     // The granular failure reason (issue #212): read once, after the

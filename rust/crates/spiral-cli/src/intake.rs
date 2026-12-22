@@ -831,6 +831,35 @@ fn build_runner_wiring<'a>(
             .filter(|target| !target.plugins.is_empty())
             .map(|target| (target.repo.clone(), target.plugins.clone()))
             .collect(),
+        // The credential bindings (issue #357): each target's resolved
+        // agent settings' `credential_binding` — the identifier the
+        // run's definition pins by name, keyed by `owner/repo` the same
+        // map `identity_targets` keys by. A factory whose targets name
+        // no binding carries an empty map — the run's resolution then
+        // walks the remaining sources (the saved secret, the connected
+        // account, the environment default), exactly the pre-#357
+        // dispatches.
+        credential_binding: factory
+            .target
+            .iter()
+            .filter_map(|target| {
+                factory
+                    .agent_settings(&target.repo)
+                    .credential_binding
+                    .as_deref()
+                    .map(|binding| (target.repo.clone(), binding.to_string()))
+            })
+            .collect(),
+        // The credit ledger's home (issue #1866): the spiral home's
+        // `credits/` directory, where usage-credit records live. The
+        // runner gates dequeued jobs on window-valid credits before
+        // they start — an unwired ledger (None) dispatches every run
+        // exactly as before.
+        credit_ledger_home: Some(home.join("credits")),
+        // The factory's declared usage windows (issue #1866): the
+        // window IDs credits may be scoped to. Empty means all credits
+        // are all-scope by default.
+        usage_windows: factory.usage_windows.iter().map(|w| w.id.clone()).collect(),
     };
     let queue = builder_runner::JobQueue::new();
     let loop_queue = queue.clone();
@@ -2364,6 +2393,39 @@ fn judge_signed(
                         job.owner.as_deref(),
                     ) {
                         Ok(resolution) => {
+                            // The subscription-runner flag gate
+                            // (issue #162): when the resolved fleet
+                            // dispatches through the owner's
+                            // subscription, the enqueue path refuses
+                            // the event here — before the job is ever
+                            // queued — with the one named `flag_off`
+                            // denial every layer returns. A non-
+                            // subscription fleet (the pre-#162
+                            // posture, `subscription: false`) walks
+                            // on unchanged.
+                            let resolved_fleet = wiring.selection.fleets.get(&resolution.runner);
+                            let subscription_fleet = resolved_fleet
+                                .map(|fleet| fleet.subscription)
+                                .unwrap_or(false);
+                            if subscription_fleet {
+                                if let Err(denial) =
+                                    spiral_core::subscription_runner::require_flag_env()
+                                {
+                                    state.record_seen(&webhook.delivery, epoch);
+                                    let mut span = skipped_span(
+                                        webhook,
+                                        SkipReason::SubscriptionRunnerFlagOff,
+                                        None,
+                                        &stamp(epoch),
+                                        version,
+                                    );
+                                    span.attrs.insert("fleet".into(), json!(resolution.runner));
+                                    span.attrs
+                                        .insert("access_reason".into(), json!(denial.code()));
+                                    append(store, &span);
+                                    return;
+                                }
+                            }
                             job.runner = Some(resolution.runner.clone());
                             runner_via = Some(resolution.source.as_str());
                         }

@@ -15,14 +15,24 @@
 //! first parse): a target's `owner` serialises as the email the factory
 //! speaks, never an opaque account id, and an owner-less target carries
 //! no owner line at all.
+//!
+//! `spiral factory config-diff` and `spiral factory config-merge` (issue
+//! #163) compare the release's default configuration (the checkout's
+//! `factory/factory.toml`) against the user's local configuration
+//! (`$SPIRAL_HOME/local.toml`): `config-diff` classifies every dotted
+//! key as added, removed or changed — the silent-misconfiguration
+//! visibility an upgrade needs — and `config-merge` writes the local
+//! values on top of the defaults, preserving every intentional
+//! customization. The pure logic lives in [`crate::config_diff`].
 
-use serde_json::json;
+use serde_json::{json, Value};
 use spiral_core::owners::OwnerError;
 use spiral_store::factory_files::{
     load_factory, load_factory_with_hints, load_skillset, LoadedFactory,
 };
 use std::path::{Path, PathBuf};
 
+use crate::config_diff::{self, DiffEntry};
 use crate::quality::enforce_quality_budget;
 use crate::serve;
 
@@ -34,6 +44,8 @@ pub fn run(args: &[String]) -> i32 {
         Some("validate") => validate(&args[1..]),
         Some("diff") => diff(&args[1..]),
         Some("merge") => merge(&args[1..]),
+        Some("config-diff") => config_diff_verb(&args[1..]),
+        Some("config-merge") => config_merge(&args[1..]),
         Some("sync") => sync(&args[1..]),
         // The spec lifecycle verbs (issue #299): the JSON API's ops, the
         // same dispatcher the server routes run.
@@ -170,6 +182,122 @@ fn export(flags: &[String]) -> i32 {
             2
         }
     }
+}
+
+// -------------------------------------------------- issue #163: the
+// release defaults versus the local configuration
+
+/// `spiral factory config-diff` (issue #163): the release's default
+/// configuration (`factory/factory.toml` under `--root`) against the
+/// user's local configuration (`$SPIRAL_HOME/local.toml`) as one JSON
+/// line — every dotted key classified added (the local file carries it,
+/// the defaults do not), removed (the defaults carry it, the local file
+/// does not) or changed (both carry it, different values). Exit 0 when
+/// the two agree, 2 on disagreement or a load error: the
+/// silent-misconfiguration visibility an upgrade needs.
+fn config_diff_verb(flags: &[String]) -> i32 {
+    let root = match config_root(flags) {
+        Ok(root) => root,
+        Err(code) => return code,
+    };
+    let defaults = match defaults_text(&root) {
+        Ok(text) => text,
+        Err(message) => return config_error(&message),
+    };
+    let local = match local_text() {
+        Ok(Some(text)) => text,
+        Ok(None) => String::new(),
+        Err(message) => return config_error(&message),
+    };
+    let entries = match config_diff::diff_entries(&defaults, &local) {
+        Ok(entries) => entries,
+        Err(message) => return config_error(&message),
+    };
+    let summary = config_diff::DiffSummary::of(&entries);
+    let ok = summary.clean;
+    let diff: Vec<Value> = entries.iter().map(DiffEntry::to_json).collect();
+    println!(
+        "{}",
+        json!({ "ok": ok, "summary": summary.to_json(), "diff": diff })
+    );
+    if ok {
+        0
+    } else {
+        2
+    }
+}
+
+/// `spiral factory config-merge` (issue #163): the release defaults
+/// with the local configuration's values on top — one JSON verdict
+/// line, then the merged TOML document on stdout: every local value
+/// preserved, every default the local file does not carry filled in,
+/// nothing clobbered. Exit 0 when the merge completed, 2 on a load or
+/// parse error.
+fn config_merge(flags: &[String]) -> i32 {
+    let root = match config_root(flags) {
+        Ok(root) => root,
+        Err(code) => return code,
+    };
+    let defaults = match defaults_text(&root) {
+        Ok(text) => text,
+        Err(message) => return config_error(&message),
+    };
+    let local = match local_text() {
+        Ok(Some(text)) => text,
+        Ok(None) => String::new(),
+        Err(message) => return config_error(&message),
+    };
+    let merged = match config_diff::merge_defaults(&defaults, &local) {
+        Ok(merged) => merged,
+        Err(message) => return config_error(&message),
+    };
+    let added = match config_diff::added_defaults(&defaults, &local) {
+        Ok(added) => added,
+        Err(message) => return config_error(&message),
+    };
+    println!(
+        "{}",
+        json!({ "ok": true, "merged": true, "added_defaults": added })
+    );
+    print!("{merged}");
+    0
+}
+
+/// The defaults text: `factory/factory.toml` of the checkout (the
+/// release's default configuration, loaded and re-serialised through
+/// the schema so both sides of the diff speak the same field names).
+fn defaults_text(root: &str) -> Result<String, String> {
+    let (factory, _, _) = load_factory(Path::new(root)).map_err(|e| e.errors.join("; "))?;
+    factory
+        .to_toml()
+        .map_err(|e| format!("factory.toml could not be read: {e}"))
+}
+
+/// The user's local configuration text: `local.toml` under the spiral
+/// home when it exists, empty when it does not (a fresh home simply has
+/// nothing to diverge from). `Err` is only an unreadable file.
+fn local_text() -> Result<Option<String>, String> {
+    let path = spiral_store::trace::spiral_home().join("local.toml");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("could not read local.toml: {e}")),
+    }
+}
+
+/// The one-line config error shape: `{"ok": false, "errors": [message]}`
+/// and exit 2.
+fn config_error(message: &str) -> i32 {
+    println!("{}", json!({ "ok": false, "errors": vec![message] }));
+    2
+}
+
+/// The `--root` extraction of the config verbs: the shared flag parser
+/// allowed only `--root` through (issue #163's verbs take no other
+/// flag — a `--force` on a config-diff is no less a usage error than a
+/// `--port`).
+fn config_root(flags: &[String]) -> Result<String, i32> {
+    verb_flags(flags, "config", &["root"]).map(|(root, ..)| root)
 }
 
 /// The parsed flags of one factory verb: `(--root, --against, --out,

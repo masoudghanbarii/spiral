@@ -8,11 +8,13 @@
 //! `update` is the pull-based self-delivery command (ADR-0001 D16).
 //! `assignment` is the rotation's operator edge (issue #107).
 
+pub mod activity_endpoint;
 pub mod analyze;
 pub mod assignment;
 pub mod automation;
 pub mod batch;
 pub mod ci;
+pub mod config_diff;
 pub mod connection_lifecycle;
 pub mod credproxy;
 pub mod dora;
@@ -26,8 +28,10 @@ pub mod help;
 pub mod hooks;
 pub mod ingest;
 pub mod intake;
+pub mod lan_endpoint;
 pub mod metrics;
 pub mod migrate;
+pub mod model_discovery_state;
 pub mod models;
 pub mod notify;
 pub mod observe;

@@ -282,6 +282,14 @@ pub struct AgentSettings {
     /// (the workspace is already checked out). `None` is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_repository_checkout: Option<bool>,
+    /// The credential binding the run names (issue #357): the
+    /// identifier the run's `run_override` resolution candidate carries
+    /// — the credential the run's definition pins by name, never its
+    /// value. `None` leaves the run to the remaining sources (the saved
+    /// secret, the connected account, the environment default), the
+    /// resolution contract's order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_binding: Option<String>,
     /// The agent's stored credential selections the runtime may attach
     /// (the secret store's selections) — the runtime data the
     /// definition never round-trips: `#[serde(skip)]` cannot parse from
@@ -303,6 +311,7 @@ impl AgentSettings {
             && self.run_context.is_none()
             && self.skip_setup_commands.is_none()
             && self.skip_repository_checkout.is_none()
+            && self.credential_binding.is_none()
     }
 
     /// One resolved block: the override's named fields win, the base's
@@ -329,6 +338,10 @@ impl AgentSettings {
             skip_repository_checkout: over
                 .skip_repository_checkout
                 .or(base.skip_repository_checkout),
+            credential_binding: over
+                .credential_binding
+                .clone()
+                .or_else(|| base.credential_binding.clone()),
             credentials,
         }
     }
@@ -389,6 +402,24 @@ pub struct Modes {
     /// never queries the advisory database.
     #[serde(default)]
     pub scan: Mode,
+    /// The compaction-safe result-delivery ladder (issue #1966): `off`
+    /// delivers child results verbatim (today's leak), `shadow` folds
+    /// and records the `result_digest_delivered` decision spans while
+    /// the parent still receives the verbatim payload, `on` delivers
+    /// only the batched digest — summaries plus trace-store references,
+    /// never verbatim child payload — and parks the parent across the
+    /// wake window. Optional key; factories default to off, so a
+    /// shipped definition needs no edit before it opts in.
+    #[serde(default)]
+    pub result_delivery: Mode,
+    /// The agent-run archival ladder (issue #2115): `off` refuses every
+    /// run's archival request, `shadow` evaluates the guards (ownership,
+    /// idle work, result restriction) and answers the decision without
+    /// appending anything, `on` archives the item when the guards pass.
+    /// Optional key; factories default to off, so a shipped definition
+    /// never opens the write path before it opts in.
+    #[serde(default)]
+    pub agent_archive: Mode,
 }
 
 /// The `[promotion]` table of `factory.toml` (ADR-0001 D10): how many
@@ -432,6 +463,12 @@ pub struct Budgets {
     /// hang one command long, never a hang to the attempt ceiling.
     #[serde(default = "default_command_deadline_seconds")]
     pub command_deadline_seconds: u64,
+    /// The maximum decompressed size for artifacts (issue #348). During
+    /// artifact unpacking, if the inflated output exceeds this budget, the
+    /// decompression is aborted early to prevent memory exhaustion. Default
+    /// 1 GiB.
+    #[serde(default = "default_max_artifact_inflated_bytes")]
+    pub max_artifact_inflated_bytes: u64,
 }
 
 /// The default of the optional `[budgets]` `cooldown_seconds` (issue #40).
@@ -458,6 +495,49 @@ fn default_script_operations() -> u64 {
 /// (issue #285): [`crate::cmd_safety::DEFAULT_COMMAND_DEADLINE_SECS`].
 fn default_command_deadline_seconds() -> u64 {
     crate::cmd_safety::DEFAULT_COMMAND_DEADLINE_SECS
+}
+
+/// The default of the optional `[budgets]` `max_artifact_inflated_bytes` (issue #348).
+/// Default: 1 GiB (1_073_741_824 bytes).
+fn default_max_artifact_inflated_bytes() -> u64 {
+    1_073_741_824
+}
+
+/// The `[usage_windows]` table of `factory.toml` (issue #1866): the usage-window
+/// definitions that usage credits may be scoped to. Each window has an ID and a
+/// reset cadence (e.g., "daily", "weekly", "monthly"). Absent means no windows are
+/// declared — all credits are all-scope by default, so an existing factory needs
+/// no edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageWindow {
+    /// The unique identifier of this usage window (e.g., "monthly-reset-2026-12").
+    pub id: String,
+    /// The reset cadence of this window (e.g., "daily", "weekly", "monthly").
+    pub reset_cadence: String,
+}
+
+/// The `[usage_windows]` table of `factory.toml` (issue #1866): a list of
+/// usage-window definitions. Each window has an ID and a reset cadence.
+/// Absent means no windows are declared — all credits are all-scope by default,
+/// so an existing factory needs no edit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageWindows {
+    /// The list of usage-window definitions.
+    #[serde(default)]
+    pub windows: Vec<UsageWindow>,
+}
+
+impl UsageWindows {
+    /// Check if this table is absent (empty windows list).
+    pub fn is_absent(&self) -> bool {
+        self.windows.is_empty()
+    }
+
+    /// Extract the list of window IDs for validation and scope normalization.
+    pub fn window_ids(&self) -> Vec<String> {
+        self.windows.iter().map(|w| w.id.clone()).collect()
+    }
 }
 
 /// The `[switch]` table of `factory.toml` (issue #199): the workspace
@@ -1365,6 +1445,11 @@ pub struct Factory {
     pub modes: Modes,
     pub promotion: Promotion,
     pub budgets: Budgets,
+    /// The `[[usage_windows]]` array (issue #1866): the usage-window definitions
+    /// that usage credits may be scoped to. Absent means no windows are declared —
+    /// all credits are all-scope by default, so an existing factory needs no edit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_windows: Vec<UsageWindow>,
     pub models: Models,
     pub release: Release,
     pub watch: Watch,
@@ -1590,6 +1675,12 @@ pub struct Factory {
     /// factory needs no edit.
     #[serde(default, skip_serializing_if = "AgentSettings::is_absent")]
     pub agent: AgentSettings,
+    /// The `[[providers]]` table (issue #352): the model providers the
+    /// discovery subsystem probes for live model listings. Absent is no
+    /// providers — discovery simply has nothing to discover, and every
+    /// existing factory needs no edit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<crate::model_discovery::Provider>,
 }
 
 impl Factory {
@@ -1651,9 +1742,10 @@ impl Factory {
 /// with the config path the report names (`agent`, or a target's
 /// `target[0].agent`); collected, never first-fail. The timeout must be
 /// a positive duration, the thinking level must name the run vocabulary
-/// the effort levels carry, and the instructions must be non-empty —
-/// an empty block names nothing and reads as nothing, so it is a
-/// configuration error, never a silent no-op.
+/// the effort levels carry, the instructions must be non-empty, and the
+/// credential binding must be non-empty (issue #357) — an empty block
+/// names nothing and reads as nothing, so it is a configuration error,
+/// never a silent no-op.
 pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
     let mut errors = Vec::new();
     if let Some(timeout) = agent.timeout {
@@ -1683,6 +1775,14 @@ pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
             "factory.toml: {prefix}.additional_instructions is empty — name the \
              instructions or drop the field"
         ));
+    }
+    if let Some(binding) = agent.credential_binding.as_deref() {
+        if binding.trim().is_empty() {
+            errors.push(format!(
+                "factory.toml: {prefix}.credential_binding is empty — name the \
+                 credential binding or drop the field"
+            ));
+        }
     }
     errors
 }
@@ -1854,6 +1954,15 @@ pub struct RunnerFleet {
     /// stay the fleet's only limits. Zero is refused by [`validate`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent: Option<u64>,
+    /// Whether this fleet dispatches through the owner's subscription
+    /// (issue #162): the runner registry's subscription flag, carried
+    /// on the declaration so the fleet-resolution seam can gate the
+    /// subscription path on `SPIRAL_FLAG_SUBSCRIPTION_RUNNER` before a
+    /// job is ever queued. `false` is the pre-#162 posture — a
+    /// declaration written before the field shipped loads unchanged and
+    /// behaves exactly as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subscription: bool,
 }
 
 /// Every problem between the two files, collected (ADR-0001 D9/D11):
@@ -2052,6 +2161,35 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
              [\"provider/model\"])"
                 .into(),
         );
+    }
+
+    // The discovery providers (issue #352): unique names, non-empty
+    // URLs — a duplicate name would silently shadow another provider's
+    // cache entry, and a blank URL could never be probed.
+    let mut seen_providers: Vec<&str> = Vec::new();
+    for provider in &factory.providers {
+        if provider.name.is_empty() {
+            errors.push(
+                "factory.toml: providers[].name must not be empty (e.g. \
+                 [[providers]] name = \"llamacpp\")"
+                    .to_string(),
+            );
+        } else if seen_providers.contains(&provider.name.as_str()) {
+            errors.push(format!(
+                "factory.toml: providers name {:?} is declared twice — names key the \
+                 discovery cache and must be unique",
+                provider.name
+            ));
+        } else {
+            seen_providers.push(&provider.name);
+        }
+        if provider.url.trim().is_empty() {
+            errors.push(format!(
+                "factory.toml: providers[{}].url is empty — the probe endpoint must be a \
+                 non-empty URL (e.g. url = \"http://127.0.0.1:8080\")",
+                provider.name
+            ));
+        }
     }
 
     // The requested efforts (issue #105): every key must name a chain
@@ -2726,6 +2864,38 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // the host lists are non-empty and deduplicated. The absent (or
     // present-but-empty) table has nothing to check here.
     errors.extend(factory.credential_scopes.validation_errors());
+
+    // The [[usage_windows]] array (issue #1866): every window's id is
+    // non-empty, unique across the array, and the reset cadence is
+    // recognized. The absent array has nothing to check here.
+    if !factory.usage_windows.is_empty() {
+        let mut seen_ids = std::collections::BTreeSet::new();
+        for (idx, window) in factory.usage_windows.iter().enumerate() {
+            if window.id.trim().is_empty() {
+                errors.push(format!(
+                    "factory.toml: usage_windows[{idx}].id is empty — window ids must be \
+                     non-empty strings"
+                ));
+            } else if !seen_ids.insert(&window.id) {
+                errors.push(format!(
+                    "factory.toml: usage_windows[{idx}].id {:?} is duplicated — window ids \
+                     must be unique",
+                    window.id
+                ));
+            }
+            // Validate reset cadence
+            if !matches!(
+                window.reset_cadence.as_str(),
+                "daily" | "weekly" | "monthly" | "never"
+            ) {
+                errors.push(format!(
+                    "factory.toml: usage_windows[{idx}].reset_cadence {:?} is not recognized — \
+                     must be one of: daily, weekly, monthly, never",
+                    window.reset_cadence
+                ));
+            }
+        }
+    }
 
     if errors.is_empty() {
         Ok(())

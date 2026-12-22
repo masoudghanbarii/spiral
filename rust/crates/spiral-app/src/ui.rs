@@ -16,18 +16,23 @@
 use egui::{Align, Area, Button, CentralPanel, Id, OpenUrl, Order, Panel, ScrollArea, Ui};
 
 use spiral_core::app::{
-    block_body_view, block_header, commands, criterion_line, fleet, format_rate, github_url, glyph,
-    group_header, omitted_lines_note, palette_matches, relative_time, row_line, run_heading,
-    scorecard_line, verdict_line, visible, AppState, FleetRow, InspectorTab, ItemDetail,
-    MergeGateOutcome, MergeGateRuleView, Msg, Screen, StateGroup, TriggerDraft,
+    block_body_view, block_header, commands, criterion_line, fleet, fleet_by_owner, format_rate,
+    github_url, glyph, group_header, omitted_lines_note, palette_matches, relative_time, row_line,
+    run_heading, scorecard_line, verdict_line, visible, AppState, FleetRow, GroupBy, InspectorTab,
+    ItemDetail, MergeGateOutcome, MergeGateRuleView, Msg, OwnerFleetRow, Screen, StateGroup,
+    TriggerDraft,
 };
 use spiral_core::experiment::ExperimentStatus;
 use spiral_core::grouping::{fleet_tree_active, group_tree, GroupNode};
 use spiral_core::run_summary::SnapshotStatus;
-use spiral_core::span::Stage;
-use spiral_core::state::ItemView;
+use spiral_core::sidebar_scope::{resolve_sidebar_scope, ResolvedScope, ScopeKey};
+use spiral_core::span::{ItemRef, Stage};
+use spiral_core::state::{ItemState, ItemView};
 use spiral_core::transcript::Block;
 use spiral_core::trigger_engine::TriggerAction;
+use spiral_core::turn_activity::Activity;
+
+use crate::theme::tokens;
 
 /// The four group toggles, in the ADR-0001 A2 order.
 const GROUPS: [StateGroup; 4] = [
@@ -75,6 +80,7 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             Screen::WorkItems => work_items(state, ui),
             Screen::Factory => factory_screen(state, ui),
             Screen::Triggers => triggers_screen(state, ui),
+            Screen::Memory => memory_screen(state, ui),
             Screen::MergeGate => merge_gate_screen(state, ui),
             Screen::Dora => dora_screen(state, ui),
             Screen::Integrations => integrations_screen(state, ui),
@@ -83,8 +89,10 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     });
 
     // The command palette sits over everything ([A5], issue #31), so it
-    // paints last; it forwards its own messages.
+    // paints last; it forwards its own messages. The agent sheet (issue
+    // #1709) sits over the palette — it is the more specific surface.
     msgs.extend(palette_overlay(state, ui));
+    msgs.extend(agent_sheet_overlay(state, ui));
 
     msgs
 }
@@ -99,6 +107,9 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 /// message, and the fold in `spiral_core::app::update` owns what it does.
 fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
     let palette_open = state.palette.open;
+    // The agent sheet (issue #1709) is an overlay too: while it shows,
+    // Escape closes it instead of clearing the selection.
+    let sheet_open = !matches!(state.agent_sheet, spiral_core::app::AgentSheetState::Closed);
     // Read once, before the input lock: a text edit holding the caret
     // silences the plain keys while the palette is closed (ADR-0001 A2).
     let text_edit_focused = ui.ctx().text_edit_focused();
@@ -111,8 +122,9 @@ fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
 
         // While the operator types in a text field the keys belong to the
         // caret — unless the palette is open over it, or the key is one
-        // of the two global combinations.
-        if !palette_open && !command_k && !command_enter && text_edit_focused {
+        // of the two global combinations. The sheet has no text field, so
+        // it only silences the plain keys while it shows.
+        if !palette_open && !sheet_open && !command_k && !command_enter && text_edit_focused {
             return Vec::new();
         }
 
@@ -141,6 +153,18 @@ fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
                     msgs.push(Msg::SubmitText(draft));
                 }
             }
+        } else if sheet_open {
+            // The sheet owns Escape while it shows (issue #1709); the
+            // arrows and Enter still walk the work items underneath.
+            if input.key_pressed(egui::Key::Escape) {
+                msgs.push(Msg::CloseAgentSheet);
+            }
+            if input.key_pressed(egui::Key::ArrowDown) {
+                msgs.push(Msg::SelectNext);
+            }
+            if input.key_pressed(egui::Key::ArrowUp) {
+                msgs.push(Msg::SelectPrevious);
+            }
         } else {
             if input.key_pressed(egui::Key::ArrowDown) {
                 msgs.push(Msg::SelectNext);
@@ -157,9 +181,16 @@ fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
 }
 
 /// The top bar: the stream health and the time of the last ingest
-/// (ADR-0001 A1), plus the last human action's toast while one is up
-/// ([A5], issue #31) — ✓ or ✗ by how the action leaned, with the
-/// outcome or error text exactly as the worker reported it.
+/// (ADR-0001 A1), the live active-agent count (issue #1709), and the
+/// last human action's toast while one is up ([A5], issue #31) — ✓ or
+/// ✗ by how the action leaned, with the outcome or error text exactly as
+/// the worker reported it.
+///
+/// The count indicator is the always-visible one (pitfall 3): it paints
+/// unconditionally — `—` until the first snapshot lands, never hidden —
+/// and clicking it opens the agent sheet. The number is the sheet's
+/// count's source: both read `state.running`, one snapshot, so they can
+/// never disagree (pitfall 1).
 fn top_bar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     let mut msgs = Vec::new();
     ui.horizontal(|ui| {
@@ -168,6 +199,18 @@ fn top_bar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             "Last ingest: {}",
             state.health.last_ingest_ts.as_deref().unwrap_or("none")
         ));
+        // The live active-agent count (issue #1709): always visible,
+        // never zero-suppressed — a quiet fleet is a count of zero, not
+        // a missing indicator. `—` only while the first fold is in
+        // flight, so the operator always sees the slot.
+        let count_word = match &state.running {
+            Some(snapshot) => format!("{} running", snapshot.count()),
+            None => "… running".to_string(),
+        };
+        let response = ui.button(&count_word);
+        if response.clicked() {
+            msgs.push(Msg::OpenAgentSheet);
+        }
         if let Some(toast) = &state.toast {
             let mark = if toast.ok { "✓" } else { "✗" };
             ui.label(format!("{mark} {}", toast.text));
@@ -183,6 +226,107 @@ fn top_bar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             msgs.push(Msg::ToggleNotifications);
         }
     });
+    msgs
+}
+
+/// The agent sheet (issue #1709): the overlay the top bar's count button
+/// opens, listing the running agents — one row per agent: id, phase,
+/// run, elapsed. Its lifecycle is the two-phase open (pitfall 2): the
+/// first frame paints the loading placeholder immediately and the
+/// population arrives async, so opening never blocks on the fold; the
+/// sheet's list and the count button's number are the same snapshot
+/// (pitfall 1) because both read [`AppState::running`]. Escape closes;
+/// a late answer to a closed sheet is dropped by the fold (pitfall 4).
+/// Painting only: every state transition is a message for
+/// `spiral_core::app::update`.
+fn agent_sheet_overlay(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    use spiral_core::app::AgentSheetState;
+    let mut msgs = Vec::new();
+    let sheet = &state.agent_sheet;
+    if matches!(sheet, AgentSheetState::Closed) {
+        return msgs;
+    }
+
+    // egui writes the window's open state into `open`: the title-bar ✕
+    // flips it to false, and a closed window closes the sheet (pitfall 4's
+    // close side — the late `Msg::RunningLoaded` after this is dropped
+    // by the fold).
+    let mut open = true;
+    egui::Window::new("Agents")
+        .open(&mut open)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .resizable(true)
+        .collapsible(false)
+        .fixed_size(egui::vec2(480.0, 360.0))
+        .show(ui.ctx(), |ui| {
+            // The header: the count, and the close affordance. The count
+            // here and the top bar's come from the same snapshot
+            // (pitfall 1).
+            ui.horizontal(|ui| {
+                ui.heading("Agents");
+                match sheet {
+                    AgentSheetState::Loaded(snapshot) => {
+                        ui.label(format!("{} running", snapshot.count()));
+                    }
+                    _ => {
+                        ui.label("loading…");
+                    }
+                }
+                if ui.button("✕").clicked() {
+                    msgs.push(Msg::CloseAgentSheet);
+                }
+            });
+            ui.separator();
+            match sheet {
+                // The loading frame (pitfall 2): painted immediately,
+                // no fold work this frame — the list arrives with the
+                // answer.
+                AgentSheetState::Loading => {
+                    ui.label("Loading the running agents…");
+                }
+                AgentSheetState::Loaded(snapshot) => {
+                    if snapshot.agents.is_empty() {
+                        ui.label("No agents are running.");
+                    } else {
+                        ScrollArea::vertical()
+                            .id_salt("agents_sheet_rows")
+                            .show(ui, |ui| {
+                                for agent in &snapshot.agents {
+                                    ui.group(|ui| {
+                                        ui.strong(&agent.agent_id);
+                                        let mut line =
+                                            format!("{} · run {}", agent.phase, agent.run_id);
+                                        if let Some(started) = &agent.started_at {
+                                            line.push_str(&format!(" · since {}", started));
+                                        }
+                                        if let Some(elapsed) = agent.elapsed_s {
+                                            line.push_str(&format!(" · {:.0}s elapsed", elapsed));
+                                        }
+                                        ui.label(line);
+                                    });
+                                }
+                            });
+                    }
+                    if snapshot.stream_health != "ok" {
+                        // The warning token, not a hand-set color: the
+                        // screens never paint outside the design system
+                        // (theme_tests pins that).
+                        ui.separator();
+                        ui.colored_label(
+                            crate::theme::tokens::WARNING,
+                            format!(
+                                "Stream health: {} — the view may be stale",
+                                snapshot.stream_health
+                            ),
+                        );
+                    }
+                }
+                AgentSheetState::Closed => {}
+            }
+        });
+    if !open {
+        msgs.push(Msg::CloseAgentSheet);
+    }
     msgs
 }
 
@@ -282,24 +426,70 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         }
     }
 
-    let rows = fleet(&state.items, &state.known_repos);
+    // The grouping switch (issue #360): status rows per repo, or owner
+    // sections. The choice persists through `Settings::group_by` and is
+    // validated on load; the fold lives in `spiral_core::app`.
+    ui.horizontal(|ui| {
+        for group in GroupBy::ALL {
+            let on = state.settings.group_by == group;
+            if ui.selectable_label(on, group.title()).clicked() && !on {
+                // The persisted preference: the shell writes it through
+                // `Effect::SaveSettings` when it folds this message.
+                msgs.push(Msg::SetGroupBy(group));
+            }
+        }
+    });
+    ui.add_space(4.0);
 
-    if ui
-        .selectable_label(state.filter.repo.is_none(), "All repos")
-        .clicked()
-    {
-        msgs.push(Msg::SetRepo(None));
-    }
-
-    for row in &rows {
-        let current = state.filter.repo.as_deref() == Some(row.repo.as_str());
-        if ui.selectable_label(current, row_label(row)).clicked() {
-            msgs.push(Msg::SetRepo(Some(row.repo.clone())));
+    match state.settings.group_by {
+        GroupBy::Status => {
+            let rows = fleet(&state.items, &state.known_repos);
+            if ui
+                .selectable_label(state.filter.repo.is_none(), "All repos")
+                .clicked()
+            {
+                msgs.push(Msg::SetRepo(None));
+            }
+            for row in &rows {
+                let current = state.filter.repo.as_deref() == Some(row.repo.as_str());
+                if ui.selectable_label(current, row_label(row)).clicked() {
+                    msgs.push(Msg::SetRepo(Some(row.repo.clone())));
+                }
+            }
+            if rows.is_empty() {
+                ui.label("No repos loaded yet.");
+            }
+        }
+        GroupBy::Owner => {
+            let rows = fleet_by_owner(&state.items);
+            if ui
+                .selectable_label(state.filter.owner.is_none(), "All owners")
+                .clicked()
+            {
+                msgs.push(Msg::SetOwner(None));
+            }
+            for row in &rows {
+                let current = state.filter.owner.as_deref() == Some(row.owner.as_str());
+                if ui.selectable_label(current, owner_row_label(row)).clicked() {
+                    msgs.push(Msg::SetOwner(Some(row.owner.clone())));
+                }
+            }
+            if rows.is_empty() {
+                ui.label("No owners loaded yet.");
+            }
         }
     }
 
-    if rows.is_empty() {
-        ui.label("No repos loaded yet.");
+    // The scope (issue #1853): the sidebar's scope/filter resolution
+    // layer lives in `spiral_core::sidebar_scope` — the choices below
+    // fold into `Msg::SetScope*` / `Msg::ClearScopeKey`, and the
+    // work-items view the scope resolves is
+    // `sidebar_scope::resolve_sidebar_scope(&state.scope, ..)`, called
+    // from the work-items panel. The scope is unset until a key is set
+    // (the null the resolver skips all work for); a key is removed on
+    // clear, never rewritten to an empty string.
+    if state.screen == Screen::WorkItems {
+        paint_scope_controls(state, ui, &mut msgs);
     }
 
     // The group tree (issue #302): past the threshold it is the
@@ -380,6 +570,114 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     msgs
+}
+
+/// The sidebar's scope controls (issue #1853): the lifecycle-state pick
+/// and the pinned-first toggle, the two scope keys the repo row does not
+/// already carry. The repo key is set through the sidebar's repo rows
+/// (which also drive the filter's repo choice); the state and pinned
+/// keys live only here. Every control folds into
+/// [`Msg::SetScopeState`] / [`Msg::SetScopePinnedFirst`]; the "Clear
+/// scope" row removes the keys through [`Msg::ClearScopeKey`], so a
+/// cleared key is *removed* — never rewritten to an empty-string
+/// sentinel — and clearing a never-set key leaves the view
+/// unrestricted.
+///
+/// The scope's resolution is not here: the work-items panel calls
+/// [`resolve_sidebar_scope`] on the same [`AppState::scope`], and an
+/// unset scope resolves to the null — the plain, unfiltered,
+/// un-ordered list — without any archived exclusion or pinned ordering
+/// running (the skip-work-when-empty contract, in spiral-core).
+fn paint_scope_controls(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
+    ui.add_space(4.0);
+    ui.strong("Scope");
+
+    // The lifecycle-state pick: one selectable row per state, the lit
+    // one the scope holds. Clicking a lit row turns it off (the key is
+    // removed); clicking another picks it.
+    ui.horizontal_wrapped(|ui| {
+        for &item_state in &SCOPE_STATES {
+            let on = state.scope.state == Some(item_state);
+            if ui
+                .selectable_label(on, scope_state_label(item_state))
+                .clicked()
+            {
+                let turned = if on { None } else { Some(item_state) };
+                msgs.push(Msg::SetScopeState(turned));
+            }
+        }
+    });
+
+    // The pinned-first toggle (issue #1853): pinned items lead the
+    // work-items view while the key is on.
+    if ui
+        .selectable_label(state.scope.pinned_first, "📌 pinned first")
+        .clicked()
+    {
+        msgs.push(Msg::SetScopePinnedFirst(!state.scope.pinned_first));
+    }
+
+    // The clear row: removes the scope keys that are set. A key that
+    // was never set is untouched (regression C: the view stays
+    // unrestricted); the row itself only paints while the scope is
+    // active, so a never-set scope never offers a clear.
+    if state.scope.any_set() && ui.small_button("Clear scope").clicked() {
+        for key in [ScopeKey::Repo, ScopeKey::State, ScopeKey::PinnedFirst] {
+            msgs.push(Msg::ClearScopeKey(key));
+        }
+    }
+}
+
+/// The lifecycle states the sidebar's scope pick offers: the ones the
+/// sidebar's rows speak of — the running/waiting/attention/done groups'
+/// members plus the archived state the scope's archived exclusion
+/// contrasts against. The state key filters on the exact
+/// [`ItemState`], so each of these is a distinct choice.
+const SCOPE_STATES: [ItemState; 6] = [
+    ItemState::Building,
+    ItemState::Verifying,
+    ItemState::Queued,
+    ItemState::Failed,
+    ItemState::Parked,
+    ItemState::Merged,
+];
+
+/// One state pick's label: the state's word, the same vocabulary the
+/// glyph groups use.
+fn scope_state_label(state: ItemState) -> &'static str {
+    match state {
+        ItemState::Building => "building",
+        ItemState::Verifying => "verifying",
+        ItemState::Queued => "queued",
+        ItemState::Failed => "failed",
+        ItemState::Parked => "parked",
+        ItemState::Merged => "merged",
+        _ => "other",
+    }
+}
+
+/// One owner sidebar row's text (issue #360): the owner's most urgent
+/// group's glyph, the owner (the empty-string bucket reads "unnamed"),
+/// its per-group counts and its total.
+fn owner_row_label(row: &OwnerFleetRow) -> String {
+    let glyph = if row.attention > 0 {
+        StateGroup::Attention.glyph()
+    } else if row.running > 0 {
+        StateGroup::Running.glyph()
+    } else if row.waiting > 0 {
+        StateGroup::Waiting.glyph()
+    } else {
+        StateGroup::Done.glyph()
+    };
+    let name = if row.owner.is_empty() {
+        "unnamed"
+    } else {
+        &row.owner
+    };
+    format!(
+        "{glyph} {name} · {} running · {} waiting · {} attention · {} total",
+        row.running, row.waiting, row.attention, row.total
+    )
 }
 
 /// One node of the sidebar's group tree (issue #302), painted depth
@@ -497,6 +795,8 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     verdict(detail, ui);
     ui.add_space(8.0);
     scorecards(detail, ui);
+    ui.add_space(8.0);
+    eligibility(detail, ui);
     ui.add_space(8.0);
     timeline(state, detail, ui, &mut msgs);
 
@@ -620,6 +920,14 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.heading(heading);
+        // The turn-scoped activity indicator (issue #349): what the
+        // *current turn* is doing, folded from that turn's spans — never
+        // the run's own status. A step that failed or was rejected
+        // settles this row right away, while the execution status still
+        // reads `running` (the status only leaves that state on an
+        // explicit continue), so the operator never watches a false
+        // "working" signal on a run that has already stopped.
+        activity_badge(run.activity, ui);
         // The Follow toggle: the checkbox mirrors the fold's state, so
         // a click only forwards what changed.
         let mut follow = run.follow;
@@ -627,6 +935,29 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
             msgs.push(Msg::ToggleFollow);
         }
     });
+
+    // Agent identity labels (issue #1989): show the agent and session
+    // from the item view when present, degrade silently when absent.
+    if let Some(detail) = &state.detail {
+        let agent = detail.view.agent.as_ref();
+        let session = detail.view.session.as_ref();
+        if agent.is_some() || session.is_some() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if let Some(agent_name) = agent {
+                    ui.colored_label(tokens::TEXT_MUTED, "Agent:");
+                    ui.label(agent_name);
+                }
+                if let Some(session_id) = session {
+                    if agent.is_some() {
+                        ui.label("·");
+                    }
+                    ui.colored_label(tokens::TEXT_MUTED, "Session:");
+                    ui.label(session_id);
+                }
+            });
+        }
+    }
     // The failure panel (issue #193) paints before the transcript and
     // independent of its snapshot gate: the run's diagnostic is not
     // behind a withholding.
@@ -678,6 +1009,25 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
             }
         }
     });
+}
+
+/// The Run tab's activity indicator (issue #349): a leading glyph and the
+/// resolved activity's stable label.
+///
+/// The glyph — a spinner only while [`Activity::spinning`] — and the label
+/// both come from the *turn*, never from the run's own status, so a step
+/// that failed or was rejected inside a still-`running` execution paints
+/// its settled outcome instead of a false "working" signal.
+fn activity_badge(activity: Activity, ui: &mut Ui) {
+    let (glyph, color) = match activity {
+        // ○ nothing settled yet: the turn is still moving (issue #349)
+        Activity::Active => ("◌", tokens::GOLD_400),
+        // ✓ landed
+        Activity::SettledSuccess => ("●", tokens::SUCCESS),
+        // ✕ the turn ended on a failure or a rejection
+        Activity::SettledFailure | Activity::SettledRejection => ("●", tokens::ERROR),
+    };
+    ui.colored_label(color, format!("{glyph} {}", activity.label()));
 }
 
 /// The failure panel (issue #193): the Run tab's collapsible diagnostic
@@ -839,6 +1189,71 @@ fn scorecards(detail: &ItemDetail, ui: &mut Ui) {
     });
 }
 
+/// The environment-eligibility section (issue #1699): one line per
+/// evaluation the daemon recorded for this item — the verdict inline,
+/// the reason code as the stable token, and the observed values for the
+/// hard conditions worth reading. Every line gates on the reason code,
+/// never on the message prose: soft conditions (retryable by
+/// construction) render in WARNING, hard disqualifications in ERROR, and
+/// a superseded record renders weak with a "stale" mark. The fallback
+/// decisions get their own distinct treatment — a `→` arrow line the
+/// verdict lines never use — so a reassignment reads as a different kind
+/// of fact than a verdict. A trace without evaluations says so.
+fn eligibility(detail: &ItemDetail, ui: &mut Ui) {
+    use spiral_core::eligibility::Verdict;
+    let view = &detail.view;
+    if view.eligibility_evaluations.is_empty() && view.fallbacks.is_empty() {
+        return;
+    }
+    ui.heading("Environment eligibility");
+    for evaluation in &view.eligibility_evaluations {
+        let hard = evaluation
+            .reason
+            .as_ref()
+            .is_some_and(|reason| reason.is_hard());
+        let (glyph, color) = match evaluation.verdict {
+            // ✓ eligible: a settled pass
+            Verdict::Eligible => ("●", tokens::SUCCESS),
+            // ✕ ineligible: a soft condition is retryable (warning), a
+            // hard disqualification is not (error)
+            Verdict::Ineligible if hard => ("●", tokens::ERROR),
+            Verdict::Ineligible => ("●", tokens::WARNING),
+        };
+        let reason = evaluation
+            .reason
+            .as_ref()
+            .map(|reason| format!(" · {}", reason.as_str()))
+            .unwrap_or_default();
+        let stale = if evaluation.stale { " · stale" } else { "" };
+        let label = format!("{glyph} {env}{reason}{stale}", env = evaluation.environment,);
+        ui.colored_label(color, label);
+        // The observed values are display data under the verdict — the
+        // lossy-logging guard's payload, readable without parsing JSON.
+        for (key, value) in &evaluation.observed {
+            ui.colored_label(tokens::TEXT_MUTED, format!("    {key}: {}", value));
+        }
+    }
+    for fallback in &view.fallbacks {
+        fallback_line(fallback, ui);
+    }
+}
+
+/// One fallback decision's line (issue #1699): the distinct visual
+/// treatment — an arrow from the rejected environment (with its reason
+/// code) to the chosen replacement, in INFO. The arrow glyph is the
+/// fallback's signature: verdict lines never use it.
+fn fallback_line(fallback: &spiral_core::eligibility::FallbackDecision, ui: &mut Ui) {
+    ui.colored_label(
+        tokens::INFO,
+        format!(
+            "↳ fallback: {} ({}) → {}",
+            fallback.rejected,
+            fallback.reason.as_str(),
+            fallback.chosen,
+        ),
+    );
+}
+
 /// The timeline section (ADR-0001 A3): one strong header per run group —
 /// `group_header` decided its words, the run and its outcome — then the
 /// group's rows in `row_line`'s words, the failures carrying their mark.
@@ -898,66 +1313,133 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         return msgs;
     }
 
+    // The sidebar's scope (issue #1853): the work-items view the scope
+    // resolves. An unset scope resolves to the null — the plain,
+    // unfiltered, un-ordered list — without any archived exclusion or
+    // pinned ordering running (`resolve_sidebar_scope` decides that in
+    // spiral-core, the hot paint path pays nothing). An active scope
+    // excludes archived items, applies the repo and state keys and
+    // orders pinned items first.
+    let scoped = resolve_sidebar_scope(&state.scope, &state.items);
+    let rows: Vec<&ItemView> = match &scoped {
+        ResolvedScope::None => visible(&state.items, &state.filter),
+        ResolvedScope::Items(items) => {
+            // The active scope's items, still narrowed by the filter
+            // (repo/group/search): the scope decides which items exist
+            // for the view, the filter decides which of them match.
+            let scoped_refs: Vec<ItemRef> =
+                items.iter().filter_map(|view| view.item.clone()).collect();
+            visible(&state.items, &state.filter)
+                .into_iter()
+                .filter(|view| {
+                    view.item
+                        .as_ref()
+                        .is_some_and(|item| scoped_refs.contains(item))
+                })
+                .collect()
+        }
+    };
+
     // What the current filter's scope is. This panel paints the rows; the
     // repo and group filtering, the search and the newest-first order all
     // happened in `spiral_core::app`.
-    let rows = visible(&state.items, &state.filter);
     ui.label(format!("{} items", rows.len()));
     if rows.is_empty() {
         ui.label("No items match.");
         return msgs;
     }
 
+    // The grouping (issue #360): with the owner grouping the rows arrive
+    // under collapsible owner sections — the same order the sidebar's
+    // owner rows use, first appearance, unnamed bucket last. The status
+    // grouping (the default) paints the flat list it always did.
+    let grouped_by_owner = state.settings.group_by == GroupBy::Owner;
+    let owned_rows: Vec<ItemView> = rows.iter().map(|view| (*view).clone()).collect();
+    let owner_rows: Vec<OwnerFleetRow> = if grouped_by_owner {
+        fleet_by_owner(&owned_rows)
+    } else {
+        Vec::new()
+    };
     ScrollArea::vertical().show(ui, |ui| {
-        for view in rows {
-            // The store drops folds that lost their identity already;
-            // this is just paint-side care.
-            let Some(item) = &view.item else { continue };
-            let selected = state.selected.as_ref() == Some(item);
-            let in_flight = state.row_in_flight.contains(item);
-            
-            // Paint the row with the menu trigger button.
-            ui.horizontal(|ui| {
-                let response = ui.selectable_label(selected, row_text(view, state));
-                if response.clicked() {
-                    msgs.push(Msg::Select(item.clone()));
+        if grouped_by_owner {
+            for row in &owner_rows {
+                let open = !state.collapsed_owners.contains(&row.owner);
+                let label = owner_row_label(row);
+                let mut section_msgs: Vec<Msg> = Vec::new();
+                let response =
+                    egui::CollapsingHeader::new(label)
+                        .default_open(open)
+                        .show(ui, |ui| {
+                            for view in &owned_rows {
+                                if view.owner.as_deref().unwrap_or("") == row.owner.as_str() {
+                                    paint_item_row(state, ui, view, &mut section_msgs);
+                                }
+                            }
+                        });
+                if response.header_response.clicked() {
+                    section_msgs.push(Msg::ToggleOwnerSection(row.owner.clone()));
                 }
-                
-                // The row menu trigger (⋮ button).
-                let is_open = state.open_row_menu.as_ref() == Some(item);
-                if crate::components::row_menu_trigger(ui, is_open, in_flight) {
-                    if is_open {
-                        msgs.push(Msg::CloseRowMenu);
-                    } else {
-                        msgs.push(Msg::OpenRowMenu(item.clone()));
-                    }
-                }
-            });
-            
-            // Paint the menu popup if this row's menu is open.
-            if state.open_row_menu.as_ref() == Some(item) {
-                if let Some(action) = crate::components::row_menu_popup(
-                    ui.ctx(),
-                    &item.to_string(),
-                    in_flight,
-                ) {
-                    match action {
-                        crate::components::RowAction::RunNow => {
-                            msgs.push(Msg::RunNow(item.clone()));
-                        }
-                        crate::components::RowAction::Edit => {
-                            msgs.push(Msg::EditItem(item.clone()));
-                        }
-                        crate::components::RowAction::Remove => {
-                            msgs.push(Msg::RemoveItem(item.clone()));
-                        }
-                    }
-                }
+                msgs.extend(section_msgs);
+            }
+        } else {
+            for view in &rows {
+                paint_item_row(state, ui, view, &mut msgs);
             }
         }
     });
 
     msgs
+}
+
+/// One central item row (ADR-0001 A2, issue #360): glyph, item
+/// reference, state, run count, retry count and the relative age of the
+/// last activity, plus the row action menu (issue #1696). Clicking the
+/// label forwards `Msg::Select`; the ⋮ trigger toggles the row's menu.
+/// The store drops folds that lost their identity already; this is just
+/// paint-side care.
+fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec<Msg>) {
+    let Some(item) = &view.item else { return };
+    let selected = state.selected.as_ref() == Some(item);
+    let in_flight = state.row_in_flight.contains(item);
+    
+    // Paint the row with the menu trigger button.
+    ui.horizontal(|ui| {
+        let response = ui.selectable_label(selected, row_text(view, state));
+        if response.clicked() {
+            msgs.push(Msg::Select(item.clone()));
+        }
+        
+        // The row menu trigger (⋮ button).
+        let is_open = state.open_row_menu.as_ref() == Some(item);
+        if crate::components::row_menu_trigger(ui, is_open, in_flight) {
+            if is_open {
+                msgs.push(Msg::CloseRowMenu);
+            } else {
+                msgs.push(Msg::OpenRowMenu(item.clone()));
+            }
+        }
+    });
+    
+    // Paint the menu popup if this row's menu is open.
+    if state.open_row_menu.as_ref() == Some(item) {
+        if let Some(action) = crate::components::row_menu_popup(
+            ui.ctx(),
+            &item.to_string(),
+            in_flight,
+        ) {
+            match action {
+                crate::components::RowAction::RunNow => {
+                    msgs.push(Msg::RunNow(item.clone()));
+                }
+                crate::components::RowAction::Edit => {
+                    msgs.push(Msg::EditItem(item.clone()));
+                }
+                crate::components::RowAction::Remove => {
+                    msgs.push(Msg::RemoveItem(item.clone()));
+                }
+            }
+        }
+    }
 }
 
 /// One central row's whole text (ADR-0001 A2): glyph, item reference,
@@ -1758,4 +2240,22 @@ fn status_word(status: ExperimentStatus) -> &'static str {
         ExperimentStatus::Kept => "kept",
         ExperimentStatus::Reverted => "reverted",
     }
+}
+
+/// The agent memory view (issue #342): browse the long-term memory store
+/// by repository, path scope, and category. Entries are read-only; they
+/// were extracted from prior runs and injected into future ones.
+fn memory_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    let _ = state; // Silence unused warning for now.
+
+    ui.heading("Agent Memory");
+    ui.label("Long-term knowledge from prior runs — conventions, fixes, decisions, and failure patterns.");
+
+    // TODO: Add memory query UI with repo filter, path filter, category filter.
+    // For now, this is a placeholder screen.
+    ui.separator();
+    ui.label("Memory entries are stored locally under $SPIRAL_HOME/memory/.");
+    ui.label("Use GET /api/memory?repo=owner/repo to query programmatically.");
+
+    Vec::new()
 }

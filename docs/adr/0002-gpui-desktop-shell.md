@@ -60,7 +60,7 @@ means: `spiral-gpui` depends on the GPUI stack; `spiral-app` depends on the egui
 no other crate depends on either.
 
 **Workspace split during coexistence.** `spiral-gpui` is its **own Cargo workspace**
-until the Phase 4 flip, with path dependencies on `spiral-core` and `spiral-store`; it
+until the Phase 4 flip, with a path dependency on `spiral-core`; it
 joins `rust/Cargo.toml` when `spiral-app` is deleted. Reason: egui 0.38 (via epaint)
 requires `unicode-properties ^0.1.5`, while `gpui_platform 0.3.0` pulls
 `gpui_platform_web` (a wasm-target dependency) which pins `=0.1.3`. Cargo resolves all
@@ -71,7 +71,7 @@ macOS. CI runs the GPUI checks as a second cargo invocation.
 
 | Crates | Allowed direct third-party dependencies |
 |---|---|
-| `spiral-gpui` | `gpui = "=0.3.0"`, `gpui_platform = "=0.3.0"`, `serde`, `serde_json`, `toml` |
+| `spiral-gpui` | `gpui = "=0.3.0"`, `gpui_platform = "=0.3.0"`, `gpui-component = "=1.1.0"` (wrapped behind our kit; screens never import it), `serde`, `serde_json`, `toml` |
 | `spiral-app` (transitional) | `serde`, `serde_json`, `toml`, `eframe = "=0.38.0"`, `egui = "=0.38.0"`, dev-only `egui_kittest = "=0.38.0"` |
 | `spiral-core`, `spiral-store`, `spiral-exec`, `spiral-cli` | unchanged: `serde`, `serde_json`, `toml` |
 

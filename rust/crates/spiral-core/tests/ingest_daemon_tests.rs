@@ -16,7 +16,7 @@ fn line(json_like: Value) -> String {
 }
 
 fn convert(json_like: Value) -> Result<Option<spiral_core::span::Span>, SpanError> {
-    daemon_line_to_span(&line(json_like), FACTORY)
+    daemon_line_to_span(&line(json_like), FACTORY, None)
 }
 
 // ---------------------------------------------------------------------------
@@ -82,7 +82,7 @@ fn run_started_becomes_a_build_span_with_item_run_and_source() {
 #[test]
 fn id_is_the_fnv_of_the_daemon_source_and_raw_line() {
     let raw = r#"{"ts":"2026-12-08T22:10:01+00:00","kind":"run_started","repo":"masoudghanbarii/spiral","issue":13,"run_id":11}"#;
-    let span = daemon_line_to_span(raw, FACTORY)
+    let span = daemon_line_to_span(raw, FACTORY, None)
         .expect("converts")
         .expect("not blank");
     assert_eq!(span.id, span_id("daemon", raw));
@@ -158,6 +158,10 @@ fn all_build_kinds_map_to_build_and_everything_else_to_intake() {
         // The in-run discrete-action record (issue #151): a build-stage
         // event like the run lifecycle kinds — it is emitted inside a run.
         "action_failed",
+        // The credential-resolution records (issue #357): emitted inside
+        // a run, carrying that run's number — build-stage records.
+        "credential_resolved",
+        "credential_divergence_warning",
     ] {
         let span = convert(json!({"ts": "2026-12-08T22:10:01+00:00", "kind": kind}))
             .expect("converts")
@@ -177,6 +181,101 @@ fn all_build_kinds_map_to_build_and_everything_else_to_intake() {
             .expect("not blank");
         assert_eq!(span.stage, Stage::Intake, "{kind} is an intake record");
     }
+}
+
+// ---------------------------------------------------------------------------
+// credential-resolution records (issue #357)
+// ---------------------------------------------------------------------------
+
+/// The credential-resolved record (issue #357): a run whose credential
+/// resolved through the ambient environment default. The span ingests
+/// with the resolution's kind and non-sensitive identifier only — the
+/// secret value is never a field of the record, and a `secret`-shaped
+/// key in the record is redacted at ingest like every other record.
+#[test]
+fn a_credential_resolved_record_ingests_with_its_source_and_never_a_secret() {
+    let span = convert(json!({
+        "ts": "2026-12-13T10:30:00+00:00",
+        "kind": "credential_resolved",
+        "repo": "masoudghanbarii/spiral",
+        "issue": 357,
+        "run_id": 11,
+        "source_kind": "environment_default",
+        "identifier": "ambient",
+    }))
+    .expect("converts")
+    .expect("not blank");
+
+    assert_eq!(span.kind, "credential_resolved");
+    assert_eq!(
+        span.stage,
+        Stage::Build,
+        "an in-run credential record is a build record"
+    );
+    assert_eq!(
+        span.item,
+        Some(ItemRef::parse("masoudghanbarii/spiral#357").unwrap())
+    );
+    assert_eq!(span.run, Some(11));
+    // The resolution's kind and identifier survive; the value never does.
+    assert_eq!(
+        span.attrs.get("source_kind").and_then(Value::as_str),
+        Some("environment_default")
+    );
+    assert_eq!(
+        span.attrs.get("identifier").and_then(Value::as_str),
+        Some("ambient")
+    );
+    // The redaction discipline: a `secret` key at any depth is gone, so
+    // even a malformed record that tried to carry one drops it.
+    let tainted = convert(json!({
+        "ts": "2026-12-13T10:30:00+00:00",
+        "kind": "credential_resolved",
+        "repo": "masoudghanbarii/spiral",
+        "issue": 357,
+        "run_id": 11,
+        "source_kind": "saved_secret",
+        "identifier": "secret-42",
+        "secret": "ghp_realtokenvalue",
+    }))
+    .expect("converts")
+    .expect("not blank");
+    assert!(tainted.attrs.get("secret").is_none());
+}
+
+/// The divergence-warning record (issue #357): the factory's
+/// `credential_binding` named one credential and the resolution picked
+/// another. The span ingests with both spellings — the binding's name
+/// and the resolved source kind — and no values.
+#[test]
+fn a_credential_divergence_warning_record_ingests_with_both_spellings() {
+    let span = convert(json!({
+        "ts": "2026-12-13T10:31:00+00:00",
+        "kind": "credential_divergence_warning",
+        "repo": "masoudghanbarii/spiral",
+        "issue": 357,
+        "run_id": 11,
+        "binding": "github-api",
+        "source_kind": "saved_secret",
+    }))
+    .expect("converts")
+    .expect("not blank");
+
+    assert_eq!(span.kind, "credential_divergence_warning");
+    assert_eq!(
+        span.stage,
+        Stage::Build,
+        "an in-run credential record is a build record"
+    );
+    assert_eq!(span.run, Some(11));
+    assert_eq!(
+        span.attrs.get("binding").and_then(Value::as_str),
+        Some("github-api")
+    );
+    assert_eq!(
+        span.attrs.get("source_kind").and_then(Value::as_str),
+        Some("saved_secret")
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -415,17 +514,18 @@ fn missing_and_unusable_ts_are_typed_errors() {
 #[test]
 fn a_blank_line_is_ok_none() {
     for raw in ["", "   ", "\t"] {
-        let converted = daemon_line_to_span(raw, FACTORY).expect("blank lines are not errors");
+        let converted =
+            daemon_line_to_span(raw, FACTORY, None).expect("blank lines are not errors");
         assert_eq!(converted, None, "{raw:?} is padding, not a record");
     }
 }
 
 #[test]
 fn non_json_and_kindless_records_are_errors() {
-    let err = daemon_line_to_span("this is not json", FACTORY).expect_err("not JSON");
+    let err = daemon_line_to_span("this is not json", FACTORY, None).expect_err("not JSON");
     assert!(matches!(err, SpanError::Line(_)));
 
-    let err = daemon_line_to_span("[1, 2, 3]", FACTORY).expect_err("not an object");
+    let err = daemon_line_to_span("[1, 2, 3]", FACTORY, None).expect_err("not an object");
     assert!(matches!(err, SpanError::Line(_)));
 
     let err = convert(json!({"ts": "2026-12-08T22:10:01+00:00"})).expect_err("no kind field");
@@ -452,7 +552,7 @@ fn a_ledger_row_becomes_a_build_span_with_kind_ledger_run() {
         "action": "labeled",
         "status": "success",
     });
-    let span = ledger_run_to_span(&row, FACTORY).expect("a well-timestamped row converts");
+    let span = ledger_run_to_span(&row, FACTORY, None).expect("a well-timestamped row converts");
 
     assert_eq!(span.kind, "ledger_run");
     assert_eq!(span.stage, Stage::Build);
@@ -484,7 +584,7 @@ fn the_ledger_id_is_derived_from_the_canonical_json_of_the_row() {
         "ts": "2026-12-08T22:44:35+00:00",
         "status": "success",
     });
-    let span = ledger_run_to_span(&row, FACTORY).expect("converts");
+    let span = ledger_run_to_span(&row, FACTORY, None).expect("converts");
     // Canonical JSON sorts the keys: issue, repo, run_id, status, ts.
     let canonical = r#"{"issue":24,"repo":"masoudghanbarii/NyxProtocol","run_id":1,"status":"success","ts":"2026-12-08T22:44:35+00:00"}"#;
     assert_eq!(span.id, span_id("daemon", canonical));
@@ -496,27 +596,27 @@ fn the_ledger_id_is_derived_from_the_canonical_json_of_the_row() {
         "repo": "masoudghanbarii/NyxProtocol",
         "issue": 24,
     });
-    let other = ledger_run_to_span(&reordered, FACTORY).expect("converts");
+    let other = ledger_run_to_span(&reordered, FACTORY, None).expect("converts");
     assert_eq!(span.id, other.id, "canonicalisation is order-independent");
 }
 
 #[test]
 fn a_ledger_row_without_a_usable_timestamp_is_none() {
     let no_ts = json!({"run_id": 2, "repo": "masoudghanbarii/NyxProtocol", "issue": 24});
-    assert_eq!(ledger_run_to_span(&no_ts, FACTORY), None);
+    assert_eq!(ledger_run_to_span(&no_ts, FACTORY, None), None);
 
     let bad_ts = json!({"run_id": 2, "ts": "not-a-timestamp"});
-    assert_eq!(ledger_run_to_span(&bad_ts, FACTORY), None);
+    assert_eq!(ledger_run_to_span(&bad_ts, FACTORY, None), None);
 
     let bad_epoch = json!({"run_id": 2, "ts_epoch": true});
-    assert_eq!(ledger_run_to_span(&bad_epoch, FACTORY), None);
+    assert_eq!(ledger_run_to_span(&bad_epoch, FACTORY, None), None);
 }
 
 #[test]
 fn a_non_object_ledger_row_is_none() {
-    assert_eq!(ledger_run_to_span(&json!(42), FACTORY), None);
-    assert_eq!(ledger_run_to_span(&json!("row"), FACTORY), None);
-    assert_eq!(ledger_run_to_span(&Value::Null, FACTORY), None);
+    assert_eq!(ledger_run_to_span(&json!(42), FACTORY, None), None);
+    assert_eq!(ledger_run_to_span(&json!("row"), FACTORY, None), None);
+    assert_eq!(ledger_run_to_span(&Value::Null, FACTORY, None), None);
 }
 
 #[test]
@@ -529,7 +629,7 @@ fn redacted_keys_never_reach_the_ledger_attrs() {
         "log": "/Users/hmac/repositories/issue-agent/logs/r.log",
         "hook": {"token": "secret", "url": "https://smee.io/x", "keep": true},
     });
-    let span = ledger_run_to_span(&row, FACTORY).expect("converts");
+    let span = ledger_run_to_span(&row, FACTORY, None).expect("converts");
     assert!(span
         .attrs
         .get("hook")
@@ -600,7 +700,7 @@ fn every_hostile_ts_shape_is_a_typed_error_never_a_panic() {
     for shape in &hostile_ts_values() {
         let line = line(json!({ "ts": shape, "kind": "queued" }));
         let shape = shape.clone();
-        let err = std::panic::catch_unwind(move || daemon_line_to_span(&line, FACTORY))
+        let err = std::panic::catch_unwind(move || daemon_line_to_span(&line, FACTORY, None))
             .expect("a malformed ts must never panic the ingest thread")
             .expect_err("a malformed ts is a typed error");
         match err {
@@ -627,7 +727,7 @@ fn the_ledger_edge_drops_malformed_ts_rows_without_panicking() {
             row.insert("repo".to_string(), json!("o/r"));
             row.insert("issue".to_string(), json!(1));
             let row = Value::Object(row);
-            let span = std::panic::catch_unwind(move || ledger_run_to_span(&row, FACTORY))
+            let span = std::panic::catch_unwind(move || ledger_run_to_span(&row, FACTORY, None))
                 .expect("a malformed ts must never panic the ledger edge");
             assert!(
                 span.is_none(),
@@ -663,7 +763,7 @@ fn absurd_epochs_parse_to_some_pure_and_normalise_to_a_typed_error() {
         let outcome = std::panic::catch_unwind(move || {
             (
                 spiral_core::lifecycle::to_epoch(&shape),
-                daemon_line_to_span(&line(json!({"ts": shape, "kind": "queued"})), FACTORY),
+                daemon_line_to_span(&line(json!({"ts": shape, "kind": "queued"})), FACTORY, None),
             )
         });
         let (parsed, converted) = outcome.expect("neither layer may panic");

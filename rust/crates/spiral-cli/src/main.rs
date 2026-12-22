@@ -155,6 +155,22 @@ fn serve_cmd(flags: &[String]) {
 
     let port = httpd.local_port();
     println!("spiral serve: http://127.0.0.1:{}/  (loopback only)", port);
+    // The routable LAN advertisement (issue #1839): the host other
+    // devices could reach this dashboard at, selected by the
+    // lan_endpoint rules (routable-first, link-local filtered, explicit
+    // binds verbatim). Purely informational — the server still binds
+    // loopback only and refuses foreign binds.
+    let enumerator = spiral_cli::lan_endpoint::SystemEnumerator;
+    if let Some(endpoint) = spiral_cli::lan_endpoint::advertised_endpoint(&bind, &enumerator) {
+        let label = spiral_cli::lan_endpoint::endpoint_label(&endpoint);
+        println!("spiral serve: LAN advertisement: {label}");
+        if endpoint.kind == spiral_cli::lan_endpoint::EndpointKind::LinkLocalFallback {
+            eprintln!(
+                "spiral serve: warning: no routable address found; advertising link-local \
+                 {label} — other devices may not be able to reach it"
+            );
+        }
+    }
     // The observability fan-out (issue #209): off without a catalog,
     // loud about a broken one, the sampler detached behind the
     // serve_forever loop below.

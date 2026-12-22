@@ -659,6 +659,7 @@ pub fn state_spelling(state: ItemState) -> String {
     match state {
         ItemState::Seen => "seen".into(),
         ItemState::Queued => "queued".into(),
+        ItemState::Planning => "planning".into(),
         ItemState::Building => "building".into(),
         ItemState::Verifying => "verifying".into(),
         ItemState::ReviewPending => "review_pending".into(),
@@ -683,6 +684,7 @@ pub fn state_parse(text: &str) -> Option<ItemState> {
     Some(match text {
         "seen" => ItemState::Seen,
         "queued" => ItemState::Queued,
+        "planning" => ItemState::Planning,
         "building" => ItemState::Building,
         "verifying" => ItemState::Verifying,
         "review_pending" => ItemState::ReviewPending,

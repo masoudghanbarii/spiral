@@ -216,6 +216,8 @@ fn factory() -> Factory {
             rollback: Mode::Off,
             improve: Mode::Shadow,
             intake: Mode::Off,
+            result_delivery: Mode::Off,
+            agent_archive: Mode::Off,
         },
         promotion: spiral_core::factory::Promotion { after: 5 },
         budgets: spiral_core::factory::Budgets {
@@ -227,6 +229,7 @@ fn factory() -> Factory {
             runs_per_hour: 10,
             cooldown_seconds: 420,
             max_pending: 12,
+            max_artifact_inflated_bytes: 1_073_741_824,
         },
         models: spiral_core::factory::Models {
             chain: vec!["model/one".into(), "model/two".into()],
@@ -270,6 +273,8 @@ fn factory() -> Factory {
         governance_intake: None,
         max_simultaneous_runs: None,
         review_thresholds: None,
+        providers: Vec::new(),
+        usage_windows: Vec::new(),
     }
 }
 
