@@ -2194,7 +2194,6 @@ pub enum Effect {
     /// the window thread), not the reader thread: the trace store stays
     /// read-only (ADR-0001 D15).
     SaveSettings(Settings),
-<<<<<<< HEAD
     // -- Row action menu (issue #1696) ------------------------------------
     /// Remove one work item from the store (issue #1696). The worker
     /// performs the deletion and answers with `Msg::RowActionFinished`.

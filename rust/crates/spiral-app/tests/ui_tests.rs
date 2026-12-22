@@ -147,6 +147,8 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         trigger_draft: TriggerDraft::default(),
         toast: None,
         force_start_sent: None,
+        open_row_menu: None,
+        row_in_flight: Default::default(),
     }
 }
 
