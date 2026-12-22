@@ -75,7 +75,8 @@ pub fn escape_path(path: &str) -> String {
 /// assert!(!script.contains("call set"));
 ///
 /// // Verify path escaping
-/// assert!(script.contains(r"cd /d \"C:\\worktrees\\test-100%%\""));
+/// let expected = "cd /d \"C:\\worktrees\\test-100%%\"";
+/// assert!(script.contains(&expected), "Expected script to contain: {}\nActual script:\n{}", expected, script);
 /// ```
 pub fn generate_windows_setup_script(worktree_path: &str, setup_commands: &[String]) -> String {
     let escaped_path = escape_path(worktree_path);
