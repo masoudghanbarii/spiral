@@ -23,9 +23,15 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Lock a mutex, recovering from poisoning by using the inner data.
+/// This avoids panicking while still allowing access to the data.
+fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Sign-in attempt lifecycle states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,7 +300,10 @@ fn has_duplicate_params(path: &str) -> bool {
 
 /// Validate authorization code shape (basic check: non-empty, alphanumeric + hyphens).
 fn validate_code_shape(code: &str) -> bool {
-    !code.is_empty() && code.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+    !code.is_empty()
+        && code
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
 }
 
 /// Constant-time string comparison for nonce verification.
@@ -353,7 +362,7 @@ pub fn handle_callback(
 
     // Verify nonce (state parameter)
     let expected_nonce = {
-        let att = attempt.lock().unwrap();
+        let att = lock_recover(attempt);
         att.nonce.clone()
     };
 
@@ -372,22 +381,22 @@ pub fn handle_callback(
 
     // Mark attempt as redeeming
     {
-        let mut att = attempt.lock().unwrap();
+        let mut att = lock_recover(attempt);
         att.mark_redeeming();
     }
 
     // Persist credential (with attempt-ownership check)
     let attempt_id = {
-        let att = attempt.lock().unwrap();
+        let att = lock_recover(attempt);
         att.attempt_id.clone()
     };
 
     let revision = {
-        let att = attempt.lock().unwrap();
+        let att = lock_recover(attempt);
         att.revision
     };
 
-    let mut store = credential_store.lock().unwrap();
+    let mut store = lock_recover(credential_store);
     if !store.verify_attempt_ownership(&attempt_id, revision) {
         // Ownership check failed — another attempt won the race
         send_400(&mut stream);
@@ -401,19 +410,22 @@ pub fn handle_callback(
 
     // Mark attempt as done
     {
-        let mut att = attempt.lock().unwrap();
+        let mut att = lock_recover(attempt);
         att.mark_done();
     }
 
     // Close listener (attempt completed)
     {
-        let mut att = attempt.lock().unwrap();
+        let mut att = lock_recover(attempt);
         if let Some(mut listener) = att.listener.take() {
             listener.stop();
         }
     }
 
-    send_200(&mut stream, Some("Sign-in complete. You can close this window."));
+    send_200(
+        &mut stream,
+        Some("Sign-in complete. You can close this window."),
+    );
 }
 
 /// Credential store with attempt-ownership fencing.
@@ -497,7 +509,7 @@ impl AttemptManager {
 
         // Try to bind loopback listener
         {
-            let mut att = attempt_arc.lock().unwrap();
+            let mut att = lock_recover(&attempt_arc);
             match LoopbackListener::bind() {
                 Ok(listener) => {
                     att.listener = Some(listener);
@@ -510,14 +522,15 @@ impl AttemptManager {
             }
         }
 
-        self.attempts.insert(attempt_id.clone(), attempt_arc.clone());
+        self.attempts
+            .insert(attempt_id.clone(), attempt_arc.clone());
         attempt_id
     }
 
     /// Supersede an older attempt with a newer one.
     pub fn supersede(&mut self, old_attempt_id: &str) {
         if let Some(att) = self.attempts.get(old_attempt_id) {
-            let mut locked = att.lock().unwrap();
+            let mut locked = lock_recover(att);
             locked.mark_superseded();
             if let Some(mut listener) = locked.listener.take() {
                 listener.stop();
@@ -528,7 +541,7 @@ impl AttemptManager {
     /// Cancel an attempt (user action).
     pub fn cancel(&mut self, attempt_id: &str) {
         if let Some(att) = self.attempts.get(attempt_id) {
-            let mut locked = att.lock().unwrap();
+            let mut locked = lock_recover(att);
             locked.mark_cancelled();
             if let Some(mut listener) = locked.listener.take() {
                 listener.stop();
@@ -539,7 +552,7 @@ impl AttemptManager {
     /// Expire an attempt (timeout).
     pub fn expire(&mut self, attempt_id: &str) {
         if let Some(att) = self.attempts.get(attempt_id) {
-            let mut locked = att.lock().unwrap();
+            let mut locked = lock_recover(att);
             locked.mark_expired();
             if let Some(mut listener) = locked.listener.take() {
                 listener.stop();
@@ -550,7 +563,7 @@ impl AttemptManager {
     /// Abort an attempt due to renderer reload.
     pub fn abort_reload(&mut self, attempt_id: &str) {
         if let Some(att) = self.attempts.get(attempt_id) {
-            let mut locked = att.lock().unwrap();
+            let mut locked = lock_recover(att);
             locked.mark_reload_aborted();
             if let Some(mut listener) = locked.listener.take() {
                 listener.stop();
@@ -561,7 +574,7 @@ impl AttemptManager {
     /// Check if an attempt is still active (not done/cancelled/superseded/expired/aborted).
     pub fn is_active(&self, attempt_id: &str) -> bool {
         if let Some(att) = self.attempts.get(attempt_id) {
-            let locked = att.lock().unwrap();
+            let locked = lock_recover(att);
             matches!(
                 locked.state,
                 AttemptState::Pending | AttemptState::Listening | AttemptState::Redeeming
@@ -573,7 +586,9 @@ impl AttemptManager {
 
     /// Get attempt state.
     pub fn get_state(&self, attempt_id: &str) -> Option<AttemptState> {
-        self.attempts.get(attempt_id).map(|att| att.lock().unwrap().state)
+        self.attempts
+            .get(attempt_id)
+            .map(|att| lock_recover(att).state)
     }
 
     /// Get the credential store reference.
@@ -662,7 +677,10 @@ mod tests {
         // Supersede the attempt
         manager.supersede(&attempt_id);
         assert!(!manager.is_active(&attempt_id));
-        assert_eq!(manager.get_state(&attempt_id), Some(AttemptState::Superseded));
+        assert_eq!(
+            manager.get_state(&attempt_id),
+            Some(AttemptState::Superseded)
+        );
     }
 
     #[test]
@@ -675,6 +693,9 @@ mod tests {
         // Cancel the attempt
         manager.cancel(&attempt_id);
         assert!(!manager.is_active(&attempt_id));
-        assert_eq!(manager.get_state(&attempt_id), Some(AttemptState::Cancelled));
+        assert_eq!(
+            manager.get_state(&attempt_id),
+            Some(AttemptState::Cancelled)
+        );
     }
 }
