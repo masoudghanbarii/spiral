@@ -28,6 +28,7 @@ pub mod release_check;
 pub mod report;
 pub mod run;
 pub mod score;
+pub mod signin;
 pub mod serve;
 pub mod stage_index;
 pub mod template;
