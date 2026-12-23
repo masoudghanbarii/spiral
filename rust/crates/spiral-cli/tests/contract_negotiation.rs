@@ -45,6 +45,7 @@ fn ck<T, E: Debug>(what: &str, result: Result<T, E>) -> T {
 
 fn api_options(home: &Path) -> Options {
     Options {
+        client_dir: String::new(),
         auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),

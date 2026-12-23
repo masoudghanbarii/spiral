@@ -22,6 +22,8 @@
 //! the port of the original Python dashboard that issue #56 removed
 //! once this server took over.
 
+use crate::client_bundle;
+use crate::client_bundle::ClientState;
 use crate::dora::dora_payload;
 use crate::metrics::metrics_payload;
 use crate::observe;
@@ -90,6 +92,36 @@ pub const DEFAULT_PORT: i64 = 8321;
 pub const LOOPBACK_HOSTS: [&str; 4] = ["", "127.0.0.1", "localhost", "::ffff:127.0.0.1"];
 pub const READ_TAIL_BYTES: u64 = 2 * 1024 * 1024; // per-source read cap (logs rotate at 5 MiB)
 pub const SERVER_VERSION: &str = "agent-dashboard/1.0";
+
+/// The embedded client table (issue #1644): the dashboard page is the
+/// bundled client, represented as a const table for the packager and
+/// verifier. The favicon stays a runtime-read asset, excluded from the
+/// embedded client.
+pub const EMBEDDED_CLIENT_FILES: &[(&str, &[u8])] = &[("index.html", crate::page::PAGE.as_bytes())];
+
+/// Resolve the client state (issue #1644): embedded manifest+files →
+/// legacy → supplied dir → unavailable.
+pub fn client_state(options: &Options) -> ClientState {
+    if !EMBEDDED_CLIENT_FILES.is_empty() {
+        return match client_bundle::manifest_from_table(EMBEDDED_CLIENT_FILES) {
+            Ok(entries) => ClientState::Verified {
+                version: client_bundle::version_stamp(&entries),
+                files: entries,
+            },
+            Err(problem) => ClientState::Unavailable { reason: problem },
+        };
+    }
+    let dir = options.client_dir.trim();
+    if !dir.is_empty() {
+        return match client_bundle::load_supplied(dir) {
+            Ok(state) => state,
+            Err(reason) => ClientState::Unavailable { reason },
+        };
+    }
+    ClientState::Unavailable {
+        reason: "no client available".to_string(),
+    }
+}
 
 /// The per-read socket deadline of one connection's request phase
 /// (issue #255's serving hardening): a client that opens a socket and
@@ -174,6 +206,10 @@ pub struct Options {
     /// where the daemon runs from; an explicit value is the test seam
     /// that points the gate at a checkout's root.
     pub factory_root: String,
+    /// The launcher-supplied client directory (issue #1644): a client
+    /// dist directory plus manifest the server verifies with the same
+    /// rules as an embedded one. Env `SPIRAL_CLIENT_DIR` or `--client-dir`.
+    pub client_dir: String,
 }
 
 impl Options {
@@ -191,6 +227,7 @@ impl Options {
             observability: String::new(),
             auth_token: String::new(),
             factory_root: String::new(),
+            client_dir: String::new(),
         }
     }
 }
@@ -229,6 +266,7 @@ pub fn load_options(
         observability: String::new(),
         auth_token: env_get(env, "AGENT_DASHBOARD_AUTH_TOKEN").unwrap_or_default(),
         factory_root: String::new(),
+        client_dir: env_get(env, "SPIRAL_CLIENT_DIR").unwrap_or_default(),
     };
     opts.daemon_dir_hint = opts.daemon_dir.clone(); // Python: hint = args.daemon_dir
 
@@ -243,6 +281,7 @@ pub fn load_options(
                 | "--logs-dir"
                 | "--daemon-log"
                 | "--daemon-dir"
+                | "--client-dir"
                 | "--observability"
                 | "--help"
                 | "-h"
@@ -277,6 +316,7 @@ pub fn load_options(
                 opts.daemon_dir = val.clone();
                 opts.daemon_dir_hint = val.clone();
             }
+            "--client-dir" => opts.client_dir = val.clone(),
             "--observability" => opts.observability = val.clone(),
             _ => unreachable!(),
         }
@@ -1642,6 +1682,9 @@ pub struct AgentDashboard {
     /// The run event hub (issue #2029): one bounded pipeline per streamed
     /// work item, fed by the watcher and drained by the live streams.
     pub events: Arc<RunEventHub>,
+    /// The client state (issue #1644): the resolved client bundle state
+    /// (verified, unverified, or unavailable) with its version stamp.
+    pub client: Arc<ClientState>,
     /// Boots the event watcher exactly once, on the first accept loop.
     watch_once: Once,
 }
@@ -1762,13 +1805,14 @@ impl AgentDashboard {
         }
         Ok(AgentDashboard {
             listener,
-            options: Arc::new(bound_opts),
+            options: Arc::new(bound_opts.clone()),
             retry_guard: Arc::new(RetryGuard::new()),
             desktop_registry: Arc::new(DesktopRegistry::new()),
             row_locks: Arc::new(RowLocks::new()),
             error_slots: Arc::new(crate::error_slots::ErrorSlotRegistry::new()),
             sessions,
             events: Arc::new(RunEventHub::new()),
+            client: Arc::new(client_state(&bound_opts)),
             watch_once: Once::new(),
         })
     }
@@ -1818,8 +1862,11 @@ impl AgentDashboard {
                     let row_locks = Arc::clone(&self.row_locks);
                     let sessions = Arc::clone(&self.sessions);
                     let events = Arc::clone(&self.events);
+                    let client = Arc::clone(&self.client);
                     std::thread::spawn(move || {
-                        handle_conn(s, &opts, &guard, &registry, &row_locks, &sessions, events)
+                        handle_conn(
+                            s, &opts, &guard, &registry, &row_locks, &sessions, events, &client,
+                        )
                     });
                 }
                 Err(_) => continue,
@@ -1958,6 +2005,33 @@ fn classified_error_response(error: &spiral_core::api_error::ApiError) -> Vec<u8
             .to_string()
             .as_bytes(),
         "application/json; charset=utf-8",
+    )
+}
+
+/// The fallback page served when no client is available (issue #1644):
+/// loud and distinguishable, never a silent empty serve.
+fn client_unavailable_page(reason: &str) -> String {
+    format!(
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>spiral · client unavailable</title>
+<style>
+:root{{--bg:#0d1117;--panel:#161b22;--line:#21262d;--txt:#c9d1d9;--dim:#8b949e;--warn:#d29922}}
+body{{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}}
+main{{max-width:40rem;margin:18vh auto;padding:2rem;background:var(--panel);border:1px solid var(--line);border-radius:8px}}
+h1{{font-size:1.2rem;margin:0 0 .75rem;color:var(--warn)}}
+code{{background:var(--bg);padding:.1rem .3rem;border-radius:4px}}
+.dim{{color:var(--dim)}}
+</style></head>
+<body><main>
+<h1>client unavailable</h1>
+<p>This server was built without an embedded web client and none was supplied.</p>
+<p class="dim">Reason: <code>{}</code></p>
+<p class="dim">The API is still served: <code>GET /api/lifecycle</code>,
+<code>GET /api/client</code> (reports <code>client: unavailable</code>).</p>
+</main></body></html>
+"#,
+        reason
     )
 }
 
@@ -2109,7 +2183,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// arrive as owner sections (issue #360), resolved in ONE batched lookup
 /// against the account directory; anything else (including no param)
 /// groups by status — zero owner lookups.
-fn api_lifecycle(options: &Options, query: &str) -> Vec<u8> {
+fn api_lifecycle(options: &Options, query: &str, client: &Arc<ClientState>) -> Vec<u8> {
     let now = system_now_f64();
     let payload = match std::panic::catch_unwind(|| collect_payload(options)) {
         Ok(p) => p,
@@ -2125,6 +2199,7 @@ fn api_lifecycle(options: &Options, query: &str) -> Vec<u8> {
         let mut p = payload;
         if let Some(o) = p.as_object_mut() {
             o.insert("grouped_by".into(), Value::String("status".into()));
+            o.insert("client".into(), client.to_json());
         }
         p
     };
@@ -10843,8 +10918,9 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 47] = [
+pub const DASHBOARD_SCOPES: [&str; 48] = [
     "read:lifecycle",
+    "read:client",
     "read:workitems",
     "read:scorecards",
     "read:experiments",
@@ -11004,6 +11080,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
     match (method, path) {
         ("GET", "/api/lifecycle") => resource_route("lifecycle"),
         ("GET", "/api/running_agents") => resource_route("lifecycle"), // issue #1709: same data, one fold
+        ("GET", "/api/client") => resource_route("client"), // issue #1644: the bundled client state
         ("GET", "/api/workitems") => resource_route("workitems"),
         ("GET", "/api/scorecards") => resource_route("scorecards"),
         ("GET", "/api/experiments") => resource_route("experiments"),
@@ -12560,6 +12637,7 @@ pub fn gate_provenance(payload: &mut Value, credential: &RequestCredential) {
     strip_provenance(payload);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_conn(
     mut stream: TcpStream,
     options: &Options,
@@ -12568,6 +12646,7 @@ fn handle_conn(
     row_locks: &RowLocks,
     sessions: &SessionVault,
     events: Arc<RunEventHub>,
+    client: &Arc<ClientState>,
 ) {
     // The request phase's deadline (issue #255): bounded per read — a
     // silent or dribbling client errors out of `parse_request` instead
@@ -12827,11 +12906,21 @@ fn handle_conn(
             "application/json; charset=utf-8",
         )
     } else if path == "/" || path == "/index.html" {
-        send(
-            200,
-            crate::page::PAGE.as_bytes(),
-            "text/html; charset=utf-8",
-        )
+        // The dashboard page (issue #1644): when the build carries no
+        // client, the page says the client is unavailable — loud and
+        // distinguishable, never a silent empty serve.
+        match &**client {
+            ClientState::Unavailable { reason } => send(
+                200,
+                client_unavailable_page(reason).as_bytes(),
+                "text/html; charset=utf-8",
+            ),
+            _ => send(
+                200,
+                crate::page::PAGE.as_bytes(),
+                "text/html; charset=utf-8",
+            ),
+        }
     } else if path == "/favicon.png" || path == "/favicon.ico" {
         let body = favicon_bytes();
         if !body.is_empty() {
@@ -12840,7 +12929,15 @@ fn handle_conn(
             send(404, b"favicon not found", "text/plain; charset=utf-8")
         }
     } else if path == "/api/lifecycle" {
-        api_lifecycle(options, &query)
+        api_lifecycle(options, &query, client)
+    } else if path == "/api/client" {
+        // The client state (issue #1644): verified / unverified /
+        // unavailable, with the version stamp when there is one.
+        send(
+            200,
+            client.to_json().to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
     } else if path == "/api/running_agents" {
         api_running_agents(options) // issue #1709
     } else if path == "/api/workitems" {

@@ -31,6 +31,7 @@ fn tmp_path(tag: &str) -> String {
 
 fn serve_home(home: &str) -> u16 {
     let options = Options {
+        client_dir: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),
@@ -384,6 +385,7 @@ fn test_lifecycle_payload_carries_aliases_additively() {
     std::fs::write(&log_path, lines.join("\n") + "\n").unwrap();
     let port = {
         let mut options = Options {
+            client_dir: String::new(),
             port: 0,
             bind: "127.0.0.1".to_string(),
             ledger: String::new(),

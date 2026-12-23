@@ -100,6 +100,7 @@ fn seed_runs(home: &Path, item: &ItemRef) {
 
 fn api_options(home: &Path) -> Options {
     Options {
+        client_dir: String::new(),
         auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),

@@ -155,6 +155,11 @@ fn serve_cmd(flags: &[String]) {
 
     let port = httpd.local_port();
     println!("spiral serve: http://127.0.0.1:{}/  (loopback only)", port);
+    // The client state warning (issue #1644): a legacy or unavailable
+    // client is loud at startup, never silent.
+    if let Some(warning) = spiral_cli::client_bundle::startup_warning(&httpd.client) {
+        eprintln!("{}", warning);
+    }
     // The routable LAN advertisement (issue #1839): the host other
     // devices could reach this dashboard at, selected by the
     // lan_endpoint rules (routable-first, link-local filtered, explicit

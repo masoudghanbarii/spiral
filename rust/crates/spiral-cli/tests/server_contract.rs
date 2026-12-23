@@ -44,6 +44,7 @@ fn tmp_path(tag: &str) -> String {
 
 fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
     Options {
+        client_dir: String::new(),
         auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),

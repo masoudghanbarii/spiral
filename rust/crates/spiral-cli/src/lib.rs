@@ -14,6 +14,7 @@ pub mod assignment;
 pub mod automation;
 pub mod batch;
 pub mod ci;
+pub mod client_bundle;
 pub mod config_diff;
 pub mod connection_lifecycle;
 pub mod credproxy;
