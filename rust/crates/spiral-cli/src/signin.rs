@@ -617,8 +617,10 @@ mod tests {
     #[test]
     fn test_parse_query_params() {
         let params = parse_query_params("/callback?state=abc&code=xyz");
-        assert_eq!(params.get("state").unwrap(), "abc");
-        assert_eq!(params.get("code").unwrap(), "xyz");
+        let state = params.get("state").map(|s| s.as_str()).unwrap_or("");
+        let code = params.get("code").map(|s| s.as_str()).unwrap_or("");
+        assert_eq!(state, "abc");
+        assert_eq!(code, "xyz");
     }
 
     #[test]
