@@ -7,6 +7,7 @@
 //!   cargo run -p spiral-gpui --bin snapshot -- tabs-panel [output.png]
 //!   cargo run -p spiral-gpui --bin snapshot -- fleet-sidebar [output.png]
 //!   cargo run -p spiral-gpui --bin snapshot -- three-zone [output.png]
+//!   cargo run -p spiral-gpui --bin snapshot -- command-palette [output.png]
 //!
 //! The default subject is the component gallery. `title-bar` renders the
 //! main-screen diff variant; `title-bar-stream` renders the Fleet stream
@@ -19,7 +20,8 @@ use gpui::{px, size, AppContext as _, HeadlessAppContext};
 use gpui_platform::current_headless_renderer;
 use spiral_gpui::gallery::Gallery;
 use spiral_gpui::shell::{
-    FleetSidebarPreview, TabsPanelPreview, ThreeZonePreview, TitleBarPreview, TitleBarStatus,
+    FleetSidebarPreview, PalettePreview, TabsPanelPreview, ThreeZonePreview, TitleBarPreview,
+    TitleBarStatus,
 };
 
 fn default_out(name: &str) -> String {
@@ -57,6 +59,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             Subject::ThreeZone,
             args.next()
                 .unwrap_or_else(|| default_out("spiral-three-zone.actual.png")),
+        ),
+        Some("command-palette") => (
+            Subject::CommandPalette,
+            args.next()
+                .unwrap_or_else(|| default_out("spiral-command-palette.actual.png")),
         ),
         Some(path) => (Subject::Gallery, path.to_string()),
         None => (Subject::Gallery, default_out("spiral-gallery.actual.png")),
@@ -118,6 +125,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             cx.run_until_parked();
             cx.capture_screenshot(handle.into())?
         }
+        Subject::CommandPalette => {
+            let handle = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| {
+                cx.new(|_| PalettePreview)
+            })?;
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())?
+        }
     };
     // The headless macOS renderer runs at the display scale (2x); the baseline
     // is defined at 1440x900 CSS pixels.
@@ -138,4 +152,5 @@ enum Subject {
     TabsPanel,
     FleetSidebar,
     ThreeZone,
+    CommandPalette,
 }

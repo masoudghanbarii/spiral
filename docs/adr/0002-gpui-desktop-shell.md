@@ -54,7 +54,12 @@ What changed since D15:
    focused zone shows the 3px gold ring at 25% alpha as an overlay, so focus never
    shifts layout. The Inspector zone exists only while an item is selected.
 
-7. **Window-chrome colour is the one non-semantic palette exception.** The title bar's
+7. **Cmd+P opens a command palette; Esc closes it.** The palette is an overlay with
+   one query row and a filtered command list. Only commands the shell can perform are
+   listed (focus Fleet/Work items/Inspector and close); the shortcut skeleton lives in
+   the same key handler as Cmd+1/2/3 and the tab stops, and grows with the screens.
+
+8. **Window-chrome colour is the one non-semantic palette exception.** The title bar's
    three traffic lights use `chromeClose`, `chromeMinimize` and `chromeZoom`, tokenised
    from the frame literals. They are macOS window controls, appear only in that bar, and
    never encode work state. `success`/`warning`/`error`/`info` stay muted and are used

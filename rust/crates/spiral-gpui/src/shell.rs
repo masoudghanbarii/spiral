@@ -15,10 +15,10 @@ use gpui::{div, px, rgb, SharedString};
 
 use crate::kit::{fleet_agent_row, session_tab, FleetAgent, SessionTab};
 use crate::theme::{
-    BADGE_FAMILY, BADGE_LINE, BADGE_SIZE, BADGE_WEIGHT, BODY_SIZE, BORDER, BORDER_STRONG,
-    CAPTION_SIZE, CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM, CODE_SIZE, ERROR, FONT_MONO, FONT_UI,
-    GROUND, LABEL_SIZE, RADIUS_MD, SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1,
-    SURFACE2, SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
+    ALPHA_GOLD_WASH, BADGE_FAMILY, BADGE_LINE, BADGE_SIZE, BADGE_WEIGHT, BODY_SIZE, BORDER,
+    BORDER_STRONG, CAPTION_SIZE, CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM, CODE_SIZE, ERROR,
+    FONT_MONO, FONT_UI, GOLD400, GROUND, LABEL_SIZE, RADIUS_MD, SIDEBAR_TITLE_SIZE, SPACE_S2,
+    SPACE_S4, SUCCESS, SURFACE1, SURFACE2, SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
 };
 
 const MENUS: [&str; 9] = [
@@ -866,6 +866,160 @@ impl Render for ThreeZonePreview {
             )
     }
 }
+/// What a palette row does in the shell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PaletteAction {
+    Fleet,
+    Work,
+    Inspector,
+    Close,
+}
+
+/// The palette's commands for the current shell state. The Inspector row is
+/// omitted when no item is selected, so every listed row can run.
+pub fn palette_entries(has_inspector: bool) -> Vec<(&'static str, &'static str, PaletteAction)> {
+    let mut entries = vec![
+        ("Focus Fleet", "⌘1", PaletteAction::Fleet),
+        ("Focus Work items", "⌘2", PaletteAction::Work),
+    ];
+    if has_inspector {
+        entries.push(("Focus Inspector", "⌘3", PaletteAction::Inspector));
+    }
+    entries.push(("Close palette", "esc", PaletteAction::Close));
+    entries
+}
+
+/// A palette command (SPR-2594). The stub ships only commands the shell can
+/// actually perform; more arrive with their screens.
+pub struct PaletteCommand {
+    pub label: SharedString,
+    pub shortcut: SharedString,
+}
+
+/// Command palette overlay: scrim, query row, filtered command list.
+/// Filtering is case-insensitive; `selected` is an index into the filtered
+/// list, clamped here.
+pub fn matching_commands<'a>(
+    commands: &'a [PaletteCommand],
+    query: &str,
+) -> Vec<&'a PaletteCommand> {
+    let needle = query.to_lowercase();
+    commands
+        .iter()
+        .filter(|command| command.label.to_lowercase().contains(&needle))
+        .collect()
+}
+
+pub fn command_palette(
+    query: &str,
+    selected: usize,
+    commands: &[PaletteCommand],
+) -> impl IntoElement {
+    let filtered = matching_commands(commands, query);
+    let selected = selected.min(filtered.len().saturating_sub(1));
+    let mut list = div().flex().flex_col().py(px(4.0));
+    if filtered.is_empty() {
+        list = list.child(
+            div()
+                .py(px(10.0))
+                .px(px(14.0))
+                .text_size(px(CODE_SIZE))
+                .text_color(rgb(TEXT_MUTED))
+                .child("No commands"),
+        );
+    } else {
+        for (index, command) in filtered.iter().enumerate() {
+            let row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .h(px(36.0))
+                .px(px(14.0))
+                .text_size(px(CODE_SIZE))
+                .text_color(rgb(TEXT))
+                .child(command.label.clone())
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(CAPTION_SIZE))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(command.shortcut.clone()),
+                );
+            list = list.child(if index == selected {
+                row.bg(rgb(GOLD400).opacity(ALPHA_GOLD_WASH))
+                    .border_l(px(2.0))
+                    .border_color(rgb(GOLD400))
+            } else {
+                row
+            });
+        }
+    }
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .bg(rgb(GROUND).opacity(0.55))
+        .block_mouse_except_scroll()
+        .child(
+            div()
+                .mt(px(96.0))
+                .w(px(560.0))
+                .rounded(px(crate::theme::RADIUS_LG))
+                .border_1()
+                .border_color(rgb(BORDER_STRONG))
+                .bg(rgb(SURFACE2))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .h(px(44.0))
+                        .px(px(14.0))
+                        .border_b_1()
+                        .border_color(rgb(BORDER))
+                        .text_size(px(BODY_SIZE))
+                        .text_color(rgb(if query.is_empty() { TEXT_MUTED } else { TEXT }))
+                        .child(if query.is_empty() {
+                            "Type a command…".to_string()
+                        } else {
+                            query.to_string()
+                        }),
+                )
+                .child(list),
+        )
+}
+
+/// Snapshot subject: the palette overlay open over an empty shell.
+pub struct PalettePreview;
+
+impl Render for PalettePreview {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        let commands: Vec<PaletteCommand> = palette_entries(true)
+            .into_iter()
+            .map(|(label, shortcut, _)| PaletteCommand {
+                label: label.into(),
+                shortcut: shortcut.into(),
+            })
+            .collect();
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(GROUND))
+            .child(title_bar(None))
+            .child(command_palette("", 0, &commands))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_numstat;
@@ -879,5 +1033,22 @@ mod tests {
     #[test]
     fn numstat_empty_is_zero() {
         assert_eq!(parse_numstat(""), (0, 0));
+    }
+
+    #[test]
+    fn palette_filters_case_insensitively() {
+        let commands = [
+            super::PaletteCommand {
+                label: "Focus Fleet".into(),
+                shortcut: "⌘1".into(),
+            },
+            super::PaletteCommand {
+                label: "Close palette".into(),
+                shortcut: "esc".into(),
+            },
+        ];
+        assert_eq!(super::matching_commands(&commands, "").len(), 2);
+        assert_eq!(super::matching_commands(&commands, "FLEET").len(), 1);
+        assert_eq!(super::matching_commands(&commands, "zzz").len(), 0);
     }
 }
