@@ -43,6 +43,9 @@ use spiral_core::display;
 use spiral_core::factory::MergeGateMode;
 use spiral_core::lifecycle;
 use spiral_core::merge_gate;
+use spiral_core::operations::{
+    AdapterFn, AdapterTable, OperationClass, OperationError, OperationRegistry, OperationState,
+};
 use spiral_core::owners::{Account as OwnerAccount, AccountDirectory as OwnerAccountDirectory};
 use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::retry::Rejection;
@@ -1866,6 +1869,13 @@ pub struct AgentDashboard {
     /// The pending-replies store (issue #1605): tracks queued reply
     /// submissions with correlation-key fold, timeout→failed, and retry-by-id.
     pub pending_replies: Arc<PendingReplies>,
+    /// The operation registry (issue #1599): the in-memory record store
+    /// behind the operation-handle API — enqueue returns a handle, the
+    /// caller polls until the state settles.
+    pub operations: Arc<OperationRegistry>,
+    /// The typed payload adapters (issue #1599): one builder per
+    /// operation class, registered once and shared by every worker.
+    pub adapters: Arc<AdapterTable>,
     /// Boots the event watcher exactly once, on the first accept loop.
     watch_once: Once,
 }
@@ -1995,6 +2005,8 @@ impl AgentDashboard {
             events: Arc::new(RunEventHub::new()),
             client: Arc::new(client_state(&bound_opts)),
             pending_replies: Arc::new(PendingReplies::new()),
+            operations: Arc::new(OperationRegistry::new()),
+            adapters: Arc::new(build_adapter_table(&bound_opts)),
             watch_once: Once::new(),
         })
     }
@@ -2046,6 +2058,8 @@ impl AgentDashboard {
                     let events = Arc::clone(&self.events);
                     let client = Arc::clone(&self.client);
                     let pending_replies = Arc::clone(&self.pending_replies);
+                    let operations = Arc::clone(&self.operations);
+                    let adapters = Arc::clone(&self.adapters);
                     std::thread::spawn(move || {
                         handle_conn(
                             s,
@@ -2057,6 +2071,8 @@ impl AgentDashboard {
                             events,
                             &client,
                             &pending_replies,
+                            &operations,
+                            &adapters,
                         )
                     });
                 }
@@ -5914,6 +5930,13 @@ fn pending_retry_id(path: &str) -> Option<String> {
     (!encoded.is_empty()).then(|| percent_decode(encoded))
 }
 
+/// The operation id a GET path names (`/api/operations/{id}`),
+/// percent-decoded; `None` for any other path.
+fn operations_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/api/operations/")?;
+    (!rest.is_empty() && !rest.contains('/')).then(|| percent_decode(rest))
+}
+
 /// The work item an archive POST path names (`/api/items/{item}/archive`
 /// and `/api/runs/{item}/archive`, with their `/api/v1/` spellings),
 /// percent-decoded; `None` for any other POST path.
@@ -8905,6 +8928,254 @@ fn api_pending_retry(pending_replies: &PendingReplies, id: &str, request: &Reque
     }
 }
 
+/// The typed payload adapters of the operation API (issue #1599): one
+/// builder per class, each the same pure payload builder the matching
+/// GET route serves, wrapped in the panic guard and the sanitized error
+/// taxonomy every api_* handler uses. The registry refuses a class with
+/// no adapter — a visible error, never a silent empty result — so the
+/// table registers exactly the classes the API names.
+fn build_adapter_table(options: &Options) -> AdapterTable {
+    let mut table = AdapterTable::new();
+    // The view classes all read through the shared work-item view:
+    // the queue, the in-flight set, the finished set and the assignment
+    // map are the same fold, filtered — the filtering is the pure
+    // `spiral_core::operations` vocabulary's business, and the builders
+    // here stay the thin I/O the serve layer is allowed to be.
+    let view = |states: &'static [&'static ItemState]| {
+        let home = options.home.clone();
+        Box::new(move |_home: &str| -> Value {
+            let payload = match std::panic::catch_unwind(|| workitems_payload(&home)) {
+                Ok(p) => p,
+                Err(_) => {
+                    return serde_json::json!({
+                        "items": [],
+                        "parse_errors": 0,
+                        "error": "RuntimeError: workitems build panicked",
+                    })
+                }
+            };
+            let mut payload = payload;
+            if let Some(items) = payload.get_mut("items").and_then(Value::as_array_mut) {
+                items.retain(|item| {
+                    item.get("state")
+                        .and_then(Value::as_str)
+                        .map(|state| states.iter().any(|wanted| wanted.event_name() == state))
+                        .unwrap_or(false)
+                });
+            }
+            payload
+        }) as AdapterFn
+    };
+    table.register(
+        OperationClass::Queue,
+        view(&[&ItemState::Queued]),
+    );
+    table.register(
+        OperationClass::InFlight,
+        view(&[
+            &ItemState::Planning,
+            &ItemState::Building,
+            &ItemState::Verifying,
+            &ItemState::ReviewPending,
+        ]),
+    );
+    table.register(
+        OperationClass::Finished,
+        view(&[&ItemState::Merged, &ItemState::Released, &ItemState::Live]),
+    );
+    table.register(
+        OperationClass::AssignmentMap,
+        view(&[&ItemState::Seen, &ItemState::Queued]),
+    );
+    // Scorecards: the same payload GET /api/scorecards serves.
+    {
+        let home = options.home.clone();
+        table.register(
+            OperationClass::Scorecards,
+            Box::new(move |_home: &str| -> Value {
+                match std::panic::catch_unwind(|| scorecards_payload(&home)) {
+                    Ok(p) => p,
+                    Err(_) => serde_json::json!({
+                        "scorecards": [],
+                        "error": "RuntimeError: scorecards build panicked",
+                    }),
+                }
+            }) as AdapterFn,
+        );
+    }
+    // Cold scan: the lifecycle payload GET /api/collect serves — every
+    // source on disk, read in one pass. This is the class the issue's
+    // acceptance criterion exercises: a cold scan that outlives the
+    // short read timeout still completes, and the handle retrieves it.
+    {
+        let opts = options.clone();
+        table.register(
+            OperationClass::ColdScan,
+            Box::new(move |_home: &str| -> Value {
+                match std::panic::catch_unwind(|| collect_payload(&opts)) {
+                    Ok(p) => p,
+                    Err(_) => serde_json::json!({
+                        "error": "RuntimeError: collect build panicked",
+                    }),
+                }
+            }) as AdapterFn,
+        );
+    }
+    table
+}
+
+/// The operation enqueue handler (issue #1599): the POST body names the
+/// class; the answer is the handle — `{id, state, timeout_class_s}` —
+/// never the work. An unknown class or a missing adapter is a visible
+/// error here, at the edge, not a silent empty result later.
+fn api_operations_enqueue(
+    operations: &Arc<OperationRegistry>,
+    adapters: &Arc<AdapterTable>,
+    options: &Options,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the operations endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the operation enqueue body must be one JSON object"}),
+            )
+        }
+    };
+    let class_name = body
+        .get("class")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let Some(class_name) = class_name else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_class",
+                "message": "the operation enqueue body must name a class"}),
+        );
+    };
+    let class = match OperationClass::parse(&class_name) {
+        Some(class) => class,
+        None => {
+            return json(
+                400,
+                serde_json::json!({"error": "unknown_class",
+                    "message": format!("no operation class '{class_name}'")}),
+            )
+        }
+    };
+    // The adapter gate at the edge: a class without an adapter is
+    // refused now, visibly, instead of enqueuing work that can only
+    // fail later.
+    if let Err(error) = adapters.run(class, &resolve_home(options).to_string_lossy()) {
+        // A missing adapter is the only failure this pre-flight can
+        // produce (the run's payload is not inspected here); any other
+        // error still refuses the enqueue — loudly.
+        return match &error {
+            OperationError::MissingAdapter { .. } => json(
+                400,
+                serde_json::json!({"error": error.code(), "message": error.message()}),
+            ),
+            _ => json(
+                500,
+                serde_json::json!({"error": error.code(), "message": error.message()}),
+            ),
+        };
+    }
+    let now = system_now_f64();
+    let id = match operations.enqueue(class, now) {
+        Ok(id) => id,
+        Err(error) => {
+            return json(
+                500,
+                serde_json::json!({"error": error.code(), "message": error.message()}),
+            )
+        }
+    };
+    // The worker thread: the operation runs off the request thread, so
+    // a cold scan that outlives the request timeout still completes and
+    // the handle retrieves it. The registry is shared; the adapter runs
+    // on the worker; every timestamp is injected from the server clock.
+    {
+        let operations = Arc::clone(operations);
+        let adapters = Arc::clone(adapters);
+        let home = resolve_home(options);
+        let worker_id = id.clone();
+        std::thread::spawn(move || {
+            if !operations.mark_running(&worker_id, system_now_f64()).unwrap_or(false) {
+                return;
+            }
+            match adapters.run(class, &home.to_string_lossy()) {
+                Ok(payload) => {
+                    let _ = operations.complete(&worker_id, payload, system_now_f64());
+                }
+                Err(error) => {
+                    let _ = operations.fail(&worker_id, error, system_now_f64());
+                }
+            }
+        });
+    }
+    json(
+        200,
+        serde_json::json!({
+            "ok": true,
+            "id": id,
+            "state": OperationState::Queued.as_str(),
+            "timeout_class_s": spiral_core::operations::timeout_class_s(class),
+        }),
+    )
+}
+
+/// The operation status handler (issue #1599): the handle poll. The
+/// record rides the response — state, timestamps, and the payload or
+/// error once the worker settled. An id that names no record is a
+/// visible 404, never an empty success.
+fn api_operations_status(operations: &Arc<OperationRegistry>, id: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    match operations.get(id) {
+        Some(record) => json(200, record.to_json()),
+        None => json(
+            404,
+            serde_json::json!({"error": "not_found",
+                "message": format!("no operation record with id '{id}'")}),
+        ),
+    }
+}
+
+/// The operation list handler (issue #1599): every record with its
+/// state, in id order.
+fn api_operations_list(operations: &Arc<OperationRegistry>) -> Vec<u8> {
+    send(
+        200,
+        serde_json::json!({"operations": operations.snapshot()})
+            .to_string()
+            .as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
 /// The `alias_set` span of a written edit (issue #1673): one per change,
 /// attrs carrying the new alias and the previous one (when there was one).
 fn alias_span(item: &ItemRef, alias: &str, previous: Option<&str>, now: f64) -> Span {
@@ -11250,7 +11521,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 50] = [
+pub const DASHBOARD_SCOPES: [&str; 52] = [
     "read:lifecycle",
     "read:client",
     "read:workitems",
@@ -11365,6 +11636,10 @@ pub const DASHBOARD_SCOPES: [&str; 50] = [
     // and retries a timed-out reply by id.
     "read:pending_replies",
     "write:pending_replies",
+    // The operation handles (issue #1599): the dashboard enqueues scan
+    // and view operations and polls their status by handle.
+    "read:operations",
+    "write:operations",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -11807,6 +12082,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The operation enqueue (issue #1599): the POST is the
+                // write resource; the status read is its GET twin below.
+                if path == "/api/operations" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "operations",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 return None;
             }
             if method != "GET" {
@@ -11994,6 +12280,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                 return Some(RoutePermission {
                     action: "read",
                     resource: "pending_replies",
+                    item: None,
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The operation reads (issue #1599): the list view and the
+            // per-handle status read share the operations resource.
+            if path == "/api/operations" || operations_id(path).is_some() {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "operations",
                     item: None,
                     stream: false,
                     field_scope: false,
@@ -13016,6 +13313,8 @@ fn handle_conn(
     events: Arc<RunEventHub>,
     client: &Arc<ClientState>,
     pending_replies: &PendingReplies,
+    operations: &Arc<OperationRegistry>,
+    adapters: &Arc<AdapterTable>,
 ) {
     // The request phase's deadline (issue #255): bounded per read — a
     // silent or dribbling client errors out of `parse_request` instead
@@ -13268,6 +13567,11 @@ fn handle_conn(
             api_pending_settle(pending_replies, &request)
         } else if let Some(id) = pending_retry_id(&path) {
             api_pending_retry(pending_replies, &id, &request)
+        }
+        // The operation-handle writes (issue #1599): enqueue a scan or
+        // view operation; the answer carries the handle, not the work.
+        else if path == "/api/operations" {
+            api_operations_enqueue(operations, adapters, options, &request)
         } else {
             send(
                 501,
@@ -13367,6 +13671,12 @@ fn handle_conn(
         // The pending-replies snapshot (issue #1605): the list of all
         // records with their current state.
         api_pending_replies_list(pending_replies)
+    } else if path == "/api/operations" {
+        // The operation list (issue #1599): every record with its state.
+        api_operations_list(operations)
+    } else if let Some(id) = operations_id(&path) {
+        // One operation's status (issue #1599): the handle poll.
+        api_operations_status(operations, &id)
     } else if path == "/api/reviews" {
         api_reviews(options) // issue #129
     } else if path == "/api/merge_gate" {

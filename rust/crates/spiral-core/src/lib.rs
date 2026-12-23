@@ -94,6 +94,7 @@ pub mod notification_grace;
 pub mod notifications;
 pub mod notify;
 pub mod observability;
+pub mod operations;
 pub mod owners;
 pub mod permissions;
 pub mod pipeline;

@@ -1051,6 +1051,11 @@ reviewers = []
 # Ratchet (#1605): panicking_calls 6202 -> 6218 for the pending-replies
 # store's mutex locks, its 6 contract tests and the pending-state API
 # handlers.
+#
+# Ratchet (#1599): panicking_calls 6218 -> 6284 for the operation-handle
+# registry's mutex locks, its unit tests, the operation API handlers
+# (enqueue pre-flight, status poll, list) and the operations contract
+# test's raw-HTTP harness.
 
 
 [quality_budget]
@@ -1060,7 +1065,7 @@ limit = 68
 since = "2026-12-23T00:00:00Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6218
+limit = 6284
 since = "2026-12-23T00:00:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
