@@ -1043,13 +1043,17 @@ reviewers = []
 # the fold's and the store's own paths are panicking-call-free;
 # captured with `verify quality capture --root .. --allow-raise`;
 # every other limit is untouched.
+#
+# Ratchet (#1644): lint_suppressions 67 -> 68 and panicking_calls
+# 6158 -> 6202 for the bundled hash-verified web client's 24 contract
+# tests and their Options-literal fixtures.
 
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 67
-since = "2026-12-22T20:04:06Z"
+limit = 68
+since = "2026-12-23T00:00:00Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
 limit = 6202
