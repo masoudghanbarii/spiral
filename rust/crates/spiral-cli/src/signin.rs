@@ -30,7 +30,9 @@ use std::time::{Duration, Instant};
 /// Lock a mutex, recovering from poisoning by using the inner data.
 /// This avoids panicking while still allowing access to the data.
 fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Sign-in attempt lifecycle states.
