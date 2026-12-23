@@ -7,209 +7,144 @@
 //! before Phase 1 builds the kit and gallery.
 
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, Context, SharedString, Window, WindowBounds,
-    WindowOptions,
+    div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton,
+    Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
-use spiral_core::app::fleet;
-use spiral_core::span::ItemRef;
-use spiral_core::state::{ItemState, ItemView};
-use spiral_gpui::kit::SessionTab;
 use spiral_gpui::shell::{
-    current_branch, tabs_panel, title_bar, working_tree_diff, TitleBarStatus,
+    fleet_sidebar, inspector, title_bar, work_items_panel, working_tree_diff, TitleBarStatus,
+    WorkItemRow,
 };
-use std::collections::BTreeSet;
 
 use spiral_gpui::theme::{
-    BODY_SIZE, BORDER, CAPTION_SIZE, CODE_SIZE, FONT_MONO, FONT_UI, GOLD400, GROUND, HEADING_SIZE,
-    ON_GOLD, SUCCESS, TEXT, TEXT_MUTED, TEXT_SOFT,
+    ALPHA_GOLD_FOCUS_RING, BODY_SIZE, BORDER, FONT_MONO, FONT_UI, GOLD400, GROUND, ON_GOLD, TEXT,
 };
 
 struct Shell {
     status: Option<TitleBarStatus>,
-    branch: Option<SharedString>,
-    tabs: Vec<SharedString>,
-    items: Vec<ItemView>,
+    items: Vec<WorkItemRow>,
+    fleet_focus: FocusHandle,
+    work_focus: FocusHandle,
+    inspector_focus: FocusHandle,
+    root_focus: FocusHandle,
+    focused_once: bool,
 }
 
 impl Shell {
-    fn new(status: Option<TitleBarStatus>, branch: Option<SharedString>) -> Self {
-        // Fixture from core types: an `ItemView` (the shape
-        // `spiral_core::state::fold` produces) parsed through core's own
-        // `ItemRef`, and the fleet count from `spiral_core::app::fleet`. Real
-        // items arrive with SPR-2591 ingest; this spike only proves the types
-        // cross the crate boundary without the UI owning state logic.
-        let item = ItemView {
-            item: ItemRef::parse("masoudghanbarii/spiral#131").ok(),
-            state: Some(ItemState::Building),
-            last_ts: Some("2026-12-21T21:03:00Z".into()),
-            ..Default::default()
-        };
+    fn new(status: Option<TitleBarStatus>, cx: &mut Context<Self>) -> Self {
+        // No item arrives until the trace ingest lands (SPR-2595); the
+        // layout renders its empty Fleet and Work items zones honestly.
         Self {
             status,
-            branch,
-            tabs: vec!["New agent conversation".into(), "Settings".into()],
-            items: vec![item],
+            items: Vec::new(),
+            fleet_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            work_focus: cx.focus_handle().tab_stop(true).tab_index(1),
+            inspector_focus: cx.focus_handle().tab_stop(true).tab_index(2),
+            root_focus: cx.focus_handle(),
+            focused_once: false,
         }
-    }
-
-    fn work_item_row(&self) -> impl IntoElement {
-        let Some(view) = self.items.first() else {
-            return div().child("No work items");
-        };
-        let issue = view
-            .item
-            .as_ref()
-            .map(|i| format!("{}/{}#{}", i.owner, i.repo, i.issue))
-            .unwrap_or_else(|| "—".into());
-        let (glyph, label) = match view.state {
-            Some(ItemState::Queued) => ("○", "queued"),
-            Some(ItemState::Building) => ("●", "building"),
-            Some(ItemState::Verifying) => ("●", "verifying"),
-            Some(ItemState::ReviewPending) => ("○", "review pending"),
-            Some(ItemState::Merged) => ("✓", "merged"),
-            Some(ItemState::Released) => ("✓", "released"),
-            Some(ItemState::Parked) => ("⚡", "parked"),
-            Some(ItemState::Failed) => ("⚡", "failed"),
-            _ => ("○", "seen"),
-        };
-        // Status is glyph + label; only the building glyph is gold.
-        let glyph_color = if matches!(view.state, Some(ItemState::Building)) {
-            GOLD400
-        } else if matches!(view.state, Some(ItemState::Merged | ItemState::Released)) {
-            SUCCESS
-        } else {
-            TEXT_MUTED
-        };
-        let title = view
-            .item
-            .as_ref()
-            .map(|i| format!("Work item {}", i.issue))
-            .unwrap_or_else(|| "Work item".into());
-
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .h(px(32.0))
-            .px(px(14.0))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .rounded_md()
-            .child(
-                div()
-                    .w(px(16.0))
-                    .text_size(px(BODY_SIZE))
-                    .text_color(rgb(glyph_color))
-                    .child(glyph),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .child(div().text_size(px(CODE_SIZE)).child(title))
-                    .child(
-                        div()
-                            .text_size(px(CAPTION_SIZE))
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(issue),
-                    ),
-            )
-            .child(
-                div()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .text_size(px(CAPTION_SIZE))
-                    .text_color(rgb(TEXT_SOFT))
-                    .child(label),
-            )
-    }
-
-    fn work_items(&self) -> impl IntoElement {
-        let agents = fleet(&self.items, &BTreeSet::new()).len();
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px(px(18.0))
-                    .py(px(14.0))
-                    .child(
-                        div()
-                            .text_size(px(HEADING_SIZE))
-                            .text_color(rgb(TEXT))
-                            .child("Work items"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(CAPTION_SIZE))
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(format!("{agents} repo · 1 item")),
-                    ),
-            )
-            .child(div().h(px(1.0)).bg(rgb(BORDER)))
-            .child(
-                div()
-                    .p(px(14.0))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(self.work_item_row()),
-            )
     }
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focused_once {
+            window.focus(&self.root_focus, cx);
+            self.focused_once = true;
+        }
+        let fleet_focused = self.fleet_focus.is_focused(window);
+        let work_focused = self.work_focus.is_focused(window);
+        let inspector_focused = self.inspector_focus.is_focused(window);
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
             .text_color(rgb(TEXT))
+            .track_focus(&self.root_focus)
             .child(title_bar(self.status.clone()))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
-                    .child({
-                        let session = SessionTab {
-                            title: format!("● {}", self.tabs[0]).into(),
-                            shortcut: "⌘1".into(),
-                            detail: self
-                                .branch
-                                .as_ref()
-                                .map(|branch| format!("⎇ {branch}").into()),
-                        };
-                        let settings = SessionTab {
-                            title: "⚙ Settings".into(),
-                            shortcut: "⌘2".into(),
-                            detail: None,
-                        };
-                        tabs_panel(&session, &settings)
-                    })
-                    .child(self.work_items()),
+                    .min_h(px(0.0))
+                    .child(
+                        div()
+                            .relative()
+                            .h_full()
+                            .track_focus(&self.fleet_focus)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    window.focus(&this.fleet_focus, cx)
+                                }),
+                            )
+                            .child(fleet_sidebar(&[], 0, 0, 0, 0))
+                            .when(fleet_focused, |zone| zone.child(focus_ring())),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h_full()
+                            .track_focus(&self.work_focus)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    window.focus(&this.work_focus, cx)
+                                }),
+                            )
+                            .child(work_items_panel(&self.items, 0))
+                            .when(work_focused, |zone| zone.child(focus_ring())),
+                    )
+                    .when_some(self.items.first(), |body, row| {
+                        body.child(
+                            div()
+                                .relative()
+                                .h_full()
+                                .track_focus(&self.inspector_focus)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        window.focus(&this.inspector_focus, cx)
+                                    }),
+                                )
+                                .child(inspector(row))
+                                .when(inspector_focused, |zone| zone.child(focus_ring())),
+                        )
+                    }),
             )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !event.keystroke.modifiers.platform {
+                    return;
+                }
+                let handle = match event.keystroke.key.as_str() {
+                    "1" => &this.fleet_focus,
+                    "2" => &this.work_focus,
+                    // No Inspector node exists while no item is selected.
+                    "3" if !this.items.is_empty() => &this.inspector_focus,
+                    _ => return,
+                };
+                window.focus(handle, cx);
+                cx.stop_propagation();
+            }))
     }
+}
+
+fn focus_ring() -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .border_3()
+        .border_color(rgb(GOLD400).opacity(ALPHA_GOLD_FOCUS_RING))
 }
 
 fn main() {
     // Read the working tree before the window opens: the bar shows this
     // repository's real counts, and the UI thread never runs git.
     let status = working_tree_diff();
-    let branch = current_branch();
     application().run(move |cx: &mut App| {
         spiral_gpui::fonts::load(cx);
         gpui_component::init(cx);
@@ -230,7 +165,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Shell::new(status, branch)),
+            |_, cx| cx.new(|cx| Shell::new(status, cx)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);

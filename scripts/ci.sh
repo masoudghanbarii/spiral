@@ -117,7 +117,9 @@ check_snapshot() {
       && cargo run -q --bin snapshot -- tabs-panel /tmp/spiral-tabs-panel.actual.png \
       && cargo run -q --bin snapshot_diff -- /tmp/spiral-tabs-panel.actual.png ../../../docs/design/kite/snapshots/tabs-panel.png 0.5 \
       && cargo run -q --bin snapshot -- fleet-sidebar /tmp/spiral-fleet-sidebar.actual.png \
-      && cargo run -q --bin snapshot_diff -- /tmp/spiral-fleet-sidebar.actual.png ../../../docs/design/kite/snapshots/fleet-sidebar.png 0.5 )
+      && cargo run -q --bin snapshot_diff -- /tmp/spiral-fleet-sidebar.actual.png ../../../docs/design/kite/snapshots/fleet-sidebar.png 0.5 \
+      && cargo run -q --bin snapshot -- three-zone /tmp/spiral-three-zone.actual.png \
+      && cargo run -q --bin snapshot_diff -- /tmp/spiral-three-zone.actual.png ../../../docs/design/kite/snapshots/three-zone.png 0.5 )
 }
 check_tokens() {
   python3 scripts/gen_tokens.py --check || return 1

@@ -97,6 +97,7 @@ pub fn work_item_row(
     title: SharedString,
     meta: SharedString,
     state: SharedString,
+    elapsed: Option<SharedString>,
     live: bool,
 ) -> impl IntoElement {
     let mut row = div()
@@ -147,7 +148,16 @@ pub fn work_item_row(
                             .child(meta),
                     ),
             )
-            .child(label_badge(state, TEXT_SOFT)),
+            .child(label_badge(state, TEXT_SOFT))
+            .child(
+                div()
+                    .w(px(44.0))
+                    .text_right()
+                    .font_family(FONT_MONO)
+                    .text_size(px(CAPTION_SIZE))
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(elapsed.unwrap_or_else(|| "—".into())),
+            ),
     )
 }
 

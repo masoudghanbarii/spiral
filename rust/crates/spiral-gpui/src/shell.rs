@@ -8,15 +8,17 @@
 
 use std::process::Command;
 
+use spiral_core::state::{ItemState, ItemView};
+
 use gpui::prelude::*;
 use gpui::{div, px, rgb, SharedString};
 
 use crate::kit::{fleet_agent_row, session_tab, FleetAgent, SessionTab};
 use crate::theme::{
-    BADGE_FAMILY, BADGE_LINE, BADGE_SIZE, BADGE_WEIGHT, BORDER, BORDER_STRONG, CAPTION_SIZE,
-    CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM, CODE_SIZE, ERROR, FONT_MONO, FONT_UI, GROUND,
-    LABEL_SIZE, RADIUS_MD, SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, SURFACE2,
-    SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
+    BADGE_FAMILY, BADGE_LINE, BADGE_SIZE, BADGE_WEIGHT, BODY_SIZE, BORDER, BORDER_STRONG,
+    CAPTION_SIZE, CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM, CODE_SIZE, ERROR, FONT_MONO, FONT_UI,
+    GROUND, LABEL_SIZE, RADIUS_MD, SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1,
+    SURFACE2, SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
 };
 
 const MENUS: [&str; 9] = [
@@ -258,35 +260,38 @@ pub fn fleet_sidebar(
         row.active = index == active;
         list = list.child(fleet_agent_row(&row));
     }
-    list.child(
-        div()
-            .flex()
-            .flex_col()
-            .mt_auto()
-            .pt(px(10.0))
-            .border_t_1()
-            .border_color(rgb(BORDER))
-            .text_size(px(CAPTION_SIZE))
-            .text_color(rgb(TEXT_SOFT))
-            .line_height(px(19.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(4.0))
-                    .child(div().text_color(rgb(SUCCESS)).child("●"))
-                    .child("stream healthy · ingest 2s ago"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .child(div().text_color(rgb(crate::theme::GOLD400)).child("●"))
-                    .child(format!(" {building} building · "))
-                    .child(div().text_color(rgb(crate::theme::INFO)).child("●"))
-                    .child(format!(" {verifying} verifying · ○ {queued} queued")),
-            ),
-    )
+    if !agents.is_empty() {
+        list = list.child(
+            div()
+                .flex()
+                .flex_col()
+                .mt_auto()
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(rgb(BORDER))
+                .text_size(px(CAPTION_SIZE))
+                .text_color(rgb(TEXT_SOFT))
+                .line_height(px(19.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(4.0))
+                        .child(div().text_color(rgb(SUCCESS)).child("●"))
+                        .child("stream healthy · ingest 2s ago"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .child(div().text_color(rgb(crate::theme::GOLD400)).child("●"))
+                        .child(format!(" {building} building · "))
+                        .child(div().text_color(rgb(crate::theme::INFO)).child("●"))
+                        .child(format!(" {verifying} verifying · ○ {queued} queued")),
+                ),
+        );
+    }
+    list
 }
 
 /// Snapshot subjects for the two panels (evidence against their frames).
@@ -422,6 +427,445 @@ impl Render for TitleBarPreview {
     }
 }
 
+fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32) {
+    let Some(state) = state else {
+        return ("○", "—".to_string(), TEXT_MUTED);
+    };
+    let color = match state {
+        ItemState::Planning | ItemState::Building => crate::theme::GOLD400,
+        ItemState::Verifying => crate::theme::INFO,
+        ItemState::Seen
+        | ItemState::Queued
+        | ItemState::ReviewPending
+        | ItemState::Partial
+        | ItemState::AwaitingInput => TEXT_MUTED,
+        ItemState::Merged
+        | ItemState::Released
+        | ItemState::Live
+        | ItemState::Closed
+        | ItemState::Answered
+        | ItemState::Archived => SUCCESS,
+        ItemState::Failed | ItemState::RolledBack => ERROR,
+        ItemState::Parked | ItemState::Interrupted => crate::theme::WARNING,
+    };
+    (
+        spiral_core::app::glyph(state),
+        state.as_name().replace('_', " "),
+        color,
+    )
+}
+
+/// Position on the frame's linear lifecycle; `None` for states that leave
+/// the linear flow (failure, park, checkpoint, archive, terminal variants).
+fn stage_rank(state: Option<ItemState>) -> Option<usize> {
+    match state {
+        Some(ItemState::Queued) => Some(0),
+        Some(ItemState::Building) => Some(2),
+        Some(ItemState::Verifying) => Some(3),
+        Some(ItemState::ReviewPending) => Some(4),
+        Some(ItemState::Merged) => Some(5),
+        Some(ItemState::Released) => Some(6),
+        _ => None,
+    }
+}
+
+/// A work row: the core view plus the title the screen already has.
+pub struct WorkItemRow {
+    pub view: ItemView,
+    pub title: SharedString,
+    pub elapsed: Option<SharedString>,
+}
+
+/// Work-items zone: header plus the kit row for each item.
+pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement {
+    let mut panel = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .bg(rgb(GROUND))
+        .text_color(rgb(TEXT))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .py(px(14.0))
+                .px(px(18.0))
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .child(
+                    div()
+                        .font_family(crate::theme::FONT_DISPLAY)
+                        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                        .text_size(px(SIDEBAR_TITLE_SIZE))
+                        .child("Work items"),
+                )
+                .child(div().flex().flex_row().gap(px(8.0)).children(
+                    ["All stages ⌄", "Sort: stage ⌄", "+ Assign"].map(|label| {
+                        div()
+                            .py(px(4.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .font_family(FONT_MONO)
+                            .text_size(px(CAPTION_SIZE))
+                            .text_color(rgb(TEXT_SOFT))
+                            .child(label)
+                    }),
+                )),
+        );
+    for (index, row) in rows.iter().enumerate() {
+        let (glyph, label, color) = state_parts(row.view.state);
+        let issue = row
+            .view
+            .item
+            .as_ref()
+            .map(|item| {
+                format!(
+                    "{}#{} · {}/{}",
+                    item.repo, item.issue, item.owner, item.repo
+                )
+            })
+            .unwrap_or_else(|| "—".into());
+        panel = panel.child(crate::kit::work_item_row(
+            glyph.into(),
+            color,
+            row.title.clone(),
+            issue.into(),
+            label.into(),
+            row.elapsed.clone(),
+            index == active,
+        ));
+    }
+    panel.child(
+        div()
+            .mt_auto()
+            .py(px(12.0))
+            .px(px(18.0))
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .text_size(px(CAPTION_SIZE))
+            .text_color(rgb(TEXT_MUTED))
+            .child(format!(
+                "{} items · queue → building → verifying → review → merged → released · ⌘P command palette",
+                rows.len()
+            )),
+    )
+}
+
+/// Inspector zone (340px): the selected item's lifecycle and real details.
+/// It is only composed while an item is selected.
+pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
+    let view = &row.view;
+    let (glyph, label, color) = state_parts(view.state);
+    let issue = view
+        .item
+        .as_ref()
+        .map(|item| format!("{}#{}", item.repo, item.issue))
+        .unwrap_or_else(|| "—".into());
+    let repo = view
+        .item
+        .as_ref()
+        .map(|item| format!("{}/{}", item.owner, item.repo))
+        .unwrap_or_else(|| "—".into());
+    let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
+    if let Some(rank) = stage_rank(view.state) {
+        let assigned = match &view.agent {
+            Some(agent) => format!("Assigned · {agent}"),
+            None => "Assigned".to_string(),
+        };
+        let stages = [
+            "Queued".to_string(),
+            assigned,
+            "Building".to_string(),
+            "Verifying".to_string(),
+            "Review pending".to_string(),
+            "Merged".to_string(),
+            "Released".to_string(),
+        ];
+        for (index, stage) in stages.iter().enumerate() {
+            let (stage_glyph, stage_color) = if index < rank {
+                ("✓", SUCCESS)
+            } else if index == rank {
+                ("●", crate::theme::GOLD400)
+            } else {
+                ("○", TEXT_MUTED)
+            };
+            lifecycle = lifecycle.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(10.0))
+                    .py(px(5.0))
+                    .text_size(px(LABEL_SIZE))
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .text_center()
+                            .text_color(rgb(stage_color))
+                            .child(stage_glyph),
+                    )
+                    .child(div().flex_1().child(stage.clone())),
+            );
+        }
+    } else {
+        lifecycle = lifecycle.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(10.0))
+                .py(px(5.0))
+                .text_size(px(LABEL_SIZE))
+                .child(
+                    div()
+                        .w(px(14.0))
+                        .text_center()
+                        .text_color(rgb(color))
+                        .child(glyph),
+                )
+                .child(div().flex_1().child(label.clone())),
+        );
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .w(px(340.0))
+        .h_full()
+        .p(px(16.0))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .border_l_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(SURFACE1))
+        .text_color(rgb(TEXT))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .font_family(crate::theme::FONT_DISPLAY)
+                        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                        .text_size(px(SIDEBAR_TITLE_SIZE))
+                        .child("Inspector"),
+                )
+                .child(div().text_color(rgb(TEXT_MUTED)).child("✕")),
+        )
+        .child(
+            div()
+                .mt(px(12.0))
+                .text_size(px(BODY_SIZE))
+                .font_weight(gpui::FontWeight(crate::theme::HEADING_WEIGHT as f32))
+                .line_height(px(20.0))
+                .child(row.title.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .mt(px(4.0))
+                .font_family(FONT_MONO)
+                .text_size(px(CAPTION_SIZE))
+                .text_color(rgb(TEXT_MUTED))
+                .child(
+                    view.item
+                        .as_ref()
+                        .map(|item| format!("{repo}#{} · ", item.issue))
+                        .unwrap_or_else(|| format!("{repo} · ")),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(color))
+                        .child(format!("{glyph} {label}")),
+                ),
+        )
+        .child(
+            div()
+                .mt(px(18.0))
+                .mb(px(6.0))
+                .font_family(crate::theme::FONT_DISPLAY)
+                .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                .text_size(px(CODE_SIZE))
+                .child("Lifecycle"),
+        )
+        .child(lifecycle)
+        .child(
+            div()
+                .mt(px(16.0))
+                .mb(px(4.0))
+                .font_family(crate::theme::FONT_DISPLAY)
+                .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                .text_size(px(CODE_SIZE))
+                .child("Details"),
+        )
+        .children(
+            [
+                ("Issue", issue),
+                ("Agent", view.agent.clone().unwrap_or_else(|| "—".into())),
+                ("State", label.to_string()),
+                ("Branch", "—".to_string()),
+                ("Worktree", "—".to_string()),
+                ("Diff", "—".to_string()),
+                ("Stream", "—".to_string()),
+                ("Tokens", "—".to_string()),
+                (
+                    "Last activity",
+                    view.last_ts.clone().unwrap_or_else(|| "—".into()),
+                ),
+                (
+                    "Pull request",
+                    view.pr
+                        .map(|pr| format!("#{pr}"))
+                        .unwrap_or_else(|| "—".into()),
+                ),
+                ("Head", view.head_sha.clone().unwrap_or_else(|| "—".into())),
+            ]
+            .into_iter()
+            .map(|(name, value)| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .py(px(7.0))
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .text_size(px(LABEL_SIZE))
+                    .child(div().text_color(rgb(TEXT_MUTED)).child(name))
+                    .child(div().font_family(FONT_MONO).child(value))
+            }),
+        )
+}
+
+/// Snapshot subject: the Fleet / Work items / Inspector layout with the
+/// frame's eight work items and five agents. This mirrors the running shell;
+/// the app fills both lists from state once ingest lands (SPR-2595).
+pub struct ThreeZonePreview;
+
+impl Render for ThreeZonePreview {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        use spiral_core::span::ItemRef;
+        let make = |issue: u64, state: ItemState| ItemView {
+            item: ItemRef::parse(&format!("masoudghanbarii/spiral#{issue}")).ok(),
+            state: Some(state),
+            ..Default::default()
+        };
+        let rows = vec![
+            WorkItemRow {
+                view: make(122, ItemState::Queued),
+                title: "Fix release gate token validator".into(),
+                elapsed: None,
+            },
+            WorkItemRow {
+                view: {
+                    let mut view = make(131, ItemState::Building);
+                    view.agent = Some("claude-opus".into());
+                    view
+                },
+                title: "GPUI shell spike: window + tabs".into(),
+                elapsed: Some("03:12".into()),
+            },
+            WorkItemRow {
+                view: make(140, ItemState::Verifying),
+                title: "Design token codegen from tokens.json".into(),
+                elapsed: Some("01:47".into()),
+            },
+            WorkItemRow {
+                view: make(141, ItemState::ReviewPending),
+                title: "Component kit + gallery view".into(),
+                elapsed: None,
+            },
+            WorkItemRow {
+                view: make(118, ItemState::Merged),
+                title: "egui inspector parity checklist".into(),
+                elapsed: None,
+            },
+            WorkItemRow {
+                view: make(115, ItemState::Parked),
+                title: "SSH remote device-host transport".into(),
+                elapsed: None,
+            },
+            WorkItemRow {
+                view: make(132, ItemState::Failed),
+                title: "CI gate failure on pricing work".into(),
+                elapsed: None,
+            },
+            WorkItemRow {
+                view: make(109, ItemState::Released),
+                title: "Release v2026.12.21".into(),
+                elapsed: None,
+            },
+        ];
+        let agents = vec![
+            FleetAgent {
+                name: "claude-opus".into(),
+                shortcut: "⌘1".into(),
+                glyph: "●".into(),
+                glyph_color: crate::theme::GOLD400,
+                detail: "building · spiral#131".into(),
+                active: true,
+            },
+            FleetAgent {
+                name: "codex".into(),
+                shortcut: "⌘2".into(),
+                glyph: "●".into(),
+                glyph_color: crate::theme::INFO,
+                detail: "verifying · spiral#140".into(),
+                active: false,
+            },
+            FleetAgent {
+                name: "opencode-glm".into(),
+                shortcut: "⌘3".into(),
+                glyph: "○".into(),
+                glyph_color: TEXT_MUTED,
+                detail: "queued · spiral#122".into(),
+                active: false,
+            },
+            FleetAgent {
+                name: "deepseek-flash".into(),
+                shortcut: "⌘4".into(),
+                glyph: "✓".into(),
+                glyph_color: SUCCESS,
+                detail: "merged · spiral#118".into(),
+                active: false,
+            },
+            FleetAgent {
+                name: "claude-sonnet".into(),
+                shortcut: "⌘5".into(),
+                glyph: "⚡".into(),
+                glyph_color: crate::theme::WARNING,
+                detail: "parked · spiral#115".into(),
+                active: false,
+            },
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(GROUND))
+            .child(title_bar(Some(TitleBarStatus::Stream)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(fleet_sidebar(&agents, 0, 1, 1, 1))
+                    .child(work_items_panel(&rows, 1))
+                    .child(inspector(&rows[1])),
+            )
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::parse_numstat;

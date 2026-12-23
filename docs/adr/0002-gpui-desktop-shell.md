@@ -49,7 +49,12 @@ What changed since D15:
    - The engine runs with the window closed.
 5. **The screens are the Tier 1 frames in `docs/design/kite/README.md`**, in the order
    the Jira phases set. The D15 screen list is withdrawn.
-6. **Window-chrome colour is the one non-semantic palette exception.** The title bar's
+6. **The shell's focus order is Fleet → Work items → Inspector.** Each zone is a real
+   GPUI focus handle with a tab stop, click-to-focus, and Cmd+1/2/3 shortcuts. The
+   focused zone shows the 3px gold ring at 25% alpha as an overlay, so focus never
+   shifts layout. The Inspector zone exists only while an item is selected.
+
+7. **Window-chrome colour is the one non-semantic palette exception.** The title bar's
    three traffic lights use `chromeClose`, `chromeMinimize` and `chromeZoom`, tokenised
    from the frame literals. They are macOS window controls, appear only in that bar, and
    never encode work state. `success`/`warning`/`error`/`info` stay muted and are used

@@ -132,6 +132,7 @@ impl Render for Gallery {
                         "GPUI shell spike: window + tabs".into(),
                         "spiral#131 · masoudghanbarii/spiral".into(),
                         "building".into(),
+                        None,
                         true,
                     ))
                     .child(work_item_row(
@@ -140,6 +141,7 @@ impl Render for Gallery {
                         "Fix release gate token validator".into(),
                         "spiral#122 · masoudghanbarii/spiral".into(),
                         "queued".into(),
+                        None,
                         false,
                     )),
             ))
