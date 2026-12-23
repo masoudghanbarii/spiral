@@ -126,6 +126,12 @@ impl SigninAttempt {
     }
 }
 
+impl Default for SigninAttempt {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Loopback listener for one sign-in attempt.
 pub struct LoopbackListener {
     addr: SocketAddr,
@@ -225,8 +231,8 @@ fn generate_nonce() -> String {
         "{:016x}{:016x}{:016x}{:016x}",
         nanos,
         ptr,
-        (nanos as u128) ^ (ptr as u128),
-        (nanos as u128).wrapping_mul(31)
+        nanos ^ (ptr as u128),
+        nanos.wrapping_mul(31)
     )
 }
 
@@ -484,6 +490,12 @@ impl CredentialStore {
     }
 }
 
+impl Default for CredentialStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Attempt manager: coordinates multiple sign-in attempts and fencing.
 pub struct AttemptManager {
     attempts: HashMap<String, Arc<Mutex<SigninAttempt>>>,
@@ -596,6 +608,12 @@ impl AttemptManager {
     /// Get the credential store reference.
     pub fn credential_store(&self) -> &Arc<Mutex<CredentialStore>> {
         &self.credential_store
+    }
+}
+
+impl Default for AttemptManager {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
