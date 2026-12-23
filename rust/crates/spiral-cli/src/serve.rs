@@ -1659,6 +1659,184 @@ fn api_auth_session_revoke(sessions: &SessionVault, request: &Request) -> Vec<u8
     )
 }
 
+/// The state of a pending reply (issue #1605): the four states of the
+/// correlation-key fold — sending, confirmed, failed, superseded.
+#[derive(Debug, Clone, PartialEq, Eq, Copy)]
+pub enum PendingState {
+    /// The reply is in flight, waiting for the host's confirmation.
+    Sending,
+    /// The host confirmed the reply (correlation key matched).
+    Confirmed,
+    /// The reply timed out without confirmation (30s stuck in Sending).
+    Failed,
+    /// The reply was superseded by a newer submission to the same target.
+    Superseded,
+}
+
+impl PendingState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PendingState::Sending => "sending",
+            PendingState::Confirmed => "confirmed",
+            PendingState::Failed => "failed",
+            PendingState::Superseded => "superseded",
+        }
+    }
+}
+
+/// One pending reply record (issue #1605): the correlation-key fold's
+/// unit. The id is monotonic (`p1`, `p2`, ...), the correlation key is
+/// `corr-{id}`, and the state tracks the fold's progress.
+#[derive(Debug, Clone)]
+pub struct PendingRecord {
+    /// The monotonic record id (p1, p2, ...).
+    pub id: String,
+    /// The reply content (the text the operator submitted).
+    pub content: String,
+    /// The target this reply is addressed to (the correlation target).
+    pub target: String,
+    /// When the record was created (unix timestamp).
+    pub created_ts: f64,
+    /// The current state of the fold.
+    pub state: PendingState,
+}
+
+impl PendingRecord {
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "id": self.id,
+            "content": self.content,
+            "target": self.target,
+            "created_ts": self.created_ts,
+            "state": self.state.as_str(),
+        })
+    }
+}
+
+/// The pending-replies store (issue #1605): tracks queued reply
+/// submissions with correlation-key fold, timeout→failed, and retry-by-id.
+///
+/// Design:
+/// - Monotonic id counter (p1, p2, ...) with correlation keys (corr-p1, ...).
+/// - In-flight target map: one sending record per target; resubmit supersedes.
+/// - Lazy timeout sweep (PENDING_TIMEOUT_S = 30.0): stuck-sending records
+///   become failed on the next snapshot read; no background thread.
+/// - Retry reuses the same record id and correlation key — no duplicate.
+pub struct PendingReplies {
+    /// All records, keyed by id.
+    records: Mutex<HashMap<String, PendingRecord>>,
+    /// The in-flight targets: target → record id currently sending.
+    in_flight: Mutex<HashMap<String, String>>,
+    /// The monotonic id counter (p1, p2, ...).
+    next_id: Mutex<u64>,
+}
+
+const PENDING_TIMEOUT_S: f64 = 30.0;
+
+impl PendingReplies {
+    pub fn new() -> Self {
+        PendingReplies {
+            records: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(HashMap::new()),
+            next_id: Mutex::new(1),
+        }
+    }
+
+    /// Submit a new reply. Returns the record id and correlation key.
+    /// If the target already has an in-flight record, that record is
+    /// superseded and the new one takes its place.
+    pub fn submit(&self, target: &str, content: &str) -> (String, String) {
+        let mut records = self.records.lock().unwrap();
+        let mut in_flight = self.in_flight.lock().unwrap();
+        let mut next_id = self.next_id.lock().unwrap();
+
+        // Supersede any in-flight record for this target.
+        if let Some(old_id) = in_flight.get(target) {
+            if let Some(old_record) = records.get_mut(old_id) {
+                old_record.state = PendingState::Superseded;
+            }
+        }
+
+        let id = format!("p{}", *next_id);
+        *next_id += 1;
+
+        let record = PendingRecord {
+            id: id.clone(),
+            content: content.to_string(),
+            target: target.to_string(),
+            created_ts: system_now_f64(),
+            state: PendingState::Sending,
+        };
+
+        records.insert(id.clone(), record);
+        in_flight.insert(target.to_string(), id.clone());
+
+        let correlation_key = format!("corr-{}", id);
+        (id, correlation_key)
+    }
+
+    /// Settle a record by correlation key. Returns true if the record
+    /// was found and settled, false otherwise.
+    pub fn settle(&self, correlation_key: &str) -> bool {
+        let mut records = self.records.lock().unwrap();
+        let mut in_flight = self.in_flight.lock().unwrap();
+
+        // Parse the correlation key to get the record id.
+        let Some(id) = correlation_key.strip_prefix("corr-") else {
+            return false;
+        };
+
+        if let Some(record) = records.get_mut(id) {
+            if record.state == PendingState::Sending {
+                record.state = PendingState::Confirmed;
+                in_flight.remove(&record.target);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Retry a failed record by id. Returns the correlation key if the
+    /// record was found and retried, None otherwise. The retry reuses
+    /// the same id and correlation key — no duplicate content.
+    pub fn retry(&self, id: &str) -> Option<String> {
+        let mut records = self.records.lock().unwrap();
+        let mut in_flight = self.in_flight.lock().unwrap();
+
+        if let Some(record) = records.get_mut(id) {
+            if record.state == PendingState::Failed {
+                record.state = PendingState::Sending;
+                record.created_ts = system_now_f64();
+                in_flight.insert(record.target.clone(), id.to_string());
+                return Some(format!("corr-{}", id));
+            }
+        }
+        None
+    }
+
+    /// Snapshot all records, applying the lazy timeout sweep.
+    pub fn snapshot(&self) -> Vec<Value> {
+        let mut records = self.records.lock().unwrap();
+        let now = system_now_f64();
+
+        // Lazy timeout sweep: stuck-sending records become failed.
+        for record in records.values_mut() {
+            if record.state == PendingState::Sending && now - record.created_ts > PENDING_TIMEOUT_S
+            {
+                record.state = PendingState::Failed;
+            }
+        }
+
+        records.values().map(|r| r.to_json()).collect()
+    }
+}
+
+impl Default for PendingReplies {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct AgentDashboard {
     pub listener: TcpListener,
     pub options: Arc<Options>,
@@ -1685,6 +1863,9 @@ pub struct AgentDashboard {
     /// The client state (issue #1644): the resolved client bundle state
     /// (verified, unverified, or unavailable) with its version stamp.
     pub client: Arc<ClientState>,
+    /// The pending-replies store (issue #1605): tracks queued reply
+    /// submissions with correlation-key fold, timeout→failed, and retry-by-id.
+    pub pending_replies: Arc<PendingReplies>,
     /// Boots the event watcher exactly once, on the first accept loop.
     watch_once: Once,
 }
@@ -1813,6 +1994,7 @@ impl AgentDashboard {
             sessions,
             events: Arc::new(RunEventHub::new()),
             client: Arc::new(client_state(&bound_opts)),
+            pending_replies: Arc::new(PendingReplies::new()),
             watch_once: Once::new(),
         })
     }
@@ -1863,9 +2045,18 @@ impl AgentDashboard {
                     let sessions = Arc::clone(&self.sessions);
                     let events = Arc::clone(&self.events);
                     let client = Arc::clone(&self.client);
+                    let pending_replies = Arc::clone(&self.pending_replies);
                     std::thread::spawn(move || {
                         handle_conn(
-                            s, &opts, &guard, &registry, &row_locks, &sessions, events, &client,
+                            s,
+                            &opts,
+                            &guard,
+                            &registry,
+                            &row_locks,
+                            &sessions,
+                            events,
+                            &client,
+                            &pending_replies,
                         )
                     });
                 }
@@ -5714,6 +5905,15 @@ fn force_start_item(path: &str) -> Option<String> {
     (!encoded.is_empty()).then(|| percent_decode(encoded))
 }
 
+/// The pending-replies record id a retry POST path names
+/// (`/api/pending_replies/{id}/retry`), percent-decoded; `None` for any
+/// other POST path.
+fn pending_retry_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/api/pending_replies/")?;
+    let encoded = rest.strip_suffix("/retry")?;
+    (!encoded.is_empty()).then(|| percent_decode(encoded))
+}
+
 /// The work item an archive POST path names (`/api/items/{item}/archive`
 /// and `/api/runs/{item}/archive`, with their `/api/v1/` spellings),
 /// percent-decoded; `None` for any other POST path.
@@ -8573,6 +8773,138 @@ fn api_alias_clear(options: &Options, request: &Request) -> Vec<u8> {
     }
 }
 
+/// The pending-replies snapshot handler (issue #1605): returns the list
+/// of all pending records with their current state.
+fn api_pending_replies_list(pending_replies: &PendingReplies) -> Vec<u8> {
+    send(
+        200,
+        serde_json::json!({"records": pending_replies.snapshot()})
+            .to_string()
+            .as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The pending-replies submit handler (issue #1605): creates a new
+/// pending reply record and returns its id and correlation key.
+fn api_pending_submit(pending_replies: &PendingReplies, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the pending-replies endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the pending-reply submit body must be one JSON object"}),
+            )
+        }
+    };
+    let target = body
+        .get("target")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let Some(target) = target else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_target",
+                "message": "the pending-reply submit body must name a target"}),
+        );
+    };
+    let content = body.get("content").and_then(Value::as_str).unwrap_or("");
+    let (id, correlation_key) = pending_replies.submit(&target, content);
+    json(
+        200,
+        serde_json::json!({"ok": true, "id": id, "correlation_key": correlation_key}),
+    )
+}
+
+/// The pending-replies settle handler (issue #1605): settles a pending
+/// record by correlation key when the host confirms the reply.
+fn api_pending_settle(pending_replies: &PendingReplies, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the settle endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the settle body must be one JSON object"}),
+            )
+        }
+    };
+    let correlation_key = body
+        .get("correlation_key")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let Some(correlation_key) = correlation_key else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_correlation_key",
+                "message": "the settle body must name a correlation_key"}),
+        );
+    };
+    let settled = pending_replies.settle(&correlation_key);
+    json(200, serde_json::json!({"ok": true, "settled": settled}))
+}
+
+/// The pending-replies retry handler (issue #1605): retries a failed
+/// record by id, reusing the same record and correlation key.
+fn api_pending_retry(pending_replies: &PendingReplies, id: &str, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the retry endpoint's size cap"}),
+        );
+    }
+    match pending_replies.retry(id) {
+        Some(correlation_key) => json(
+            200,
+            serde_json::json!({"ok": true, "id": id, "correlation_key": correlation_key}),
+        ),
+        None => json(
+            404,
+            serde_json::json!({"error": "not_found",
+                "message": format!("no failed pending-reply record with id '{id}'")}),
+        ),
+    }
+}
+
 /// The `alias_set` span of a written edit (issue #1673): one per change,
 /// attrs carrying the new alias and the previous one (when there was one).
 fn alias_span(item: &ItemRef, alias: &str, previous: Option<&str>, now: f64) -> Span {
@@ -10918,7 +11250,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 48] = [
+pub const DASHBOARD_SCOPES: [&str; 50] = [
     "read:lifecycle",
     "read:client",
     "read:workitems",
@@ -11028,6 +11360,11 @@ pub const DASHBOARD_SCOPES: [&str; 48] = [
     // session-centric fleet list — sessions grouped by repo identity,
     // independent of the worktrees they ran in.
     "read:work_sessions",
+    // The pending-replies console (issue #1605): the dashboard submits
+    // queued replies, folds the host's confirmation by correlation key,
+    // and retries a timed-out reply by id.
+    "read:pending_replies",
+    "write:pending_replies",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -11450,6 +11787,26 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The pending-replies writes (issue #1605): submit, settle,
+                // and retry are all the same write resource.
+                if path == "/api/pending_replies" || path == "/api/pending_replies/settle" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "pending_replies",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                if let Some(_id) = pending_retry_id(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "pending_replies",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 return None;
             }
             if method != "GET" {
@@ -11627,6 +11984,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     action: "read",
                     resource: "aliases",
                     item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The pending-replies snapshot read (issue #1605): the
+            // correlation-key fold's list view.
+            if path == "/api/pending_replies" {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "pending_replies",
+                    item: None,
                     stream: false,
                     field_scope: false,
                 });
@@ -12647,6 +13015,7 @@ fn handle_conn(
     sessions: &SessionVault,
     events: Arc<RunEventHub>,
     client: &Arc<ClientState>,
+    pending_replies: &PendingReplies,
 ) {
     // The request phase's deadline (issue #255): bounded per read — a
     // silent or dribbling client errors out of `parse_request` instead
@@ -12891,6 +13260,14 @@ fn handle_conn(
             api_alias_set(options, &request)
         } else if path == "/api/aliases/clear" {
             api_alias_clear(options, &request)
+        }
+        // The pending-replies writes (issue #1605): submit, settle, and retry.
+        else if path == "/api/pending_replies" {
+            api_pending_submit(pending_replies, &request)
+        } else if path == "/api/pending_replies/settle" {
+            api_pending_settle(pending_replies, &request)
+        } else if let Some(id) = pending_retry_id(&path) {
+            api_pending_retry(pending_replies, &id, &request)
         } else {
             send(
                 501,
@@ -12986,6 +13363,10 @@ fn handle_conn(
         .and_then(|s| (!s.is_empty()).then(|| s.to_string()))
     {
         api_alias_get(options, &percent_decode(&item))
+    } else if path == "/api/pending_replies" {
+        // The pending-replies snapshot (issue #1605): the list of all
+        // records with their current state.
+        api_pending_replies_list(pending_replies)
     } else if path == "/api/reviews" {
         api_reviews(options) // issue #129
     } else if path == "/api/merge_gate" {
