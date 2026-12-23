@@ -1047,6 +1047,10 @@ reviewers = []
 # Ratchet (#1644): lint_suppressions 67 -> 68 and panicking_calls
 # 6158 -> 6202 for the bundled hash-verified web client's 24 contract
 # tests and their Options-literal fixtures.
+#
+# Ratchet (#1605): panicking_calls 6202 -> 6218 for the pending-replies
+# store's mutex locks, its 6 contract tests and the pending-state API
+# handlers.
 
 
 [quality_budget]
@@ -1056,7 +1060,7 @@ limit = 68
 since = "2026-12-23T00:00:00Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6202
+limit = 6218
 since = "2026-12-23T00:00:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
