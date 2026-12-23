@@ -385,9 +385,7 @@ impl OperationRegistry {
         let records = self.records.lock().unwrap();
         let mut ids: Vec<&String> = records.keys().collect();
         ids.sort();
-        ids.into_iter()
-            .map(|id| records[id].to_json())
-            .collect()
+        ids.into_iter().map(|id| records[id].to_json()).collect()
     }
 
     /// The number of records (bounded growth guard for the serving layer).
@@ -499,9 +497,7 @@ mod tests {
         assert!(registry.mark_running(&id, 100.5).unwrap());
         assert_eq!(registry.get(&id).unwrap().state, OperationState::Running);
 
-        registry
-            .complete(&id, json!({"items": []}), 101.0)
-            .unwrap();
+        registry.complete(&id, json!({"items": []}), 101.0).unwrap();
         let record = registry.get(&id).unwrap();
         assert_eq!(record.state, OperationState::Completed);
         assert!(record.result.is_some());

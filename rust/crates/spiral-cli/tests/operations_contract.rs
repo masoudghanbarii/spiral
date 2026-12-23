@@ -10,7 +10,7 @@ use serde_json::Value;
 use spiral_cli::serve as server;
 use spiral_cli::serve::{AgentDashboard, Options};
 use spiral_core::operations::{
-    AdapterTable, OperationClass, OperationError, OperationState, timeout_class_s,
+    timeout_class_s, AdapterTable, OperationClass, OperationError, OperationState,
 };
 use spiral_core::state::ItemState;
 use std::io::{Read, Write};
@@ -121,7 +121,11 @@ fn post_json(port: u16, path: &str, body: &Value) -> (u16, Value) {
 
 /// Enqueue one class and return the handle response (asserting 200).
 fn enqueue(port: u16, class: &str) -> Value {
-    let (status, payload) = post_json(port, "/api/operations", &serde_json::json!({"class": class}));
+    let (status, payload) = post_json(
+        port,
+        "/api/operations",
+        &serde_json::json!({"class": class}),
+    );
     assert_eq!(status, 200, "enqueue of {class} must be accepted");
     payload
 }
@@ -134,7 +138,10 @@ fn poll_until_terminal(port: u16, id: &str) -> Value {
         let (status, record) = get_json(port, &format!("/api/operations/{id}"));
         assert_eq!(status, 200);
         let state = record["state"].as_str().unwrap_or("");
-        if OperationState::parse(state).map(|s| s.is_terminal()).unwrap_or(false) {
+        if OperationState::parse(state)
+            .map(|s| s.is_terminal())
+            .unwrap_or(false)
+        {
             return record;
         }
         if attempt == 199 {
@@ -213,7 +220,11 @@ fn test_unknown_class_is_a_visible_error_at_the_edge() {
 
     // An unknown class is refused at the edge with the typed error —
     // never a silent default to some other class.
-    let (status, payload) = post_json(port, "/api/operations", &serde_json::json!({"class": "nope"}));
+    let (status, payload) = post_json(
+        port,
+        "/api/operations",
+        &serde_json::json!({"class": "nope"}),
+    );
     assert_eq!(status, 400);
     assert_eq!(payload["error"], serde_json::json!("unknown_class"));
     assert!(payload["message"].as_str().unwrap().contains("nope"));
@@ -331,7 +342,10 @@ fn test_cold_operation_outlives_the_request_and_the_handle_retrieves_it() {
         serde_json::json!("completed"),
         "the cold scan must complete: {settled}"
     );
-    assert!(settled["result"].is_object(), "the payload rides the record");
+    assert!(
+        settled["result"].is_object(),
+        "the payload rides the record"
+    );
     assert!(settled.get("error").is_none());
     let created = settled["created_ts"].as_f64().unwrap();
     let updated = settled["updated_ts"].as_f64().unwrap();

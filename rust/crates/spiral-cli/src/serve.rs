@@ -8966,10 +8966,7 @@ fn build_adapter_table(options: &Options) -> AdapterTable {
             payload
         }) as AdapterFn
     };
-    table.register(
-        OperationClass::Queue,
-        view(&[&ItemState::Queued]),
-    );
+    table.register(OperationClass::Queue, view(&[&ItemState::Queued]));
     table.register(
         OperationClass::InFlight,
         view(&[
@@ -9118,7 +9115,10 @@ fn api_operations_enqueue(
         let home = resolve_home(options);
         let worker_id = id.clone();
         std::thread::spawn(move || {
-            if !operations.mark_running(&worker_id, system_now_f64()).unwrap_or(false) {
+            if !operations
+                .mark_running(&worker_id, system_now_f64())
+                .unwrap_or(false)
+            {
                 return;
             }
             match adapters.run(class, &home.to_string_lossy()) {
