@@ -112,6 +112,7 @@ pub mod redact;
 pub mod redact_patterns;
 pub mod refresh;
 pub mod release;
+pub mod rename;
 pub mod repair_intake;
 pub mod repo_slug;
 pub mod result_delivery;

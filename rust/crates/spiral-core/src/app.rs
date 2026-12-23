@@ -2504,6 +2504,16 @@ pub struct AppState {
     /// reloaded trace shows the queued manual run; an errored press
     /// clears it at once.
     pub force_start_sent: Option<(ItemRef, u64)>,
+    /// The item the operator is renaming right now (issue #1595) — the
+    /// inline title editor's open state: the fleet view swaps the item's
+    /// title label for a `TextEdit` seeded with the current title, and
+    /// this is the item whose editor is open. `None` when no editor is
+    /// open.
+    pub rename_target: Option<ItemRef>,
+    /// The draft the operator typed into the inline title editor
+    /// (issue #1595). Each keystroke replaces it wholesale; submitting
+    /// sends it out and cancelling or a refusal clears the editor.
+    pub rename_draft: String,
     /// The triggers screen's rule-creation draft (issue #131): what the
     /// operator has typed so far in the create form.
     pub trigger_draft: TriggerDraft,
@@ -2819,6 +2829,32 @@ pub enum Msg {
     /// so the fleet shows the new name at once; a failure raises the
     /// toast's words.
     AliasFinished(Result<String, String>),
+    /// The operator started renaming an item (issue #1595): the fleet
+    /// view's inline editor opens on that item, seeded with its current
+    /// title. The editor's own draft lives in `state.rename_draft`.
+    StartRename(ItemRef),
+    /// The operator typed into the inline title editor (issue #1595):
+    /// the whole draft, replaced.
+    RenameDraft(String),
+    /// The operator cancelled the inline editor (issue #1595, Esc or
+    /// focus lost): the editor closes, the draft is dropped, nothing
+    /// goes out.
+    CancelRename,
+    /// The operator submitted the inline editor (issue #1595, Enter):
+    /// the draft goes out as `Effect::Rename` with the item's current
+    /// revision as the expected one — the endpoint's optimistic lock —
+    /// and the editor closes while the request is in flight.
+    SubmitRename,
+    /// [`Effect::Rename`] finished: the JSON API's answer as the
+    /// toast's words both ways — a success also asks for the items and
+    /// the item's detail re-read, so the new title shows at once; a
+    /// failure toasts the endpoint's words (a revision conflict names
+    /// the current revision) and the editor reopens on the item with
+    /// the draft kept, so the operator can correct and retry.
+    RenameFinished {
+        item: ItemRef,
+        result: Result<String, String>,
+    },
     // -- First-run onboarding (design system D6, issue #50) ---------------
     // -- First-run onboarding (design system D6, issue #50) ---------------
     /// The operator pressed Continue: one screen forward, never two —
@@ -3007,6 +3043,24 @@ pub enum Effect {
     /// into the elevated queue entry. Answered with
     /// `Msg::ForceStartFinished`.
     ForceStart { item: ItemRef },
+    /// Rename one work item through the serve process's JSON API
+    /// (issue #1595): the app performs the write the way it performs
+    /// every other human action — through a subprocess edge, here
+    /// `curl` against `spiral serve` — and never writes the trace store
+    /// itself (ADR-0001 D15). The span the endpoint appends is the
+    /// trace's record; `expected_revision` is the optimistic lock the
+    /// endpoint checks against the item's current revision. Answered
+    /// with `Msg::RenameFinished`.
+    Rename {
+        /// The item whose title changes.
+        item: ItemRef,
+        /// The new title, exactly as the operator typed it.
+        title: String,
+        /// The revision the operator saw when the editor opened —
+        /// the endpoint refuses a rename that would land on a newer
+        /// revision.
+        expected_revision: usize,
+    },
     /// Read the alias table (issue #1673): the worker reads it
     /// straight from the store's `aliases/` table — a read, not a
     /// write, so the subprocess edge does not apply, exactly like
@@ -4679,7 +4733,92 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 Vec::new()
             }
         },
-        // -- First-run onboarding (design system D6, issue #50) -----------
+        // -- Inline title editing (issue #1595) ------------------------------
+        // The rename rides the same subprocess edge as the manual-run
+        // press (ADR-0001 D15): the app never writes the trace store
+        // itself. The fold keeps the editor's open state and draft; the
+        // endpoint owns the validation (blank/too-long titles, the
+        // optimistic revision lock) and the span it appends is the
+        // trace's record.
+        Msg::StartRename(item) => {
+            // Opening the editor seeds the draft with the item's
+            // current title, so the operator edits what they see.
+            let seed = state
+                .items
+                .iter()
+                .find(|view| view.item == Some(item.clone()))
+                .and_then(|view| view.title.clone())
+                .unwrap_or_default();
+            state.rename_target = Some(item);
+            state.rename_draft = seed;
+            Vec::new()
+        }
+        Msg::RenameDraft(draft) => {
+            state.rename_draft = draft;
+            Vec::new()
+        }
+        Msg::CancelRename => {
+            state.rename_target = None;
+            state.rename_draft = String::new();
+            Vec::new()
+        }
+        Msg::SubmitRename => {
+            // The expected revision comes from the item's current view:
+            // what the operator saw is what the endpoint checks. The
+            // editor closes while the request is in flight; a refusal
+            // reopens it (the msg below) with the draft kept, so the
+            // draft survives the submit.
+            let target = state.rename_target.clone();
+            let title = state.rename_draft.trim().to_owned();
+            match (target, title) {
+                (Some(item), title) if !title.is_empty() => {
+                    let expected_revision = state
+                        .items
+                        .iter()
+                        .find(|view| view.item == Some(item.clone()))
+                        .map(|view| view.revision)
+                        .unwrap_or(0);
+                    state.rename_target = None;
+                    vec![Effect::Rename {
+                        item,
+                        title,
+                        expected_revision,
+                    }]
+                }
+                // Blank submit: nothing goes out; the editor stays open
+                // with what was typed (the operator can fix it or Esc).
+                (_, _) => Vec::new(),
+            }
+        }
+        Msg::RenameFinished { item, result } => match result {
+            Ok(text) => {
+                state.toast = Some(Toast {
+                    ok: true,
+                    text,
+                    since: state.now,
+                });
+                state.rename_draft = String::new();
+                // The span landed in the store: re-read the items (the
+                // fleet row shows the new title) and the item's detail.
+                let token = state.loads.detail.begin();
+                vec![
+                    Effect::LoadItems(state.loads.items.begin()),
+                    Effect::LoadDetail(token, item),
+                ]
+            }
+            Err(text) => {
+                state.toast = Some(Toast {
+                    ok: false,
+                    text,
+                    since: state.now,
+                });
+                // The refusal (a revision conflict, a refused title, a
+                // refused shape): the editor reopens on the item with
+                // the draft kept, so the operator corrects and retries.
+                state.rename_target = Some(item);
+                Vec::new()
+            }
+        },
         Msg::OnboardingNext => onboarding_next(state),
         Msg::OnboardingBack => onboarding_back(state),
         // Skip and Open Spiral both leave the flow; only Open Spiral

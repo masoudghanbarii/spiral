@@ -410,7 +410,7 @@ fn test_log_export_state_on_the_lifecycle_payload() {
 
 // ----------------------------------------------------------- work items API
 
-use spiral_core::span::{span_id, Span, Stage};
+use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_store::trace::TraceStore;
 
 /// One span with the fields the state fold reads; `attrs` merged in.
@@ -2938,6 +2938,321 @@ fn test_force_start_refuses_a_subscription_item_while_the_flag_is_off() {
         .unwrap_or("")
         .contains("SPIRAL_FLAG_SUBSCRIPTION_RUNNER"));
     let _ = std::fs::remove_dir_all(&home);
+}
+
+// ---------------------------------------------------------- rename (#1595)
+
+/// An owner dashboard with its own trace store, serving on a loopback
+/// port; the item sits **seen** (one `event_seen` span, the work item
+/// issue #1595 names) with a queued run on file, so the rename has an
+/// item to rename and a state the fold must not move.
+fn rename_dashboard(home: String) -> u16 {
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let item = "masoudghanbarii/spiral#1595";
+        store
+            .append(&work_span(
+                item,
+                None,
+                "2026-12-10T21:00:00Z",
+                "event_seen",
+                serde_json::json!({"event": "issues", "action": "opened"}),
+            ))
+            .unwrap();
+        store
+            .append(&work_span(
+                item,
+                Some(51),
+                "2026-12-10T21:01:00Z",
+                "queued",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    port
+}
+
+/// The endpoint path for the fixture item, URL-encoded the way the
+/// dashboard's `encodeURIComponent` spells it.
+const RENAME_PATH: &str = "/api/runs/masoudghanbarii%2Fspiral%231595/rename";
+
+/// The rename endpoint (issue #1595): the happy path appends one
+/// `title_renamed` span carrying the title and operator provenance, the
+/// state never moves, and the served work items carry the new title and
+/// the bumped revision the next editor's lock reads.
+#[test]
+fn test_rename_endpoint_records_a_title() {
+    let home = tmp_path("rename-accept");
+    let port = rename_dashboard(home.clone());
+    let (status, body, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "  Sharper title  ", "actor": "owner", "expected_revision": 0, "operator": "ada", "note": "clearer"}"#,
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["title"], serde_json::json!("Sharper title"));
+    assert_eq!(payload["revision"], serde_json::json!(1));
+
+    // The span the endpoint appended: item-linked (never run-scoped),
+    // carrying the trimmed title and the provenance the caller gave.
+    let store = TraceStore::open(&home).unwrap();
+    let item: ItemRef = "masoudghanbarii/spiral#1595".parse().unwrap();
+    let trace = store.read_item(&item);
+    let span = trace
+        .spans
+        .iter()
+        .find(|s| s.kind == "title_renamed")
+        .unwrap();
+    assert_eq!(span.run, None, "the span is linked, not run-scoped");
+    assert_eq!(span.attrs["title"], serde_json::json!("Sharper title"));
+    assert_eq!(span.attrs["actor"], serde_json::json!("owner"));
+    assert_eq!(span.attrs["operator"], serde_json::json!("ada"));
+    assert_eq!(span.attrs["note"], serde_json::json!("clearer"));
+    // The first rename of an item has no previous title to record.
+    assert!(
+        span.attrs.get("previous_title").is_none(),
+        "the first rename records no previous_title: {:?}",
+        span.attrs
+    );
+
+    // The work items payload reflects the rename: the state unchanged,
+    // the title and the revision readable for the next editor.
+    let (status, items_body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let items: Value = serde_json::from_slice(&items_body).unwrap();
+    let row = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#1595"))
+        .expect("the renamed item")
+        .clone();
+    assert_eq!(row["state"], serde_json::json!("queued"));
+    assert_eq!(row["title"], serde_json::json!("Sharper title"));
+    assert_eq!(row["revision"], serde_json::json!(1));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The optimistic lock (issue #1595's contract): an editor carrying a
+/// stale `expected_revision` is refused with 409 and the current
+/// revision, and the refusal never wedges the row — a fresh editor with
+/// the current revision still wins.
+#[test]
+fn test_rename_refuses_a_stale_revision() {
+    let home = tmp_path("rename-conflict");
+    let port = rename_dashboard(home.clone());
+    // The fixture's revision is 0 (no rename folded yet): a stale editor
+    // is one carrying a revision from the future.
+    let (status, body, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "Stale", "actor": "owner", "expected_revision": 5}"#,
+    );
+    assert_eq!(status, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("revision_conflict"));
+    assert_eq!(payload["current_revision"], serde_json::json!(0));
+    // The refusal left the row free: a fresh editor with the current
+    // revision is accepted.
+    let (status, body, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "Fresh", "actor": "owner", "expected_revision": 0}"#,
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["title"], serde_json::json!("Fresh"));
+    assert_eq!(payload["revision"], serde_json::json!(1));
+    // The stale request never appended: the store carries exactly one
+    // rename.
+    let store = TraceStore::open(&home).unwrap();
+    let item: ItemRef = "masoudghanbarii/spiral#1595".parse().unwrap();
+    let trace = store.read_item(&item);
+    assert_eq!(
+        trace
+            .spans
+            .iter()
+            .filter(|s| s.kind == "title_renamed")
+            .count(),
+        1
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The rename's gate vocabulary: an unparsable body, an empty body and
+/// a non-object body are 400 `bad_body`, an oversized body is 413
+/// refused unread, a non-item path segment is classified to the
+/// not-found status (issue #282), a body without the required `actor`
+/// is 400 `bad_actor`, and the `/api/v1/runs/{item}/rename` alias
+/// reaches the same endpoint.
+#[test]
+fn test_rename_contract_shapes() {
+    let home = tmp_path("rename-shapes");
+    let port = rename_dashboard(home.clone());
+    // Unparsable body refused before any effect.
+    let (status, body, _) = post(port, RENAME_PATH, b"not json");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    // A body that is not an object is refused the same way.
+    let (status, body, _) = post(port, RENAME_PATH, b"[1,2]");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    // An empty body is refused too (the rename body is always
+    // required — unlike force-start, which accepts an empty one).
+    let (status, body, _) = post(port, RENAME_PATH, b"");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    // A non-item path segment is a malformed reference: classified to
+    // the not-found status (issue #282), never a 500.
+    let (status, body, _) = post(
+        port,
+        "/api/runs/not-an-item/rename",
+        br#"{"title": "T", "actor": "owner", "expected_revision": 0}"#,
+    );
+    assert_eq!(status, 404);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("invalid_key"));
+    // The actor is required, never guessed: a body without it is
+    // refused, whatever else it carries.
+    let (status, body, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "No actor", "expected_revision": 0}"#,
+    );
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_actor"));
+    // An unknown actor spelling is refused the same way.
+    let (status, body, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "Wrong actor", "actor": "human", "expected_revision": 0}"#,
+    );
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_actor"));
+    // The issue's `/api/v1/runs/{item}/rename` spelling: accepted and
+    // locked like the canonical path.
+    let (status, body, _) = post(
+        port,
+        "/api/v1/runs/masoudghanbarii%2Fspiral%231595/rename",
+        br#"{"title": "Alias", "actor": "bot", "expected_revision": 0}"#,
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    // An oversized body is refused unread with 413.
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        stream,
+        "POST {RENAME_PATH} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: 999999\r\n\r\n"
+    )
+    .unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).unwrap();
+    let (status, body, _) = header_split(buf);
+    assert_eq!(status, 413);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("body_too_large"));
+    // The refusal held no effect: the canonical path still serves.
+    let (status, _, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "Still here", "actor": "owner", "expected_revision": 1}"#,
+    );
+    assert_eq!(
+        status, 200,
+        "the refusals held no revision — the rename still wins"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A blank or malformed title is not a rename: the endpoint refuses
+/// with 400 `bad_title` — and the refusal never wedges the row (a valid
+/// rename afterwards still wins).
+#[test]
+fn test_rename_refuses_a_blank_title() {
+    let home = tmp_path("rename-blank");
+    let port = rename_dashboard(home.clone());
+    for body in [
+        br#"{"title": "", "actor": "owner", "expected_revision": 0}"#.as_slice(),
+        br#"{"title": "   ", "actor": "owner", "expected_revision": 0}"#,
+        br#"{"title": 42, "actor": "owner", "expected_revision": 0}"#,
+    ] {
+        let (status, resp, _) = post(port, RENAME_PATH, body);
+        assert_eq!(status, 400);
+        let payload: Value = serde_json::from_slice(&resp).unwrap();
+        assert_eq!(payload["error"], serde_json::json!("bad_title"));
+    }
+    // A body without the required expected_revision is refused with
+    // `bad_revision` — the lock's handle is not optional.
+    let (status, resp, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "Valid", "actor": "owner"}"#,
+    );
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&resp).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_revision"));
+    // Nothing was recorded by any refusal, and the row is free.
+    let store = TraceStore::open(&home).unwrap();
+    let item: ItemRef = "masoudghanbarii/spiral#1595".parse().unwrap();
+    let trace = store.read_item(&item);
+    assert_eq!(trace.spans.len(), 2);
+    let (status, _, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "Valid", "actor": "owner", "expected_revision": 0}"#,
+    );
+    assert_eq!(
+        status, 200,
+        "the bad-title refusals held no revision — the rename still wins"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The rename route permissions (issue #1595): the POST needs
+/// `write:runs` on the named item — the same write resource the retry
+/// and the manual run name — and an item-scoped credential is checked
+/// against it.
+#[test]
+fn test_rename_route_permission() {
+    let permission = server::route_permission(
+        "POST",
+        "/api/runs/masoudghanbarii%2Fspiral%231595/rename",
+        "",
+    )
+    .expect("the rename route routes");
+    assert_eq!(permission.action, "write");
+    assert_eq!(permission.resource, "runs");
+    assert_eq!(
+        permission.item.as_deref(),
+        Some("masoudghanbarii/spiral#1595")
+    );
+    // The alias routes identically.
+    let permission = server::route_permission(
+        "POST",
+        "/api/v1/runs/masoudghanbarii%2Fspiral%231595/rename",
+        "",
+    )
+    .expect("the alias routes");
+    assert_eq!(
+        permission.item.as_deref(),
+        Some("masoudghanbarii/spiral#1595")
+    );
 }
 
 // ------------------------------------------------------------ reviews (#129)

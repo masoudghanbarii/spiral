@@ -1376,14 +1376,43 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
 /// One central item row (ADR-0001 A2, issue #360): glyph, item
 /// reference, state, run count, retry count and the relative age of the
-/// last activity. Clicking forwards `Msg::Select`. The store drops folds
+/// last activity. Clicking forwards `Msg::Select`; double-clicking opens
+/// the inline title editor (issue #1595). While this item's rename draft
+/// is open the row becomes a text edit instead. The store drops folds
 /// that lost their identity already; this is just paint-side care.
 fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec<Msg>) {
     let Some(item) = &view.item else { return };
+    // The rename editor (issue #1595): while this item's draft is open,
+    // the row paints as a single-line text edit seeded from the draft —
+    // Enter submits (through the keybindings gate), Escape cancels (same
+    // gate), and a blur or a click elsewhere simply leaves the draft in
+    // place until the operator acts. The edit's answer is the draft;
+    // every keystroke forwards it so the state stays the one truth.
+    if state.rename_target.as_ref() == Some(item) {
+        let mut draft = state.rename_draft.clone();
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut draft)
+                .hint_text("New title…")
+                .desired_width(f32::INFINITY),
+        );
+        if response.changed() {
+            msgs.push(Msg::RenameDraft(draft));
+        }
+        // Focus the field the first frame it shows so the operator can
+        // type immediately; egui keeps the caret until Escape or a
+        // submit.
+        if !response.has_focus() {
+            response.request_focus();
+        }
+        return;
+    }
     let selected = state.selected.as_ref() == Some(item);
     let response = ui.selectable_label(selected, row_text(view, state));
     if response.clicked() {
         msgs.push(Msg::Select(item.clone()));
+    }
+    if response.double_clicked() {
+        msgs.push(Msg::StartRename(item.clone()));
     }
 }
 
@@ -1391,12 +1420,18 @@ fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec
 /// state, run count, retry count and the relative age of the last
 /// activity, counted against `state.now`. The display label is the
 /// item's alias when the table holds one (issue #1673), the item
-/// reference itself otherwise.
+/// reference itself otherwise; a folded title (issue #1595) rides after
+/// the label so the rename is visible in the fleet view.
 fn row_text(view: &ItemView, state: &AppState) -> String {
     let item = display_label(&state.aliases, view.item.as_ref());
     let runs = view.runs.len();
+    let title = view
+        .title
+        .as_deref()
+        .map(|title| format!(" — {title}"))
+        .unwrap_or_default();
     format!(
-        "{} {} · {} · {} {} · {} {} · {}",
+        "{}{title} {} · {} · {} {} · {} {} · {}",
         view.state.map(glyph).unwrap_or("·"),
         item,
         view.state

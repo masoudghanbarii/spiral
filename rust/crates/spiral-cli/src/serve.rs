@@ -7,13 +7,17 @@
 //! `/api/stage_history`, `/api/hooks`, `/api/notifications`,
 //! `/api/dora`,
 //! `/api/integrations`, `/metrics`), and the write routes of
-//! issues #115 and #141: `POST /api/runs/{item}/retry` (the
+//! issues #115, #141 and #1595: `POST /api/runs/{item}/retry` (the
 //! `/api/v1/runs/{item}/retry` spelling of the issue is an alias) —
-//! re-queues a failed run, and `POST /api/runs/{item}/force-start`
+//! re-queues a failed run, `POST /api/runs/{item}/force-start`
 //! (the alias spelling likewise) — queues a manual run of an invokable
 //! item past the pre-analysis gates, guarded against double
 //! submissions by an in-memory pending-event
-//! set. The pure logic lives in
+//! set, and `POST /api/runs/{item}/rename`
+//! (the alias spelling likewise) — appends the owner-side `title_renamed`
+//! span the fleet view's inline title editor (issue #1595) writes
+//! through, under the same optimistic lock every JSON API mutation
+//! carries. The pure logic lives in
 //! `spiral-core::lifecycle`, `spiral-core::state`,
 //! `spiral-core::scorecard`, `spiral-core::metrics`,
 //! `spiral-core::stage_history`, `spiral-core::retry` and
@@ -2711,7 +2715,11 @@ pub fn workitems_payload(home: &str) -> Value {
             .unwrap_or_default();
 
         // Extract title from span attrs (issue #1841): look for title in queued or event_seen spans
-        let title = extract_run_title(spans);
+        // The owner-set rename (issue #1595) wins over the run-derived
+        // title: when the fold carries a `title_renamed` span's title,
+        // that is what the fleet shows; otherwise the run-derived title
+        // stands (unrenamed items behave exactly as before).
+        let title = view.title.clone().or_else(|| extract_run_title(spans));
 
         let mut row = serde_json::to_value(view).unwrap_or_default();
         if let Some(obj) = row.as_object_mut() {
@@ -5921,6 +5929,13 @@ fn force_start_item(path: &str) -> Option<String> {
     (!encoded.is_empty()).then(|| percent_decode(encoded))
 }
 
+/// The work item a rename POST path names (`/api/runs/{item}/rename`,
+/// and the `/api/v1/runs/{item}/rename` spelling), percent-decoded;
+/// `None` for any other POST path.
+fn rename_item(path: &str) -> Option<String> {
+    item_write_segment(path, "/rename")
+}
+
 /// The pending-replies record id a retry POST path names
 /// (`/api/pending_replies/{id}/retry`), percent-decoded; `None` for any
 /// other POST path.
@@ -6494,6 +6509,226 @@ fn api_force_start(
             // fight with.
             409,
             serde_json::json!({"error": rejection.code(), "message": rejection.message()}),
+        ),
+    }
+}
+
+// --------------------------------------------------- rename API (#1595)
+
+/// The rename endpoint of issue #1595: `POST /api/runs/{item}/rename`
+/// sets the item's display title. The write is one append-only
+/// `title_renamed` span on the item's trace — the store never rewrites
+/// what came before, and every earlier span of the item's history stays
+/// readable in place. The body is a required JSON object:
+///
+///   - `title` — the new display title: required, trimmed, non-blank,
+///     at most 200 characters (else `bad_title`);
+///   - `actor` — who performs the rename, `"owner"` or `"bot"`:
+///     required (else `bad_actor`), never defaulted;
+///   - `expected_revision` — the revision the editor's copy of the item
+///     carries (else `bad_revision`); the endpoint checks it against the
+///     fold's current revision and refuses a stale editor with 409
+///     `revision_conflict` (carrying `current_revision`) instead of
+///     clobbering a newer title — the optimistic lock;
+///   - `operator` — the operator identity, optional (defaults to the
+///     manual-run default);
+///   - `note` — the optional reason, optional, capped at 200 characters.
+///
+/// The concurrency control is the item's row lock (the same per-item
+/// lock the agent archival takes): the read-fold-check-append runs
+/// inside one lock hold, so two renames of one item serialize and the
+/// revision check cannot be raced. No TTL guard: a rename is not a run
+/// submission, and the revision lock is the idempotency handle.
+fn api_rename(
+    options: &Options,
+    row_locks: &RowLocks,
+    item_text: &str,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    // Body shape: a JSON object, always required (unlike force-start,
+    // which accepts an empty body); an oversized one is refused unread,
+    // an unparsable one refused before any effect.
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the rename endpoint's size cap"}),
+        );
+    }
+    let body: (
+        serde_json::Map<String, Value>,
+        serde_json::Map<String, Value>,
+    ) = if request.body.is_empty() {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                    "message": "the rename body must be one JSON object"}),
+        );
+    } else {
+        match serde_json::from_slice::<Value>(&request.body) {
+            Ok(Value::Object(map)) => {
+                // The versioned-body gate (issue #292): the envelope
+                // check and the named/extension split, before effect.
+                let classified = match contract_gate("/api/runs/rename", map) {
+                    Ok(classified) => classified,
+                    Err(refusal) => {
+                        return json(
+                            refusal.code,
+                            serde_json::json!({"error": refusal.error, "message": refusal.message}),
+                        )
+                    }
+                };
+                (classified.fields, classified.extensions)
+            }
+            Ok(_) | Err(_) => {
+                return json(
+                    400,
+                    serde_json::json!({"error": "bad_body",
+                            "message": "the rename body must be one JSON object"}),
+                )
+            }
+        }
+    };
+    let (fields, _extensions) = body;
+    // The actor (issue #1595): required, exactly the two spellings,
+    // never defaulted — a rename body that does not name its actor is
+    // refused, not guessed.
+    let actor = match fields
+        .get(spiral_core::rename::ACTOR_ATTR)
+        .and_then(Value::as_str)
+        .and_then(spiral_core::rename::Actor::parse)
+    {
+        Some(actor) => actor,
+        None => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_actor",
+                        "message": "the rename body must name its actor: \"owner\" or \"bot\""}),
+            )
+        }
+    };
+    // The title (issue #1595): required, trimmed, non-blank, capped.
+    let title = match fields
+        .get(spiral_core::rename::TITLE_ATTR)
+        .and_then(Value::as_str)
+        .and_then(spiral_core::rename::clean_title)
+    {
+        Some(title) => title,
+        None => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_title",
+                        "message": "the rename body must carry a non-blank title of at most 200 characters"}),
+            )
+        }
+    };
+    // The expected revision (issue #1595): required — the optimistic
+    // lock's handle. The editor's copy of the item carries the revision
+    // the fold last produced; a body without one is refused, never
+    // treated as "always wins".
+    let expected_revision = match fields.get("expected_revision") {
+        Some(Value::Number(number)) => number.as_u64(),
+        _ => None,
+    };
+    let Some(expected_revision) = expected_revision else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_revision",
+                    "message": "the rename body must carry the expected_revision the editor's copy holds"}),
+        );
+    };
+    // The optional reason note (issue #1595): trimmed, capped, kept
+    // only when non-empty.
+    let note = fields
+        .get(spiral_core::rename::NOTE_ATTR)
+        .and_then(Value::as_str)
+        .and_then(spiral_core::rename::clean_note);
+    // The operator identity (issue #1595): optional, defaults to the
+    // manual-run default spelling.
+    let operator = fields
+        .get(spiral_core::rename::OPERATOR_ATTR)
+        .and_then(Value::as_str)
+        .unwrap_or(spiral_core::force_start::DEFAULT_OPERATOR);
+    // The item ref in canonical spelling governs (the same text decodes
+    // to one store item, whatever the request spelled).
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
+        Err(e) => {
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
+        }
+    };
+    let key = item.to_string();
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    // The item's row lock (issue #1595): the rename's read-fold-check-
+    // append runs inside the same per-item lock an agent archival takes
+    // for its guard window, so two renames of one item serialize and the
+    // revision check cannot be raced — exactly one of them appends
+    // first, and the other reads the newer revision.
+    let row = row_locks.lock(&key);
+    let _row_guard = row.lock().unwrap();
+    let trace = store.read_item(&item);
+    let view = spiral_core::state::fold(&trace.spans);
+    // The optimistic lock (issue #1595): the editor's copy must carry
+    // the revision the fold currently holds. A stale editor (someone
+    // renamed the item since it was opened) is refused with a conflict
+    // carrying the current revision — the editor can re-read and retry,
+    // the newer title is never clobbered.
+    if view.revision != expected_revision as usize {
+        return json(
+            409,
+            serde_json::json!({"error": "revision_conflict",
+                    "message": "the item was renamed since this editor opened — re-read the item and retry",
+                    "current_revision": view.revision}),
+        );
+    }
+    // The previous title (issue #1595): the fold's title when one was
+    // ever set (the newest rename's title, or the run-derived title the
+    // UI showed before any rename), `None` when the item was never
+    // renamed — the span then carries no `previous_title` attr.
+    let previous = view.title.as_deref();
+    let now = system_now_f64();
+    let span = spiral_core::rename::rename_span(
+        &item,
+        &title,
+        previous,
+        actor,
+        operator,
+        note.as_deref(),
+        now,
+    );
+    match store.append(&span) {
+        Ok(_) => json(
+            200,
+            serde_json::json!({"ok": true, "item": key, "title": title,
+                "revision": view.revision + 1, "span": span.id}),
+        ),
+        Err(e) => json(
+            500,
+            serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
         ),
     }
 }
@@ -11985,6 +12220,18 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The rename write (issue #1595): the same write
+                // resource the retry names — one work item's display
+                // title.
+                if let Some(item) = rename_item(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "runs",
+                        item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 // The archive and restore writes (issue #189): the same
                 // write resource the retry names — one work item's board.
                 if let Some(item) = archive_item(path) {
@@ -13388,6 +13635,9 @@ fn handle_conn(
         } else if let Some(item) = force_start_item(&path) {
             // The manual-run write (issue #141).
             api_force_start(options, retry_guard, row_locks, &item, &request)
+        } else if let Some(item) = rename_item(&path) {
+            // The rename write (issue #1595).
+            api_rename(options, row_locks, &item, &request)
         }
         // The archive/restore writes (issue #189).
         else if let Some(item) = archive_item(&path) {

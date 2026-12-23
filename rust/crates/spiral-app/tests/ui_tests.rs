@@ -152,6 +152,8 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         trigger_draft: TriggerDraft::default(),
         toast: None,
         force_start_sent: None,
+        rename_target: None,
+        rename_draft: String::new(),
         loads: LoadState::default(),
         focused: true,
         artifacts: Default::default(),
@@ -3712,4 +3714,233 @@ fn cancel_closes_the_editor_and_is_inert_when_none_is_open() {
     // change beyond the already-closed draft (the pitfall-3 sibling).
     update(&mut state, Msg::CancelAutomationEdit);
     assert_eq!(state.automation_draft, None);
+}
+
+// -- Inline title editing (issue #1595) -------------------------------------
+
+/// The query for the rename editor: the work-items view carries two
+/// `TextInput`s — the search field and, while the editor is open, the
+/// editor itself. The editor is the one holding a non-empty value (the
+/// draft; the search field is empty while the tests type into it), so the
+/// predicate separates them without relying on the hint, which the
+/// consumer hides once the field carries text.
+fn the_rename_editor() -> By<'static> {
+    By::new()
+        .role(Role::TextInput)
+        .predicate(|node| node.value().is_some_and(|value| !value.is_empty()))
+}
+
+/// The rename editor's harness: one selected item carrying a title, with
+/// the editor open on it and the draft seeded.
+fn rename_state() -> AppState {
+    let mut state = state_with(vec![view("octo/widget#7", ItemState::Queued)], None);
+    state.items[0].title = Some("Fix the widget".into());
+    state.items[0].revision = 2;
+    state.rename_target = Some(item("octo/widget#7"));
+    state.rename_draft = "Fix the widget".into();
+    state
+}
+
+#[test]
+fn a_titled_row_shows_the_title_after_the_item_reference() {
+    // The title rides the identity: `owner/repo#7 — the title`, and the
+    // item with no title shows the reference alone.
+    let bare = harness(state_with(
+        vec![view("octo/widget#7", ItemState::Queued)],
+        None,
+    ));
+    assert_eq!(
+        bare.query_all(By::new().label_contains("octo/widget#7").include_labels())
+            .count(),
+        1,
+        "the untitled fixture must still be on screen"
+    );
+
+    let mut titled = state_with(vec![view("octo/widget#7", ItemState::Queued)], None);
+    titled.items[0].title = Some("Fix the widget".into());
+    let harness = harness(titled);
+    harness.get_by_label_contains("— Fix the widget octo/widget#7");
+}
+
+#[test]
+fn double_clicking_a_row_opens_the_editor_seeded_with_the_title() {
+    // The double-click is standard egui plumbing; what the paint must get
+    // right is the fold: the editor opens on the clicked item, seeded with
+    // its current title. The row is not selected by the message — the
+    // paint sends only `Msg::StartRename`, and selection stays the
+    // single-click's job.
+    let mut state = state_with(vec![view("octo/widget#7", ItemState::Queued)], None);
+    state.items[0].title = Some("Fix the widget".into());
+
+    update(&mut state, Msg::StartRename(item("octo/widget#7")));
+
+    assert_eq!(
+        state.rename_target,
+        Some(item("octo/widget#7")),
+        "the double-click must open the editor on the clicked item"
+    );
+    assert_eq!(
+        state.rename_draft, "Fix the widget",
+        "the editor must be seeded with the item's current title"
+    );
+
+    // A titleless item seeds an empty draft, not the item reference.
+    let mut bare = state_with(vec![view("octo/widget#7", ItemState::Queued)], None);
+    update(&mut bare, Msg::StartRename(item("octo/widget#7")));
+    assert_eq!(bare.rename_draft, String::new());
+}
+
+#[test]
+fn typing_in_the_editor_forwards_the_draft() {
+    let mut harness = harness(rename_state());
+    // Focus the editor the way the double-click leaves it: the paint
+    // focuses the editor when it opens, but the harness's first run has
+    // already painted, so ask explicitly before typing.
+    harness.get(the_rename_editor()).focus();
+    harness.run();
+    harness.get(the_rename_editor()).type_text(" and more");
+    harness.run();
+
+    assert_eq!(
+        harness.state().rename_draft,
+        "Fix the widget and more",
+        "every keystroke must replace the whole draft"
+    );
+}
+
+#[test]
+fn enter_submits_the_draft_and_closes_the_editor() {
+    // The fold of SubmitRename: the effect goes out with the item's
+    // current revision as the expected one, the editor closes.
+    let mut state = rename_state();
+    let effects = update(&mut state, Msg::SubmitRename);
+    assert_eq!(
+        effects,
+        vec![Effect::Rename {
+            item: item("octo/widget#7"),
+            title: "Fix the widget".into(),
+            expected_revision: 2,
+        }]
+    );
+    assert_eq!(state.rename_target, None);
+    assert_eq!(
+        state.rename_draft, "Fix the widget",
+        "the draft survives the submit: the refusal reopens the editor on it"
+    );
+
+    // The paint shows the editor gone while the request is in flight:
+    // the search field stays, the editor does not.
+    let harness = harness(state);
+    assert_eq!(
+        harness.query_all(the_rename_editor()).count(),
+        0,
+        "the editor must be gone while the request is in flight"
+    );
+}
+
+#[test]
+fn escape_cancels_the_editor_and_drops_the_draft() {
+    let mut state = rename_state();
+    update(&mut state, Msg::CancelRename);
+    assert_eq!(state.rename_target, None);
+    assert_eq!(state.rename_draft, String::new());
+
+    let harness = harness(state);
+    assert_eq!(
+        harness.query_all(the_rename_editor()).count(),
+        0,
+        "the editor must be gone after Esc"
+    );
+}
+
+#[test]
+fn a_blank_submit_keeps_the_editor_open() {
+    // The fold refuses a blank title without closing: the operator can
+    // fix it or Esc.
+    let mut state = rename_state();
+    state.rename_draft = "   ".into();
+    let effects = update(&mut state, Msg::SubmitRename);
+    assert!(
+        effects.is_empty(),
+        "a blank draft must not send a rename: {effects:?}"
+    );
+    assert_eq!(
+        state.rename_target,
+        Some(item("octo/widget#7")),
+        "the editor must stay open for the operator to fix"
+    );
+    assert_eq!(state.rename_draft, "   ");
+}
+
+#[test]
+fn a_refusal_reopens_the_editor_with_the_draft_kept() {
+    // The server refused: the editor reopens on the same item with the
+    // draft the operator typed, so they can fix it and resubmit — the
+    // refusal must not wipe their work.
+    let mut state = rename_state();
+    state.rename_draft = "half a title".into();
+    let mut effects = update(&mut state, Msg::SubmitRename);
+    effects.extend(update(
+        &mut state,
+        Msg::RenameFinished {
+            item: item("octo/widget#7"),
+            result: Err("title too short".into()),
+        },
+    ));
+    assert!(
+        state.toast.as_ref().is_some_and(|toast| !toast.ok),
+        "a refused rename must toast the refusal, not a success: {:?}",
+        state.toast
+    );
+    assert_eq!(
+        state.rename_target,
+        Some(item("octo/widget#7")),
+        "the refusal must reopen the editor"
+    );
+    assert_eq!(
+        state.rename_draft, "half a title",
+        "the refusal must keep the operator's draft"
+    );
+}
+
+#[test]
+fn a_success_toasts_and_re_reads_the_items_and_detail() {
+    // The success fold: a toast, then re-reads of both the items list and
+    // the open detail — the supersession tokens are what the shell's
+    // worker hands back, so the assertion pins the tokens through. The
+    // editor is already closed (the submit closed it); the success must
+    // not reopen it.
+    let mut state = rename_state();
+    state.rename_target = None;
+    let effects = update(
+        &mut state,
+        Msg::RenameFinished {
+            item: item("octo/widget#7"),
+            result: Ok("Renamed octo/widget#7 to “Fix the widget”.".into()),
+        },
+    );
+    assert!(
+        state
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.ok && toast.text.contains("Renamed octo/widget#7")),
+        "the success must toast: {:?}",
+        state.toast
+    );
+    assert_eq!(
+        effects,
+        vec![
+            Effect::LoadItems(state.loads.items.latest_token().unwrap()),
+            Effect::LoadDetail(
+                state.loads.detail.latest_token().unwrap(),
+                item("octo/widget#7")
+            ),
+        ],
+        "the success must re-read the items and the open detail"
+    );
+    assert_eq!(
+        state.rename_target, None,
+        "the editor must stay closed after the success"
+    );
+    assert_eq!(state.rename_draft, String::new());
 }

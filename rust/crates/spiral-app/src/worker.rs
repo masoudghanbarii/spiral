@@ -239,6 +239,22 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     item,
                 });
             }
+            // The rename (issue #1595): one POST against the serve
+            // process's rename endpoint — the same subprocess edge as
+            // the manual run — carrying the title and the expected
+            // revision. The endpoint appends the `title_renamed` span;
+            // this thread never writes a store file. One
+            // RenameFinished answer, the toast's words both ways.
+            Effect::Rename {
+                item,
+                title,
+                expected_revision,
+            } => {
+                let _ = out.send(Msg::RenameFinished {
+                    result: rename(serve_base().as_str(), &item, &title, expected_revision),
+                    item,
+                });
+            }
             // The desktop-control channel (issue #1695): the
             // folder-open request rides the same subprocess edge — one
             // POST against the serve process's desktop endpoint, one
@@ -869,6 +885,95 @@ fn force_start_answer(status: u16, body: &str, endpoint: &str) -> Result<String,
             .and_then(|item| item.as_str())
             .unwrap_or("");
         Ok(format!("Force-started {item} — the manual run is queued."))
+    } else {
+        Err(
+            spiral_core::refresh::normalize_response(status, None, body.as_bytes(), endpoint)
+                .description,
+        )
+    }
+}
+
+/// One rename request (issue #1595): POST the title and the expected
+/// revision to the serve process's rename endpoint with `curl`, the same
+/// subprocess edge as the manual run — no credential headers, exactly the
+/// loopback trust the shipped dashboard keeps. The answer goes to the
+/// toast's words both ways: a success names the item and its new title,
+/// a refusal carries the API's own message — the revision-conflict and
+/// bad-title refusals' words among them — and an unreachable serve (no
+/// `spiral serve` running, no `curl` on PATH) says so in plain text.
+fn rename(
+    base: &str,
+    item: &ItemRef,
+    title: &str,
+    expected_revision: usize,
+) -> Result<String, String> {
+    let path = format!("/api/runs/{item}/rename");
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    // The endpoint reads the title and the expected revision from the
+    // JSON body; the title is escaped by hand so a quote in it cannot
+    // break the shape.
+    let body = format!(
+        "{{\"title\":{},\"actor\":\"owner\",\"expected_revision\":{expected_revision}}}",
+        json_string(title)
+    );
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            &body,
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the rename: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    // `curl -w` appends the status as the last line; the body is all
+    // before it. No line that parses means the POST never reached HTTP —
+    // the stderr text is the honest words.
+    let (body, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) => rename_answer(status, body, &path),
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// The POST's (status, body) pair as the toast's answer (issue #1595):
+/// 200 names the item and the title it now carries; every other status
+/// is one structured, capped line from the refresh normalizer (issue
+/// #192) — the API's own `message` for a JSON refusal (the revision
+/// conflict, the bad-title and bad-actor refusals' words among them),
+/// the gateway page's plain-text title and the HTTP status for an HTML
+/// interstitial — and markup never reaches the toast. Pure, so the
+/// tests can cover the words without a server.
+fn rename_answer(status: u16, body: &str, endpoint: &str) -> Result<String, String> {
+    if status == 200 {
+        let value: spiral_core::serde_json::Value =
+            spiral_core::serde_json::from_str(body).unwrap_or_default();
+        let item = value
+            .get("item")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        let title = value
+            .get("title")
+            .and_then(|title| title.as_str())
+            .unwrap_or("");
+        Ok(format!("Renamed {item} to “{title}”."))
     } else {
         Err(
             spiral_core::refresh::normalize_response(status, None, body.as_bytes(), endpoint)
@@ -1685,6 +1790,67 @@ mod tests {
             "{words:?}"
         );
         assert!(!words.contains("xxxx"), "the fill stays out: {words:?}");
+    }
+
+    // -- The rename's answer shapes (issue #1595) -----------------------
+
+    /// The rename endpoint, as the toast's records name it.
+    const RENAME_ENDPOINT: &str = "/api/runs/octo/widget#7/rename";
+
+    /// The success answer names the item and the title it now carries,
+    /// the toast's ok line (issue #1595).
+    #[test]
+    fn a_renamed_answer_names_the_item_and_the_title() {
+        assert_eq!(
+            rename_answer(
+                200,
+                r#"{"ok":true,"item":"octo/widget#7","title":"Fix the widget","revision":3,"span":"s1"}"#,
+                RENAME_ENDPOINT,
+            ),
+            Ok("Renamed octo/widget#7 to “Fix the widget”.".into()),
+        );
+    }
+
+    /// The revision conflict — the API's own words, the status and the
+    /// endpoint, one structured line (issue #192's shape, issue #1595's
+    /// refusal).
+    #[test]
+    fn a_rename_conflict_carries_the_apis_words() {
+        assert_eq!(
+            rename_answer(
+                409,
+                r#"{"error":"revision_conflict","message":"the item is at revision 3; the editor asked for 2"}"#,
+                RENAME_ENDPOINT,
+            ),
+            Err(concat!(
+                "refresh failed: HTTP 409 from /api/runs/octo/widget#7/rename — ",
+                "says: the item is at revision 3; the editor asked for 2"
+            )
+            .into()),
+        );
+    }
+
+    /// A refusal whose body is not the JSON envelope at all — an unknown
+    /// body shape — condenses to the status and the endpoint; no panic,
+    /// no markup (issue #1595's unparseable-answer path).
+    #[test]
+    fn a_rename_refusal_with_an_unknown_body_stays_one_line() {
+        let words = rename_answer(
+            502,
+            "<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>",
+            RENAME_ENDPOINT,
+        )
+        .expect_err("a 502 is refused");
+        assert!(words.contains("HTTP 502"), "{words:?}");
+        assert!(words.contains(RENAME_ENDPOINT), "{words:?}");
+        assert!(
+            !words.contains('<'),
+            "no markup reaches the toast: {words:?}"
+        );
+        assert!(
+            words.len() <= spiral_core::refresh::MAX_DESCRIPTION_BYTES,
+            "{words:?}"
+        );
     }
 
     // -- The user-state client's answer shapes (issue #297) ------------

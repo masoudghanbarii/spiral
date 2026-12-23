@@ -1056,6 +1056,10 @@ reviewers = []
 # registry's mutex locks, its unit tests, the operation API handlers
 # (enqueue pre-flight, status poll, list) and the operations contract
 # test's raw-HTTP harness.
+#
+# Ratchet (#1595): panicking_calls 6284 -> 6322 for the rename module's
+# span builder, the rename endpoint's row lock and store open, its 5
+# contract tests and the rename UI tests' token assertions.
 
 
 [quality_budget]
@@ -1065,7 +1069,7 @@ limit = 68
 since = "2026-12-23T00:00:00Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6284
+limit = 6322
 since = "2026-12-23T00:00:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

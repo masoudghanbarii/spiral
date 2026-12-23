@@ -140,6 +140,11 @@ fn mac_binding(
 /// stays static and the scope stack is untouched — so the sheet's own
 /// Escape (inner scope, still claimed first) and every other screen's
 /// Escape are unaffected.
+///
+/// The rename editor (issue #1595) owns Escape and Enter while a rename
+/// draft is open, through the same state-driven gate: Escape cancels the
+/// edit, Enter submits it. Both sit ahead of the focus gate (the inline
+/// title field holds the caret) and follow the automations gate.
 pub fn keybinding_table() -> &'static Registry<KeyAction> {
     static TABLE: std::sync::OnceLock<Registry<KeyAction>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
@@ -400,6 +405,22 @@ pub fn resolve_press(
         && !sheet_open
     {
         return vec![Msg::CancelAutomationEdit];
+    }
+
+    // The rename editor's keys (issue #1595): while a rename draft is
+    // open, Escape cancels it and Enter submits it — the same state-driven
+    // gate pattern as the automations editor above, and for the same
+    // reason: the inline title text edit holds the caret, so a plain
+    // Escape or Enter there is the operator's cancel/submit, not typing.
+    // The gate sits before the focus gate (the editor's field is focused)
+    // and after the automations gate (which defers to the sheet). Every
+    // other key falls through to the normal registry resolution.
+    if state.rename_target.is_some() && !press.modifiers.is_shortcut() && !sheet_open {
+        match key {
+            egui::Key::Escape => return vec![Msg::CancelRename],
+            egui::Key::Enter => return vec![Msg::SubmitRename],
+            _ => {}
+        }
     }
 
     // The focus gate: a plain key over a focused text edit is typing

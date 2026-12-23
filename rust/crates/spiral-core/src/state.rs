@@ -342,6 +342,18 @@ pub struct ItemView {
     /// supersession token an approval must carry to satisfy the gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_token: Option<String>,
+    /// The owner-set display title (issue #1595): the `attrs.title` of
+    /// the latest `title_renamed` span. `None` when the item was never
+    /// renamed — the UI falls back to the run-derived title then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The rename revision (issue #1595): the count of `title_renamed`
+    /// spans folded so far. The optimistic-locking handle the rename
+    /// endpoint checks against `expected_revision` — a stale editor
+    /// carries an older revision and the endpoint refuses with a
+    /// conflict instead of clobbering the newer title.
+    #[serde(default)]
+    pub revision: usize,
     /// The newest `ci_completed` span's `attrs.conclusion` (issue #258):
     /// `success` or `failure` — the check failure the tracker answers
     /// with, surfaced where the item is shown instead of left buried in
@@ -1291,6 +1303,18 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 ) {
                     state = Some(ItemState::Queued);
                 }
+            }
+            "title_renamed" => {
+                // Owner-side title editing (issue #1595): a rename is a
+                // pure title update — the item's state never moves on a
+                // rename, the append-only record is display data only.
+                // The title rides the view; the revision counts the
+                // renames folded so far, the optimistic-locking handle
+                // the endpoint checks against the editor's copy.
+                if let Some(title) = attr_str(&span.attrs, crate::rename::TITLE_ATTR) {
+                    view.title = Some(title);
+                }
+                view.revision += 1;
             }
             // The merge-confidence records (issue #211): the same
             // source discipline as the review spans — a `spiral`-sourced
