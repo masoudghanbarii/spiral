@@ -58,6 +58,7 @@ impl Shell {
                                     .into(),
                                 view,
                                 elapsed: None,
+                                latest_block: None,
                             })
                             .collect();
                     }
