@@ -29,6 +29,7 @@ fn temp_home(tag: &str) -> String {
 
 fn options(token: &str, home: &str) -> Options {
     Options {
+        client_dir: String::new(),
         auth_token: token.to_string(),
         port: 0,
         bind: "127.0.0.1".to_string(),

@@ -1,322 +1,345 @@
-//! SPR-2584 spike: a GPUI window with the three-zone shell, a tabs panel, and
-//! one work-item row built from a `spiral-core` fixture (real items arrive
-//! with SPR-2591 ingest).
-//!
-//! This is deliberately a spike, not a screen: it proves the framework,
-//! the crate boundary (core stays UI-agnostic), and the token palette
-//! before Phase 1 builds the kit and gallery.
+//! The Spiral GPUI shell: title bar, Fleet / Work items / Inspector, the
+//! command palette, and a read-only background ingest of the trace store.
 
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, Context, SharedString, Window, WindowBounds,
-    WindowOptions,
+    div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton,
+    Task, Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
-use spiral_core::app::fleet;
-use spiral_core::span::ItemRef;
-use spiral_core::state::{ItemState, ItemView};
-use std::collections::BTreeSet;
+use spiral_core::state::fold_batch;
+use spiral_gpui::shell::{
+    command_palette, fleet_agents, fleet_counts, fleet_sidebar, inspector, palette_entries,
+    title_bar, work_items_panel, PaletteAction, PaletteCommand, TitleBarStatus, WorkItemRow,
+};
+use std::time::{Duration, SystemTime};
 
-mod theme;
+use spiral_store::trace::spiral_home;
 
-use theme::{
-    BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CODE_SIZE, ERROR, GOLD400, GROUND,
-    HEADING_SIZE, LABEL_SIZE, ON_GOLD, SUCCESS, SURFACE1, SURFACE2, TEXT, TEXT_MUTED, TEXT_SOFT,
-    WARNING,
+use spiral_gpui::theme::{
+    ALPHA_GOLD_FOCUS_RING, BODY_SIZE, BORDER, FONT_MONO, FONT_UI, GOLD400, GROUND, ON_GOLD, TEXT,
 };
 
 struct Shell {
-    tabs: Vec<SharedString>,
-    active: usize,
-    items: Vec<ItemView>,
+    healthy: Option<bool>,
+    last_ingest: Option<String>,
+    items: Vec<WorkItemRow>,
+    _ingest_task: Option<Task<()>>,
+    fleet_focus: FocusHandle,
+    work_focus: FocusHandle,
+    inspector_focus: FocusHandle,
+    root_focus: FocusHandle,
+    focused_once: bool,
+    palette_open: bool,
+    palette_query: String,
+    palette_selected: usize,
 }
 
 impl Shell {
-    fn new() -> Self {
-        // Fixture from core types: an `ItemView` (the shape
-        // `spiral_core::state::fold` produces) parsed through core's own
-        // `ItemRef`, and the fleet count from `spiral_core::app::fleet`. Real
-        // items arrive with SPR-2591 ingest; this spike only proves the types
-        // cross the crate boundary without the UI owning state logic.
-        let item = ItemView {
-            item: ItemRef::parse("masoudghanbarii/spiral#131").ok(),
-            state: Some(ItemState::Building),
-            last_ts: Some("2026-12-21T21:03:00Z".into()),
-            ..Default::default()
-        };
+    fn new(cx: &mut Context<Self>) -> Self {
+        // The trace store is read-only here: the engine is the only writer.
+        let task = cx.spawn(async move |this, cx| loop {
+            let read = cx
+                .background_executor()
+                .spawn(async { read_ingest() })
+                .await;
+            this.update(cx, |this, cx| {
+                match read {
+                    Some((views, last)) => {
+                        this.healthy = Some(true);
+                        this.last_ingest = last;
+                        this.items = views
+                            .into_iter()
+                            .map(|view| WorkItemRow {
+                                title: view
+                                    .item
+                                    .as_ref()
+                                    .map(|item| format!("Work item #{}", item.issue))
+                                    .unwrap_or_else(|| "Work item".into())
+                                    .into(),
+                                view,
+                                elapsed: None,
+                            })
+                            .collect();
+                    }
+                    None => this.healthy = Some(false),
+                }
+                cx.notify();
+            })
+            .ok();
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+        });
         Self {
-            tabs: vec!["New agent conversation".into(), "Settings".into()],
-            active: 0,
-            items: vec![item],
+            healthy: None,
+            last_ingest: None,
+            items: Vec::new(),
+            _ingest_task: Some(task),
+            fleet_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            work_focus: cx.focus_handle().tab_stop(true).tab_index(1),
+            inspector_focus: cx.focus_handle().tab_stop(true).tab_index(2),
+            root_focus: cx.focus_handle(),
+            focused_once: false,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selected: 0,
         }
-    }
-
-    fn title_bar(&self) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_4()
-            .h(px(44.0))
-            .px(px(16.0))
-            .bg(rgb(SURFACE1))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .child(div().size(px(12.0)).rounded_full().bg(rgb(ERROR)))
-                    .child(div().size(px(12.0)).rounded_full().bg(rgb(WARNING)))
-                    .child(div().size(px(12.0)).rounded_full().bg(rgb(SUCCESS))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_5()
-                    .text_size(px(CODE_SIZE))
-                    .text_color(rgb(TEXT_SOFT))
-                    .child(div().text_color(rgb(TEXT)).child("Spiral"))
-                    .child("File")
-                    .child("Edit")
-                    .child("View")
-                    .child("Tab")
-                    .child("Blocks")
-                    .child("AI")
-                    .child("Drive")
-                    .child("Window")
-                    .child("Help"),
-            )
-            .child(
-                div()
-                    .ml_auto()
-                    .mr_auto()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(340.0))
-                    .h(px(28.0))
-                    .rounded_md()
-                    .bg(rgb(SURFACE2))
-                    .text_size(px(LABEL_SIZE))
-                    .text_color(rgb(TEXT_MUTED))
-                    .child("Search sessions, agents, files…"),
-            )
-            .child(
-                div()
-                    .text_size(px(LABEL_SIZE))
-                    .text_color(rgb(SUCCESS))
-                    .child("● stream healthy"),
-            )
-    }
-
-    fn tabs_panel(&self) -> impl IntoElement {
-        let repo = fleet(&self.items, &BTreeSet::new())
-            .first()
-            .map(|r| r.repo.clone())
-            .unwrap_or_else(|| "no repo".into());
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .w(px(240.0))
-            .h_full()
-            .p(px(12.0))
-            .bg(rgb(SURFACE1))
-            .child(
-                div()
-                    .text_size(px(LABEL_SIZE))
-                    .text_color(rgb(TEXT_MUTED))
-                    .child("Search tabs… ＋"),
-            );
-
-        for (i, tab) in self.tabs.iter().enumerate() {
-            let active = i == self.active;
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p(px(10.0))
-                .rounded_md()
-                .bg(rgb(if active { SURFACE2 } else { SURFACE1 }));
-            if active {
-                // Selection uses a neutral edge; the view's single gold element is
-                // the live building glyph below.
-                card = card.border_l(px(3.0)).border_color(rgb(BORDER_STRONG));
-            }
-            card = card.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .text_size(px(CODE_SIZE))
-                    .text_color(rgb(TEXT))
-                    .child(format!("● {tab}"))
-                    .child(
-                        div()
-                            .text_size(px(CAPTION_SIZE))
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(format!("⌘{}", i + 1)),
-                    ),
-            );
-            if active {
-                card = card.child(
-                    div()
-                        .text_size(px(CAPTION_SIZE))
-                        .text_color(rgb(TEXT_MUTED))
-                        .child(format!("⎇ {repo}")),
-                );
-            }
-            panel = panel.child(card);
-        }
-        panel
-    }
-
-    fn work_item_row(&self) -> impl IntoElement {
-        let Some(view) = self.items.first() else {
-            return div().child("No work items");
-        };
-        let issue = view
-            .item
-            .as_ref()
-            .map(|i| format!("{}/{}#{}", i.owner, i.repo, i.issue))
-            .unwrap_or_else(|| "—".into());
-        let (glyph, label) = match view.state {
-            Some(ItemState::Queued) => ("○", "queued"),
-            Some(ItemState::Building) => ("●", "building"),
-            Some(ItemState::Verifying) => ("●", "verifying"),
-            Some(ItemState::ReviewPending) => ("○", "review pending"),
-            Some(ItemState::Merged) => ("✓", "merged"),
-            Some(ItemState::Released) => ("✓", "released"),
-            Some(ItemState::Parked) => ("⚡", "parked"),
-            Some(ItemState::Failed) => ("⚡", "failed"),
-            _ => ("○", "seen"),
-        };
-        // Status is glyph + label; only the building glyph is gold.
-        let glyph_color = if matches!(view.state, Some(ItemState::Building)) {
-            GOLD400
-        } else if matches!(view.state, Some(ItemState::Merged | ItemState::Released)) {
-            SUCCESS
-        } else {
-            TEXT_MUTED
-        };
-        let title = view
-            .item
-            .as_ref()
-            .map(|i| format!("Work item {}", i.issue))
-            .unwrap_or_else(|| "Work item".into());
-
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .h(px(32.0))
-            .px(px(14.0))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .rounded_md()
-            .child(
-                div()
-                    .w(px(16.0))
-                    .text_size(px(BODY_SIZE))
-                    .text_color(rgb(glyph_color))
-                    .child(glyph),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .child(div().text_size(px(CODE_SIZE)).child(title))
-                    .child(
-                        div()
-                            .text_size(px(CAPTION_SIZE))
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(issue),
-                    ),
-            )
-            .child(
-                div()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .text_size(px(CAPTION_SIZE))
-                    .text_color(rgb(TEXT_SOFT))
-                    .child(label),
-            )
-    }
-
-    fn work_items(&self) -> impl IntoElement {
-        let agents = fleet(&self.items, &BTreeSet::new()).len();
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px(px(18.0))
-                    .py(px(14.0))
-                    .child(
-                        div()
-                            .text_size(px(HEADING_SIZE))
-                            .text_color(rgb(TEXT))
-                            .child("Work items"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(CAPTION_SIZE))
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(format!("{agents} repo · 1 item")),
-                    ),
-            )
-            .child(div().h(px(1.0)).bg(rgb(BORDER)))
-            .child(
-                div()
-                    .p(px(14.0))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(self.work_item_row()),
-            )
     }
 }
 
+fn palette_actions(query: &str, has_inspector: bool) -> Vec<PaletteAction> {
+    let needle = query.to_lowercase();
+    palette_entries(has_inspector)
+        .into_iter()
+        .filter(|(label, _, _)| label.to_lowercase().contains(&needle))
+        .map(|(_, _, action)| action)
+        .collect()
+}
+
+/// One read-only snapshot of the trace store, folded into item views.
+/// The reader creates nothing; a missing store is offline, not an empty
+/// healthy stream. The newest span timestamp is the last ingest time.
+fn read_ingest_from(
+    home: std::path::PathBuf,
+) -> Option<(Vec<spiral_core::state::ItemView>, Option<String>)> {
+    if !home.join("traces").is_dir() {
+        return None;
+    }
+    let reader = spiral_store::trace::TraceStoreReader::open(home);
+    let batch = reader.read_all_items().ok()?;
+    let (spans, _) = batch.into_spans();
+    let views: Vec<_> = fold_batch(&spans).into_values().collect();
+    let last = views
+        .iter()
+        .filter_map(|view| view.last_ts.clone())
+        .max_by_key(|ts| spiral_core::span::ts_key(ts));
+    Some((views, last))
+}
+
+fn read_ingest() -> Option<(Vec<spiral_core::state::ItemView>, Option<String>)> {
+    read_ingest_from(spiral_home())
+}
+
+/// Age in seconds of an RFC 3339 UTC timestamp, including fractional
+/// seconds and numeric offsets.
+fn ingest_age_secs(ts: &str, now: SystemTime) -> Option<u64> {
+    let stamp = spiral_core::scorecard::rfc3339_utc_to_epoch(ts)?;
+    let now = now.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs() as f64;
+    Some((now - stamp).max(0.0) as u64)
+}
+
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focused_once {
+            window.focus(&self.root_focus, cx);
+            self.focused_once = true;
+        }
+        let agents = fleet_agents(&self.items);
+        let (building, verifying, queued) = fleet_counts(&self.items);
+        let fleet_focused = self.fleet_focus.is_focused(window);
+        let work_focused = self.work_focus.is_focused(window);
+        let inspector_focused = self.inspector_focus.is_focused(window);
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
             .text_color(rgb(TEXT))
-            .child(self.title_bar())
+            .track_focus(&self.root_focus)
+            .child(title_bar(self.healthy.map(|healthy| {
+                TitleBarStatus::Stream {
+                    healthy,
+                    last_ingest: self
+                        .last_ingest
+                        .as_deref()
+                        .and_then(|ts| ingest_age_secs(ts, SystemTime::now())),
+                }
+            })))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
-                    .child(self.tabs_panel())
-                    .child(div().w(px(1.0)).h_full().bg(rgb(BORDER)))
-                    .child(self.work_items()),
+                    .min_h(px(0.0))
+                    .child(
+                        div()
+                            .relative()
+                            .h_full()
+                            .track_focus(&self.fleet_focus)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    window.focus(&this.fleet_focus, cx)
+                                }),
+                            )
+                            .child(fleet_sidebar(
+                                &agents,
+                                0,
+                                building,
+                                verifying,
+                                queued,
+                                self.healthy,
+                                self.last_ingest
+                                    .as_deref()
+                                    .and_then(|ts| ingest_age_secs(ts, SystemTime::now())),
+                            ))
+                            .when(fleet_focused, |zone| zone.child(focus_ring())),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h_full()
+                            .track_focus(&self.work_focus)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    window.focus(&this.work_focus, cx)
+                                }),
+                            )
+                            .child(work_items_panel(&self.items, 0))
+                            .when(work_focused, |zone| zone.child(focus_ring())),
+                    )
+                    .when_some(self.items.first(), |body, row| {
+                        body.child(
+                            div()
+                                .relative()
+                                .h_full()
+                                .track_focus(&self.inspector_focus)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        window.focus(&this.inspector_focus, cx)
+                                    }),
+                                )
+                                .child(inspector(row))
+                                .when(inspector_focused, |zone| zone.child(focus_ring())),
+                        )
+                    }),
             )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                if this.palette_open {
+                    match key {
+                        "escape" => this.palette_open = false,
+                        "up" => this.palette_selected = this.palette_selected.saturating_sub(1),
+                        "down" => {
+                            this.palette_selected = (this.palette_selected + 1).min(
+                                palette_actions(&this.palette_query, !this.items.is_empty())
+                                    .len()
+                                    .saturating_sub(1),
+                            )
+                        }
+                        "enter" => {
+                            let action =
+                                palette_actions(&this.palette_query, !this.items.is_empty())
+                                    .get(this.palette_selected)
+                                    .copied();
+                            match action {
+                                Some(PaletteAction::Fleet) => {
+                                    window.focus(&this.fleet_focus, cx);
+                                    this.palette_open = false;
+                                }
+                                Some(PaletteAction::Work) => {
+                                    window.focus(&this.work_focus, cx);
+                                    this.palette_open = false;
+                                }
+                                Some(PaletteAction::Inspector) => {
+                                    window.focus(&this.inspector_focus, cx);
+                                    this.palette_open = false;
+                                }
+                                Some(PaletteAction::Close) => this.palette_open = false,
+                                None => {}
+                            }
+                        }
+                        "backspace" => {
+                            this.palette_query.pop();
+                            this.palette_selected = 0;
+                        }
+                        "p" if event.keystroke.modifiers.platform
+                            && !event.keystroke.modifiers.shift
+                            && !event.keystroke.modifiers.alt
+                            && !event.keystroke.modifiers.control =>
+                        {
+                            this.palette_open = false
+                        }
+                        _ => {
+                            if event.keystroke.modifiers.platform {
+                                return;
+                            }
+                            if let Some(text) = &event.keystroke.key_char {
+                                if key != "space" {
+                                    this.palette_query.push_str(text);
+                                } else {
+                                    this.palette_query.push(' ');
+                                }
+                                this.palette_selected = 0;
+                            }
+                        }
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if !event.keystroke.modifiers.platform {
+                    return;
+                }
+                if key == "p"
+                    && !event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.control
+                {
+                    this.palette_open = true;
+                    this.palette_query.clear();
+                    this.palette_selected = 0;
+                    window.focus(&this.root_focus, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                let handle = match key {
+                    "1" => &this.fleet_focus,
+                    "2" => &this.work_focus,
+                    // No Inspector node exists while no item is selected.
+                    "3" if !this.items.is_empty() => &this.inspector_focus,
+                    _ => return,
+                };
+                window.focus(handle, cx);
+                cx.stop_propagation();
+            }))
+            .when(self.palette_open, |root| {
+                let commands: Vec<PaletteCommand> = palette_entries(!self.items.is_empty())
+                    .into_iter()
+                    .map(|(label, shortcut, _)| PaletteCommand {
+                        label: label.into(),
+                        shortcut: shortcut.into(),
+                    })
+                    .collect();
+                root.child(command_palette(
+                    &self.palette_query,
+                    self.palette_selected,
+                    &commands,
+                ))
+            })
     }
 }
 
+fn focus_ring() -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .border_3()
+        .border_color(rgb(GOLD400).opacity(ALPHA_GOLD_FOCUS_RING))
+}
+
 fn main() {
-    application().run(|cx: &mut App| {
+    // Read the working tree before the window opens: the bar shows this
+    // repository's real counts, and the UI thread never runs git.
+    application().run(move |cx: &mut App| {
+        spiral_gpui::fonts::load(cx);
         gpui_component::init(cx);
         {
             let t = gpui_component::Theme::global_mut(cx);
-            t.font_family = theme::FONT_UI.into();
-            t.mono_font_family = theme::FONT_MONO.into();
-            t.font_size = px(theme::BODY_SIZE);
+            t.font_family = FONT_UI.into();
+            t.mono_font_family = FONT_MONO.into();
+            t.font_size = px(BODY_SIZE);
             t.colors.background = rgb(GROUND).into();
             t.colors.foreground = rgb(TEXT).into();
             t.colors.border = rgb(BORDER).into();
@@ -329,9 +352,64 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Shell::new()),
+            |_, cx| cx.new(Shell::new),
         )
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_ingest_from;
+    use spiral_core::span::{span_id, ItemRef, Span, Stage};
+    use spiral_store::trace::TraceStore;
+
+    #[test]
+    fn ingest_reads_the_store_and_folds_an_item() {
+        let dir = std::env::temp_dir().join(format!("spiral-ingest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = TraceStore::open(&dir);
+        assert!(store.is_ok(), "store opens: {store:?}");
+        let Ok(store) = store else { return };
+        let item = ItemRef::parse("masoudghanbarii/spiral#1");
+        assert!(item.is_ok(), "item parses: {item:?}");
+        let Ok(item) = item else { return };
+        let span = Span::new(
+            span_id("test", "ingest"),
+            "2026-12-23T00:00:00Z".to_string(),
+            Some(item),
+            Some(1),
+            Stage::Run,
+            "run_started".to_string(),
+            "spiral".to_string(),
+            "1e2f3a4b5c6d".to_string(),
+            Default::default(),
+        );
+        assert!(store.append(&span).is_ok(), "span appends");
+        let read = read_ingest_from(dir.clone());
+        assert!(read.is_some(), "ingest reads");
+        let Some((views, _)) = read else { return };
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].item.as_ref().map(|item| item.issue), Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_store_is_offline_not_empty_healthy() {
+        let dir =
+            std::env::temp_dir().join(format!("spiral-ingest-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(read_ingest_from(dir).is_none());
+    }
+
+    #[test]
+    fn ingest_age_reads_rfc3339_utc() {
+        let now = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(20);
+        assert_eq!(
+            super::ingest_age_secs("1970-01-01T00:00:10Z", now),
+            Some(10)
+        );
+        assert_eq!(super::ingest_age_secs("not a timestamp", now), None);
+    }
 }

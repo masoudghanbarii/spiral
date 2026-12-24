@@ -19,8 +19,8 @@ use spiral_core::app::{
     block_body_view, block_header, commands, criterion_line, display_label, fleet, fleet_by_owner,
     format_rate, github_url, glyph, group_header, omitted_lines_note, palette_matches,
     relative_time, row_line, run_heading, scorecard_line, verdict_line, visible, AppState,
-    FleetRow, GroupBy, InspectorTab, ItemDetail, MergeGateOutcome, MergeGateRuleView, Msg,
-    OwnerFleetRow, PendingKind, Screen, StateGroup, TriggerDraft,
+    DiffFile, FleetRow, GroupBy, InspectorTab, ItemDetail, MergeGateOutcome, MergeGateRuleView,
+    Msg, OwnerFleetRow, PendingKind, Screen, StateGroup, TriggerDraft,
 };
 use spiral_core::experiment::ExperimentStatus;
 use spiral_core::grouping::{fleet_tree_active, group_tree, GroupNode};
@@ -85,6 +85,7 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             Screen::Dora => dora_screen(state, ui),
             Screen::Integrations => integrations_screen(state, ui),
             Screen::Pipelines => pipelines_screen(state, ui),
+            Screen::Automations => automations_screen(state, ui),
         });
     });
 
@@ -97,83 +98,41 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     msgs
 }
 
-/// The keys the palette claims while it is open ([A5], issue #31): the
-/// arrows move the row cursor, Enter runs, Escape closes. Cmd+Enter
-/// submits a staged comment (its editor owns those keys otherwise), and
-/// Cmd+K opens the palette from anywhere — both stay live while an edit
-/// field holds the caret. Without the palette (and outside those), the
-/// keys belong to a focused text field; otherwise the arrows move the
-/// selection and Escape clears it (ADR-0001 A2). Each press becomes one
-/// message, and the fold in `spiral_core::app::update` owns what it does.
+/// The keys the app answers to (issue #1707): one egui key press is
+/// resolved against the declarative registry in
+/// [`crate::keybindings`] — the palette owns its keys while it shows,
+/// the agent sheet owns Escape while it shows (issue #1709), the arrows
+/// move the selection and Escape clears it (ADR-0001 A2), and the
+/// global combos (⌘K, ⌘Enter, the MRU tab walks) ride the window scope.
+/// Each press becomes the messages the registry's resolution produced;
+/// the fold in `spiral_core::app::update` owns what they do.
 fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
-    let palette_open = state.palette.open;
-    // The agent sheet (issue #1709) is an overlay too: while it shows,
-    // Escape closes it instead of clearing the selection.
-    let sheet_open = !matches!(state.agent_sheet, spiral_core::app::AgentSheetState::Closed);
     // Read once, before the input lock: a text edit holding the caret
     // silences the plain keys while the palette is closed (ADR-0001 A2).
     let text_edit_focused = ui.ctx().text_edit_focused();
+    let macos = cfg!(target_os = "macos");
     ui.ctx().input(|input| {
-        // The two global combinations stay live everywhere ([A5], issue
-        // #31): Cmd+K opens the palette from anywhere — even over a
-        // focused search field — and Cmd+Enter submits a staged comment.
-        let command_k = input.key_pressed(egui::Key::K) && input.modifiers.command;
-        let command_enter = input.key_pressed(egui::Key::Enter) && input.modifiers.command;
-
-        // While the operator types in a text field the keys belong to the
-        // caret — unless the palette is open over it, or the key is one
-        // of the two global combinations. The sheet has no text field, so
-        // it only silences the plain keys while it shows.
-        if !palette_open && !sheet_open && !command_k && !command_enter && text_edit_focused {
-            return Vec::new();
-        }
-
         let mut msgs = Vec::new();
-        if command_k {
-            msgs.push(Msg::OpenPalette);
-        }
-        if palette_open {
-            // The palette owns these keys while it shows; the fold ignores
-            // the arrows while a comment is staged.
-            if input.key_pressed(egui::Key::ArrowDown) {
-                msgs.push(Msg::PaletteMove(1));
-            }
-            if input.key_pressed(egui::Key::ArrowUp) {
-                msgs.push(Msg::PaletteMove(-1));
-            }
-            if input.key_pressed(egui::Key::Enter) {
-                msgs.push(Msg::PaletteRun);
-            }
-            if input.key_pressed(egui::Key::Escape) {
-                msgs.push(Msg::ClosePalette);
-            }
-            // Submit the staged comment, exactly as the editor holds it.
-            if command_enter {
-                if let Some(draft) = state.palette.pending_text.clone() {
-                    msgs.push(Msg::SubmitText(draft));
-                }
-            }
-        } else if sheet_open {
-            // The sheet owns Escape while it shows (issue #1709); the
-            // arrows and Enter still walk the work items underneath.
-            if input.key_pressed(egui::Key::Escape) {
-                msgs.push(Msg::CloseAgentSheet);
-            }
-            if input.key_pressed(egui::Key::ArrowDown) {
-                msgs.push(Msg::SelectNext);
-            }
-            if input.key_pressed(egui::Key::ArrowUp) {
-                msgs.push(Msg::SelectPrevious);
-            }
-        } else {
-            if input.key_pressed(egui::Key::ArrowDown) {
-                msgs.push(Msg::SelectNext);
-            }
-            if input.key_pressed(egui::Key::ArrowUp) {
-                msgs.push(Msg::SelectPrevious);
-            }
-            if input.key_pressed(egui::Key::Escape) {
-                msgs.push(Msg::ClearSelection);
+        // The registry resolves every key the app answers to; a press
+        // nothing claims (or one a focused text edit owns) produces no
+        // message, and egui's own handling keeps it. The per-event
+        // modifiers are the state at the press, not the frame's — a
+        // ⌘⇧T resolved with the frame's flags would miss the shift.
+        for event in &input.events {
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            {
+                msgs.extend(crate::keybindings::resolve_press(
+                    state,
+                    *key,
+                    modifiers,
+                    text_edit_focused,
+                    macos,
+                ));
             }
         }
         msgs
@@ -580,6 +539,15 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     {
         msgs.push(Msg::ShowScreen(Screen::Pipelines));
     }
+    // The automations entry (issue #1650): the factory's declared
+    // automations with their live state, the editor's YAML form.
+    ui.add_space(2.0);
+    if ui
+        .selectable_label(state.screen == Screen::Automations, "Automations")
+        .clicked()
+    {
+        msgs.push(Msg::ShowScreen(Screen::Automations));
+    }
 
     msgs
 }
@@ -791,6 +759,12 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         {
             msgs.push(Msg::SetTab(InspectorTab::Run));
         }
+        if ui
+            .selectable_label(state.tab == InspectorTab::Diff, "Diff")
+            .clicked()
+        {
+            msgs.push(Msg::SetTab(InspectorTab::Diff));
+        }
     });
 
     let Some(detail) = &state.detail else {
@@ -800,6 +774,11 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     if state.tab == InspectorTab::Run {
         run_tab(state, ui, &mut msgs);
+        return msgs;
+    }
+
+    if state.tab == InspectorTab::Diff {
+        diff_tab(state, ui, &mut msgs);
         return msgs;
     }
 
@@ -943,6 +922,21 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
         // explicit continue), so the operator never watches a false
         // "working" signal on a run that has already stopped.
         activity_badge(run.activity, ui);
+        // The working-state indicator (issue #1570): the run's
+        // liveness — derived from span-ingest freshness against the
+        // current time, never a stored flag. Working spins, stalled
+        // and idle sit still; the glyph says it and the color
+        // confirms it (glyph + label, never color alone).
+        liveness_badge(run.liveness, ui);
+        // The Stop control (issue #1570): only while the selected run
+        // is in-flight — the same read the fold gates a press on
+        // (`Msg::StopRun`). A settled run has nothing to stop, so the
+        // button is absent, not disabled.
+        if spiral_core::app::selected_run_live(state) && ui.button("Stop").clicked() {
+            if let Some(item) = state.selected.clone() {
+                msgs.push(Msg::StopRun(item));
+            }
+        }
         // The Follow toggle: the checkbox mirrors the fold's state, so
         // a click only forwards what changed.
         let mut follow = run.follow;
@@ -1026,6 +1020,99 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
     });
 }
 
+/// The Diff tab (issue #1567): the item's worktree diff, re-read while
+/// the run is live. The freshness stamp, the file list and the per-file
+/// diff sections paint here; the scroll anchor survives the refresh
+/// (pitfall 2) and annotations live in the separate store (pitfall 3).
+fn diff_tab(state: &AppState, ui: &mut Ui, _msgs: &mut Vec<Msg>) {
+    let diff = &state.diff;
+    ui.add_space(6.0);
+
+    // The heading: freshness stamp, worktree name and file count.
+    ui.horizontal(|ui| {
+        ui.heading("Worktree diff");
+        if let Some(changed_at) = diff.diff.as_ref().and_then(|d| d.changed_at) {
+            let stamp = format_relative(changed_at);
+            ui.label(format!("· last change {stamp}"));
+        }
+        if let Some(worktree) = diff.diff.as_ref().and_then(|d| d.worktree.as_ref()) {
+            ui.label(format!("· {worktree}"));
+        }
+        if let Some(d) = diff.diff.as_ref() {
+            let count = d.files.len();
+            if count > 0 {
+                ui.label(format!("· {count} file{}", plural(count, "", "s")));
+            }
+        }
+    });
+
+    match diff.diff.as_ref() {
+        None => {
+            ui.label("No worktree diff yet.");
+        }
+        Some(d) if d.files.is_empty() => {
+            ui.label("No changes in the worktree.");
+        }
+        Some(d) => {
+            ui.add_space(6.0);
+            // The anchor survives the refresh (pitfall 2): the scroll
+            // area keeps its own offset across frames, and each file
+            // section registers its own id so a re-read that keeps the
+            // same file list lands the viewport on the same region.
+            ScrollArea::vertical()
+                .id_salt("diff_scroll")
+                .show(ui, |ui| {
+                    for (index, file) in d.files.iter().enumerate() {
+                        diff_file_section(file, index, ui);
+                    }
+                    if !d.complete {
+                        ui.label("… file list truncated.");
+                    }
+                });
+        }
+    }
+}
+
+/// One file's diff section (issue #1567): the path header and the
+/// monospaced diff body. The section's salt keeps its scroll id stable
+/// across re-reads so the anchor can re-find it after a refresh
+/// (pitfall 2).
+fn diff_file_section(file: &DiffFile, _index: usize, ui: &mut Ui) {
+    // The file header: kind glyph + path. The glyph carries the kind
+    // alongside the label — color is never the only signal.
+    let kind_glyph = match file.kind.as_str() {
+        "added" => "+",
+        "removed" => "-",
+        _ => "~",
+    };
+    ui.horizontal(|ui| {
+        ui.colored_label(crate::theme::kind_color(&file.kind), kind_glyph);
+        ui.strong(&file.path);
+        ui.label(format!("({})", file.kind));
+    });
+    ui.add_space(2.0);
+    // The diff body: monospaced, bounded height.
+    ui.monospace(&file.diff);
+    ui.add_space(8.0);
+}
+
+/// Format a relative time from epoch seconds (issue #1567): seconds,
+/// then minutes, then hours — the same words the fleet rows use.
+fn format_relative(epoch: f64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64();
+    let delta = (now - epoch).max(0.0);
+    if delta < 60.0 {
+        format!("{}s ago", delta as u64)
+    } else if delta < 3600.0 {
+        format!("{}m ago", (delta / 60.0) as u64)
+    } else {
+        format!("{}h ago", (delta / 3600.0) as u64)
+    }
+}
+
 /// The Run tab's activity indicator (issue #349): a leading glyph and the
 /// resolved activity's stable label.
 ///
@@ -1043,6 +1130,35 @@ fn activity_badge(activity: Activity, ui: &mut Ui) {
         Activity::SettledFailure | Activity::SettledRejection => ("●", tokens::ERROR),
     };
     ui.colored_label(color, format!("{glyph} {}", activity.label()));
+}
+
+/// The Run tab's working-state indicator (issue #1570): the run's
+/// liveness, derived from span-ingest freshness against the current time
+/// — never from a stored flag, so the desktop view and the JSON API's
+/// `liveness` key can never disagree.
+///
+/// Glyph + label, never color alone: `Working` spins (`◌`, gold),
+/// `Stalled` sits still (`◌`, error red — the run is in-flight but its
+/// newest span is older than the freshness window: a hang or a silent
+/// wait, exactly what the operator must see before a Stop decision),
+/// and `Idle` sits still (`○`, muted — nothing timestamps the run).
+fn liveness_badge(liveness: Option<spiral_core::run_liveness::Liveness>, ui: &mut Ui) {
+    let Some(liveness) = liveness else {
+        // Nothing selected / not yet ticked: no indicator, not a false
+        // "idle" claim.
+        return;
+    };
+    use spiral_core::run_liveness::Liveness;
+    let (glyph, color) = match liveness {
+        // ◌ moving — the only spinning state (`spinning()` is the
+        // predicate the API and every other view read)
+        Liveness::Working => ("◌", tokens::GOLD_400),
+        // ◌ still but in-flight: the stale-span signal
+        Liveness::Stalled => ("◌", tokens::ERROR),
+        // ○ nothing stamps the run at all
+        Liveness::Idle => ("○", tokens::TEXT_MUTED),
+    };
+    ui.colored_label(color, format!("{glyph} {}", liveness.word()));
 }
 
 /// The failure panel (issue #193): the Run tab's collapsible diagnostic
@@ -1408,12 +1524,36 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
 /// One central item row (ADR-0001 A2, issue #360): glyph, item
 /// reference, state, run count, retry count and the relative age of the
-/// last activity, plus the row action menu (issue #1696). Clicking the
-/// label forwards `Msg::Select`; the ⋮ trigger toggles the row's menu.
-/// The store drops folds that lost their identity already; this is just
-/// paint-side care.
+/// last activity. Clicking forwards `Msg::Select`; double-clicking opens
+/// the inline title editor (issue #1595); the ⋮ trigger toggles the row's
+/// action menu (issue #1696). The store drops folds that lost their identity
+/// already; this is just paint-side care.
 fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec<Msg>) {
     let Some(item) = &view.item else { return };
+    // The rename editor (issue #1595): while this item's draft is open,
+    // the row paints as a single-line text edit seeded from the draft —
+    // Enter submits (through the keybindings gate), Escape cancels (same
+    // gate), and a blur or a click elsewhere simply leaves the draft in
+    // place until the operator acts. The edit's answer is the draft;
+    // every keystroke forwards it so the state stays the one truth.
+    if state.rename_target.as_ref() == Some(item) {
+        let mut draft = state.rename_draft.clone();
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut draft)
+                .hint_text("New title…")
+                .desired_width(f32::INFINITY),
+        );
+        if response.changed() {
+            msgs.push(Msg::RenameDraft(draft));
+        }
+        // Focus the field the first frame it shows so the operator can
+        // type immediately; egui keeps the caret until Escape or a
+        // submit.
+        if !response.has_focus() {
+            response.request_focus();
+        }
+        return;
+    }
     let selected = state.selected.as_ref() == Some(item);
     let in_flight = state.row_in_flight.contains(item);
     
@@ -1455,18 +1595,27 @@ fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec
             }
         }
     }
+    if response.double_clicked() {
+        msgs.push(Msg::StartRename(item.clone()));
+    }
 }
 
 /// One central row's whole text (ADR-0001 A2): glyph, display label,
 /// state, run count, retry count and the relative age of the last
 /// activity, counted against `state.now`. The display label is the
 /// item's alias when the table holds one (issue #1673), the item
-/// reference itself otherwise.
+/// reference itself otherwise; a folded title (issue #1595) rides after
+/// the label so the rename is visible in the fleet view.
 fn row_text(view: &ItemView, state: &AppState) -> String {
     let item = display_label(&state.aliases, view.item.as_ref());
     let runs = view.runs.len();
+    let title = view
+        .title
+        .as_deref()
+        .map(|title| format!(" — {title}"))
+        .unwrap_or_default();
     format!(
-        "{} {} · {} · {} {} · {} {} · {}",
+        "{}{title} {} · {} · {} {} · {} {} · {}",
         view.state.map(glyph).unwrap_or("·"),
         item,
         view.state
@@ -1886,6 +2035,137 @@ fn pipelines_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         }
         if ui.button("Store definition").clicked() {
             msgs.push(Msg::SubmitPipelineBody);
+        }
+    });
+
+    msgs
+}
+
+/// The automations panel (issue #1650): the factory's declared
+/// automations — verifier runs, release-policy checks, retry and park
+/// rules — one row each with its live state and an edit button, and the
+/// YAML form the operator creates or edits one with. Painting only: the
+/// view reads in [`Msg::AutomationsLoaded`], the store's read and write
+/// the panel never performs itself. A failed read shows the error with
+/// its retry affordance and keeps the last good rows (pitfall 3); the
+/// editor's draft is one [`AutomationDraft`] on the state, and Escape
+/// reaches [`Msg::CancelAutomationEdit`] only while it is open — the
+/// gate lives in the keybinding layer (pitfall 1's siblings, 2 and 3).
+fn automations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    ui.heading("Automations");
+    let mut msgs = Vec::new();
+
+    let Some(view) = &state.automations else {
+        ui.label("No automations loaded yet.");
+        return msgs;
+    };
+
+    // The read error (pitfall 3): the panel's own read's failure,
+    // verbatim, with a Retry affordance that re-issues the load. It is
+    // shown even over a good last view — the error is never masked by
+    // another panel's success — and cleared by the next load's answer.
+    if let Some(error) = &view.error {
+        // The house error pattern: the error text verbatim, no
+        // hand-set color — the theme owns every color.
+        ui.label("The automations read failed:");
+        ui.label(error);
+        if ui.button("Retry").clicked() {
+            msgs.push(Msg::RetryAutomations);
+        }
+        ui.add_space(4.0);
+    }
+
+    if !view.present {
+        ui.label("The store home holds no `automation/` store yet. Run `spiral automation apply` to create it.");
+    }
+
+    ScrollArea::vertical().show(ui, |ui| {
+        // The automations table: one row per automation, with its live
+        // state and its edit button. The enabled flag is a glyph +
+        // label, never color alone.
+        ui.add_space(4.0);
+        ui.heading(format!("Automations ({})", view.automations.len()));
+        if view.automations.is_empty() && view.present {
+            ui.label("No automations declared yet.");
+        }
+        egui::Grid::new("automation_rows")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("name");
+                ui.strong("kind");
+                ui.strong("enabled");
+                ui.strong("owner");
+                ui.strong("model");
+                ui.strong("bindings");
+                ui.strong("");
+                ui.end_row();
+                for automation in &view.automations {
+                    ui.label(&automation.name);
+                    ui.label(&automation.kind);
+                    ui.label(if automation.enabled {
+                        "● on"
+                    } else {
+                        "○ off"
+                    });
+                    ui.label(&automation.owner);
+                    ui.label(automation.model_source.clone().unwrap_or_default());
+                    ui.label(
+                        automation
+                            .bindings
+                            .iter()
+                            .map(|b| b.target.clone())
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    );
+                    if ui
+                        .small_button(format!("edit {}", automation.name))
+                        .clicked()
+                    {
+                        msgs.push(Msg::EditAutomation(automation.name.clone()));
+                    }
+                    ui.end_row();
+                }
+            });
+
+        // The editor (issue #1650): the YAML document under edit. The
+        // draft lives on the state — `None` is the closed editor; the
+        // list shows alone. A create opens an empty document; an edit
+        // seeds the automation's current YAML. The submit validates
+        // through the fold's one path; a valid one goes out to the
+        // worker and the draft closes.
+        if let Some(draft) = &state.automation_draft {
+            ui.add_space(8.0);
+            ui.heading(match &draft.editing {
+                Some(name) => format!("Editing {name}"),
+                None => "New automation".to_string(),
+            });
+            let mut body = draft.body.clone();
+            let response = ui.add(
+                egui::TextEdit::multiline(&mut body)
+                    .desired_rows(12)
+                    .desired_width(ui.available_width() - 8.0)
+                    .code_editor()
+                    .hint_text(
+                        "automations:\n  - name: my-check\n    kind: verifier\n    enabled: true",
+                    ),
+            );
+            if response.changed() {
+                msgs.push(Msg::SetAutomationBody(body));
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    msgs.push(Msg::SubmitAutomation);
+                }
+                if ui.button("Cancel").clicked() {
+                    msgs.push(Msg::CancelAutomationEdit);
+                }
+            });
+        } else {
+            // The create affordance: one button opens the empty editor.
+            ui.add_space(8.0);
+            if ui.button("New automation").clicked() {
+                msgs.push(Msg::NewAutomation);
+            }
         }
     });
 

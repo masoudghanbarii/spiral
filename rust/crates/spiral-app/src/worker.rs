@@ -26,9 +26,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 use spiral_core::app::{
-    detail, factory_view, Effect, FailureSlice, ItemDetail, MergeGateOutcome, MergeGateRuleView,
-    MergeGateView, Msg, PipelinesView, ReactorHealth, RunTail, StreamHealth, TriggersCounts,
-    TriggersView, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
+    detail, factory_view, AutomationsView, DiffFile, Effect, FailureSlice, ItemDetail,
+    MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PipelinesView, ReactorHealth, RunTail,
+    StreamHealth, TriggersCounts, TriggersView, WorktreeDiff, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
 };
 use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::running::RunningSnapshot;
@@ -182,6 +182,24 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             Effect::DeletePipeline(name) => {
                 let _ = out.send(Msg::PipelinesWritten(delete_pipeline(&home, &name)));
             }
+            // The automations panel (issue #1650): the read answers the
+            // panel's view — the declared automations with their live
+            // state — and the store write performs the plan the CLI's
+            // apply would, through the store's own plan/apply path. The
+            // read carries the supersession token (pitfall 1's home: a
+            // stale answer never overwrites a newer one).
+            Effect::LoadAutomations(token) => {
+                let _ = out.send(Msg::AutomationsLoaded(
+                    spiral_core::supersession::Request::new(token, read_automations(&home)),
+                ));
+            }
+            Effect::StoreAutomation(editing, body) => {
+                let _ = out.send(Msg::AutomationsWritten(store_automation(
+                    &home,
+                    editing.as_deref(),
+                    &body,
+                )));
+            }
             Effect::TailRunLog {
                 token,
                 item,
@@ -191,6 +209,15 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                 let _ = out.send(Msg::RunTailLoaded(spiral_core::supersession::Request::new(
                     token,
                     tail_run_log(&home, &item, run, offset),
+                )));
+            }
+            // The worktree diff read (issue #1567): resolve the item's
+            // worktree under the repo checkout and read its diff — the
+            // raw-write truth the Diff tab paints.
+            Effect::LoadDiff { token, item } => {
+                let _ = out.send(Msg::DiffLoaded(spiral_core::supersession::Request::new(
+                    token,
+                    read_worktree_diff(&home, &item),
                 )));
             }
             // The failure panel's anchored window (issue #193): resolve
@@ -218,6 +245,33 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             Effect::ForceStart { item } => {
                 let _ = out.send(Msg::ForceStartFinished {
                     result: force_start(serve_base().as_str(), &item),
+                    item,
+                });
+            }
+            // The Stop control (issue #1570): one POST against the serve
+            // process's cancel endpoint — the same subprocess edge as the
+            // manual run — and the trace store is never touched from
+            // here. The endpoint appends the `run_cancelled` span; one
+            // StopRunFinished answer, the toast's words both ways.
+            Effect::StopRun { item } => {
+                let _ = out.send(Msg::StopRunFinished {
+                    result: stop_run(serve_base().as_str(), &item),
+                    item,
+                });
+            }
+            // The rename (issue #1595): one POST against the serve
+            // process's rename endpoint — the same subprocess edge as
+            // the manual run — carrying the title and the expected
+            // revision. The endpoint appends the `title_renamed` span;
+            // this thread never writes a store file. One
+            // RenameFinished answer, the toast's words both ways.
+            Effect::Rename {
+                item,
+                title,
+                expected_revision,
+            } => {
+                let _ = out.send(Msg::RenameFinished {
+                    result: rename(serve_base().as_str(), &item, &title, expected_revision),
                     item,
                 });
             }
@@ -445,6 +499,53 @@ fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
     };
     match code {
         Some(status) => force_start_answer(status, body, &path),
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// One Stop request (issue #1570): POST the item to the serve process's
+/// cancel endpoint with `curl` — the same subprocess edge as the manual
+/// run, no credential headers, exactly the loopback trust the shipped
+/// dashboard keeps. The endpoint appends the `run_cancelled` span; this
+/// function only carries the answer's words: a cancelled run names the
+/// item, a refusal carries the API's own message (the not-in-flight
+/// refusal among them), an unreachable serve says so in plain text.
+fn stop_run(base: &str, item: &ItemRef) -> Result<String, String> {
+    let path = format!("/api/runs/{item}/cancel");
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            "{}",
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the stop control: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    // `curl -w` appends the status as the last line; the body is all
+    // before it. No line that parses means the POST never reached HTTP —
+    // the stderr text is the honest words.
+    let (body, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) => stop_run_answer(status, body, &path),
         None => Err(format!(
             "spiral serve on {base} did not answer: {}",
             String::from_utf8_lossy(&output.stderr).trim()
@@ -865,6 +966,117 @@ fn force_start_answer(status: u16, body: &str, endpoint: &str) -> Result<String,
     }
 }
 
+/// The stop control's answer (issue #1570): the same words both ways —
+/// a cancelled run names the item, a refusal carries the API's own
+/// message (the not-in-flight refusal among them), and the JSON
+/// vocabulary stays the API's (`normalize_response` owns it). Pure, so
+/// the tests can cover the words without a server.
+fn stop_run_answer(status: u16, body: &str, endpoint: &str) -> Result<String, String> {
+    if status == 200 {
+        let value: spiral_core::serde_json::Value =
+            spiral_core::serde_json::from_str(body).unwrap_or_default();
+        let item = value
+            .get("item")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        Ok(format!("Stopped {item} — the run was cancelled."))
+    } else {
+        Err(
+            spiral_core::refresh::normalize_response(status, None, body.as_bytes(), endpoint)
+                .description,
+        )
+    }
+}
+
+/// One rename request (issue #1595): POST the title and the expected
+/// revision to the serve process's rename endpoint with `curl`, the same
+/// subprocess edge as the manual run — no credential headers, exactly the
+/// loopback trust the shipped dashboard keeps. The answer goes to the
+/// toast's words both ways: a success names the item and its new title,
+/// a refusal carries the API's own message — the revision-conflict and
+/// bad-title refusals' words among them — and an unreachable serve (no
+/// `spiral serve` running, no `curl` on PATH) says so in plain text.
+fn rename(
+    base: &str,
+    item: &ItemRef,
+    title: &str,
+    expected_revision: usize,
+) -> Result<String, String> {
+    let path = format!("/api/runs/{item}/rename");
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    // The endpoint reads the title and the expected revision from the
+    // JSON body; the title is escaped by hand so a quote in it cannot
+    // break the shape.
+    let body = format!(
+        "{{\"title\":{},\"actor\":\"owner\",\"expected_revision\":{expected_revision}}}",
+        json_string(title)
+    );
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            &body,
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the rename: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    // `curl -w` appends the status as the last line; the body is all
+    // before it. No line that parses means the POST never reached HTTP —
+    // the stderr text is the honest words.
+    let (body, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) => rename_answer(status, body, &path),
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// The POST's (status, body) pair as the toast's answer (issue #1595):
+/// 200 names the item and the title it now carries; every other status
+/// is one structured, capped line from the refresh normalizer (issue
+/// #192) — the API's own `message` for a JSON refusal (the revision
+/// conflict, the bad-title and bad-actor refusals' words among them),
+/// the gateway page's plain-text title and the HTTP status for an HTML
+/// interstitial — and markup never reaches the toast. Pure, so the
+/// tests can cover the words without a server.
+fn rename_answer(status: u16, body: &str, endpoint: &str) -> Result<String, String> {
+    if status == 200 {
+        let value: spiral_core::serde_json::Value =
+            spiral_core::serde_json::from_str(body).unwrap_or_default();
+        let item = value
+            .get("item")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        let title = value
+            .get("title")
+            .and_then(|title| title.as_str())
+            .unwrap_or("");
+        Ok(format!("Renamed {item} to “{title}”."))
+    } else {
+        Err(
+            spiral_core::refresh::normalize_response(status, None, body.as_bytes(), endpoint)
+                .description,
+        )
+    }
+}
+
 /// The rename's POST, answered (issue #1673). The body is the item and
 /// the alias as the operator wrote it; the serve validates, writes the
 /// table, stamps the trace and answers with the sentence the toast
@@ -1273,7 +1485,7 @@ pub fn read_pipelines(home: &Path) -> Result<PipelinesView, String> {
 /// opt-in, but unlike the trigger store a store creates its
 /// `pipelines/` directory on the first definition — there is no
 /// migration to refuse. The toast's words name a store and a replace
-/// apart: the artifact either held the definition's name before or it
+/// apart: the artifact eith held the definition's name before or it
 /// did not.
 pub fn store_pipeline(home: &Path, definition: &PipelineDefinition) -> Result<String, String> {
     let name = &definition.name;
@@ -1294,6 +1506,72 @@ pub fn delete_pipeline(home: &Path, name: &str) -> Result<String, String> {
         Ok(true) => Ok(format!("Deleted pipeline {name}")),
         Ok(false) => Err(format!("No pipeline of name {name:?}")),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The automations panel's view (issue #1650): the `automation/`
+/// store's declared automations with their live state, as the core's
+/// [`AutomationsView`] the panel paints. The read is the store's own
+/// peek — it never creates the directory, so a home without the store
+/// answers the empty view with `present: false` (the panel shows the
+/// setup hint). Every failure — an unreadable state file, a corrupt
+/// document — becomes the error text the panel shows with its Retry
+/// affordance (pitfall 3), never a panic.
+pub fn read_automations(home: &Path) -> Result<AutomationsView, String> {
+    let present = home.join("automation").is_dir();
+    let state = spiral_store::automation_store::AutomationStore::peek_state(home)
+        .map_err(|e| format!("automation state: {e}"))?;
+    Ok(AutomationsView {
+        present,
+        automations: state.automations,
+        revision: state.revision,
+        error: None,
+    })
+}
+
+/// Store one automation through the store's own plan/apply path
+/// (issue #1650): the editor's YAML document is parsed, validated and
+/// planned exactly the way `spiral automation plan`/`apply` walk it —
+/// the same [`crate::automation::read_document`] and
+/// [`crate::automation::validate`] the CLI's read uses — then the plan
+/// token it prints is the token the apply is presented. Automations are
+/// configuration, not spans: like the trigger rules and pipeline
+/// definitions above, the write goes to the `automation/` store's own
+/// table and never touches a trace file (ADR-0001 D15). The toast's
+/// success names the store's new revision; every refusal — a parse
+/// error, a validation failure, a non-executable plan, a stale token —
+/// is the error text the toast carries.
+pub fn store_automation(home: &Path, _editing: Option<&str>, body: &str) -> Result<String, String> {
+    let doc = spiral_core::automation::read_document(body)
+        .map_err(|error| format!("cannot parse the document: {error}"))?;
+    spiral_core::automation::validate(&doc).map_err(|error| error.to_string())?;
+    let store = spiral_store::automation_store::AutomationStore::open(home)
+        .map_err(|error| format!("cannot open the automation store: {error}"))?;
+    let plan = store.plan(&doc).map_err(|error| format!("{error}"))?;
+    if !plan.executable() {
+        return Err(format!(
+            "the plan cannot be executed — review the deletions it names: {}",
+            plan.warnings.join("; ")
+        ));
+    }
+    match store.apply(&plan.token, &doc) {
+        Ok(outcome) => {
+            let revision = store
+                .state()
+                .map(|state| state.revision)
+                .unwrap_or(outcome.revision);
+            let names: Vec<&str> = doc
+                .automations
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect();
+            Ok(format!(
+                "Applied {} automation(s) — revision {revision} ({})",
+                names.len(),
+                names.join(", ")
+            ))
+        }
+        Err(error) => Err(format!("{error}")),
     }
 }
 
@@ -1369,6 +1647,130 @@ fn tail_run_log(home: &Path, item: &ItemRef, run: u64, offset: u64) -> RunTail {
     }
     answer
 }
+
+/// The worktree diff read (issue #1567): resolve the item's worktree
+/// under the repo checkout and read its `git diff HEAD`. The worker is
+/// the app's I/O edge — it reads the worktree directly, the raw-write
+/// truth (pitfall 1). A missing checkout, missing worktree or git
+/// failure answers an empty diff with `worktree: None`; the tab says
+/// "no worktree" and the fold keeps whatever it had.
+fn read_worktree_diff(home: &Path, item: &ItemRef) -> WorktreeDiff {
+    let mut answer = WorktreeDiff {
+        item: item.clone(),
+        worktree: None,
+        files: Vec::new(),
+        complete: true,
+        changed_at: None,
+    };
+    // Resolve the repo checkout from local.toml's [repos] map.
+    let local_text = match std::fs::read_to_string(home.join("local.toml")) {
+        Ok(text) => text,
+        Err(_) => return answer,
+    };
+    let runner_home = match spiral_core::runner::runner_home_config(&local_text) {
+        Some(rh) => rh,
+        None => return answer,
+    };
+    let key = format!("{}/{}", item.owner, item.repo);
+    let repo = match runner_home.repos.get(&key) {
+        Some(path) => PathBuf::from(path),
+        None => return answer,
+    };
+    // Resolve the worktree: scan wt/ for issue-{num}-*, newest first.
+    let prefix = format!("issue-{}-", item.issue);
+    let wt_dir = repo.join("wt");
+    let worktree = match std::fs::read_dir(&wt_dir) {
+        Ok(entries) => {
+            let mut candidates: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .map(|n| n.to_string_lossy().starts_with(&prefix))
+                            .unwrap_or(false)
+                })
+                .collect();
+            candidates.sort();
+            candidates.pop()
+        }
+        Err(_) => None,
+    };
+    let worktree = match worktree {
+        Some(wt) => wt,
+        None => return answer,
+    };
+    answer.worktree = worktree
+        .file_name()
+        .map(|n| format!("wt/{}", n.to_string_lossy()));
+    // Read the unified diff.
+    let diff_output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["--no-pager", "diff", "HEAD"])
+        .output();
+    let diff_text = match diff_output {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+        _ => return answer,
+    };
+    // Read the file list from porcelain status.
+    let status_output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output();
+    let files = match status_output {
+        Ok(output) if output.status.success() => {
+            let mut files: Vec<DiffFile> = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .filter_map(|line| {
+                    let status = line.get(0..2).unwrap_or("??");
+                    let path = line
+                        .get(3..)
+                        .unwrap_or("")
+                        .trim_start()
+                        .rsplit(" -> ")
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    if path.is_empty() {
+                        return None;
+                    }
+                    let kind = match status.trim() {
+                        "??" => "added",
+                        "D" | " D" => "removed",
+                        _ => "modified",
+                    };
+                    Some(DiffFile {
+                        path,
+                        kind: kind.to_string(),
+                        diff: diff_text.clone(),
+                    })
+                })
+                .collect();
+            files.truncate(DIFF_MAX_FILES);
+            files
+        }
+        _ => Vec::new(),
+    };
+    answer.files = files;
+    answer.complete = answer.files.len() < DIFF_MAX_FILES;
+    // The freshness stamp: now, epoch seconds.
+    answer.changed_at = Some(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64(),
+    );
+    answer
+}
+
+/// The file-count cap for the worker's diff read (issue #1567): the
+/// same bound the serve route uses.
+const DIFF_MAX_FILES: usize = 512;
 
 /// One anchored window of a failed run's log (issue #193): the bare log
 /// name the item's fold `failure_log` recorded, resolved through
@@ -1607,6 +2009,129 @@ mod tests {
             "{words:?}"
         );
         assert!(!words.contains("xxxx"), "the fill stays out: {words:?}");
+    }
+
+    // -- The rename's answer shapes (issue #1595) -----------------------
+
+    /// The rename endpoint, as the toast's records name it.
+    const RENAME_ENDPOINT: &str = "/api/runs/octo/widget#7/rename";
+
+    /// The success answer names the item and the title it now carries,
+    /// the toast's ok line (issue #1595).
+    #[test]
+    fn a_renamed_answer_names_the_item_and_the_title() {
+        assert_eq!(
+            rename_answer(
+                200,
+                r#"{"ok":true,"item":"octo/widget#7","title":"Fix the widget","revision":3,"span":"s1"}"#,
+                RENAME_ENDPOINT,
+            ),
+            Ok("Renamed octo/widget#7 to “Fix the widget”.".into()),
+        );
+    }
+
+    /// The revision conflict — the API's own words, the status and the
+    /// endpoint, one structured line (issue #192's shape, issue #1595's
+    /// refusal).
+    #[test]
+    fn a_rename_conflict_carries_the_apis_words() {
+        assert_eq!(
+            rename_answer(
+                409,
+                r#"{"error":"revision_conflict","message":"the item is at revision 3; the editor asked for 2"}"#,
+                RENAME_ENDPOINT,
+            ),
+            Err(concat!(
+                "refresh failed: HTTP 409 from /api/runs/octo/widget#7/rename — ",
+                "says: the item is at revision 3; the editor asked for 2"
+            )
+            .into()),
+        );
+    }
+
+    /// A refusal whose body is not the JSON envelope at all — an unknown
+    /// body shape — condenses to the status and the endpoint; no panic,
+    /// no markup (issue #1595's unparseable-answer path).
+    #[test]
+    fn a_rename_refusal_with_an_unknown_body_stays_one_line() {
+        let words = rename_answer(
+            502,
+            "<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>",
+            RENAME_ENDPOINT,
+        )
+        .expect_err("a 502 is refused");
+        assert!(words.contains("HTTP 502"), "{words:?}");
+        assert!(words.contains(RENAME_ENDPOINT), "{words:?}");
+        assert!(
+            !words.contains('<'),
+            "no markup reaches the toast: {words:?}"
+        );
+        assert!(
+            words.len() <= spiral_core::refresh::MAX_DESCRIPTION_BYTES,
+            "{words:?}"
+        );
+    }
+
+    // -- The Stop control's answer shapes (issue #1570) ----------------
+
+    /// The stop endpoint, as the toast's records name it.
+    const STOP_ENDPOINT: &str = "/api/runs/octo/widget#7/cancel";
+
+    /// The cancelled answer names the item, the toast's ok line
+    /// (issue #1570).
+    #[test]
+    fn a_cancelled_answer_names_the_item() {
+        assert_eq!(
+            stop_run_answer(
+                200,
+                r#"{"ok":true,"item":"octo/widget#7","span":"s1","run":7}"#,
+                STOP_ENDPOINT,
+            ),
+            Ok("Stopped octo/widget#7 — the run was cancelled.".into()),
+        );
+    }
+
+    /// The not-in-flight refusal carries the API's own words, the status
+    /// and the endpoint — the structured record's one line (issue #192's
+    /// shape, issue #1570's refusal).
+    #[test]
+    fn a_stop_refusal_carries_the_apis_words() {
+        assert_eq!(
+            stop_run_answer(
+                409,
+                r#"{"error":"not_in_flight","message":"the run is not in flight — nothing to stop"}"#,
+                STOP_ENDPOINT,
+            ),
+            Err(concat!(
+                "refresh failed: HTTP 409 from /api/runs/octo/widget#7/cancel — ",
+                "says: the run is not in flight — nothing to stop"
+            )
+            .into()),
+        );
+    }
+
+    /// A body that is not the JSON envelope at all — a gateway's HTML
+    /// interstitial — condenses to one structured line: the status, the
+    /// endpoint, the page's plain-text title, never markup (issue #1570's
+    /// unparseable-answer path).
+    #[test]
+    fn a_gateway_502_page_becomes_one_structured_line_for_stop() {
+        let words = stop_run_answer(
+            502,
+            "<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>",
+            STOP_ENDPOINT,
+        )
+        .expect_err("a 502 is refused");
+        assert!(words.contains("HTTP 502"), "{words:?}");
+        assert!(words.contains(STOP_ENDPOINT), "{words:?}");
+        assert!(
+            !words.contains('<'),
+            "no markup reaches the toast: {words:?}"
+        );
+        assert!(
+            words.len() <= spiral_core::refresh::MAX_DESCRIPTION_BYTES,
+            "{words:?}"
+        );
     }
 
     // -- The user-state client's answer shapes (issue #297) ------------

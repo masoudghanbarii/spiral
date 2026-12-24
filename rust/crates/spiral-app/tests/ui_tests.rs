@@ -142,6 +142,8 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         triggers: None,
         pipelines: None,
         pipeline_body: String::new(),
+        automations: None,
+        automation_draft: None,
         merge_gate: None,
         dora: None,
         integrations: None,
@@ -150,6 +152,16 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         force_start_sent: None,
         open_row_menu: None,
         row_in_flight: Default::default(),
+        rename_target: None,
+        rename_draft: String::new(),
+        loads: LoadState::default(),
+        diff: Default::default(),
+        focused: true,
+        artifacts: Default::default(),
+        running: None,
+        agent_sheet: Default::default(),
+        last_live: 0,
+        mru: Default::default(),
     }
 }
 
@@ -2969,4 +2981,737 @@ fn row_deletion_with_pending_request_restores_focus() {
     // Focus restoration would happen in the UI layer: after the item is
     // removed from the list, focus moves to the list container or the
     // next row. This is verified by the UI tests that check focus state.
+}
+
+// ---------------------------------------------------------------------
+// Issue #1707: scope-aware keybindings — the palette's focus gating,
+// the MRU tab walks, and the sheet's Escape, resolved through the
+// declarative registry exactly as the window resolves them.
+
+/// The issue's regression test: while the palette's text input holds the
+/// focus, the tab-switch / timeline / factory bindings must not fire and
+/// the typing passes through to the palette's query. The registry's
+/// scope stack (palette innermost, screen dropped) is what keeps the
+/// screen-scope keys from claiming the press.
+#[test]
+fn palette_open_gates_the_screen_keys_and_the_typing_passes_through() {
+    let mut harness = harness(selected_fleet());
+
+    // Open the palette; its query edit takes the focus (issue #31).
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    harness.run();
+    assert!(harness.state().palette.open);
+    assert!(
+        harness.query_all(the_focused_field()).count() > 0,
+        "the palette's query edit holds the focus"
+    );
+
+    // The tab walks are blocked while the palette shows: the guard
+    // declines them, so nothing lands on the MRU history.
+    let before = harness.state().screen;
+    harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::T,
+    );
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    harness.run();
+    assert_eq!(
+        harness.state().screen,
+        before,
+        "the tab walks stay blocked while the palette is open"
+    );
+
+    // The screen-scope selection keys do not fire either: the palette's
+    // scope stack dropped the screen, so the arrows move the palette's
+    // row cursor instead of the work-item selection.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(
+        harness.state().selected,
+        Some(item("masoudghanbarii/spiral#24")),
+        "the selection did not move while the palette shows"
+    );
+
+    // The typing passes through: the query folds what was typed.
+    palette_field(&harness).type_text("steer");
+    harness.run();
+    assert_eq!(
+        harness.state().palette.query,
+        "steer",
+        "the typed text reached the palette's query"
+    );
+
+    // Escape closes the palette — the palette scope owns it.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().palette.open);
+}
+
+/// The MRU tab walk through the keys: ⌘⇧T / ⌃Tab forward, ⌃⇧Tab back,
+/// over the screens the operator actually visited. The guard declines
+/// the walk when the history holds nothing else — the first press on a
+/// fresh state is a no-op, not a crash. The history is built through
+/// the fold directly (not ⌘-digit): those jumps are mac-reserved and
+/// skipped on macOS, where this test runs.
+#[test]
+fn mru_tab_walks_follow_the_visited_screens() {
+    let mut harness = harness(selected_fleet());
+
+    // A fresh history has nothing to walk to: the guard declines and
+    // the screen stays put.
+    harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::T,
+    );
+    harness.run();
+    assert_eq!(harness.state().screen, Screen::WorkItems);
+
+    // Visit the factory, then triggers: the MRU now holds
+    // [Triggers, Factory] with triggers current.
+    update(harness.state_mut(), Msg::ShowScreen(Screen::Factory));
+    update(harness.state_mut(), Msg::ShowScreen(Screen::Triggers));
+    assert_eq!(harness.state().screen, Screen::Triggers);
+    assert_eq!(
+        harness.state().mru.history(),
+        &[Screen::Triggers, Screen::Factory]
+    );
+
+    // ⌃⇧Tab walks back: the most recent tab that is not the current
+    // one — the factory. The walk records the visit, so the factory is
+    // now the front of the history.
+    harness.key_press_modifiers(
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+        egui::Key::Tab,
+    );
+    harness.run();
+    assert_eq!(harness.state().screen, Screen::Factory);
+    assert_eq!(
+        harness.state().mru.history(),
+        &[Screen::Factory, Screen::Triggers]
+    );
+
+    // ⌘⇧T walks forward: the oldest tab that is not the current one —
+    // back to triggers, the tab the walk just left.
+    harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::T,
+    );
+    harness.run();
+    assert_eq!(harness.state().screen, Screen::Triggers);
+}
+
+/// The agent sheet (issue #1709) owns Escape while it shows: the press
+/// closes the sheet instead of clearing the selection, and the screen
+/// beneath keeps the selection keys.
+#[test]
+fn the_sheet_owns_escape_while_it_shows() {
+    let mut harness = harness(selected_fleet());
+    // Open the sheet through the fold: Loading is enough — the overlay
+    // paints and the scope stack claims the Sheet scope.
+    update(harness.state_mut(), Msg::OpenAgentSheet);
+    assert!(matches!(
+        harness.state().agent_sheet,
+        spiral_core::app::AgentSheetState::Loading
+    ));
+
+    // Escape closes the sheet — and only the sheet: the selection
+    // survives, because the Sheet scope claimed the press before the
+    // screen scope could clear it.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(
+        matches!(
+            harness.state().agent_sheet,
+            spiral_core::app::AgentSheetState::Closed
+        ),
+        "the sheet's Escape closed the sheet"
+    );
+    assert_eq!(
+        harness.state().selected,
+        Some(item("masoudghanbarii/spiral#24")),
+        "the selection survived the sheet's Escape"
+    );
+
+    // With the sheet gone, the next Escape clears the selection again —
+    // the screen scope owns it now.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(
+        harness.state().selected,
+        None,
+        "the screen scope's Escape clears the selection once the sheet is gone"
+    );
+}
+
+// -- The automations panel (issue #1650) ---------------------------------
+
+/// One live automation, as the worker's `read_automations` would have
+/// answered with: a verifier bound to a repo, owned by the factory, with
+/// the model source and one credential.
+fn live_automation() -> spiral_core::automation::LiveAutomation {
+    spiral_core::automation::LiveAutomation {
+        name: "verify-checks".into(),
+        kind: "verifier".into(),
+        enabled: true,
+        settings: vec![(
+            "strict".to_string(),
+            spiral_core::automation_yaml::Yaml::Bool(true),
+        )],
+        bindings: vec![spiral_core::automation::BindingSpec {
+            target: "repo:masoudghanbarii/spiral".into(),
+            pinned: false,
+            role: "primary".into(),
+        }],
+        owner: "masoudghanbarii".into(),
+        model_source: Some("codex".into()),
+        credentials: vec!["gh-token".into()],
+        subscriptions: Vec::new(),
+        versions: Vec::new(),
+        views: Vec::new(),
+        api_only: Vec::new(),
+        flags: Vec::new(),
+    }
+}
+
+/// The automations view under one declared automation.
+fn automations_view() -> spiral_core::app::AutomationsView {
+    spiral_core::app::AutomationsView {
+        present: true,
+        automations: vec![live_automation()],
+        revision: 3,
+        error: None,
+    }
+}
+
+/// The automations screen's state: the view the worker would have answered
+/// with, on the Automations screen.
+fn automations_state() -> AppState {
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Automations;
+    state.automations = Some(automations_view());
+    state
+}
+
+#[test]
+fn the_automations_screen_lists_the_declared_automations() {
+    let view = sized_harness(automations_state(), egui::vec2(1024.0, 1200.0));
+
+    // The screen's heading and the count line ("Automations" also names
+    // the sidebar entry, so the heading is queried through the count).
+    view.get_by_label("Automations (1)");
+    // The one automation's row: name, kind, the enabled glyph + label
+    // (never color alone), owner, model source, the binding's target.
+    view.get_by_label("verify-checks");
+    view.get_by_label("verifier");
+    view.get_by_label("● on");
+    view.get_by_label("masoudghanbarii");
+    view.get_by_label("codex");
+    view.get_by_label("repo:masoudghanbarii/spiral");
+    // The row's edit button and the create affordance.
+    view.get_by_label("edit verify-checks");
+    view.get_by_label("New automation");
+}
+
+#[test]
+fn the_automations_screen_hints_when_the_artifact_is_absent_or_the_view_is_away() {
+    // A view answered but `present: false`: the store is strictly
+    // opt-in and the screen says what creates it.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Automations;
+    state.automations = Some(spiral_core::app::AutomationsView {
+        present: false,
+        automations: Vec::new(),
+        revision: 0,
+        error: None,
+    });
+    let view = harness(state);
+    view.get_by_label_contains("`automation/` store yet");
+
+    // Without any view yet (the worker has not answered) the screen
+    // says so instead.
+    let mut state = state_with(three_items(), None);
+    state.screen = Screen::Automations;
+    let view = harness(state);
+    view.get_by_label("No automations loaded yet.");
+}
+
+#[test]
+fn clicking_automations_in_the_sidebar_switches_the_screen() {
+    let mut view = harness(state_with(three_items(), None));
+
+    // The sidebar entry switches the central panel to the automations.
+    view.get_by_label("Automations").click();
+    view.run();
+
+    assert_eq!(view.state().screen, Screen::Automations);
+    // The view arrives with the worker's load; until then the screen
+    // says so.
+    view.get_by_label("No automations loaded yet.");
+
+    // And with a view answered, the automations show (the same flow the
+    // triggers screen's test walks).
+    let mut state = state_with(three_items(), None);
+    update(&mut state, Msg::ShowScreen(Screen::Automations));
+    let token = state.loads.automations.begin();
+    update(
+        &mut state,
+        Msg::AutomationsLoaded(spiral_core::supersession::Request::new(
+            token,
+            Ok(automations_view()),
+        )),
+    );
+    let view = harness(state);
+    view.get_by_label("Automations (1)");
+    view.get_by_label("verify-checks");
+}
+
+// The pitfall 1 (deep-link ownership / stale answers) regression: an
+// answer to a superseded token writes nothing — the newest load owns
+// the screen.
+#[test]
+fn a_stale_automations_answer_writes_nothing() {
+    let mut state = state_with(three_items(), None);
+    update(&mut state, Msg::ShowScreen(Screen::Automations));
+    // The first load begins and is answered.
+    let first = state.loads.automations.begin();
+    update(
+        &mut state,
+        Msg::AutomationsLoaded(spiral_core::supersession::Request::new(
+            first,
+            Ok(automations_view()),
+        )),
+    );
+    let good = state.automations.clone().expect("the first answer lands");
+
+    // A second load begins (superseding the first); its answer is still
+    // in flight when a THIRD begins.
+    let second = state.loads.automations.begin();
+    let _ = second;
+    let third = state.loads.automations.begin();
+
+    // The stale second answer arrives last: the token check refuses it,
+    // so the good first view stands untouched.
+    update(
+        &mut state,
+        Msg::AutomationsLoaded(spiral_core::supersession::Request::new(
+            second,
+            Ok(spiral_core::app::AutomationsView {
+                present: false,
+                automations: Vec::new(),
+                revision: 99,
+                error: None,
+            }),
+        )),
+    );
+    assert_eq!(
+        state.automations,
+        Some(good),
+        "the stale answer wrote nothing over the good view"
+    );
+
+    // The third (latest) answer lands normally.
+    update(
+        &mut state,
+        Msg::AutomationsLoaded(spiral_core::supersession::Request::new(
+            third,
+            Ok(spiral_core::app::AutomationsView {
+                present: true,
+                automations: Vec::new(),
+                revision: 4,
+                error: None,
+            }),
+        )),
+    );
+    assert_eq!(state.automations.as_ref().map(|v| v.revision), Some(4));
+}
+
+// The pitfall 3 (stale-error banner with retry) regression: the read's
+// error shows verbatim with the Retry affordance; a fresh retry
+// re-issues the load; the good answer clears the error with the whole
+// view. The stale error never outlives the read it belongs to.
+#[test]
+fn the_read_error_shows_with_retry_and_a_good_answer_clears_it() {
+    // The good view first, then a failed read: the error is written
+    // onto the existing view (the last good view is kept — a transient
+    // failure never blanks the screen).
+    let mut state = automations_state();
+    let token = state.loads.automations.begin();
+    update(
+        &mut state,
+        Msg::AutomationsLoaded(spiral_core::supersession::Request::new(
+            token,
+            Err("automation state: no such file".to_string()),
+        )),
+    );
+    assert_eq!(
+        state.automations.as_ref().and_then(|v| v.error.as_deref()),
+        Some("automation state: no such file"),
+        "the error lands on the last good view"
+    );
+    // The good view still stands under the error.
+    assert_eq!(
+        state.automations.as_ref().map(|v| v.automations.len()),
+        Some(1),
+        "the last good view is kept under the error"
+    );
+
+    // The paint shows the error and the Retry affordance.
+    let harness = harness(state.clone());
+    harness.get_by_label("automation state: no such file");
+    harness.get_by_label("Retry");
+
+    // The Retry click re-issues the load with a fresh token.
+    let mut state = state.clone();
+    update(&mut state, Msg::RetryAutomations);
+    assert!(
+        state.loads.automations.is_latest(1),
+        "the retry began a fresh token"
+    );
+
+    // The good answer clears the error with the whole view.
+    let latest = state
+        .loads
+        .automations
+        .latest_token()
+        .expect("a token in flight");
+    update(
+        &mut state,
+        Msg::AutomationsLoaded(spiral_core::supersession::Request::new(
+            latest,
+            Ok(automations_view()),
+        )),
+    );
+    assert_eq!(
+        state.automations.as_ref().and_then(|v| v.error.as_deref()),
+        None,
+        "the good answer clears the error with the whole view"
+    );
+    assert_eq!(
+        state.automations.as_ref().map(|v| v.revision),
+        Some(3),
+        "the good view replaced everything the panel held"
+    );
+}
+
+// The editor flow: EditAutomation seeds the body from the loaded view;
+// an invalid YAML submit toasts and keeps the draft; a valid submit
+// closes the draft and emits the store effect.
+#[test]
+fn editing_seeds_the_body_and_a_valid_submit_closes_the_editor() {
+    let mut state = automations_state();
+
+    // The edit seeds the body from the loaded view's own YAML.
+    update(&mut state, Msg::EditAutomation("verify-checks".into()));
+    let draft = state.automation_draft.as_ref().expect("the editor opened");
+    assert_eq!(draft.editing.as_deref(), Some("verify-checks"));
+    assert!(
+        draft.body.contains("name: verify-checks"),
+        "the body seeds from the live automation: {}",
+        draft.body
+    );
+    assert!(
+        draft.body.contains("kind: verifier"),
+        "the body carries the kind: {}",
+        draft.body
+    );
+
+    // The valid submit closes the editor and emits the store effect —
+    // the worker owns the write from here.
+    let effects = update(&mut state, Msg::SubmitAutomation);
+    assert_eq!(
+        state.automation_draft, None,
+        "a valid submit closes the editor"
+    );
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::StoreAutomation(Some(name), body)]
+            if name == "verify-checks" && !body.is_empty()
+        ),
+        "the valid submit emits the store effect: {:?}",
+        effects
+    );
+    let toast = state.toast.expect("the submit toasts");
+    assert!(toast.ok, "the toast is a success: {}", toast.text);
+    assert!(
+        toast.text.contains("verify-checks"),
+        "the toast names the automation: {}",
+        toast.text
+    );
+}
+
+#[test]
+fn an_invalid_yaml_submit_toasts_and_keeps_the_draft() {
+    let mut state = automations_state();
+    update(&mut state, Msg::NewAutomation);
+    update(
+        &mut state,
+        Msg::SetAutomationBody("automations: [not: a: mapping".into()),
+    );
+
+    // The submit validates through the fold's one path — the store's
+    // own parse — and refuses on the form.
+    let effects = update(&mut state, Msg::SubmitAutomation);
+    assert!(
+        effects.is_empty(),
+        "an invalid submit emits no effect: {:?}",
+        effects
+    );
+    assert!(
+        state.automation_draft.is_some(),
+        "the invalid document stayed on the form"
+    );
+    let toast = state.toast.expect("the refusal toasts");
+    assert!(!toast.ok, "the refusal toast is an error: {}", toast.text);
+    assert!(
+        toast.text.contains("not valid YAML"),
+        "the toast says why: {}",
+        toast.text
+    );
+}
+
+#[test]
+fn cancel_closes_the_editor_and_is_inert_when_none_is_open() {
+    let mut state = automations_state();
+    update(&mut state, Msg::NewAutomation);
+    assert!(state.automation_draft.is_some());
+
+    // The cancel closes the editor.
+    update(&mut state, Msg::CancelAutomationEdit);
+    assert_eq!(state.automation_draft, None);
+
+    // With no editor open the cancel is inert — no panic, no state
+    // change beyond the already-closed draft (the pitfall-3 sibling).
+    update(&mut state, Msg::CancelAutomationEdit);
+    assert_eq!(state.automation_draft, None);
+}
+
+// -- Inline title editing (issue #1595) -------------------------------------
+
+/// The query for the rename editor: the work-items view carries two
+/// `TextInput`s — the search field and, while the editor is open, the
+/// editor itself. The editor is the one holding a non-empty value (the
+/// draft; the search field is empty while the tests type into it), so the
+/// predicate separates them without relying on the hint, which the
+/// consumer hides once the field carries text.
+fn the_rename_editor() -> By<'static> {
+    By::new()
+        .role(Role::TextInput)
+        .predicate(|node| node.value().is_some_and(|value| !value.is_empty()))
+}
+
+/// The rename editor's harness: one selected item carrying a title, with
+/// the editor open on it and the draft seeded.
+fn rename_state() -> AppState {
+    let mut state = state_with(vec![view("octo/widget#7", ItemState::Queued)], None);
+    state.items[0].title = Some("Fix the widget".into());
+    state.items[0].revision = 2;
+    state.rename_target = Some(item("octo/widget#7"));
+    state.rename_draft = "Fix the widget".into();
+    state
+}
+
+#[test]
+fn a_titled_row_shows_the_title_after_the_item_reference() {
+    // The title rides the identity: `owner/repo#7 — the title`, and the
+    // item with no title shows the reference alone.
+    let bare = harness(state_with(
+        vec![view("octo/widget#7", ItemState::Queued)],
+        None,
+    ));
+    assert_eq!(
+        bare.query_all(By::new().label_contains("octo/widget#7").include_labels())
+            .count(),
+        1,
+        "the untitled fixture must still be on screen"
+    );
+
+    let mut titled = state_with(vec![view("octo/widget#7", ItemState::Queued)], None);
+    titled.items[0].title = Some("Fix the widget".into());
+    let harness = harness(titled);
+    harness.get_by_label_contains("— Fix the widget octo/widget#7");
+}
+
+#[test]
+fn double_clicking_a_row_opens_the_editor_seeded_with_the_title() {
+    // The double-click is standard egui plumbing; what the paint must get
+    // right is the fold: the editor opens on the clicked item, seeded with
+    // its current title. The row is not selected by the message — the
+    // paint sends only `Msg::StartRename`, and selection stays the
+    // single-click's job.
+    let mut state = state_with(vec![view("octo/widget#7", ItemState::Queued)], None);
+    state.items[0].title = Some("Fix the widget".into());
+
+    update(&mut state, Msg::StartRename(item("octo/widget#7")));
+
+    assert_eq!(
+        state.rename_target,
+        Some(item("octo/widget#7")),
+        "the double-click must open the editor on the clicked item"
+    );
+    assert_eq!(
+        state.rename_draft, "Fix the widget",
+        "the editor must be seeded with the item's current title"
+    );
+
+    // A titleless item seeds an empty draft, not the item reference.
+    let mut bare = state_with(vec![view("octo/widget#7", ItemState::Queued)], None);
+    update(&mut bare, Msg::StartRename(item("octo/widget#7")));
+    assert_eq!(bare.rename_draft, String::new());
+}
+
+#[test]
+fn typing_in_the_editor_forwards_the_draft() {
+    let mut harness = harness(rename_state());
+    // Focus the editor the way the double-click leaves it: the paint
+    // focuses the editor when it opens, but the harness's first run has
+    // already painted, so ask explicitly before typing.
+    harness.get(the_rename_editor()).focus();
+    harness.run();
+    harness.get(the_rename_editor()).type_text(" and more");
+    harness.run();
+
+    assert_eq!(
+        harness.state().rename_draft,
+        "Fix the widget and more",
+        "every keystroke must replace the whole draft"
+    );
+}
+
+#[test]
+fn enter_submits_the_draft_and_closes_the_editor() {
+    // The fold of SubmitRename: the effect goes out with the item's
+    // current revision as the expected one, the editor closes.
+    let mut state = rename_state();
+    let effects = update(&mut state, Msg::SubmitRename);
+    assert_eq!(
+        effects,
+        vec![Effect::Rename {
+            item: item("octo/widget#7"),
+            title: "Fix the widget".into(),
+            expected_revision: 2,
+        }]
+    );
+    assert_eq!(state.rename_target, None);
+    assert_eq!(
+        state.rename_draft, "Fix the widget",
+        "the draft survives the submit: the refusal reopens the editor on it"
+    );
+
+    // The paint shows the editor gone while the request is in flight:
+    // the search field stays, the editor does not.
+    let harness = harness(state);
+    assert_eq!(
+        harness.query_all(the_rename_editor()).count(),
+        0,
+        "the editor must be gone while the request is in flight"
+    );
+}
+
+#[test]
+fn escape_cancels_the_editor_and_drops_the_draft() {
+    let mut state = rename_state();
+    update(&mut state, Msg::CancelRename);
+    assert_eq!(state.rename_target, None);
+    assert_eq!(state.rename_draft, String::new());
+
+    let harness = harness(state);
+    assert_eq!(
+        harness.query_all(the_rename_editor()).count(),
+        0,
+        "the editor must be gone after Esc"
+    );
+}
+
+#[test]
+fn a_blank_submit_keeps_the_editor_open() {
+    // The fold refuses a blank title without closing: the operator can
+    // fix it or Esc.
+    let mut state = rename_state();
+    state.rename_draft = "   ".into();
+    let effects = update(&mut state, Msg::SubmitRename);
+    assert!(
+        effects.is_empty(),
+        "a blank draft must not send a rename: {effects:?}"
+    );
+    assert_eq!(
+        state.rename_target,
+        Some(item("octo/widget#7")),
+        "the editor must stay open for the operator to fix"
+    );
+    assert_eq!(state.rename_draft, "   ");
+}
+
+#[test]
+fn a_refusal_reopens_the_editor_with_the_draft_kept() {
+    // The server refused: the editor reopens on the same item with the
+    // draft the operator typed, so they can fix it and resubmit — the
+    // refusal must not wipe their work.
+    let mut state = rename_state();
+    state.rename_draft = "half a title".into();
+    let mut effects = update(&mut state, Msg::SubmitRename);
+    effects.extend(update(
+        &mut state,
+        Msg::RenameFinished {
+            item: item("octo/widget#7"),
+            result: Err("title too short".into()),
+        },
+    ));
+    assert!(
+        state.toast.as_ref().is_some_and(|toast| !toast.ok),
+        "a refused rename must toast the refusal, not a success: {:?}",
+        state.toast
+    );
+    assert_eq!(
+        state.rename_target,
+        Some(item("octo/widget#7")),
+        "the refusal must reopen the editor"
+    );
+    assert_eq!(
+        state.rename_draft, "half a title",
+        "the refusal must keep the operator's draft"
+    );
+}
+
+#[test]
+fn a_success_toasts_and_re_reads_the_items_and_detail() {
+    // The success fold: a toast, then re-reads of both the items list and
+    // the open detail — the supersession tokens are what the shell's
+    // worker hands back, so the assertion pins the tokens through. The
+    // editor is already closed (the submit closed it); the success must
+    // not reopen it.
+    let mut state = rename_state();
+    state.rename_target = None;
+    let effects = update(
+        &mut state,
+        Msg::RenameFinished {
+            item: item("octo/widget#7"),
+            result: Ok("Renamed octo/widget#7 to “Fix the widget”.".into()),
+        },
+    );
+    assert!(
+        state
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.ok && toast.text.contains("Renamed octo/widget#7")),
+        "the success must toast: {:?}",
+        state.toast
+    );
+    assert_eq!(
+        effects,
+        vec![
+            Effect::LoadItems(state.loads.items.latest_token().unwrap()),
+            Effect::LoadDetail(
+                state.loads.detail.latest_token().unwrap(),
+                item("octo/widget#7")
+            ),
+        ],
+        "the success must re-read the items and the open detail"
+    );
+    assert_eq!(
+        state.rename_target, None,
+        "the editor must stay closed after the success"
+    );
+    assert_eq!(state.rename_draft, String::new());
 }

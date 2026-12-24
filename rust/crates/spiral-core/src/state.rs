@@ -342,6 +342,24 @@ pub struct ItemView {
     /// supersession token an approval must carry to satisfy the gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_token: Option<String>,
+    /// The owner-set display title (issue #1595): the `attrs.title` of
+    /// the latest `title_renamed` span. `None` when the item was never
+    /// renamed — the UI falls back to the run-derived title then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The item's change revision (issue #1595, extended by issue #1568):
+    /// the count of the item's change-carrying spans — a `title_renamed`
+    /// span, a run's start, a run's finish, and a checkpoint. Zero until
+    /// the item's first change.
+    ///
+    /// The rename endpoint compares it against the editor's expected
+    /// revision and refuses a stale copy with 409 instead of clobbering a
+    /// newer title. The run view's reads are keyed on it (issue #1568): a
+    /// transcript tail read against the revision it answered for is a
+    /// cache hit; a newer revision is a cache miss and supersedes the
+    /// in-flight read.
+    #[serde(default)]
+    pub revision: usize,
     /// The newest `ci_completed` span's `attrs.conclusion` (issue #258):
     /// `success` or `failure` — the check failure the tracker answers
     /// with, surfaced where the item is shown instead of left buried in
@@ -1292,6 +1310,18 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Queued);
                 }
             }
+            "title_renamed" => {
+                // Owner-side title editing (issue #1595): a rename is a
+                // pure title update — the item's state never moves on a
+                // rename, the append-only record is display data only.
+                // The title rides the view; the revision counts this
+                // change in the tail counter below (issue #1568), the
+                // optimistic-locking handle the endpoint checks against
+                // the editor's copy.
+                if let Some(title) = attr_str(&span.attrs, crate::rename::TITLE_ATTR) {
+                    view.title = Some(title);
+                }
+            }
             // The merge-confidence records (issue #211): the same
             // source discipline as the review spans — a `spiral`-sourced
             // record moves the view; the same kind from any other source
@@ -1411,6 +1441,22 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     ts: span.ts.clone(),
                 });
             }
+        }
+
+        // The change counter (issue #1568): a span that carries a state
+        // move or a change-carrying kind is an item change. Counted here
+        // — after the arm, beside the transition trace — so every
+        // change-carrying span counts exactly once whatever path took
+        // it, and the count stays deterministic from the spans alone
+        // (the fold is pure, ADR-0001 D2). The run view's read cache
+        // keys on this counter: a newer revision is a cache miss.
+        if state != before
+            || matches!(
+                span.kind.as_str(),
+                "run_started" | "run_finished" | "checkpoint" | "title_renamed"
+            )
+        {
+            view.revision += 1;
         }
     }
 

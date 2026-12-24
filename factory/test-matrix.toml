@@ -33,6 +33,7 @@ steps = [
   "gpui clippy",
   "gpui tests",
   "gpui lockfile",
+  "gallery snapshot",
   "factory definition check",
   "script tests",
   "pytest",

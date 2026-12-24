@@ -58,6 +58,7 @@ timeline{font-size:11px}
 <h2>Pipeline board</h2><div class="panel" id="board"></div>
 <h2>Archived work items</h2><div class="panel" id="archived"></div>
 <h2>Pipelines</h2><div class="panel" id="pipelines"></div>
+<h2>Automations</h2><div class="panel" id="automations"></div>
 <h2>Model providers</h2><div class="panel" id="providers"></div>
 <div id="stageBox" class="panel" style="display:none;margin-top:6px" role="dialog" aria-modal="true"
 aria-labelledby="stageTitle" aria-describedby="stageMeta" tabindex="-1">
@@ -77,6 +78,7 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <button id="failLogOlder" type="button" class="lens" style="display:none;margin-top:4px">older lines…</button></div>
 <h2>Run scorecards</h2><div class="panel" id="scorecards"></div>
 <h2>Factory metrics</h2><div class="panel" id="metrics"></div>
+<h2>Owner notifications</h2><div class="panel" id="outbox"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
 <h2>Stream health</h2><div class="panel" id="stream"></div>
 <h2>Daemon</h2><div class="panel" id="daemon"></div>
@@ -697,6 +699,26 @@ const now=Math.floor(Date.now()/1000);
 const loopGroups=await Promise.all(defs.map(function(p){return fetch('/api/pipelines/'+encodeURIComponent(p.name)+'/status?now='+now,{cache:'no-store'}).then(function(r){return r.ok?r.json():{loops:[]};});}));
 renderPipelines(list,loopGroups);}catch(e){document.getElementById('pipelines').innerHTML=
 '<span class="dim">pipelines fetch failed: '+esc(String(e))+'</span>';}}
+// The automations section (issue #1650): the `automation/` store's
+// declared automations with their live state, read from the list
+// endpoint — the same strictly-opt-in read GET /api/automations
+// answers. Every state is honest: an absent store, an empty list and
+// a failed read say what they are, never a blank panel.
+function renderAutomations(d){const el=document.getElementById('automations');
+if(d.error){el.innerHTML='<span class="dim">automations read failed — '+esc(d.error)+'</span>';return;}
+if(d.present===false){el.innerHTML='<span class="dim">no automation/ store yet — run `spiral automation apply` to create it</span>';return;}
+const rows=d.automations||[];
+if(!rows.length){el.innerHTML='<span class="dim">no automations declared yet</span>';return;}
+el.innerHTML='<table><tr><th>name</th><th>kind</th><th>enabled</th><th>owner</th><th>model source</th><th>bindings</th></tr>'+
+rows.map(function(a){
+ const bindings=(a.bindings||[]).map(function(b){return esc(b.target||'?');}).join(' · ')||'—';
+ const enabled=a.enabled?pill('ok','on'):pill('dim','off');
+ return '<tr><td><code>'+esc(a.name||'?')+'</code></td><td>'+esc(a.kind||'—')+'</td><td>'+enabled+'</td><td>'+esc(a.owner||'—')+'</td><td>'+esc(a.model_source||'—')+'</td><td>'+bindings+'</td></tr>';}).join('')+'</table>'+
+'<div class="dim" style="padding:6px 8px 0">'+esc(rows.length)+' automation(s) · revision '+esc(d.revision)+' · the desktop Fleet panel edits these (spiral automation apply)</div>';}
+async function pollAutomations(){try{const res=await fetch('/api/automations',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+renderAutomations(await res.json());}catch(e){document.getElementById('automations').innerHTML=
+'<span class="dim">automations fetch failed: '+esc(String(e))+'</span>';}}
 // The provider-status view (issue #352): every configured model
 // provider's live state — reachability, model count and last probe
 // time — read from the providers endpoint, which probes each provider
@@ -726,6 +748,23 @@ async function pollProviders(){try{const res=await fetch('/api/providers',{cache
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderProviders(await res.json());}catch(e){document.getElementById('providers').innerHTML=
 '<span class="dim">providers fetch failed: '+esc(String(e))+'</span>';}}
+function renderOutbox(d){const el=document.getElementById('outbox');
+const c=d.counts||{};
+if(!c.pending&&!c.sent&&!c.dead_letter){el.innerHTML='<span class="dim">no owner notifications queued yet</span>';return;}
+let rows='';const hist=d.history||{};
+Object.keys(hist).sort().forEach(item=>{const msgs=hist[item]||[];
+msgs.forEach(m=>{const cls=(m.status==='sent')?'ok':((m.status==='dead_letter')?'bad':'warn');
+rows+='<tr><td><code>'+esc(item)+'</code></td><td>'+esc(m.event||'')+'</td><td>'+esc(m.channel||'')+'</td>'+
+'<td>'+pill(cls,esc(m.status||''))+'</td><td>'+esc(m.attempts==null?0:m.attempts)+'</td>'+
+'<td>'+(m.last_error?('<span class="dim">'+esc(m.last_error)+'</span>'):'—')+'</td></tr>';});});
+el.innerHTML='<div style="padding:6px 8px">pending '+pill('warn',c.pending||0)+' · sent '+
+pill('ok',c.sent||0)+' · dead-letter '+pill('bad',c.dead_letter||0)+'</div>'+
+(rows?'<table><tr><th>item</th><th>event</th><th>channel</th><th>state</th><th>attempts</th><th>last error</th></tr>'+rows+'</table>':'')+
+'<div class="dim" style="padding:6px 8px 0">delivery history from the outbox store (issue #1594)</div>';}
+async function pollOutbox(){try{const res=await fetch('/api/outbox',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+renderOutbox(await res.json());}catch(e){document.getElementById('outbox').innerHTML=
+'<span class="dim">outbox fetch failed: '+esc(String(e))+'</span>';}}
 poll();
 // The running-agents poll rides the lifecycle poll's backoff schedule
 // (issue #260/#1709): poll() calls pollRunning() each tick, so one timer
@@ -739,6 +778,8 @@ initArchiveEvents();
 pollScorecards();setInterval(pollScorecards,5000);
 pollMetrics();setInterval(pollMetrics,5000);
 pollPipelines();setInterval(pollPipelines,5000);
+pollAutomations();setInterval(pollAutomations,5000);
 pollProviders();setInterval(pollProviders,10000);
+pollOutbox();setInterval(pollOutbox,5000);
 </script></body></html>
 """#;

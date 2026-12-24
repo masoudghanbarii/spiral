@@ -31,6 +31,7 @@ fn temp_dir(label: &str) -> PathBuf {
 
 fn make_options(home: &str) -> Options {
     let mut options = Options::empty();
+    options.client_dir = String::new();
     options.home = home.to_string();
     options
 }

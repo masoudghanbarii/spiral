@@ -49,6 +49,21 @@ What changed since D15:
    - The engine runs with the window closed.
 5. **The screens are the Tier 1 frames in `docs/design/kite/README.md`**, in the order
    the Jira phases set. The D15 screen list is withdrawn.
+6. **The shell's focus order is Fleet → Work items → Inspector.** Each zone is a real
+   GPUI focus handle with a tab stop, click-to-focus, and Cmd+1/2/3 shortcuts. The
+   focused zone shows the 3px gold ring at 25% alpha as an overlay, so focus never
+   shifts layout. The Inspector zone exists only while an item is selected.
+
+7. **Cmd+P opens a command palette; Esc closes it.** The palette is an overlay with
+   one query row and a filtered command list. Only commands the shell can perform are
+   listed (focus Fleet/Work items/Inspector and close); the shortcut skeleton lives in
+   the same key handler as Cmd+1/2/3 and the tab stops, and grows with the screens.
+
+8. **Window-chrome colour is the one non-semantic palette exception.** The title bar's
+   three traffic lights use `chromeClose`, `chromeMinimize` and `chromeZoom`, tokenised
+   from the frame literals. They are macOS window controls, appear only in that bar, and
+   never encode work state. `success`/`warning`/`error`/`info` stay muted and are used
+   with a glyph and label everywhere else.
 
 ## 3. Amendments to ADR-0001
 
@@ -71,7 +86,7 @@ macOS. CI runs the GPUI checks as a second cargo invocation.
 
 | Crates | Allowed direct third-party dependencies |
 |---|---|
-| `spiral-gpui` | `gpui = "=0.3.0"`, `gpui_platform = "=0.3.0"`, `gpui-component = "=1.1.0"` (wrapped behind our kit; screens never import it), `serde`, `serde_json`, `toml` |
+| `spiral-gpui` | `gpui = "=0.3.0"`, `gpui_platform = "=0.3.0"`, `gpui-component = "=1.1.0"` (wrapped behind our kit; screens never import it; gpui/gpui_platform features `test-support` and `font-kit` are enabled for the headless snapshot), `image = "=0.25.10"` (snapshot tooling only), `spiral-store` (read-only trace ingest, SPR-2595), `serde`, `serde_json`, `toml` |
 | `spiral-app` (transitional) | `serde`, `serde_json`, `toml`, `eframe = "=0.38.0"`, `egui = "=0.38.0"`, dev-only `egui_kittest = "=0.38.0"` |
 | `spiral-core`, `spiral-store`, `spiral-exec`, `spiral-cli` | unchanged: `serde`, `serde_json`, `toml` |
 

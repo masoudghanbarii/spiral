@@ -16,6 +16,7 @@ export default defineConfig({
       },
       sidebar: [
         "features",
+        "board",
         "jira",
         {
           label: "Factory",
