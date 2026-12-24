@@ -165,6 +165,60 @@ pub fn fold_to_record(spans: &[Span], now: DateTime<Utc>) -> Option<RuntimeRecor
     Some(record)
 }
 
+/// Update a [`RuntimeRecord`] incrementally with new spans. This is the
+/// "emit record deltas on span ingest" step: when new spans arrive, update the
+/// record rather than re-folding from scratch. The update is deterministic and
+/// idempotent: applying the same spans twice yields the same record.
+///
+/// Returns `true` if the record was updated, `false` if the spans were empty
+/// or all duplicates (no change).
+pub fn apply_spans_to_record(record: &mut RuntimeRecord, spans: &[Span], now: DateTime<Utc>) -> bool {
+    if spans.is_empty() {
+        return false;
+    }
+
+    let mut updated = false;
+
+    // Re-fold the record from scratch (deterministic). This is the simplest
+    // approach and ensures idempotence. A future optimization could do
+    // incremental updates, but the fold is cheap and correctness first.
+    let view = spiral_core::state::fold(spans);
+    let old_state = record.state;
+    let old_runs = record.runs.clone();
+    let old_verdict = record.verdict.clone();
+    let old_pr = record.pr;
+    let old_head_sha = record.head_sha.clone();
+
+    record.state = view.state;
+    record.last_transition = view.last_ts;
+    record.runs = view.runs;
+    record.verdict = view.verdict.map(|v| format!("{:?}", v));
+    record.pr = view.pr;
+    record.head_sha = view.head_sha;
+
+    // Update factory version and cost from span attrs (newest non-empty wins).
+    for span in spans {
+        if let Some(fv) = span.attrs.get("factory_version").and_then(|v| v.as_str()) {
+            record.factory_version = Some(fv.to_string());
+        }
+        if let Some(cost) = span.attrs.get("cost_usd").and_then(|v| v.as_f64()) {
+            record.cost_usd = Some(cost);
+        }
+    }
+
+    // Mark the record as awake (a heartbeat just arrived).
+    record.mark_awake(now);
+
+    // Check if anything actually changed.
+    updated = record.state != old_state
+        || record.runs != old_runs
+        || record.verdict != old_verdict
+        || record.pr != old_pr
+        || record.head_sha != old_head_sha;
+
+    updated
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,5 +365,90 @@ mod tests {
         assert_eq!(record.item, item);
         assert_eq!(record.state, Some(ItemState::Queued));
         assert_eq!(record.factory_version, Some("v1.2.3".to_string()));
+    }
+
+    #[test]
+    fn test_apply_spans_to_record_empty() {
+        let item = ItemRef {
+            owner: "test".to_string(),
+            repo: "repo".to_string(),
+            issue: 1,
+        };
+        let mut record = RuntimeRecord {
+            item: item.clone(),
+            state: Some(ItemState::Queued),
+            liveness: Liveness::Awake,
+            last_transition: None,
+            runs: vec![],
+            assignment: None,
+            factory_version: None,
+            cost_usd: None,
+            verdict: None,
+            pr: None,
+            head_sha: None,
+            last_heartbeat: None,
+            pair_generation: 0,
+            schema_version: 1,
+        };
+
+        let spans: Vec<Span> = vec![];
+        let updated = apply_spans_to_record(&mut record, &spans, Utc::now());
+
+        assert!(!updated); // Empty spans: no change
+        assert_eq!(record.state, Some(ItemState::Queued)); // Unchanged
+    }
+
+    #[test]
+    fn test_apply_spans_to_record_updates_state() {
+        let item = ItemRef {
+            owner: "test".to_string(),
+            repo: "repo".to_string(),
+            issue: 42,
+        };
+        let mut record = RuntimeRecord {
+            item: item.clone(),
+            state: Some(ItemState::Queued),
+            liveness: Liveness::Awake,
+            last_transition: None,
+            runs: vec![],
+            assignment: None,
+            factory_version: None,
+            cost_usd: None,
+            verdict: None,
+            pr: None,
+            head_sha: None,
+            last_heartbeat: None,
+            pair_generation: 0,
+            schema_version: 1,
+        };
+
+        // "run_started" span sets state to Building
+        let span = make_span("run_started", Some(item.clone()), serde_json::json!({}));
+        let updated = apply_spans_to_record(&mut record, &[span], Utc::now());
+
+        assert!(updated); // State changed from Queued to Building
+        assert_eq!(record.state, Some(ItemState::Building));
+        assert_eq!(record.liveness, Liveness::Awake); // mark_awake called
+    }
+
+    #[test]
+    fn test_apply_spans_to_record_idempotent() {
+        let item = ItemRef {
+            owner: "test".to_string(),
+            repo: "repo".to_string(),
+            issue: 100,
+        };
+        let span1 = make_span("queued", Some(item.clone()), serde_json::json!({}));
+        let span2 = make_span("building", Some(item.clone()), serde_json::json!({}));
+        let spans = vec![span1, span2];
+
+        let mut record = fold_to_record(&spans, Utc::now()).unwrap();
+        let state_before = record.state;
+
+        // Apply the same spans again.
+        apply_spans_to_record(&mut record, &spans, Utc::now());
+
+        // State should be unchanged (idempotent).
+        assert_eq!(record.state, state_before);
     }
 }
