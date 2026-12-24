@@ -420,6 +420,12 @@ pub struct Modes {
     /// never opens the write path before it opts in.
     #[serde(default)]
     pub agent_archive: Mode,
+    /// The owner-notification outbox (issue #1594): `off` records
+    /// nothing, `shadow` resolves the owner destination and records the
+    /// message without sending (the promotion evidence), `on` delivers.
+    /// Optional key; factories default to off.
+    #[serde(default)]
+    pub outbox: Mode,
 }
 
 /// The `[promotion]` table of `factory.toml` (ADR-0001 D10): how many
@@ -647,6 +653,28 @@ impl Models {
             .map(String::as_str)
             .or(self.advisor.as_deref())
     }
+}
+
+/// The `[outbox]` table of `factory.toml` (issue #1594): how an owner
+/// notification is delivered and what the owner-facing message is. The
+/// mode gate lives in `[modes]`; this table carries the channel choice and
+/// the endpoint the mode reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outbox {
+    /// The channel every owner notification goes through — `"feishu"` or
+    /// `"telegram"` today. This is the channel's *name*, not its secret:
+    /// the webhook URL and the bot token live in the environment
+    /// (`SPIRAL_FEISHU_WEBHOOK_URL` / `SPIRAL_TELEGRAM_BOT_TOKEN`), the
+    /// per-owner destination lives in the pairing record — never in this
+    /// file.
+    pub channel: String,
+    /// A non-secret label for the endpoint the channel sends to — the
+    /// webhook's name in Feishu, the bot's username in Telegram. It is
+    /// recorded for humans and audits; the dispatcher reads the secret
+    /// from the environment and the destination from the pairing record,
+    /// never from this file.
+    pub endpoint: String,
 }
 
 /// The `[release]` table of `factory.toml`.
@@ -1494,6 +1522,11 @@ pub struct Factory {
     /// pre-#224 queueing behavior, its contention now spanned.
     #[serde(default)]
     pub contention: ContentionConfig,
+    /// The `[outbox]` table (issue #1594): the owner-notification
+    /// channel and endpoint. Absent means no owner notification is
+    /// configured — every delivery is unresolved, nothing is queued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbox: Option<Outbox>,
     /// The `[stuck]` table (issue #241): the stuck-work-item detector's
     /// per-state thresholds, staleness window and alert cooldown. Absent
     /// keeps the module defaults.
@@ -2381,6 +2414,25 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // everything else.
     if let Some(runbook) = &factory.runbook {
         errors.extend(crate::runbook::runbook_errors(runbook));
+    }
+
+    // The `[outbox]` table (issue #1594): the channel must be a name the
+    // connector set knows and the endpoint must not be empty — a
+    // half-configured channel is a configuration error, not a silent
+    // dead end. The secret (the webhook URL's token or the bot token)
+    // is never in this file, so there is nothing else to check here.
+    if let Some(outbox) = &factory.outbox {
+        if outbox.channel.trim().is_empty() {
+            errors.push("factory.toml: outbox.channel must not be empty".into());
+        } else if !crate::outbox::connector_knows(&outbox.channel) {
+            errors.push(format!(
+                "factory.toml: outbox.channel {:?} is not feishu or telegram",
+                outbox.channel
+            ));
+        }
+        if outbox.endpoint.trim().is_empty() {
+            errors.push("factory.toml: outbox.endpoint must not be empty".into());
+        }
     }
 
     let mut seen = Vec::new();
