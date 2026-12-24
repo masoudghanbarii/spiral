@@ -7942,7 +7942,7 @@ mod tests {
         );
         assert!(state.toast.is_some(), "the ok toast appears");
         assert!(
-            state.toast.as_ref().unwrap().ok,
+            state.toast.as_ref().map(|toast| toast.ok) == Some(true),
             "the ok toast is an ok toast"
         );
         assert!(
@@ -7960,7 +7960,10 @@ mod tests {
                 result: Err("refresh failed: HTTP 409 — says: not in flight".into()),
             },
         );
-        assert!(!state.toast.as_ref().unwrap().ok, "the refusal is not ok");
+        assert!(
+            state.toast.as_ref().map(|toast| toast.ok) == Some(false),
+            "the refusal is not ok"
+        );
     }
 
     // ------------------------------------------------------------------
