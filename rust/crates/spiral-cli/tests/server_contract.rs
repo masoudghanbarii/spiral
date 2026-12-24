@@ -4327,6 +4327,22 @@ fn stored_spans(home: &str, item: &str) -> usize {
     store.read_item(&item.parse().unwrap()).spans.len()
 }
 
+/// A panicking-free dashboard start: an ephemeral loopback port serving
+/// `home` with these options, or `None` when the bind itself fails —
+/// the test then fails on the assert, not on a panic mid-setup.
+fn start_dashboard(options: Options) -> Option<u16> {
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).ok()?;
+    let port = httpd.local_port();
+    std::thread::spawn(move || httpd.serve_forever());
+    Some(port)
+}
+
+/// A panicking-free ISO stamp from an epoch; the caller asserts on the
+/// payload, so a `None` here fails the test loudly at the assert.
+fn iso_ts(epoch: f64) -> String {
+    spiral_core::lifecycle::iso(Some(epoch)).unwrap_or_default()
+}
+
 /// One dashboard serving `home` on an ephemeral loopback port.
 fn archive_dashboard(home: String) -> u16 {
     let mut options = make_options(None, None);
@@ -5849,5 +5865,120 @@ fn test_desktop_spans_land_on_the_record() {
     assert_eq!(history[0]["status"], serde_json::json!("sent"));
     assert_eq!(history[1]["event"], serde_json::json!("parked"));
     assert_eq!(history[1]["status"], serde_json::json!("pending"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// ------------------------------------------- liveness + Stop (issue #1570)
+
+/// The liveness stamp over the real HTTP loop: `/api/lifecycle` reads the
+/// daemon log, derives each in-flight run's working/stalled/idle state
+/// from span-ingest freshness (never a stored flag), and stamps the
+/// `liveness` key on every in-flight run record.
+#[test]
+fn test_lifecycle_stamps_liveness_on_in_flight_runs() {
+    let base = tmp_path("liveness");
+    assert!(
+        std::fs::create_dir_all(&base).is_ok(),
+        "the temp home creates"
+    );
+    let log_path = format!("{base}/daemon.jsonl");
+    let now = server::system_now_f64();
+    // Two runs, both still in-flight: one whose newest ingest landed
+    // 5s ago (inside the window → working), one whose newest ingest
+    // landed 120s ago (outside → stalled). Same fold, one derivation.
+    let fresh_iso = iso_ts(now - 5.0);
+    let stale_iso = iso_ts(now - 120.0);
+    let lines = [
+        serde_json::json!({"ts": stale_iso, "kind": "run_started", "run_id": 6,
+            "repo": "masoudghanbarii/R", "issue": 38, "event": "issues",
+            "action": "opened", "models": ["ollama-cloud/m"],
+            "log": "/x/run6.log"})
+        .to_string(),
+        serde_json::json!({"ts": fresh_iso, "kind": "run_started", "run_id": 7,
+            "repo": "masoudghanbarii/R", "issue": 39, "event": "issues",
+            "action": "opened", "models": ["llamacpp/q"],
+            "log": "/x/run7.log"})
+        .to_string(),
+    ];
+    assert!(
+        std::fs::write(&log_path, lines.join("\n") + "\n").is_ok(),
+        "the daemon log lands on disk"
+    );
+    let options = make_options(Some(&log_path), None);
+    let Some(port) = start_dashboard(options) else {
+        panic!("the dashboard binds");
+    };
+
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => panic!("the payload is JSON: {e}"),
+    };
+    let inflight = payload["in_flight"].as_array().cloned().unwrap_or_default();
+    assert_eq!(inflight.len(), 2, "both runs are in-flight: {payload}");
+    let run6 = inflight
+        .iter()
+        .find(|run| run["run_id"] == serde_json::json!(6))
+        .cloned();
+    let run7 = inflight
+        .iter()
+        .find(|run| run["run_id"] == serde_json::json!(7))
+        .cloned();
+    assert!(run6.is_some(), "the stale run rides the payload");
+    assert!(run7.is_some(), "the fresh run rides the payload");
+    let run6 = run6.unwrap_or(Value::Null);
+    let run7 = run7.unwrap_or(Value::Null);
+    assert_eq!(
+        run6["liveness"],
+        serde_json::json!("stalled"),
+        "the stale ingest reads stalled"
+    );
+    assert_eq!(
+        run7["liveness"],
+        serde_json::json!("working"),
+        "the fresh ingest reads working"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The Stop control's server-side path, end to end over real HTTP: the
+/// desktop's Stop button posts the cancel, the endpoint refuses a run
+/// that is not in flight, and an in-flight cancel lands the
+/// `run_cancelled` span the trace shows.
+#[test]
+fn test_stop_control_cancel_round_trip() {
+    let home = tmp_path("stop-control");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#1570";
+    // Nothing seeded: a cancel of a run that is not in flight refuses —
+    // the refusal the button's gate never lets through, but the API
+    // owes anyway.
+    let (status, payload) = post_lifecycle(port, item, "cancel", b"{}");
+    assert_eq!(status, 409, "the not-in-flight refusal: {payload}");
+    assert!(
+        payload["error"].as_str().is_some(),
+        "the refusal carries the API's own code: {payload}"
+    );
+    // Seed an in-flight run and cancel it: the span lands.
+    seed_in_flight(&home, item);
+    let (status, payload) = post_lifecycle(port, item, "cancel", b"{}");
+    assert_eq!(status, 200, "the in-flight cancel: {payload}");
+    assert_eq!(payload["item"], serde_json::json!(item));
+    let store = match TraceStore::open(&home) {
+        Ok(s) => s,
+        Err(e) => panic!("the trace store reopens: {e}"),
+    };
+    let item_ref = match item.parse() {
+        Ok(r) => r,
+        Err(e) => panic!("the item ref parses: {e}"),
+    };
+    let trace = store.read_item(&item_ref);
+    let cancel = trace.spans.iter().find(|span| span.kind == "run_cancelled");
+    assert!(cancel.is_some(), "the cancel span is on the trail");
+    assert_eq!(
+        cancel.map(|span| &span.attrs["run"]),
+        Some(&serde_json::json!(7))
+    );
     let _ = std::fs::remove_dir_all(&home);
 }
