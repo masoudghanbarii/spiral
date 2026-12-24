@@ -1148,6 +1148,12 @@ pub fn github_url(item: &ItemRef) -> String {
 /// than a trace.
 pub const TAIL_INTERVAL_SECONDS: u64 = 1;
 
+/// How far apart the Diff tab's re-reads are (issue #1567): once a
+/// second while the run is live — the serve side's 250ms debounce
+/// window decides what actually moved; this is the pull cadence, and
+/// one read per second matches the run log's tail.
+pub const DIFF_INTERVAL_SECONDS: u64 = 1;
+
 /// The whole run log per tail call is too much: the worker reads at most
 /// this many bytes of new lines per read (ADR-0001 A4's `tail_lines`
 /// `max_bytes`), so a burst cannot stall the reader thread. A backlog
@@ -1180,6 +1186,9 @@ pub enum InspectorTab {
     Detail,
     /// The latest run's transcript ([A4], issue #30).
     Run,
+    /// The worktree diff (issue #1567): the raw-write truth, re-read
+    /// on every write burst while the run is live.
+    Diff,
 }
 
 /// The Run tab's state (ADR-0001 A4, issue #30): the transcript blocks
@@ -1265,6 +1274,41 @@ pub struct RunView {
     pub reads: Option<RevisionKey>,
 }
 
+/// The Diff tab's view (issue #1567): the item's worktree diff,
+/// re-read on every write burst while the run is live.
+///
+/// The three survival rules of the issue live here:
+/// - **Scroll** (pitfall 2): the paint anchors the viewer to the file
+///   it was on via [`crate::worktree_watch::ScrollAnchor`]; a refresh
+///   keeps the anchor unless the operator scrolled away.
+/// - **Annotations** (pitfall 3): the fold only replaces [`DiffView::files`];
+///   annotations and the open hunks are keyed by (file, line) in the
+///   separate app-state store and survive every revision.
+/// - **Freshness**: [`DiffView::changed_at`] stamps every answer; the
+///   paint shows it next to the file count, so the operator always
+///   knows how current the diff is.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DiffView {
+    /// The item the shown diff belongs to — a different selection
+    /// resets the view (the paint asks for a read).
+    pub item: Option<ItemRef>,
+    /// The answer the fold last landed, `None` until the worker
+    /// answers.
+    pub diff: Option<WorktreeDiff>,
+    /// The `now` of the last diff request (`Msg::Tick` time), so the
+    /// re-read cadence stays at one read per [`DIFF_INTERVAL_SECONDS`].
+    pub last_load: u64,
+    /// The scroll anchor the paint recorded last frame: the file the
+    /// viewer was on. The refresh keeps it (pitfall 2) unless the
+    /// operator scrolled away — then the anchor is released and the
+    /// next refresh re-anchors at the top.
+    pub anchor: Option<crate::worktree_watch::ScrollAnchor>,
+    /// Whether the operator is scrolled away from the anchor (pitfall
+    /// 2's release): the paint sets it when the viewer moves off the
+    /// anchor's file, and a refresh after that leaves the scroll alone.
+    pub scrolled_away: bool,
+}
+
 /// The revision key a run view's reads answer for (issue #1568): the
 /// identity of a read — which item's trace, which run's log, and which
 /// revision of the item's view the read was current against. Keyed on
@@ -1337,6 +1381,42 @@ pub struct RunTail {
     /// the trace truth (the run's `run_finished`) via
     /// `run_summary::snapshot_status` — `None` for a live run.
     pub snapshot: run_summary::Snapshot,
+}
+
+/// One file's slice of a worktree diff (issue #1567): the unified-diff
+/// text of the file and how it moved. `added` means the file exists in
+/// the worktree but not in the base — a new file, untracked or staged;
+/// `removed` the other way round.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiffFile {
+    /// The path relative to the worktree root, forward-slashed.
+    pub path: String,
+    /// The change kind: `added`, `removed` or `modified`.
+    pub kind: String,
+    /// The unified diff of this file (git's `--` diff output).
+    pub diff: String,
+}
+
+/// One answer from the worker to a [`Effect::LoadDiff`]: the item's
+/// worktree as the factory left it, re-read per write burst while the
+/// run is live (issue #1567). The worker reads the worktree directly —
+/// the raw-write truth — the fold only paints and anchors.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorktreeDiff {
+    /// The item the read was for — the fold drops the answers of any
+    /// other subject.
+    pub item: ItemRef,
+    /// The worktree the read resolved, relative to the repo checkout
+    /// (`wt/issue-…`); `None` when no worktree exists (yet).
+    pub worktree: Option<String>,
+    /// The per-file slices, in the worker's read order.
+    pub files: Vec<DiffFile>,
+    /// Whether the file list is the complete set (`false` means the
+    /// worker hit its file-count cap — the tab says so).
+    pub complete: bool,
+    /// When the worktree last changed, epoch seconds; `None` before
+    /// the first observed change (a fresh checkout).
+    pub changed_at: Option<f64>,
 }
 
 /// The Run tab's heading (ADR-0001 A4): which run's transcript this is.
@@ -1474,6 +1554,23 @@ fn run_effect(state: &mut AppState) -> Vec<Effect> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The Diff tab's one request (issue #1567): read the selected item's
+/// worktree diff, when the tab is open and something is selected. The
+/// tick's cadence ([`DIFF_INTERVAL_SECONDS`]) and the first entry
+/// ([`Msg::SetTab`]) are the two callers; the request takes the diff
+/// stream's next supersession token (issue #353), so an answer that a
+/// newer read has superseded is discarded.
+fn diff_effect(state: &mut AppState) -> Vec<Effect> {
+    if state.tab != InspectorTab::Diff {
+        return Vec::new();
+    }
+    let Some(item) = state.selected.clone() else {
+        return Vec::new();
+    };
+    let token = state.loads.diff.begin();
+    vec![Effect::LoadDiff { token, item }]
 }
 
 /// The failure panel's one read (issue #193): the detail's
@@ -2426,6 +2523,8 @@ pub struct LoadState {
     pub aliases: crate::supersession::RequestSupersession,
     /// The run log's tail ([`Effect::TailRunLog`]).
     pub tail: crate::supersession::RequestSupersession,
+    /// The worktree diff ([`Effect::LoadDiff`], issue #1567).
+    pub diff: crate::supersession::RequestSupersession,
 }
 
 /// Everything the app window shows (ADR-0001 A1 → A2). The pure fold of
@@ -2520,6 +2619,9 @@ pub struct AppState {
     /// The Run tab's view ([A4]): latest run, transcript blocks,
     /// follow preference and tail bookkeeping.
     pub run: RunView,
+    /// The Diff tab's view (issue #1567): the item's worktree diff and
+    /// its read bookkeeping.
+    pub diff: DiffView,
     /// The command palette ([A5], issue #31): open, query, cursor and the
     /// staged comment under construction.
     pub palette: PaletteState,
@@ -2741,6 +2843,11 @@ pub enum Msg {
     /// token (issue #353). The fold parses the lines, appends the
     /// blocks and records the new offset.
     RunTailLoaded(crate::supersession::Request<RunTail>),
+    /// `Effect::LoadDiff` finished (issue #1567): the item's worktree
+    /// diff as the worker read it, tagged with the request's token
+    /// (issue #353). The fold replaces the shown files — the scroll
+    /// anchor and the annotations survive (pitfalls 2 and 3).
+    DiffLoaded(crate::supersession::Request<WorktreeDiff>),
     /// `Effect::FailureLog` finished (issue #193): the anchored window
     /// of the failed run's log. The fold installs it into the run view
     /// and auto-opens the panel on the first slice of a failed run;
@@ -3183,6 +3290,18 @@ pub enum Effect {
         run: u64,
         /// The byte offset to resume from.
         offset: u64,
+    },
+    /// Read the item's worktree diff (issue #1567): the raw-write
+    /// truth — the worktree under the repo checkout's `wt/` directory,
+    /// diffed against the checkout itself. Answered with
+    /// `Msg::DiffLoaded`. The `token` is the request's supersession
+    /// token (issue #353): the fold discards the answer when a newer
+    /// read has superseded it.
+    LoadDiff {
+        /// The request's supersession token (issue #353).
+        token: u64,
+        /// The item whose worktree to read.
+        item: ItemRef,
     },
     /// Read one anchored window of a failed run's log (issue #193):
     /// the bare name the item's fold `failure_log` recorded, resolved
@@ -4066,11 +4185,13 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // unfolded `attrs`; the new detail starts collapsed.
             state.expanded.clear();
             // An open Run tab catches up right away: the detail's first
-            // answer after selecting (or a run that just changed).
-            let mut effects = if state.tab == InspectorTab::Run {
-                run_effect(state)
-            } else {
-                Vec::new()
+            // answer after selecting (or a run that just changed). An
+            // open Diff tab does the same (issue #1567): the first
+            // answer after selecting re-reads the worktree.
+            let mut effects = match state.tab {
+                InspectorTab::Run => run_effect(state),
+                InspectorTab::Diff => diff_effect(state),
+                InspectorTab::Detail => Vec::new(),
             };
             // The failure panel (issue #193): the detail's attention
             // state carries the canonical log name; the first detail
@@ -4088,8 +4209,13 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::SetTab(tab) => {
             state.tab = tab;
             // Entering the Run tab asks for one catch-up tail; leaving it
-            // asks for nothing ([A4]).
-            run_effect(state)
+            // asks for nothing ([A4]). Entering the Diff tab asks for one
+            // read (issue #1567); leaving it asks for nothing.
+            if tab == InspectorTab::Diff {
+                diff_effect(state)
+            } else {
+                run_effect(state)
+            }
         }
         Msg::ToggleFollow => {
             state.run.follow = !state.run.follow;
@@ -4130,6 +4256,17 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             state.loads.tail.settle();
             fold_run_tail(state, request.value)
+        }
+        Msg::DiffLoaded(request) => {
+            // The token check (issue #353): a diff answer that a newer
+            // read has superseded writes nothing — not the files, not
+            // the anchor (pitfall 2: the scroll belongs to the newest
+            // answer's frame).
+            if !state.loads.diff.is_latest(request.token) {
+                return Vec::new();
+            }
+            state.loads.diff.settle();
+            fold_diff(state, request.value)
         }
         Msg::FailureLogLoaded(slice) => fold_failure_log(state, *slice),
         Msg::FailureLogToggle => {
@@ -5278,16 +5415,33 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     }
                 }
             }
+            // Re-reading the worktree diff (issue #1567): once a second,
+            // while the Diff tab is open and the selected item is live.
+            // The serve side's 250ms debounce decides what actually
+            // moved; this is the pull cadence, matching the run log's
+            // tail. The request supersedes the previous read (issue
+            // #353), so a slow answer lands after the newer one.
+            if now >= state.diff.last_load + DIFF_INTERVAL_SECONDS
+                && state.tab == InspectorTab::Diff
+                && selected_live(state)
+            {
+                state.diff.last_load = now;
+                effects.extend(diff_effect(state));
+            }
             effects
         }
     }
 }
 
 /// What a selection that moved owes to the run view ([A4]): the old
-/// subject's transcript must not survive a subject change.
+/// subject's transcript must not survive a subject change. The diff
+/// view (issue #1567) owes the same — the old subject's files, anchor
+/// and scroll state all reset; the annotations survive, they live in
+/// the separate app-state store keyed by (file, line) (pitfall 3).
 fn moved_selection(state: &mut AppState, before: &Option<ItemRef>) {
     if &state.selected != before {
         state.run = RunView::default();
+        state.diff = DiffView::default();
     }
 }
 
@@ -5589,6 +5743,32 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
         state.run.dropped += drop as u64;
     }
     state.run.tail_offset = tail.offset;
+    Vec::new()
+}
+
+/// The Diff tab's fold (issue #1567): install the answered diff behind
+/// the selected item, dropping any other subject's answer. The three
+/// survival rules:
+/// - the scroll anchor (pitfall 2) is kept — the paint re-anchors to
+///   the same file region after the swap, unless the operator scrolled
+///   away (`scrolled_away`), in which case the anchor is released and
+///   the scroll is left alone;
+/// - annotations and open hunks (pitfall 3) live in the separate
+///   app-state store keyed by (file, line) and are never touched here;
+/// - [`DiffView::changed_at`] stamps the answer's freshness for the
+///   paint.
+fn fold_diff(state: &mut AppState, diff: WorktreeDiff) -> Vec<Effect> {
+    if state.selected.as_ref() != Some(&diff.item) {
+        return Vec::new();
+    }
+    state.diff.item = Some(diff.item.clone());
+    state.diff.diff = Some(diff);
+    if state.diff.scrolled_away {
+        // The operator moved off the anchor: the anchor is released so
+        // the next refresh re-anchors from the top instead of fighting
+        // their scroll.
+        state.diff.anchor = None;
+    }
     Vec::new()
 }
 

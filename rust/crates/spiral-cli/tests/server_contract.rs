@@ -5481,6 +5481,148 @@ fn test_item_graph_route_caps_a_long_history_and_says_so() {
     );
 }
 
+// ------------------------------------------------- worktree diff (#1567)
+
+/// The fixture the diff route reads (issue #1567): a repo whose home
+/// `local.toml` names, with one worktree of item 4711 — a real `git
+/// worktree add` checkout with a modified tracked file and an untracked
+/// file on top, so `git diff HEAD` and `git status` both have something
+/// to report and the freshness scan has a tree to walk.
+fn diff_home(tag: &str) -> String {
+    let home = tmp_path(tag);
+    let repo = format!("{home}/repo");
+    std::fs::create_dir_all(format!("{repo}/wt")).unwrap();
+    let run = |dir: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run(&repo, &["init", "-q", "-b", "master"]);
+    run(&repo, &["config", "user.email", "test@spiral.local"]);
+    run(&repo, &["config", "user.name", "spiral test"]);
+    std::fs::write(format!("{repo}/base.txt"), "base\n").unwrap();
+    run(&repo, &["add", "."]);
+    run(&repo, &["commit", "-q", "-m", "base"]);
+    // The worktree: a real checkout the diff route can read, with two
+    // dirty paths — a tracked file rewritten and an untracked file.
+    run(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "opencode/issue-4711-261221220000",
+            &format!("{repo}/wt/issue-4711-261221220000"),
+        ],
+    );
+    let worktree = format!("{repo}/wt/issue-4711-261221220000");
+    std::fs::write(format!("{worktree}/base.txt"), "rewritten\n").unwrap();
+    std::fs::write(format!("{worktree}/untracked.txt"), "new file\n").unwrap();
+    // The home: local.toml names the checkout.
+    std::fs::write(
+        format!("{home}/local.toml"),
+        format!("[repos]\n\"acme/widget\" = \"{}\"\n", repo),
+    )
+    .unwrap();
+    home
+}
+
+#[test]
+fn test_item_diff_route_reports_worktree_state() {
+    let home = diff_home("item-diff");
+    let port = serve_home(&home);
+    let (status, body, headers) = get(port, "/api/items/acme%2Fwidget%234711/diff");
+    assert_eq!(status, 200, "the diff of the fixture item: {body:?}");
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["capability"].as_str(), Some("diff.v1"));
+    // The dirty tree shows: the tracked rewrite in the diff text and
+    // both paths in the status list.
+    let diff = payload["diff"].as_str().unwrap_or("");
+    assert!(
+        diff.contains("rewritten"),
+        "the diff text renders: {diff:?}"
+    );
+    let files = payload["files"].as_array().unwrap();
+    assert!(
+        files.iter().any(|f| f["path"] == "base.txt"),
+        "the tracked rewrite lists: {files:?}"
+    );
+    assert!(
+        files.iter().any(|f| f["path"] == "untracked.txt"),
+        "the untracked file lists: {files:?}"
+    );
+    assert_eq!(
+        payload["files_count"].as_u64(),
+        Some(files.len() as u64),
+        "the count matches the list"
+    );
+    // The freshness stamp rides the response (issue #1567): the epoch
+    // seconds float the API's other timestamps use.
+    let freshness = &payload["freshness"];
+    assert!(
+        freshness["last_change"].as_f64().is_some(),
+        "a cold read stamps last_change: {freshness:?}"
+    );
+    assert!(freshness["revision"].is_number());
+    assert!(freshness["changed_files"].is_array());
+    assert_eq!(payload["truncated"].as_bool(), Some(false));
+    // The watcher's internal snapshot never leaks into the contract.
+    assert!(payload.get("snapshot").is_none());
+    // An item with no repo named in the home degrades to a 404.
+    let (status, _, _) = get(port, "/api/items/acme%2Fother%231/diff");
+    assert_eq!(status, 404);
+    // A well-formed item with no worktree either.
+    let (status, _, _) = get(port, "/api/items/acme%2Fwidget%239999/diff");
+    assert_eq!(status, 404);
+    // A malformed item is a 400, not a 404: the shape is wrong.
+    let (status, body, _) = get(port, "/api/items/%23notanitem/diff");
+    assert_eq!(status, 400, "a malformed item is a 400: {body:?}");
+    assert!(String::from_utf8_lossy(&body).contains("bad_item"));
+}
+
+#[test]
+fn test_item_diff_route_reflects_a_raw_write() {
+    // Pitfall 1 of the issue: the freshness stamp is driven by the raw
+    // worktree, not by trace events. A plain filesystem write between
+    // two reads moves the stamp — no run, no span, no trace.
+    let home = diff_home("item-diff-raw");
+    let port = serve_home(&home);
+    let worktree = format!("{home}/repo/wt/issue-4711-261221220000");
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/diff");
+    assert_eq!(status, 200, "the cold read: {body:?}");
+    let before: Value = serde_json::from_slice(&body).unwrap();
+    let before_change = before["freshness"]["last_change"].as_f64().unwrap();
+    // A raw write: the file the watcher's scan walks, no git involved.
+    std::fs::write(format!("{worktree}/raw.txt"), "raw\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/diff");
+    assert_eq!(status, 200, "the warm read: {body:?}");
+    let after: Value = serde_json::from_slice(&body).unwrap();
+    let after_change = after["freshness"]["last_change"].as_f64().unwrap();
+    assert!(
+        after_change > before_change,
+        "the raw write moved the stamp: {before_change} -> {after_change}"
+    );
+    let changed = after["freshness"]["changed_files"].as_array().unwrap();
+    assert!(
+        changed.iter().any(|p| p == "raw.txt"),
+        "the raw write is in the changed set: {changed:?}"
+    );
+    let files = after["files"].as_array().unwrap();
+    assert!(
+        files.iter().any(|f| f["path"] == "raw.txt"),
+        "the raw write lists in the status: {files:?}"
+    );
+}
+
 // ------------------------------------------------------ desktop control (#1695)
 
 /// The desktop-control route permissions (issue #1695): the commands

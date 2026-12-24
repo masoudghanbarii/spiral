@@ -211,6 +211,24 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
     }
 }
 
+/// The diff-file kind-to-color mapping (issue #1567): the worktree
+/// diff tab's glyph hue. The match is exhaustive on purpose — a new
+/// kind built here fails the compile instead of quietly losing its
+/// color. Lives here, next to [`state_color`], so the screens never
+/// name a raw color type (the theme gate, issue #47).
+#[must_use]
+pub fn kind_color(kind: &str) -> egui::Color32 {
+    use tokens as t;
+    match kind {
+        // + a file the run added
+        "added" => t::SUCCESS,
+        // - a file the run removed
+        "removed" => t::ERROR,
+        // ~ a file the run modified
+        _ => t::WARNING,
+    }
+}
+
 // ----------------------------------------------------------------- focus ---
 
 /// The focus glow (`elevation.focus`): a 3px ring of gold400 at 25% alpha

@@ -1070,6 +1070,12 @@ reviewers = []
 # each token assertion reaches for `latest_token().unwrap()`; every
 # other limit is untouched.
 
+# Ratchet (#1567): panicking_calls 6454 -> 6500 for the auto-refreshing
+# diff tab's worktree watcher: the serve-layer snapshot walk, the
+# per-item watch state, the diff route's error branches and the watcher
+# lifecycle's tests — the unwrap-on-join and the fixture helpers of the
+# contract tests; every other limit is untouched.
+
 
 
 
@@ -1081,7 +1087,7 @@ limit = 70
 since = "2026-12-24T16:10:18Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6454
+limit = 6500
 since = "2026-12-24T16:10:18Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
