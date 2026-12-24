@@ -3,7 +3,10 @@
 //! kept or reverted, so their definitions are exact:
 //!
 //!   - the window is the finished runs only — a scorecard whose outcome
-//!     is not `in_flight`; in-flight runs are excluded from every field;
+//!     is not `in_flight`; in-flight runs are excluded from every field.
+//!     The interrupted runs of issue #257 are no window exclusion: an
+//!     interrupted run left in flight forever and would otherwise hide
+//!     from every rate, so it stays in the window as a non-failure stop;
 //!   - an item counts as shipped when one of its runs has outcome
 //!     `shipped`;
 //!   - a rate with a zero denominator is `null`.
@@ -49,8 +52,28 @@ pub struct FleetMetrics {
     pub verifier_pass_rate: Option<f64>,
     /// Finished runs with outcome `parked` over the finished runs.
     pub park_rate: Option<f64>,
-    /// Finished runs with outcome `failed` over the finished runs.
+    /// Finished runs with outcome `failed` over the finished runs —
+    /// real failures only (issue #257): interrupted and
+    /// no-change-needed runs are stops the classifier never calls a
+    /// failure, so they do not inflate this rate.
     pub fail_rate: Option<f64>,
+    /// Finished runs with outcome `no_change_needed` over the finished
+    /// runs (issue #257): the measured no-ops — runs whose only stop
+    /// reason was the empty-run gate — a separate bucket beside the
+    /// failures, the way interrupted runs have been separated from
+    /// in-flight ones.
+    pub no_change_rate: Option<f64>,
+    /// Runs with outcome `interrupted` over every outcome but
+    /// in-flight (issue #257): the runs whose agent left without a
+    /// recorded finish — the scorecards' own spelling of the
+    /// `stale_restart` population the run-record view flags — shown so
+    /// a restart's loss is visible instead of silently excluded.
+    pub interrupted_rate: Option<f64>,
+    /// Finished runs with outcome `split` over the finished runs
+    /// (issue #217): the agent-marked partial runs — work divided
+    /// across multiple runs — a stop bucket of their own, never
+    /// failures.
+    pub split_rate: Option<f64>,
     /// Shipped runs with `escaped == true` over the shipped runs. A
     /// missing `escaped` field deserialises as false (the scorecard
     /// carries `serde(default)`), so old scorecards rate as unescaped.
@@ -61,6 +84,21 @@ pub struct FleetMetrics {
     /// values gives the mean of the two middle ones (issue #36). Shipped
     /// runs without a duration are out of the median.
     pub median_duration_s: Option<f64>,
+    /// Warm allocations over the runs that recorded an allocation
+    /// (issue #328): the pool's hit rate — finished runs whose newest
+    /// sandbox rode in warm, over the finished runs that recorded a
+    /// sandbox allocation at all. A run that never had a sandbox or
+    /// predates #328 is out of both numerator and denominator — the
+    /// rate reads the runs the fleet actually sandboxed, never an
+    /// invented baseline. `null` with no recorded allocation.
+    pub pool_hit_rate: Option<f64>,
+    /// Cold allocations over the runs that recorded an allocation
+    /// (issue #328): the cold-start frequency — the complement of the
+    /// pool hit rate over the same recorded-allocation window. A
+    /// `cold` allocation is a fresh provision: the sandbox the run
+    /// waited for was made for it, not taken from the pool's
+    /// inventory. `null` with no recorded allocation.
+    pub cold_start_rate: Option<f64>,
 }
 
 /// The fleet metrics over the finished runs of `scorecards` (issue #36):
@@ -97,9 +135,17 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
     let mut first_pass = (0usize, 0usize); // (true, set)
     let mut parked = 0usize;
     let mut failed = 0usize;
+    let mut no_change = 0usize;
+    let mut interrupted = 0usize;
+    let mut split = 0usize;
     let mut verifier_ok = 0usize;
     let mut escaped = 0usize;
     let mut durations: Vec<f64> = Vec::new();
+    // The sandbox allocation counts (issue #328): warm and cold over the
+    // finished runs that recorded an allocation — a run without one
+    // (no sandbox, or a pre-#328 trace) is out of both, never defaulted.
+    let mut warm = 0usize;
+    let mut cold = 0usize;
     for card in cards {
         match card.first_pass_ci {
             Some(true) => {
@@ -112,8 +158,31 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
         if card.outcome == Outcome::Parked {
             parked += 1;
         }
-        if card.outcome == Outcome::Failed {
+        // The classifier (issue #257, called through its #217
+        // `classify_outcome` form): only a real failure counts — the
+        // non-failure stops (interrupted, split, no-change-needed)
+        // bucket into their own rates instead. This is the metrics
+        // aggregation path's production call site of the classifier.
+        if crate::scorecard::classify_outcome(card.outcome).is_failure {
             failed += 1;
+        }
+        if card.outcome == Outcome::NoChangeNeeded {
+            no_change += 1;
+        }
+        if card.outcome == Outcome::Interrupted {
+            interrupted += 1;
+        }
+        if card.outcome == Outcome::Split {
+            split += 1;
+        }
+        match card.sandbox_allocation {
+            Some(crate::factory::SandboxAllocation::Warm) => warm += 1,
+            Some(crate::factory::SandboxAllocation::Cold) => cold += 1,
+            // Unknown and absent: neither the pool's hit nor a fresh
+            // provision — the run is out of the allocation window
+            // entirely (an `unknown` event is the pool saying it
+            // doesn't know, not a warm or cold reading).
+            _ => {}
         }
     }
     for card in &shipped {
@@ -136,9 +205,20 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
         verifier_pass_rate: rate(verifier_ok, shipped.len()),
         park_rate: rate(parked, runs),
         fail_rate: rate(failed, runs),
+        no_change_rate: rate(no_change, runs),
+        // The interrupted denominator is every non-in-flight card
+        // (`runs` already is), so an interrupted share never hides
+        // behind an empty finished-run window.
+        interrupted_rate: rate(interrupted, runs),
+        split_rate: rate(split, runs),
         escaped_defect_rate: rate(escaped, shipped.len()),
         runs_per_shipped_item: rate(runs, shipped_items.len()),
         median_duration_s: median(&mut durations),
+        // The allocation rates over the recorded window only: warm +
+        // cold is the denominator (the `unknown` events are the pool
+        // admitting it doesn't know, and stay out of both).
+        pool_hit_rate: rate(warm, warm + cold),
+        cold_start_rate: rate(cold, warm + cold),
     }
 }
 

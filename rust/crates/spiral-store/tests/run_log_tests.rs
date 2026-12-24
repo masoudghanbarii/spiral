@@ -243,3 +243,162 @@ fn cursors(home: &Path, name: &str, bytes: u64, source: u64) {
     fs::create_dir_all(&dir).expect("the cursors dir");
     fs::write(dir.join("run_logs.json"), doc.to_string()).expect("the stamp");
 }
+
+// ------------------------------------------------- anchored windows (#193)
+
+use spiral_store::run_logs::{anchored_tail, find_log_by_name, LogWindow};
+
+/// The failure-log window the server and the app both read (issue
+/// #193): a ~95 KiB log whose failure reason sits ~90% into the file —
+/// a prefix read (the old 2-line `head -c` habit) would serve only the
+/// filler; the anchored tail serves the outcome region. The window is
+/// complete lines only; the offsets are `tail_lines`-resumable; `before`
+/// names the truncation a page-back can repair.
+#[test]
+fn anchored_tail_surfaces_the_reason_from_ninety_percent_into_a_large_log() {
+    let daemon = TempDaemon::open();
+    let mut body = String::new();
+    // The head marker: content a prefix-only read would show and the
+    // failure window must not.
+    body.push_str("HEAD-MARKER build starting\n");
+    let filler = format!("x{}\n", "y".repeat(80)); // 82 bytes per line
+    for _ in 0..1000 {
+        body.push_str(&filler); // ~82 KiB of filler
+    }
+    body.push_str("FATAL: the verify step failed (exit 101)\n");
+    // A little after the failure: the run's own stop evidence.
+    body.push_str("FINISHED: status=failed\n");
+    let log = daemon.write(ACCEPTANCE, &body);
+    let window = anchored_tail(&log, None, 4096).expect("the tail is read");
+    let text = window.lines.join("\n");
+    assert!(
+        text.contains("FATAL: the verify step failed"),
+        "the anchored tail serves the failure region: {text}"
+    );
+    assert!(
+        text.contains("FINISHED: status=failed"),
+        "the window reaches the file's end: {text}"
+    );
+    assert!(
+        !text.contains("HEAD-MARKER"),
+        "the tail never re-serves the file's head: {text}"
+    );
+    assert!(window.before, "older lines exist; the page-back is offered");
+    assert_eq!(window.size, body.len() as u64);
+    assert!(window.start > 0, "the window starts past the filler");
+    assert_eq!(window.end, body.len() as u64);
+    // The window's complete lines resume exactly: a `tail_lines` from
+    // the window's `end` sees nothing new.
+    let (lines, _) = tail_lines(&log, window.end, 1024).expect("the resume read");
+    assert!(lines.is_empty(), "no bytes sit past the window's end");
+}
+
+/// The page-back (the full-log fallback, issue #193): one window at a
+/// time, ending at the previous window's `start`, complete lines only —
+/// and the returned `before` says when older lines exist and the
+/// returned `start` `0` says none do.
+#[test]
+fn anchored_tail_pages_back_one_window_per_read_and_stops_at_the_file_start() {
+    let daemon = TempDaemon::open();
+    let mut body = String::new();
+    body.push_str("first line\n");
+    for n in 0..800 {
+        body.push_str(&format!("numbered line {n}\n"));
+    }
+    body.push_str("last line\n");
+    let log = daemon.write(ACCEPTANCE, &body);
+    // A window deliberately not line-aligned (odd size) trimming to
+    // complete lines.
+    let cap = 1024u64 + 337;
+    let tail = anchored_tail(&log, None, cap).expect("tail");
+    assert!(
+        tail.before,
+        "smaller than the file: the page-back is offered"
+    );
+    let back = anchored_tail(&log, Some(tail.start), cap).expect("page back");
+    assert!(back.end <= tail.start, "windows never overlap");
+    assert!(back.lines.iter().all(|l| !l.contains('\n')));
+    // Walk to the head: the last window announces nothing before it.
+    let mut window = back;
+    let mut reads = 0;
+    while window.before && reads < 100 {
+        window = anchored_tail(&log, Some(window.start), cap).expect("page back");
+        reads += 1;
+    }
+    assert!(!window.before, "the file's head ends the page-back");
+    assert_eq!(window.start, 0, "the first window starts at the file start");
+    assert!(
+        window.lines.first().is_some_and(|l| l == "first line"),
+        "the head window holds the file's first line"
+    );
+    // The windows together cover the file's lines without gaps:
+    // assembled by offset, the first lines line up.
+    assert!(reads > 0, "the walk used several windows");
+}
+
+/// The whole-log fallback boundary (issue #193): a file that fits in
+/// the cap reads whole — `before: false`, start `0` — so a small log's
+/// failure window is never claimed truncated.
+#[test]
+fn anchored_tail_reads_a_whole_small_log_without_claiming_truncation() {
+    let daemon = TempDaemon::open();
+    let body = "one\ntwo\nthree\n";
+    let log = daemon.write(ACCEPTANCE, body);
+    let window = anchored_tail(&log, None, 1024).expect("read");
+    assert_eq!(
+        LogWindow {
+            name: ACCEPTANCE.to_string(),
+            size: body.len() as u64,
+            start: 0,
+            end: body.len() as u64,
+            lines: vec!["one".into(), "two".into(), "three".into()],
+            before: false,
+        },
+        window
+    );
+    // A window ending mid-file honours the `end` anchor.
+    let mid = anchored_tail(&log, Some(4), 1024).expect("read");
+    assert_eq!(mid.lines, vec!["one".to_string()]);
+    assert_eq!(mid.end, 4);
+    assert!(!mid.before);
+    // An anchor the file predates (a longer file shrunk) clamps to the
+    // size; a `0` anchor reads from the head.
+    let zero = anchored_tail(&log, Some(0), 1024).expect("read");
+    assert_eq!(zero.start, 0);
+    assert!(zero.lines.is_empty(), "the window ends before any line");
+    assert_eq!(zero.end, 0, "nothing was read");
+}
+
+/// The resolution of a terminal span's `attrs.log` (issue #193): the
+/// name is a lookup key under `logs/runs/`, never a path — separator,
+/// dot-dot, hidden or empty names resolve to nothing, so a caller
+/// cannot walk the reader into the store's other files.
+#[test]
+fn find_log_by_name_resolves_names_only_and_refuses_paths() {
+    let daemon = TempDaemon::open();
+    let log = daemon.write(ACCEPTANCE, "log body\n");
+    // The honest name resolves (and nothing else).
+    assert_eq!(find_log_by_name(daemon.home(), ACCEPTANCE), Some(log));
+    // Names are refused before any filesystem read; the home's other
+    // files cannot be named into.
+    for hostile in [
+        "",
+        "logs/runs/{ACCEPTANCE}",
+        "../{ACCEPTANCE}",
+        "sub/{ACCEPTANCE}",
+        "..",
+        ".hidden",
+        "logs/runs",
+    ] {
+        assert_eq!(
+            find_log_by_name(daemon.home(), hostile),
+            None,
+            "the name {hostile:?} never resolves to a file"
+        );
+    }
+    // And a recorded name whose file was never written stays missing.
+    assert_eq!(
+        find_log_by_name(daemon.home(), "20261210T205655Z-run99-spiral-i7.log"),
+        None
+    );
+}

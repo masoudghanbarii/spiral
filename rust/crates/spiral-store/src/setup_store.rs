@@ -255,13 +255,26 @@ impl SetupStore {
     }
 
     /// Write one `<target> -> <id>` index file, refusing a slot another
-    /// id holds.
+    /// id holds. A held file that fails to parse is refused with its
+    /// cause named, never collapsed to an anonymous "another setup"
+    /// (issue #232): the slot's owner is knowable, and a claim decided
+    /// on a silent zero-read could overwrite a live one.
     fn claim(&self, target: &Path, id: &str) -> io::Result<()> {
         if target.exists() {
-            let held = fs::read_to_string(target)
-                .ok()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-                .and_then(|value| value.get("id").and_then(|v| v.as_str()).map(str::to_string));
+            let held = match fs::read_to_string(target) {
+                Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+                    .map_err(|e| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("could not parse {}: {e}", target.display()),
+                        )
+                    })?
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!(
@@ -341,19 +354,30 @@ impl SetupStore {
 
     fn link_path_index(&self, path: &str, id: &str) -> io::Result<()> {
         let target = self.path_index_path(path);
-        let mut ids: Vec<String> = fs::read_to_string(&target)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|value| {
-                value.get("ids").and_then(|ids| {
-                    ids.as_array().map(|a| {
-                        a.iter()
-                            .filter_map(|v| v.as_str().map(str::to_string))
-                            .collect()
-                    })
+        // A link file that fails to parse (or a transient read error)
+        // stops the link with its cause named instead of collapsing to
+        // an empty id list the rewrite would clobber (issue #232): the
+        // former `.ok()` chain turned corruption into "no other ids"
+        // and rewrote the index with the new id alone.
+        let mut ids: Vec<String> = match fs::read_to_string(&target) {
+            Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+                .map_err(|e| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("could not parse {}: {e}", target.display()),
+                    )
+                })?
+                .get("ids")
+                .and_then(|ids| ids.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
                 })
-            })
-            .unwrap_or_default();
+                .unwrap_or_default(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
         if !ids.iter().any(|known| known == id) {
             ids.push(id.to_string());
         }
@@ -687,6 +711,73 @@ mod tests {
             attempted.expect_err("refused").kind(),
             io::ErrorKind::AlreadyExists
         );
+    }
+
+    /// A held claim file that fails to parse is refused with its cause
+    /// named (issue #232): the former `.ok()` chain collapsed it to an
+    /// anonymous "another setup" — the refusal survived, but the reason
+    /// the store could not name the holder was invisible.
+    #[test]
+    fn a_corrupt_held_claim_refuses_with_its_cause_named() {
+        let home = TempHome::new();
+        let store = home.store();
+        let template = manifest("base", 0);
+        let _ = match store.create("ws-corrupt", &template, None, "2026-12-13T09:00:00Z") {
+            Ok(record) => record,
+            Err(e) => panic!("create: {e}"),
+        };
+        let claim = home
+            .0
+            .join(DIR)
+            .join("index")
+            .join("name")
+            .join(format!("{}.json", encoded("ws-corrupt")));
+        assert!(fs::write(&claim, "{not json").is_ok(), "corrupt the claim");
+        let attempted = store.create("ws-corrupt", &template, None, "2026-12-13T09:01:00Z");
+        let err = attempted.expect_err("refused on the unreadable claim");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert!(err.to_string().contains("could not parse"), "{err}");
+        // The corrupt claim still holds the slot: it was never
+        // rewritten with the new claim.
+        assert_eq!(
+            fs::read_to_string(&claim).ok().as_deref(),
+            Some("{not json")
+        );
+    }
+
+    /// A path link file that fails to parse stops the link with its
+    /// cause named instead of collapsing to an empty id list the
+    /// rewrite clobbers (issue #232): the former `.ok()` chain turned
+    /// corruption into "no other ids" and rewrote the index with the
+    /// new id alone, dropping every other setup's links.
+    #[test]
+    fn a_corrupt_path_link_file_stops_the_link_instead_of_clobbering_it() {
+        let home = TempHome::new();
+        let store = home.store();
+        let template = manifest("base", 0);
+        let record = match store.create("ws-link", &template, None, "2026-12-13T09:00:00Z") {
+            Ok(record) => record,
+            Err(e) => panic!("create: {e}"),
+        };
+        assert!(
+            store
+                .link_paths(record.clone(), &["README.md".into()])
+                .is_ok(),
+            "link"
+        );
+        let link = home
+            .0
+            .join(DIR)
+            .join("index")
+            .join("paths")
+            .join(format!("{}.json", encoded("README.md")));
+        assert!(fs::write(&link, "{not json").is_ok(), "corrupt the link");
+        let attempted = store.link_paths(record, &["README.md".into()]);
+        let err = attempted.expect_err("refused on the unreadable link");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert!(err.to_string().contains("could not parse"), "{err}");
+        // The corrupt file survived untouched: no rewrite to one id.
+        assert_eq!(fs::read_to_string(&link).ok().as_deref(), Some("{not json"));
     }
 
     #[test]

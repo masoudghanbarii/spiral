@@ -100,14 +100,14 @@ pub(crate) fn decision_json(decision: &ReleaseDecision) -> String {
     serde_json::to_string(decision).unwrap_or_default()
 }
 
-/// Fold every item of the store, in the reader's order.
+/// Fold every item of the store, in the reader's order — the batch
+/// fetch's one pass (issue #179): the same views the per-item loop
+/// folded, minus the per-item queries.
 fn views(store: &TraceStore) -> std::io::Result<Vec<(ItemRef, ItemView)>> {
-    let mut views = Vec::new();
-    for item in store.list_items()? {
-        let trace = store.read_item(&item);
-        views.push((item, spiral_core::state::fold(&trace.spans)));
-    }
-    Ok(views)
+    let batch = store.read_all_items()?;
+    let (spans_by_item, _) = batch.into_spans();
+    let folded = spiral_core::state::fold_batch(&spans_by_item);
+    Ok(folded.into_iter().collect())
 }
 
 /// The release decision of one target, read from the store's fold, the

@@ -117,6 +117,8 @@ fn review_pending_block_is_first_class_and_flags() {
         review_pending_minutes: Some(60),
         staleness_minutes: None,
         cooldown_minutes: None,
+        pr_stall_minutes: None,
+        pr_grace_minutes: None,
     };
     // 90 minutes in review-pending: flags (the explicit threshold applies).
     let view = fold(&spans);
@@ -150,6 +152,8 @@ fn stale_item_flags_with_explicit_long_threshold_and_short_window() {
         review_pending_minutes: None,
         staleness_minutes: Some(30),
         cooldown_minutes: None,
+        pr_stall_minutes: None,
+        pr_grace_minutes: None,
     };
     let report = detect_stuck(&view_of(&spans), &cfg, "2026-12-12T09:00:00Z");
     let hit = report.flagged.first().expect("the stale item flags");
@@ -296,4 +300,246 @@ fn cooldown_dedups_realerts_inside_the_window() {
     assert_eq!(DEFAULT_STALENESS_MINUTES, 180);
     // The default threshold is 2h.
     assert_eq!(DEFAULT_THRESHOLD_MINUTES, 120);
+}
+
+// ── issue #212: the PR stall (mergeable-but-unmerged, fleet level) ──────
+
+use spiral_core::stuck::{detect_pr_stall, pr_stall_alert_span, StallVerdict};
+
+/// No open PR → nothing to flag: an empty trace, a resolved PR and a
+/// PR-less trace all read None.
+#[test]
+fn no_open_pr_is_no_stall() {
+    let empty: Vec<Span> = Vec::new();
+    assert!(detect_pr_stall(&empty, 3600, 900, "2026-12-14T12:00:00Z").is_none());
+
+    // A PR opened and merged: resolved, not a stall whatever its age.
+    let merged = vec![
+        sp(
+            "2026-12-14T09:00:00Z",
+            "pr_opened",
+            json!({"pr": 71, "sha": "abc123"}),
+        ),
+        sp(
+            "2026-12-14T09:10:00Z",
+            "ci_completed",
+            json!({"pr": 71, "sha": "abc123", "conclusion": "success"}),
+        ),
+        sp("2026-12-14T10:00:00Z", "pr_merged", json!({"pr": 71})),
+    ];
+    assert!(detect_pr_stall(&merged, 3600, 900, "2026-12-15T12:00:00Z").is_none());
+
+    // A PR closed instead of merged.
+    let closed = vec![
+        sp(
+            "2026-12-14T09:00:00Z",
+            "pr_opened",
+            json!({"pr": 71, "sha": "abc123"}),
+        ),
+        sp("2026-12-14T10:00:00Z", "pr_closed", json!({"pr": 71})),
+    ];
+    assert!(detect_pr_stall(&closed, 3600, 900, "2026-12-15T12:00:00Z").is_none());
+}
+
+/// No mergeable moment AFTER the PR opened → the clock never starts:
+/// a green check from an OLDER PR of the item, or only red facts, are
+/// not this PR's green gate.
+#[test]
+fn no_green_gate_after_the_open_is_no_stall() {
+    // A green check that precedes the PR open (an older PR's gate).
+    let older_green = vec![
+        sp(
+            "2026-12-14T08:00:00Z",
+            "ci_completed",
+            json!({"pr": 70, "sha": "old_sha", "conclusion": "success"}),
+        ),
+        sp(
+            "2026-12-14T10:00:00Z",
+            "pr_opened",
+            json!({"pr": 71, "sha": "abc123"}),
+        ),
+    ];
+    assert!(detect_pr_stall(&older_green, 3600, 900, "2026-12-14T23:00:00Z").is_none());
+
+    // Only red checks: the PR is red-or-pending, not mergeable.
+    let red_only = vec![
+        sp(
+            "2026-12-14T10:00:00Z",
+            "pr_opened",
+            json!({"pr": 71, "sha": "abc123"}),
+        ),
+        sp(
+            "2026-12-14T10:05:00Z",
+            "ci_completed",
+            json!({"pr": 71, "sha": "abc123", "conclusion": "failure"}),
+        ),
+    ];
+    assert!(detect_pr_stall(&red_only, 3600, 900, "2026-12-14T23:00:00Z").is_none());
+}
+
+/// Mergeable but under the threshold → silent, exactly like every
+/// other state detector's ramp.
+#[test]
+fn under_the_threshold_the_pr_is_silent() {
+    let spans = vec![
+        sp(
+            "2026-12-14T10:00:00Z",
+            "pr_opened",
+            json!({"pr": 71, "sha": "abc123"}),
+        ),
+        sp(
+            "2026-12-14T10:30:00Z",
+            "ci_completed",
+            json!({"pr": 71, "sha": "abc123", "conclusion": "success"}),
+        ),
+    ];
+    // 30 minutes after the green: under the 1h threshold.
+    assert!(detect_pr_stall(&spans, 3600, 900, "2026-12-14T11:00:00Z").is_none());
+    // 2h after: flagged, with the clock at the green's instant.
+    let stall = detect_pr_stall(&spans, 3600, 900, "2026-12-14T12:31:00Z")
+        .expect("past the threshold the PR flags");
+    assert_eq!(stall.pr, 71);
+    assert_eq!(stall.sha.as_deref(), Some("abc123"));
+    assert_eq!(stall.elapsed_seconds, 2 * 3600 + 60);
+    assert_eq!(stall.threshold_seconds, 3600);
+}
+
+/// Mergeable-and-unmerged with the green gate as the newest signal (its
+/// age grows with the elapsed wait) → STUCK: the silent wait the issue
+/// names.
+#[test]
+fn mergeable_only_wait_is_stuck() {
+    let spans = vec![
+        sp(
+            "2026-12-14T10:00:00Z",
+            "pr_opened",
+            json!({"pr": 71, "sha": "abc123"}),
+        ),
+        sp(
+            "2026-12-14T10:30:00Z",
+            "ci_completed",
+            json!({"pr": 71, "sha": "abc123", "conclusion": "success"}),
+        ),
+    ];
+    let stall =
+        detect_pr_stall(&spans, 3600, 900, "2026-12-14T12:31:00Z").expect("past the threshold");
+    assert_eq!(stall.verdict, StallVerdict::Stuck);
+    assert_eq!(
+        stall.newest_signal.as_ref().map(|(kind, _)| kind.as_str()),
+        Some("ci_completed"),
+        "the gate itself is the newest signal",
+    );
+}
+
+/// A passing verdict starts the clock too (the review-mergeable shape):
+/// a PR whose only facts are the open and the pass verdict, no green
+/// check at all, still stalls.
+#[test]
+fn a_passing_verdict_starts_the_clock() {
+    let spans = vec![
+        sp(
+            "2026-12-14T10:00:00Z",
+            "pr_opened",
+            json!({"pr": 72, "sha": "def456"}),
+        ),
+        sp(
+            "2026-12-14T10:10:00Z",
+            "verdict",
+            json!({"overall": "pass"}),
+        ),
+    ];
+    let stall = detect_pr_stall(&spans, 3600, 900, "2026-12-14T12:30:00Z")
+        .expect("the verdict is a mergeable moment");
+    assert_eq!(stall.pr, 72);
+    assert_eq!(stall.elapsed_seconds, 2 * 3600 + 20 * 60);
+    // No post-clock movement signal of the moving kinds at all.
+    assert_eq!(stall.newest_signal, None);
+    assert_eq!(stall.verdict, StallVerdict::Stuck);
+}
+
+/// Fresh movement inside the grace window → TRANSIENT: the fix loop is
+/// working, the wait is not the paged stall.
+#[test]
+fn fresh_movement_is_transient() {
+    let spans = vec![
+        sp(
+            "2026-12-14T10:00:00Z",
+            "pr_opened",
+            json!({"pr": 71, "sha": "abc123"}),
+        ),
+        sp(
+            "2026-12-14T10:30:00Z",
+            "ci_completed",
+            json!({"pr": 71, "sha": "abc123", "conclusion": "success"}),
+        ),
+        // A re-run reported 5 minutes ago: work is happening.
+        sp("2026-12-14T12:26:00Z", "run_started", json!({})),
+    ];
+    let stall = detect_pr_stall(&spans, 3600, 900, "2026-12-14T12:31:00Z")
+        .expect("past the threshold the PR flags");
+    assert_eq!(stall.verdict, StallVerdict::Transient);
+    assert_eq!(
+        stall.newest_signal.as_ref().map(|(kind, _)| kind.as_str()),
+        Some("run_started"),
+        "the freshest movement is the flag",
+    );
+}
+
+/// The alert span: cooldown-bucketed id (re-alerts inside the window
+/// collapse), the verdict and the signals ride the attrs.
+#[test]
+fn the_pr_stall_alert_span_dedups_and_names_the_verdict() {
+    let spans = vec![
+        sp(
+            "2026-12-14T10:00:00Z",
+            "pr_opened",
+            json!({"pr": 71, "sha": "abc123"}),
+        ),
+        sp(
+            "2026-12-14T10:30:00Z",
+            "ci_completed",
+            json!({"pr": 71, "sha": "abc123", "conclusion": "success"}),
+        ),
+    ];
+    let stall =
+        detect_pr_stall(&spans, 3600, 900, "2026-12-14T12:31:00Z").expect("past the threshold");
+    let e1 = spiral_core::watch::ts_epoch("2026-12-14T12:31:00Z").unwrap();
+    let first = pr_stall_alert_span(&item_ref(), &stall, 3600, e1, "2026-12-14T12:31:00Z", "v1");
+    // Five minutes later, same cooldown bucket → the same id, the dedup
+    // drop the store gives it.
+    let second = pr_stall_alert_span(
+        &item_ref(),
+        &stall,
+        3600,
+        e1 + 300,
+        "2026-12-14T12:36:00Z",
+        "v1",
+    );
+    assert_eq!(
+        first.id, second.id,
+        "same bucket inside the cooldown window"
+    );
+
+    // The attrs name the PR, the verdict and the wait.
+    assert_eq!(first.attrs.get("pr"), Some(&json!(71)));
+    assert_eq!(first.attrs.get("verdict"), Some(&json!("stuck")));
+    assert_eq!(
+        first.attrs.get("elapsed_s"),
+        Some(&json!(stall.elapsed_seconds))
+    );
+    assert_eq!(first.attrs.get("signal"), Some(&json!("ci_completed")));
+
+    // One cooldown window later → a fresh id, a fresh alert.
+    let later = pr_stall_alert_span(
+        &item_ref(),
+        &stall,
+        3600,
+        e1 + 3600,
+        "2026-12-14T13:31:00Z",
+        "v1",
+    );
+    assert_ne!(
+        first.id, later.id,
+        "outside the window a fresh alert stamps"
+    );
 }

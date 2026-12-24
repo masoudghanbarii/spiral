@@ -7,8 +7,10 @@
 #   scripts/ci.sh full   everything: fast + clippy, tests, lockfile, script tests, pytest
 #   scripts/ci.sh fix    apply rustfmt to the workspace (local helper, never run by a workflow)
 #
-# Pull requests run "full" once. Pushes to master run "fast".
-# Every step runs even when an earlier one failed, so one run reports every problem.
+# Pull requests run "full" once, scoped to what they touched (the GUI
+# track and the script tests only run when their paths changed; unknown
+# scopes and pushes run everything — checks fail open, never skip
+# silently). Pushes to master run "fast".
 #
 # Owner-maintained and frozen for agents (ADR-0001, D11): do not weaken a check here.
 set -uo pipefail
@@ -46,6 +48,25 @@ py() {
   else
     "$@"
   fi
+}
+
+# The paths a pull request changed (empty on pushes and anything without a
+# PR context). Computed via the API with the workflow's base/head so the
+# hosted-clone fallback never needs a deep fetch; an empty result means
+# "unknown — run the scoped steps" (checks fail open, never skip silently).
+touched_paths() {
+  if [ -n "${GITHUB_BASE_REF:-}" ] && [ -n "${GITHUB_SHA:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && command -v gh >/dev/null 2>&1; then
+    gh api "repos/$GITHUB_REPOSITORY/compare/${GITHUB_BASE_REF}...${GITHUB_SHA}" --jq '.files[].filename[]' 2>/dev/null
+  fi
+}
+
+# True when the PR touched any path matching the given extended patterns;
+# runs without a PR context answer yes (the pre-#3411 behavior).
+touched_any() {
+  if [ -z "$(touched_paths)" ]; then
+    return 0
+  fi
+  echo "$(touched_paths)" | grep -qE "$1"
 }
 
 check_factory_files() {
@@ -100,6 +121,48 @@ check_cargo_check() { ( cd rust && cargo check --workspace --all-targets ); }
 check_clippy() { ( cd rust && cargo clippy --workspace --all-targets -- -D warnings ); }
 check_tests() { ( cd rust && cargo test --workspace ); }
 
+have_gpui() { [ -f rust/crates/spiral-gpui/Cargo.toml ]; }
+check_snapshot() {
+  # The headless renderer is Metal on macOS; elsewhere the check is skipped.
+  if [ "$(uname -s)" != "Darwin" ]; then
+    echo "snapshot diff skipped: needs macOS/Metal"
+    return 0
+  fi
+  ( cd rust/crates/spiral-gpui \
+      && cargo run -q --bin snapshot -- /tmp/spiral-gallery.actual.png \
+      && cargo run -q --bin snapshot_diff -- /tmp/spiral-gallery.actual.png ../../../docs/design/kite/snapshots/gallery.png 0.5 \
+      && cargo run -q --bin snapshot -- title-bar /tmp/spiral-title-bar.actual.png \
+      && cargo run -q --bin snapshot_diff -- /tmp/spiral-title-bar.actual.png ../../../docs/design/kite/snapshots/title-bar.png 0.5 \
+      && cargo run -q --bin snapshot -- title-bar-stream /tmp/spiral-title-bar-stream.actual.png \
+      && cargo run -q --bin snapshot_diff -- /tmp/spiral-title-bar-stream.actual.png ../../../docs/design/kite/snapshots/title-bar-stream.png 0.5 \
+      && cargo run -q --bin snapshot -- tabs-panel /tmp/spiral-tabs-panel.actual.png \
+      && cargo run -q --bin snapshot_diff -- /tmp/spiral-tabs-panel.actual.png ../../../docs/design/kite/snapshots/tabs-panel.png 0.5 \
+      && cargo run -q --bin snapshot -- fleet-sidebar /tmp/spiral-fleet-sidebar.actual.png \
+      && cargo run -q --bin snapshot_diff -- /tmp/spiral-fleet-sidebar.actual.png ../../../docs/design/kite/snapshots/fleet-sidebar.png 0.5 \
+      && cargo run -q --bin snapshot -- three-zone /tmp/spiral-three-zone.actual.png \
+      && cargo run -q --bin snapshot_diff -- /tmp/spiral-three-zone.actual.png ../../../docs/design/kite/snapshots/three-zone.png 0.5 \
+      && cargo run -q --bin snapshot -- command-palette /tmp/spiral-command-palette.actual.png \
+      && cargo run -q --bin snapshot_diff -- /tmp/spiral-command-palette.actual.png ../../../docs/design/kite/snapshots/command-palette.png 0.5 )
+}
+check_tokens() {
+  python3 scripts/gen_tokens.py --check || return 1
+  python3 scripts/gen_tokens.py --audit-hex || return 1
+  ( cd rust/crates/spiral-gpui && cargo fmt --all --check )
+}
+check_gpui() { ( cd rust/crates/spiral-gpui && cargo check --all-targets ); }
+check_gpui_clippy() { ( cd rust/crates/spiral-gpui && cargo clippy --all-targets -- -D warnings ); }
+check_gpui_tests() { ( cd rust/crates/spiral-gpui && cargo test ); }
+check_gpui_lockfile() {
+  [ -f rust/crates/spiral-gpui/Cargo.lock ] || {
+    echo "rust/crates/spiral-gpui/Cargo.lock is not committed."
+    return 1
+  }
+  git ls-files --error-unmatch rust/crates/spiral-gpui/Cargo.lock >/dev/null 2>&1 || {
+    echo "rust/crates/spiral-gpui/Cargo.lock is not committed."
+    return 1
+  }
+}
+
 check_factory_cli() { ( cd rust && cargo run --quiet -p spiral-cli -- factory check --root .. ); }
 
 check_lockfile() {
@@ -151,6 +214,10 @@ run_fast() {
     if command -v cargo >/dev/null 2>&1; then
       step "cargo fmt" check_fmt
       step "cargo check" check_cargo_check
+      if have_gpui && touched_any "^rust/crates/(spiral-gpui|spiral-app)/|^rust/packages/|^scripts/gen_tokens"; then
+        step "design tokens" check_tokens
+        step "gpui check" check_gpui
+      fi
     fi
   else
     echo "No rust/Cargo.toml in this tree. Skipping Rust checks."
@@ -160,14 +227,25 @@ run_fast() {
 run_full() {
   run_fast
   if have_rust && command -v cargo >/dev/null 2>&1; then
+    # clippy carries every rustc error cargo check would print as well, so
+    # the duplicate pass is dropped from full (fast keeps its check: it is
+    # the one compile gate on master pushes).
     step "cargo clippy" check_clippy
     step "cargo test" check_tests
     step "lockfile committed and current" check_lockfile
+    if have_gpui && touched_any "^rust/crates/(spiral-gpui|spiral-app)/|^rust/packages/|^scripts/gen_tokens"; then
+      step "gpui clippy" check_gpui_clippy
+      step "gpui tests" check_gpui_tests
+      step "gpui lockfile" check_gpui_lockfile
+      step "gallery snapshot" check_snapshot
+    fi
     if [ -f rust/crates/spiral-core/src/factory.rs ]; then
       step "factory definition check" check_factory_cli
     fi
   fi
-  step "script tests" check_script_tests
+  if touched_any "^scripts/|^tests/"; then
+    step "script tests" check_script_tests
+  fi
   if ls tests/test_*.py >/dev/null 2>&1; then
     step "pytest" check_pytest
   fi

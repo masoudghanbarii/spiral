@@ -29,6 +29,7 @@
 //! [`--gallery`]: https://github.com/masoudghanbarii/spiral
 
 pub mod checkbox;
+pub mod composer;
 pub mod danger_button;
 pub mod dialog;
 pub mod gallery;
@@ -46,6 +47,10 @@ pub mod toast;
 pub mod toggle;
 
 pub use checkbox::checkbox;
+pub use composer::{
+    paint as composer, route_pointer as composer_route_pointer, Composer, ComposerMsg, Suggestion,
+    Undo, ACCEPT_KEY as COMPOSER_ACCEPT_KEY,
+};
 pub use danger_button::danger_button;
 pub use dialog::dialog;
 pub use gallery::{gallery_ui, run_gallery, GalleryState};

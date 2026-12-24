@@ -7,14 +7,16 @@
 //! (ADR-0001 D2).
 
 use serde_json::{json, Map, Value};
-use spiral_core::decide::{decide, is_settled_kind, Action};
+use spiral_core::action_catalog::{ActionLog, Denial, RunContext, ACTION_DENIED};
+use spiral_core::decide::{decide, is_settled_kind, Action, VERIFY_STATUS_UNPUBLISHED};
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::ItemState;
 use spiral_core::verify::DAEMON_MARKER;
+use spiral_core::verify::{feedback_comment, parse_criteria, Overall};
 use spiral_exec::agent::{AgentError, FakeAgentRunner};
 use spiral_exec::executor::{execute, Outcome, RETRY_LIMIT};
-use spiral_exec::github::{CommentCall, FakeGitHub, Issue};
+use spiral_exec::github::{CommentCall, FakeGitHub, GhError, Issue, PullRequest};
 use spiral_exec::ingest_github::views_from_store;
 use spiral_exec::prober::{FakeProber, ProbeOutcome};
 use spiral_store::trace::TraceStore;
@@ -86,12 +88,29 @@ impl Harness {
         }
     }
 
-    /// Execute one action in mode `On`.
+    /// Execute one action in mode `On` — the harness rides the guarded
+    /// routine with no run scope and a closed merge gate (issue #207):
+    /// the catalog authorizes, and `None` proves the missing logger
+    /// dispatches with a no-op recorder.
     fn exec(&self, action: &Action, mode: Mode) -> Outcome {
+        self.exec_ctx(action, &RunContext::new(mode))
+    }
+
+    /// Execute one action in mode `On` with the merge gate attested
+    /// (issue #207): the guarded routine's context behind a ship
+    /// decision — the only way a merge-class action performs.
+    fn exec_gate(&self, action: &Action, mode: Mode) -> Outcome {
+        self.exec_ctx(action, &RunContext::new(mode).with_gate_open())
+    }
+
+    /// Execute one action under an explicit dispatch context (issue
+    /// #207): the catalog's mode, scope, budget, gate and cancellation
+    /// checks all apply, and the logger stays absent.
+    fn exec_ctx(&self, action: &Action, run: &RunContext) -> Outcome {
         let models: Vec<String> = MODELS.iter().map(|model| model.to_string()).collect();
         execute(
             action,
-            mode,
+            run,
             &self.store,
             &self.gh,
             &self.agent,
@@ -100,6 +119,7 @@ impl Harness {
             &models,
             NOW,
             FACTORY,
+            None,
         )
     }
 }
@@ -167,33 +187,59 @@ const ERROR_ANSWER: &str = "I cannot answer in JSON, sorry.";
 /// The factory for the reactor-style pass tests: verify `On`.
 fn factory() -> Factory {
     Factory {
+        identity: None,
+        agent: spiral_core::factory::AgentSettings::default(),
+        merge_policy: Default::default(),
+        pipeline: Default::default(),
+        switch: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
+        contention: spiral_core::factory::ContentionConfig::default(),
         stuck: None,
+        merge_gate: Default::default(),
+        flags: None,
+        runbook: None,
+        confidence_gate: None,
+        ci_feedback: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".into()],
         modes: spiral_core::factory::Modes {
+            script: spiral_core::factory::Mode::Off,
             optimize: spiral_core::factory::Mode::Off,
+            stage: spiral_core::factory::Mode::Off,
+            scan: spiral_core::factory::Mode::Off,
             delivery: spiral_core::factory::Mode::Off,
+            outbox: spiral_core::factory::Mode::Off,
             verify: Mode::On,
             release: Mode::Shadow,
             rollback: Mode::Off,
             improve: Mode::Shadow,
             intake: Mode::Off,
+            result_delivery: Mode::Off,
+            agent_archive: Mode::Off,
         },
         promotion: spiral_core::factory::Promotion { after: 5 },
         budgets: spiral_core::factory::Budgets {
+            script_seconds: 30,
+            script_operations: 200,
+            command_deadline_seconds: 300,
             retries_per_item: 3,
             run_minutes: 60,
             runs_per_hour: 10,
             cooldown_seconds: 420,
             max_pending: 12,
+            max_artifact_inflated_bytes: 1_073_741_824,
         },
         models: spiral_core::factory::Models {
             chain: vec!["model/one".into(), "model/two".into()],
             efforts: std::collections::BTreeMap::new(),
+            effort: None,
+            advisor: None,
+            advisors: std::collections::BTreeMap::new(),
+            routes: std::collections::BTreeMap::new(),
+            aliases: std::collections::BTreeMap::new(),
         },
         release: spiral_core::factory::Release { quiet_minutes: 5 },
         watch: spiral_core::factory::Watch {
@@ -213,8 +259,24 @@ fn factory() -> Factory {
         frozen: spiral_core::factory::Frozen {
             paths: vec!["scripts/ci.sh".into()],
         },
+        runner_fleets: Vec::new(),
+        commit_attribution: None,
+        credential_scopes: Default::default(),
         target: Vec::new(),
+        outbox: None,
         quality_budget: None,
+        backend: Default::default(),
+        tracker: Default::default(),
+        permissions: spiral_core::permissions::Permissions::default(),
+        merge: None,
+        diff_guard: Default::default(),
+        delivery_limits: Default::default(),
+        scheduling: Default::default(),
+        governance_intake: None,
+        max_simultaneous_runs: None,
+        review_thresholds: None,
+        providers: Vec::new(),
+        usage_windows: Vec::new(),
     }
 }
 
@@ -267,7 +329,7 @@ fn mode_off_decides_nothing_at_all() {
     let action = action();
     let outcome = execute(
         &action,
-        Mode::Off,
+        &RunContext::new(Mode::Off),
         &store,
         &gh,
         &agent,
@@ -276,6 +338,7 @@ fn mode_off_decides_nothing_at_all() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Skipped);
     assert_eq!(gh.calls(), 0, "off mode must not touch GitHub");
@@ -295,7 +358,7 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
 
     let outcome = execute(
         &action,
-        Mode::Shadow,
+        &RunContext::new(Mode::Shadow),
         &store,
         &gh,
         &agent,
@@ -304,6 +367,7 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Shadow);
     assert_eq!(gh.calls(), 0, "shadow mode makes no GitHub call");
@@ -346,7 +410,7 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
     // The same decision is not recorded twice: a settled key is closed.
     let again = execute(
         &action,
-        Mode::Shadow,
+        &RunContext::new(Mode::Shadow),
         &store,
         &gh,
         &agent,
@@ -355,6 +419,7 @@ fn mode_shadow_records_the_decision_and_performs_no_effect() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(again, Outcome::Skipped);
     assert_eq!(spans_of(&store, &action).len(), 1);
@@ -370,7 +435,7 @@ fn mode_on_calls_set_status_once_and_appends_action_done() {
 
     let outcome = execute(
         &action,
-        Mode::On,
+        &RunContext::new(Mode::On),
         &store,
         &gh,
         &agent,
@@ -379,6 +444,7 @@ fn mode_on_calls_set_status_once_and_appends_action_done() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Done);
 
@@ -404,7 +470,7 @@ fn mode_on_calls_set_status_once_and_appends_action_done() {
     // Executing the same action twice performs the effect once.
     let again = execute(
         &action,
-        Mode::On,
+        &RunContext::new(Mode::On),
         &store,
         &gh,
         &agent,
@@ -413,6 +479,7 @@ fn mode_on_calls_set_status_once_and_appends_action_done() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(again, Outcome::Skipped);
     assert_eq!(gh.statuses().len(), 1, "no second call");
@@ -431,7 +498,7 @@ fn a_failing_set_status_appends_action_failed() {
 
     let outcome = execute(
         &action,
-        Mode::On,
+        &RunContext::new(Mode::On),
         &store,
         &gh,
         &agent,
@@ -440,6 +507,7 @@ fn a_failing_set_status_appends_action_failed() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Failed);
     assert!(gh.statuses().is_empty(), "a failing call sets no status");
@@ -462,7 +530,7 @@ fn a_failing_set_status_appends_action_failed() {
     // A failed key is not settled: the next pass decides and retries it.
     let outcome = execute(
         &action,
-        Mode::On,
+        &RunContext::new(Mode::On),
         &store,
         &gh,
         &agent,
@@ -471,6 +539,7 @@ fn a_failing_set_status_appends_action_failed() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Failed);
     let spans = spans_of(&store, &action);
@@ -490,7 +559,7 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
     for attempt in 1..=RETRY_LIMIT {
         let outcome = execute(
             &action,
-            Mode::On,
+            &RunContext::new(Mode::On),
             &store,
             &gh,
             &agent,
@@ -499,6 +568,7 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
             &[],
             NOW,
             FACTORY,
+            None,
         );
         assert_eq!(outcome, Outcome::Failed);
         let spans = spans_of(&store, &action);
@@ -524,7 +594,7 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
     // No further attempts: the key is abandoned.
     let outcome = execute(
         &action,
-        Mode::On,
+        &RunContext::new(Mode::On),
         &store,
         &gh,
         &agent,
@@ -533,6 +603,7 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Skipped);
     assert!(gh.statuses().is_empty());
@@ -550,6 +621,105 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
     );
 }
 
+/// A status write GitHub refuses (HTTP 403) is the permissions failure
+/// (issue #237): the pass records one `action_failed`, then parks the
+/// item with the gate's note — no futile retries, the item folds
+/// `Parked`, and `decide` stops proposing the same write. A generic
+/// (non-permissions) failure stays on the ordinary retry road.
+#[test]
+fn a_permissions_refused_set_status_parks_the_item() {
+    let store = store("permissions-park");
+    let gh = FakeGitHub::new().with_set_status_failures(
+        REPO,
+        vec![GhError::Failed {
+            stderr: "gh: HTTP 403: Resource not accessible by integration".into(),
+        }],
+    );
+    let agent = FakeAgentRunner::new();
+    let action = action();
+
+    let outcome = execute(
+        &action,
+        &RunContext::new(Mode::On),
+        &store,
+        &gh,
+        &agent,
+        &FakeProber::healthy(),
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+        None,
+    );
+    assert_eq!(outcome, Outcome::Failed);
+    assert!(gh.statuses().is_empty(), "a refused write sets no status");
+
+    let spans = spans_of(&store, &action);
+    assert_eq!(
+        spans.len(),
+        2,
+        "the attempt's failure span and the park, nothing else"
+    );
+    assert_eq!(spans[0].kind, "action_failed");
+    let parked = &spans[1];
+    assert_eq!(parked.kind, "parked");
+    assert_eq!(parked.stage, Stage::Verify);
+    assert_eq!(
+        parked.attrs.get("note").and_then(Value::as_str),
+        Some(VERIFY_STATUS_UNPUBLISHED),
+        "the merge gate's note rides the park"
+    );
+    assert_eq!(parked.attrs.get("sha").and_then(Value::as_str), Some(SHA));
+    // The fold: the item is at the side exit.
+    let view = views_from_store(&store)
+        .expect("the items fold")
+        .into_iter()
+        .find(|(item, _)| Some(item) == action.item())
+        .expect("the action's item folds")
+        .1;
+    assert_eq!(view.state, Some(ItemState::Parked));
+    // The pass-level guard is the fold: `decide` proposes nothing for a
+    // `Parked` item (issue #29's tests), so the executor is never asked
+    // for the same write again. A repeat `execute` here would retry the
+    // key — the key guard's own business, not the park's.
+}
+
+/// A generic (non-permissions) `set_status` failure keeps the ordinary
+/// retry road: no park is written for it (issue #237).
+#[test]
+fn a_generic_set_status_failure_writes_no_park() {
+    let store = store("generic-failure");
+    let gh = FakeGitHub::new().with_set_status_failures(
+        REPO,
+        vec![GhError::Failed {
+            stderr: "gh: HTTP 502:Bad Gateway".into(),
+        }],
+    );
+    let agent = FakeAgentRunner::new();
+    let action = action();
+    let outcome = execute(
+        &action,
+        &RunContext::new(Mode::On),
+        &store,
+        &gh,
+        &agent,
+        &FakeProber::healthy(),
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+        None,
+    );
+    assert_eq!(outcome, Outcome::Failed);
+    let spans = spans_of(&store, &action);
+    assert_eq!(spans.len(), 1, "only the failure span");
+    assert_eq!(spans[0].kind, "action_failed");
+    assert!(
+        spans.iter().all(|s| s.kind != "parked"),
+        "no park for a failure that is not the permissions class"
+    );
+}
+
 // ----------------------------------------------------------------- attempts
 
 #[test]
@@ -562,7 +732,7 @@ fn a_key_that_failed_twice_succeeds_as_attempt_three() {
     assert_eq!(
         execute(
             &action,
-            Mode::On,
+            &RunContext::new(Mode::On),
             &store,
             &failing,
             &agent,
@@ -571,13 +741,14 @@ fn a_key_that_failed_twice_succeeds_as_attempt_three() {
             &[],
             NOW,
             FACTORY,
+            None,
         ),
         Outcome::Failed
     );
     let working = FakeGitHub::new();
     let outcome = execute(
         &action,
-        Mode::On,
+        &RunContext::new(Mode::On),
         &store,
         &working,
         &agent,
@@ -586,6 +757,7 @@ fn a_key_that_failed_twice_succeeds_as_attempt_three() {
         &[],
         NOW,
         FACTORY,
+        None,
     );
     assert_eq!(outcome, Outcome::Done, "the retry goes through");
     assert_eq!(working.statuses().len(), 1);
@@ -789,6 +961,216 @@ fn run_verifier_action() -> Action {
         pr: 5,
         sha: SHA.into(),
     }
+}
+
+// Issue #248: the evidence gates — visual proof and failure-mode test
+// coverage — beside the criteria and CI checks.
+
+/// Configure the fake's verifier material: issue, diff, changed paths
+/// and the PR the `pr` read answers with.
+fn gate_gh(body: &str, files: Vec<String>, diff: &str) -> FakeGitHub {
+    FakeGitHub::new()
+        .with_issue(REPO, 29, issue_with_criteria())
+        .with_diff(REPO, 5, diff)
+        .with_files(REPO, 5, files)
+        .with_pr(
+            REPO,
+            "agent/issue-29",
+            PullRequest::open(5, SHA, "2026-12-14T09:00:00Z").titled("the change", body),
+        )
+}
+
+#[test]
+fn a_visual_pr_without_rendered_proof_is_held_by_the_gate() {
+    let mut h = Harness::new("verifier-visual-missing");
+    h.gh = gate_gh(
+        "A careful change, described, with no proof of the rendering.",
+        vec!["rust/crates/spiral-app/src/ui.rs".into()],
+        "diff --git a/ui b/ui\n+ui.label(\"hello\");\n",
+    );
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    let outcome = h.exec(&run_verifier_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1);
+    // The criteria passed but the gate holds the verdict.
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("fail")
+    );
+    assert!(spans[0]
+        .attrs
+        .get("note")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .contains("without rendered proof"));
+    // The evidence checks ride the structured verdict.
+    assert_eq!(
+        spans[0].attrs.get("visual").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        spans[0]
+            .attrs
+            .get("visual_evidence")
+            .and_then(Value::as_str),
+        Some("missing")
+    );
+    assert!(
+        spans[0].attrs.get("requires_human_review").is_none(),
+        "the plain missing case is non-compliant, not a review request"
+    );
+}
+
+#[test]
+fn a_visual_pr_with_a_screenshot_passes_the_gate() {
+    let mut h = Harness::new("verifier-visual-proof");
+    h.gh = gate_gh(
+        "The change, rendered:\n\n![after](https://github.com/user-attachments/assets/after.png)",
+        vec!["rust/crates/spiral-app/src/ui.rs".into()],
+        "diff --git a/ui b/ui\n+ui.label(\"hello\");\n",
+    );
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    let outcome = h.exec(&run_verifier_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("pass")
+    );
+    assert_eq!(
+        spans[0]
+            .attrs
+            .get("visual_evidence")
+            .and_then(Value::as_str),
+        Some("present")
+    );
+}
+
+#[test]
+fn a_headless_visual_pr_is_flagged_for_human_review() {
+    let mut h = Harness::new("verifier-visual-headless");
+    h.gh = gate_gh(
+        "visual-evidence: headless — this run has no display, the rendering \
+         could not be captured",
+        vec!["rust/crates/spiral-app/src/ui.rs".into()],
+        "diff --git a/ui b/ui\n+ui.label(\"hello\");\n",
+    );
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    let outcome = h.exec(&run_verifier_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1);
+    // Held — never a merge verdict — but flagged as review-required.
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("fail")
+    );
+    assert_eq!(
+        spans[0]
+            .attrs
+            .get("requires_human_review")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    assert!(spans[0]
+        .attrs
+        .get("visual_evidence")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .contains("headless"));
+}
+
+#[test]
+fn a_sandbox_pr_without_failure_mode_tests_is_held() {
+    let mut h = Harness::new("verifier-sandbox-missing");
+    h.gh = gate_gh(
+        "",
+        vec!["rust/crates/spiral-exec/src/sandbox.rs".into()],
+        "diff --git a/s b/s\n+fn run(command: &str) {\n+    spawn(command)\n+}",
+    );
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    let outcome = h.exec(&run_verifier_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("fail")
+    );
+    assert_eq!(
+        spans[0].attrs.get("visual").and_then(Value::as_bool),
+        Some(false)
+    );
+    let modes = spans[0]
+        .attrs
+        .get("missing_failure_modes")
+        .and_then(Value::as_array)
+        .expect("the missing modes ride along");
+    assert_eq!(modes.len(), 3);
+    assert!(spans[0]
+        .attrs
+        .get("note")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .contains("missing failure-mode tests"));
+}
+
+#[test]
+fn a_sandbox_pr_with_the_failure_mode_tests_is_accepted() {
+    let mut h = Harness::new("verifier-sandbox-covered");
+    let diff = "diff --git a/s b/s\n\
+                +fn run(command: &str) {\n\
+                +    spawn(command)\n\
+                +}\n\
+                +#[test]\n\
+                +fn envs_do_not_leak_into_the_child() {}\n\
+                +#[test]\n\
+                +fn partial_result_write_is_not_published() {}\n\
+                +#[test]\n\
+                +fn malformed_input_is_rejected() {}\n";
+    h.gh = gate_gh(
+        "",
+        vec!["rust/crates/spiral-exec/src/sandbox.rs".into()],
+        diff,
+    );
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    let outcome = h.exec(&run_verifier_action(), Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(
+        spans[0].attrs.get("overall").and_then(Value::as_str),
+        Some("pass")
+    );
+    assert!(
+        spans[0].attrs.get("missing_failure_modes").is_none(),
+        "nothing missing, nothing to record"
+    );
+}
+
+/// The evidence gate failures reach the author through the feedback
+/// comment's note line.
+#[test]
+fn the_gate_failure_reaches_the_feedback_comment() {
+    let verdict = spiral_core::verify::Verdict {
+        item: "masoudghanbarii/spiral#29".parse().unwrap(),
+        pr: Some(5),
+        sha: SHA.into(),
+        model: "model/one".into(),
+        overall: Overall::Fail,
+        results: Vec::new(),
+        note: "visual change without rendered proof: add a screenshot or video".into(),
+    };
+    let comment = feedback_comment(&verdict, &parse_criteria(CRITERIA_BODY));
+    assert!(comment.contains("Note: visual change without rendered proof"));
+    assert!(comment.contains("push to the same branch"));
 }
 
 fn comment_action(body: &str, purpose: spiral_core::decide::CommentPurpose) -> Action {
@@ -1158,7 +1540,7 @@ fn a_release_in_on_mode_creates_the_tag_once_and_releases_the_items() {
     }
     let action = release_action();
 
-    let outcome = h.exec(&action, Mode::On);
+    let outcome = h.exec_gate(&action, Mode::On);
     assert_eq!(outcome, Outcome::Done);
 
     // The effect: exactly one `create_release` with the tag, the target
@@ -1245,7 +1627,7 @@ fn a_failing_release_appends_action_failed_and_no_publish_span() {
     h.gh = h.gh.clone().with_failing_repo(REPO);
     let action = release_action();
 
-    let outcome = h.exec(&action, Mode::On);
+    let outcome = h.exec_gate(&action, Mode::On);
     assert_eq!(outcome, Outcome::Failed);
 
     // The failing repo recorded nothing: no tag, and the anchor holds
@@ -1585,4 +1967,654 @@ fn a_confirm_healthy_raises_the_items_live() {
     for (_, view) in views {
         assert_eq!(view.state, Some(ItemState::Live), "{view:?}");
     }
+}
+
+// ------------------------------------------------------------------- catalog
+
+/// A distinct `set_status` on `repo` — a second key for the multi-step
+/// criterion tests.
+fn status_on(repo: &str, sha: &str) -> Action {
+    Action::SetStatus {
+        item: "masoudghanbarii/spiral#26"
+            .parse()
+            .expect("owner/repo#issue"),
+        repo: repo.into(),
+        sha: sha.into(),
+        context: spiral_core::decide::VERIFY_CONTEXT.into(),
+        state: spiral_core::decide::StatusState::Pending,
+        description: spiral_core::decide::VERIFY_DESCRIPTION.into(),
+    }
+}
+
+#[test]
+fn a_denial_records_an_action_denied_span_and_the_done_span_stamps_the_catalog() {
+    let h = Harness::new("denied");
+    // The run declares one tracker target; the action names another.
+    // The catalog refuses before any effect (issue #207).
+    let run = RunContext::guarded(Mode::On, [REPO.to_string()]);
+    let other = status_on("other/repo", SHA);
+    assert_eq!(h.exec_ctx(&other, &run), Outcome::Skipped);
+    assert_eq!(h.gh.calls(), 0, "no effect rode the denial");
+    let spans = spans_of(&h.store, &other);
+    assert_eq!(spans.len(), 1, "one denial record: {spans:?}");
+    let denied = &spans[0];
+    assert_eq!(denied.kind, ACTION_DENIED);
+    assert_eq!(
+        denied.attrs.get("denial").and_then(Value::as_str),
+        Some("out_of_scope")
+    );
+    // The stamp: the catalog name and permission class read back.
+    assert_eq!(
+        denied.attrs.get("action").and_then(Value::as_str),
+        Some("set_status")
+    );
+    assert_eq!(
+        denied.attrs.get("action_class").and_then(Value::as_str),
+        Some("mutation")
+    );
+    // The denial settles nothing: the kind is unknown to the settled
+    // set, and the next pass may still execute the action.
+    assert!(!is_settled_kind(ACTION_DENIED));
+
+    // The in-scope dispatch: its `action_done` span carries the same
+    // stamp, so the fold can show the action classes a run used.
+    let action = action();
+    assert_eq!(
+        h.exec_ctx(&action, &RunContext::new(Mode::On)),
+        Outcome::Done
+    );
+    let done = spans_of(&h.store, &action)
+        .into_iter()
+        .find(|s| s.kind == "action_done")
+        .expect("the done span is there");
+    assert_eq!(
+        done.attrs.get("action").and_then(Value::as_str),
+        Some("set_status")
+    );
+    assert_eq!(
+        done.attrs.get("action_class").and_then(Value::as_str),
+        Some("mutation")
+    );
+}
+
+#[test]
+fn a_cancelled_run_denies_every_further_dispatch() {
+    let h = Harness::new("cancel");
+    // The first dispatch runs; the run is then cancelled — the next
+    // decision on the same run is refused with a record, never an
+    // effect (issue #207's cancellation criterion).
+    let first = action();
+    let run = RunContext::new(Mode::On);
+    assert_eq!(h.exec_ctx(&first, &run), Outcome::Done);
+    let cancelled = run.cancelled();
+    let after_first = h.gh.calls();
+    let second = status_on(REPO, "def");
+    assert_eq!(h.exec_ctx(&second, &cancelled), Outcome::Skipped);
+    assert_eq!(
+        h.gh.calls(),
+        after_first,
+        "the cancelled dispatch touched nothing"
+    );
+    // The item trace also holds the first dispatch's spans (the two
+    // actions share the work item); the second key's own history is
+    // the one denial record.
+    let key = second.key();
+    let denied_all = spans_of(&h.store, &second);
+    let denied: Vec<&Span> = denied_all
+        .iter()
+        .filter(|s| s.attrs.get("key").and_then(Value::as_str) == Some(key.as_str()))
+        .collect();
+    assert_eq!(denied.len(), 1, "{denied:?}");
+    assert_eq!(denied[0].kind, ACTION_DENIED);
+    assert_eq!(
+        denied[0].attrs.get("denial").and_then(Value::as_str),
+        Some("cancelled")
+    );
+    // The refusal consumes no retry: the key's history holds no
+    // `action_failed`, so a later run (uncancelled) may still act.
+    assert!(denied.iter().all(|s| s.kind != "action_failed"));
+    let fresh = RunContext::new(Mode::On);
+    assert_eq!(
+        h.exec_ctx(&second, &fresh),
+        Outcome::Done,
+        "the run recovered"
+    );
+}
+
+/// The test logger: the dispatch edges' port, recording what it saw.
+struct Log {
+    denied: std::cell::RefCell<Vec<String>>,
+    dispatched: std::cell::RefCell<Vec<String>>,
+}
+
+impl ActionLog for Log {
+    fn action_denied(&self, name: &str, denial: &Denial) {
+        self.denied
+            .borrow_mut()
+            .push(format!("{}:{}", name, denial.reason()));
+    }
+
+    fn action_dispatched(&self, name: &str, outcome: &str) {
+        self.dispatched
+            .borrow_mut()
+            .push(format!("{}:{}", name, outcome));
+    }
+}
+
+#[test]
+fn an_absent_logger_never_panics_and_a_present_one_sees_the_dispatch() {
+    // The absent logger: every dispatch degrades to the no-op
+    // recorder (issue #207's nil-logger pitfall).
+    let h = Harness::new("nil-logger");
+    assert_eq!(
+        h.exec_ctx(&action(), &RunContext::new(Mode::On)),
+        Outcome::Done,
+        "the missing logger dispatches fine"
+    );
+    assert!(
+        h.gh.calls() > 0,
+        "the dispatch still reached the tracker with no logger"
+    );
+
+    // The present logger: the denial and the perform both land.
+    let store = store("with-logger");
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let log = Log {
+        denied: std::cell::RefCell::new(Vec::new()),
+        dispatched: std::cell::RefCell::new(Vec::new()),
+    };
+    let models: Vec<String> = MODELS.iter().map(|m| m.to_string()).collect();
+    // Out of scope: the denial is logged.
+    let run = RunContext::guarded(Mode::On, [REPO.to_string()]);
+    let other = status_on("other/repo", SHA);
+    let outcome = execute(
+        &other,
+        &run,
+        &store,
+        &gh,
+        &agent,
+        &FakeProber::healthy(),
+        TEMPLATE,
+        &models,
+        NOW,
+        FACTORY,
+        Some(&log),
+    );
+    assert_eq!(outcome, Outcome::Skipped);
+    assert_eq!(
+        *log.denied.borrow(),
+        vec!["set_status:out_of_scope".to_string()]
+    );
+    // In scope: the perform is logged.
+    let outcome = execute(
+        &action(),
+        &RunContext::new(Mode::On),
+        &store,
+        &gh,
+        &agent,
+        &FakeProber::healthy(),
+        TEMPLATE,
+        &models,
+        NOW,
+        FACTORY,
+        Some(&log),
+    );
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(
+        *log.dispatched.borrow(),
+        vec!["set_status:perform".to_string()]
+    );
+}
+
+// --------------------------------------------------- the standing merge (#229)
+
+/// The standing merge action of one pinned head (issue #229).
+fn merge_action() -> Action {
+    Action::MergePR {
+        item: "masoudghanbarii/spiral#29"
+            .parse()
+            .expect("owner/repo#issue"),
+        repo: REPO.into(),
+        pr: 5,
+        sha: SHA.into(),
+    }
+}
+
+/// Execute one action against a configured fake, the way the plain
+/// tests do (the fake is built before it is referenced: `with_pr` is a
+/// consuming builder). The dispatch rides the catalog's run context
+/// (issue #207): the mode's policy, unscoped — these actions target
+/// `REPO`, which the unscoped context does not restrict.
+fn exec_merge(store: &TraceStore, gh: &FakeGitHub, action: &Action, mode: Mode) -> Outcome {
+    execute(
+        action,
+        &RunContext::new(mode),
+        store,
+        gh,
+        &FakeAgentRunner::new(),
+        &FakeProber::healthy(),
+        TEMPLATE,
+        &[],
+        NOW,
+        FACTORY,
+        None,
+    )
+}
+
+#[test]
+fn the_standing_merge_merges_the_pinned_head_once() {
+    let store = store("merge-on");
+    let gh = FakeGitHub::new().with_pr(
+        REPO,
+        "agent/issue-29",
+        spiral_exec::github::PullRequest::open(5, SHA, NOW),
+    );
+    let action = merge_action();
+    let key = action.key();
+    let outcome = exec_merge(&store, &gh, &action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    // The merge call carried the pinned head.
+    assert_eq!(
+        gh.merges(),
+        vec![spiral_exec::github::MergeCall {
+            repo: REPO.into(),
+            pr: 5,
+            sha: SHA.into(),
+        }],
+        "the merge rode one pinned commit"
+    );
+    // The attempt settles the key (`action_done`), so a second pass
+    // never merges again.
+    let spans = spans_of(&store, &action);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].kind, "action_done");
+    assert_eq!(
+        spans[0].id,
+        span_id("spiral", &format!("action_done:{key}:1"))
+    );
+    let mut attrs = spans[0].attrs.clone();
+    let key_attr = attrs
+        .remove("key")
+        .and_then(|v| v.as_str().map(str::to_string));
+    assert_eq!(key_attr.as_deref(), Some(key.as_str()));
+    let capability = attrs
+        .remove("capability")
+        .and_then(|v| v.as_str().map(str::to_string));
+    assert_eq!(capability.as_deref(), Some("verify"));
+    assert_eq!(attrs.remove("pr").and_then(|v| v.as_i64()), Some(5));
+    let sha_attr = attrs
+        .remove("sha")
+        .and_then(|v| v.as_str().map(str::to_string));
+    assert_eq!(sha_attr.as_deref(), Some(SHA));
+
+    let again = exec_merge(&store, &gh, &action, Mode::On);
+    assert_eq!(again, Outcome::Skipped);
+    assert_eq!(gh.merges().len(), 1, "the settled key never merges twice");
+}
+
+#[test]
+fn the_standing_merge_refuses_a_head_that_moved_after_the_review() {
+    // The concrete regression (issue #146, standing via #229): the live
+    // head differs from the pinned commit — the adapter refuses, the
+    // attempt records `action_failed` and the merge never happens.
+    let gh = FakeGitHub::new().with_pr(
+        REPO,
+        "agent/issue-29",
+        spiral_exec::github::PullRequest::open(5, "fedcba9876543210", NOW),
+    );
+    let action = merge_action();
+    let store = store("merge-moved");
+    let outcome = exec_merge(&store, &gh, &action, Mode::On);
+    assert_eq!(outcome, Outcome::Failed);
+    assert!(gh.merges().is_empty(), "a moved head is merged by nothing");
+    let spans = spans_of(&store, &action);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].kind, "action_failed");
+    let error = spans[0]
+        .attrs
+        .get("error")
+        .and_then(|value| value.as_str())
+        .expect("the failure names its error");
+    assert!(
+        error.contains("the head moved after the review"),
+        "the refusal names the divergence: {error}"
+    );
+}
+
+#[test]
+fn the_standing_merge_refuses_closed_and_unknown_pull_requests() {
+    // A merged pull request is not open: the standing authorization has
+    // nothing left to merge, the attempt fails and records.
+    let gh = FakeGitHub::new().with_pr(
+        REPO,
+        "agent/issue-29",
+        spiral_exec::github::PullRequest::merged(5, SHA, NOW, NOW),
+    );
+    let action = merge_action();
+    let closed_store = store("merge-closed");
+    assert_eq!(
+        exec_merge(&closed_store, &gh, &action, Mode::On),
+        Outcome::Failed
+    );
+    assert!(gh.merges().is_empty());
+
+    // An unconfigured pull request: fail closed (no head to compare).
+    let gh = FakeGitHub::new();
+    let action = merge_action();
+    let unknown_store = store("merge-unknown");
+    assert_eq!(
+        exec_merge(&unknown_store, &gh, &action, Mode::On),
+        Outcome::Failed
+    );
+    let spans = spans_of(&unknown_store, &action);
+    assert!(
+        spans[0]
+            .attrs
+            .get("error")
+            .and_then(|value| value.as_str())
+            .is_some_and(|error| error.contains("no such pull request")),
+        "the unknown pull request refuses to merge: {spans:?}"
+    );
+}
+
+#[test]
+fn the_standing_merge_rehearses_in_shadow_mode() {
+    // The rehearsal records the decision and performs no effect: the
+    // D10 promotion ladder the merge policy rides (Shadow records, On
+    // performs).
+    let gh = FakeGitHub::new().with_pr(
+        REPO,
+        "agent/issue-29",
+        spiral_exec::github::PullRequest::open(5, SHA, NOW),
+    );
+    let action = merge_action();
+    let shadow_store = store("merge-shadow");
+    let outcome = exec_merge(&shadow_store, &gh, &action, Mode::Shadow);
+    assert_eq!(outcome, Outcome::Shadow);
+    assert!(gh.merges().is_empty());
+    let spans = spans_of(&shadow_store, &action);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].kind, "action_shadow");
+
+    // Off performs nothing at all: no effect, no span.
+    let gh = FakeGitHub::new().with_pr(
+        REPO,
+        "agent/issue-29",
+        spiral_exec::github::PullRequest::open(5, SHA, NOW),
+    );
+    let off_store = store("merge-off");
+    let outcome = exec_merge(&off_store, &gh, &action, Mode::Off);
+    assert_eq!(outcome, Outcome::Skipped);
+    assert!(gh.merges().is_empty());
+    assert!(
+        spans_of(&off_store, &action).is_empty(),
+        "mode Off decides nothing, writes nothing"
+    );
+}
+
+// ------------------------------------- the review snapshots (issue #204)
+
+use spiral_core::review::{span_review_decision, Decision};
+use spiral_core::review_history::{fold_from_span, ReviewSubmission};
+use spiral_exec::review_refresh::refresh_task_reviewer_state;
+
+/// The item of the verifier tests (parse once, panic on the shape —
+/// the tests never unwrap, the budget counts those).
+fn item29() -> ItemRef {
+    match "masoudghanbarii/spiral#29".parse() {
+        Ok(parsed) => parsed,
+        Err(err) => panic!("a valid item ref: {err}"),
+    }
+}
+
+/// One item ref of the test text, likewise.
+fn item_of(text: &str) -> ItemRef {
+    match text.parse() {
+        Ok(parsed) => parsed,
+        Err(err) => panic!("a valid item ref: {err}"),
+    }
+}
+
+/// The fold one snapshot span reads back, panicking when it does not.
+fn read_fold(span: &Span) -> spiral_core::review_history::ReviewFold {
+    match fold_from_span(span) {
+        Some(folded) => folded,
+        None => panic!("the snapshot reads back"),
+    }
+}
+
+/// Append one span, panicking on a store error (the tests never
+/// unwrap).
+fn append_span(store: &TraceStore, span: &Span) {
+    if let Err(err) = store.append(span) {
+        panic!("the span appends: {err}");
+    }
+}
+
+/// The task-level reviewer decision of one item, off the store's views.
+fn reviewer_decision_of(store: &TraceStore) -> Option<String> {
+    let views = match views_from_store(store) {
+        Ok(views) => views,
+        Err(err) => panic!("the store's views fold: {err}"),
+    };
+    let wanted = item29();
+    match views.into_iter().find(|(found, _)| *found == wanted) {
+        Some((_, view)) => view.reviewer_decision,
+        None => panic!("the item folds"),
+    }
+}
+
+/// A recorded review-decision span (the review API's webhook path):
+/// source `spiral`, the decision's kind, the reviewer and round token.
+fn recorded_decision(item_index: u64, decision: Decision, reviewer: &str, ts: &str) -> Span {
+    let item: ItemRef = item_of(&format!("masoudghanbarii/spiral#{item_index}"));
+    span_review_decision(ts, &item, FACTORY, decision, reviewer, "verifier-round-tok")
+}
+
+/// The store's `review_snapshot` spans of the verifier's item.
+fn snapshot_spans(store: &TraceStore) -> Vec<Span> {
+    store
+        .read_item(&item29())
+        .spans
+        .into_iter()
+        .filter(|span| span.kind == "review_snapshot")
+        .collect()
+}
+
+/// The verify stage reads the pull request's review history and appends
+/// the folded decision as a `review_snapshot` span (issue #204) — before
+/// the verdict, whatever it says, and the round trips into the fold.
+#[test]
+fn a_verifier_run_records_the_review_snapshot_span() {
+    let mut h = Harness::new("verifier-review-snapshot");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "diff --git a/x b/x\n+the change\n")
+            .with_reviews(REPO, 5, vec![ReviewSubmission::new("maya", "approved", 7)]);
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(
+        outcome,
+        Outcome::Done,
+        "a readable review history fails nothing"
+    );
+
+    let snapshots = snapshot_spans(&h.store);
+    assert_eq!(snapshots.len(), 1, "one review_snapshot span");
+    let span = &snapshots[0];
+    assert_eq!(span.stage, Stage::Verify);
+    assert_eq!(span.source, "spiral");
+    let folded = read_fold(span);
+    assert_eq!(folded.decision, "approved");
+    assert_eq!(folded.latest.len(), 1);
+    assert_eq!(folded.latest[0].reviewer, "maya");
+    assert_eq!(folded.latest[0].submission, 7);
+    assert_eq!(folded.dropped_hints, 0, "nothing recorded, nothing dropped");
+    // The verdict still landed — the snapshot never replaced it.
+    assert_eq!(verdict_spans(&h.store).len(), 1);
+    // And the fold: the task's reviewer decision rides the view.
+    assert_eq!(reviewer_decision_of(&h.store).as_deref(), Some("approved"));
+}
+
+/// The webhook-recorded review facts are hints (issue #204): a recorded
+/// rejection the fetched submission-ordered history contradicts is
+/// dropped — never a veto of the approval the history supports.
+#[test]
+fn a_recorded_veto_absent_from_the_history_never_blocks_the_verdict() {
+    let mut h = Harness::new("verifier-stale-veto");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "diff --git a/x b/x\n+the change\n")
+            .with_reviews(REPO, 5, vec![ReviewSubmission::new("maya", "approved", 9)]);
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    append_span(
+        &h.store,
+        &recorded_decision(29, Decision::Reject, "maya", "2026-12-11T00:01:00Z"),
+    );
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let snapshots = snapshot_spans(&h.store);
+    assert_eq!(snapshots.len(), 1);
+    let folded = read_fold(&snapshots[0]);
+    assert_eq!(folded.decision, "approved", "the history's word wins");
+    assert_eq!(folded.dropped_hints, 1, "the stale recorded veto dropped");
+}
+
+/// A failed review lookup (the 404, the dead gh) records the unknown
+/// decision and never fails the verification and never approves or
+/// blocks (issue #204, regression 3): the verdict still completes the
+/// action exactly as before.
+#[test]
+fn a_failed_review_lookup_records_unknown_and_changes_nothing() {
+    let mut h = Harness::new("verifier-review-404");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "diff --git a/x b/x\n+the change\n")
+            .with_review_flaw(GhError::Failed {
+                stderr: "gh: HTTP 404: Not Found".into(),
+            });
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(
+        outcome,
+        Outcome::Done,
+        "a failed lookup is not a failed verification"
+    );
+    let snapshots = snapshot_spans(&h.store);
+    assert_eq!(snapshots.len(), 1, "the unknown fold is still the record");
+    let folded = read_fold(&snapshots[0]);
+    assert_eq!(
+        folded.decision, "unknown",
+        "never an approval, never a block"
+    );
+    assert!(folded.latest.is_empty());
+    // The verdict itself is untouched by the lookup's failure.
+    assert_eq!(verdict_spans(&h.store).len(), 1);
+    let fallback = item29();
+    let spans = h.store.read_item(action.item().unwrap_or(&fallback)).spans;
+    assert!(
+        spans.iter().all(|span| span.kind != "action_failed"),
+        "no failed action: the failed read routes nowhere hostile"
+    );
+}
+
+/// Webhook arrival order invariance (issue #204, regression 2) at the
+/// collector: the fake answers the reviews in reverse arrival order and
+/// the decision still reads the submission order's answer — the fold
+/// re-asserts the ascending submission order.
+#[test]
+fn the_collector_folds_submission_order_not_arrival_order() {
+    let mut h = Harness::new("verifier-review-order");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "diff --git a/x b/x\n+the change\n")
+            .with_reviews(
+                REPO,
+                5,
+                // Arrival: the newer submission first (any caller's order).
+                vec![
+                    ReviewSubmission::new("maya", "approved", 11),
+                    ReviewSubmission::new("maya", "changes_requested", 4),
+                ],
+            );
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    let action = run_verifier_action();
+
+    let outcome = h.exec(&action, Mode::On);
+    assert_eq!(outcome, Outcome::Done);
+    let snapshots = snapshot_spans(&h.store);
+    assert_eq!(snapshots.len(), 1);
+    let folded = read_fold(&snapshots[0]);
+    assert_eq!(
+        folded.decision, "approved",
+        "submission 11 wins, not arrival"
+    );
+    assert_eq!(folded.latest[0].submission, 11);
+    assert_eq!(folded.latest[0].state, "approved");
+}
+
+/// The background refresh after a run completes (issue #204, regression
+/// 4): the task-level reviewer state updates from the review history —
+/// the state fold carries it, not one run's output.
+#[test]
+fn the_background_refresh_moves_the_task_level_reviewer_state() {
+    let store = store("review-refresh");
+    let gh = FakeGitHub::new().with_reviews(
+        REPO,
+        5,
+        vec![
+            ReviewSubmission::new("maya", "changes_requested", 3),
+            ReviewSubmission::new("maya", "approved", 8),
+        ],
+    );
+    // The item's trace carries its pull request (the refresh reads it
+    // off the newest PR-numbered span).
+    append_span(&store, &pr_opened(29, 5, SHA, "2026-12-11T00:01:00Z"));
+    let item = item29();
+
+    refresh_task_reviewer_state(&store, &gh, &item, REPO, Some(4), NOW, FACTORY);
+
+    assert_eq!(reviewer_decision_of(&store).as_deref(), Some("approved"));
+    let snapshots = snapshot_spans(&store);
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        snapshots[0].run,
+        Some(4),
+        "the run that refreshed rides the span"
+    );
+
+    // Idempotence: the same history re-read appends nothing (the id
+    // folds the content).
+    refresh_task_reviewer_state(&store, &gh, &item, REPO, Some(5), NOW, FACTORY);
+    assert_eq!(
+        snapshot_spans(&store).len(),
+        1,
+        "an unchanged history dedupes"
+    );
+}
+
+/// An item without a pull request has nothing for the background
+/// refresh to read — no span, no error.
+#[test]
+fn the_background_refresh_skips_an_item_without_a_pr() {
+    let store = store("review-refresh-no-pr");
+    let gh =
+        FakeGitHub::new().with_reviews(REPO, 5, vec![ReviewSubmission::new("maya", "approved", 7)]);
+    let item = item29();
+    refresh_task_reviewer_state(&store, &gh, &item, REPO, Some(4), NOW, FACTORY);
+    assert!(
+        snapshot_spans(&store).is_empty(),
+        "no pull request: no refresh, no read"
+    );
 }
