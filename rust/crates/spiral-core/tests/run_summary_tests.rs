@@ -83,6 +83,7 @@ fn state_with(spans: Vec<Span>) -> AppState {
     AppState {
         selected: Some(item.clone()),
         tab: InspectorTab::Run,
+        items: vec![detail(&item, &spans).view],
         detail: Some(detail(&item, &spans)),
         run: RunView {
             run: Some(11),
