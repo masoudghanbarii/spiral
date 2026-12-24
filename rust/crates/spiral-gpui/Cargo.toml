@@ -11,12 +11,30 @@ description = "The Spiral desktop shell, built with GPUI (ADR-0002, SPR-2584 spi
 # rust/Cargo.toml at the Phase 4 egui flip.
 [workspace]
 
+[lib]
+name = "spiral_gpui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "snapshot_diff"
+path = "src/bin/snapshot_diff.rs"
+
+[[bin]]
+name = "snapshot"
+path = "src/bin/snapshot.rs"
+
 [[bin]]
 name = "spiral-gpui"
 path = "src/main.rs"
 
 [dependencies]
 spiral-core = { path = "../spiral-core" }
+spiral-store = { path = "../spiral-store" }
 # ADR-0002: the UI framework, pinned to one exact published version.
-gpui = "=0.3.0"
-gpui_platform = "=0.3.0"
+gpui = { version = "=0.3.0", features = ["test-support"] }
+gpui_platform = { version = "=0.3.0", features = ["test-support", "font-kit"] }
+# ADR-0002 D13: styled component library, wrapped behind our kit; screens
+# never import it directly.
+gpui-component = "=1.1.0"
+# Snapshot tooling only: downscale the Retina render to the 1440x900 baseline.
+image = "=0.25.10"

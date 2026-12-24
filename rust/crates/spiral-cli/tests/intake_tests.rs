@@ -6,8 +6,8 @@
 //! canonical body bytes), so the loop verifies against real HMACs.
 
 use spiral_cli::intake::{
-    cross_definition_warnings, definition_id, run_claims, run_with, stream_loop, LoopFrame,
-    LoopHooks, RunnerWiring,
+    base_branch_tick, cross_definition_warnings, definition_id, run_claims, run_with, stream_loop,
+    LoopFrame, LoopHooks, RunnerWiring,
 };
 use spiral_core::intake_registry::ClaimOutcome;
 use spiral_core::span::ItemRef;
@@ -174,6 +174,22 @@ const ZERO_DIGEST: &str = "00000000000000000000000000000000000000000000000000000
 const AGENT_COMMENT_BODY: &str = "{\"action\":\"created\",\"comment\":{\"body\":\"status note (unmarked)\"},\"issue\":{\"number\":40},\"repository\":{\"full_name\":\"masoudghanbarii/spiral\"},\"sender\":{\"id\":4242,\"login\":\"spiral-agent\",\"type\":\"User\"}}";
 /// The agent comment's signature, computed offline (as above).
 const D_AGENT_COMMENT: &str = "c6416d700c6a05a5bb51808629588ba7a1058fecad39c445b3d0a1e560bc6041";
+
+/// A one-word ping comment on #41 (issue #169): the health-check shape
+/// the fast path resolves. Byte order as signed, the probe secret.
+const PING_COMMENT_BODY: &str = "{\"action\":\"created\",\"comment\":{\"body\":\"ping\"},\"issue\":{\"number\":41},\"repository\":{\"full_name\":\"masoudghanbarii/spiral\"},\"sender\":{\"login\":\"masoudghanbarii\"}}";
+/// `sha256(redaction-probe-secret-key-42, PING_COMMENT_BODY)`, offline.
+const D_PING_COMMENT: &str = "1aee65cf7007ac4b5f583d4167566a8af1e021a875081de8cc164cf678b40757";
+
+/// One smee line carrying a signed `issue_comment` body (`envelope_line`
+/// names `issues`; the comment events name themselves).
+fn comment_envelope_line(delivery: &str, body_text: &str, signature: &str) -> String {
+    format!(
+        "data: {{\"headers\":{{\"x-github-event\":\"issue_comment\",\
+         \"x-github-delivery\":\"{delivery}\",\
+         \"x-hub-signature-256\":\"sha256={signature}\"}},\"body\":{body_text}}}"
+    )
+}
 
 /// Three `status` bodies carrying the same commit hash in three
 /// spellings (issue #139): a short form nothing explains (`f00d0000`),
@@ -351,17 +367,22 @@ fn the_loop_judges_events_and_lives_through_a_break() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "loop-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     // The queue: exactly the two signed events, in order.
@@ -546,17 +567,22 @@ fn the_agents_own_unmarked_comment_cannot_loop_the_intake() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "loop-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -671,17 +697,22 @@ fn a_runaway_item_stops_at_the_run_count_ceiling() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "loop-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -812,17 +843,22 @@ fn a_sha_no_known_commit_explains_is_named_not_dropped() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "loop-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
+        plugins: None,
     };
     stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -871,6 +907,13 @@ fn factory_of(root: &Path) -> spiral_core::factory::Factory {
 /// The claim registry of the local home, open for the loop tests (the
 /// factory.toml quality budget counts panicking calls, so the shared
 /// helper panics once instead of once per call site).
+fn admissions_of(home: &Path) -> spiral_store::intake_admissions::IntakeAdmissionStore {
+    match spiral_store::intake_admissions::IntakeAdmissionStore::open(home) {
+        Ok(admissions) => admissions,
+        Err(e) => panic!("the admission ledger opens not: {e}"),
+    }
+}
+
 fn claims_of(home: &Path) -> spiral_store::intake_claims::IntakeClaimStore {
     match spiral_store::intake_claims::IntakeClaimStore::open(home) {
         Ok(claims) => claims,
@@ -929,17 +972,22 @@ fn the_loop_recovered_gap_counts_the_whole_outage() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "gap-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
+        plugins: None,
     };
     let _ = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     let fleet = store.fleet_spans();
@@ -996,6 +1044,13 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
         marker: "<!-- probe-runner -->".to_string(),
         provenance: spiral_store::provenance::ProvenanceIndex::new(),
         github: Some(&fake),
+        runner: None,
+        selection: spiral_core::runner_resolve::RunnerSelection::default(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(|_: &str| None),
+        )),
     };
 
     // The clock: the open, the event's judgement, the break.
@@ -1015,17 +1070,22 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "wire-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
     // The intake's own ledger queued the job as before...
@@ -1052,6 +1112,156 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
          your run starts when the current one exits."
     ));
     assert!(comments[0].body.ends_with("<!-- probe-runner -->"));
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A ping resolves on the fast path and never queues (issue #169,
+/// pitfall 2): the loop answers the health check in place — one
+/// `fast_path_resolved` span, one marked comment, the ledger's
+/// `acknowledged` disposition — while both queues stay empty and the
+/// fold answers `answered` with the intent. No run id, no build job.
+#[test]
+fn a_ping_resolves_on_the_fast_path_without_queuing() {
+    let home = temp_dir("fast-path-home");
+    std::fs::create_dir_all(&home).unwrap();
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("fast-path-root");
+    std::fs::create_dir_all(&root).unwrap();
+    write_factory(&root, "on");
+    let store = TraceStore::open(&home).unwrap();
+
+    // One source: one signed ping comment, then the stream breaks.
+    let source = FakeEventSource::new_broken(
+        [
+            comment_envelope_line("del-ping", PING_COMMENT_BODY, D_PING_COMMENT),
+            String::new(),
+        ],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source)]);
+    let stop_opener = opener.clone();
+
+    let fake = spiral_exec::github::FakeGitHub::new();
+    let wiring = RunnerWiring {
+        queue: spiral_exec::runner::JobQueue::new(),
+        chain: vec!["test/model".to_string()],
+        marker: "<!-- probe-runner -->".to_string(),
+        provenance: spiral_store::provenance::ProvenanceIndex::new(),
+        github: Some(&fake),
+        runner: None,
+        selection: spiral_core::runner_resolve::RunnerSelection::default(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(|_: &str| None),
+        )),
+    };
+
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: None,
+    };
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "wire-version",
+        owners: &owners,
+        definition: "test-checkout",
+        sync: None,
+        plugins: None,
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
+
+    // The queue gets nothing: the ping never became a build job.
+    assert_eq!(state.queue.len(), 0);
+    assert_eq!(wiring.queue.len(), 0);
+
+    // The trail: the event seen, then the fast-path resolution — the
+    // `queued` span never lands.
+    let item: ItemRef = "masoudghanbarii/spiral#41".parse().unwrap();
+    let kinds: Vec<String> = store
+        .read_item(&item)
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect();
+    assert!(kinds.contains(&"fast_path_resolved".to_string()));
+    assert!(!kinds.contains(&"queued".to_string()));
+    let span = store
+        .read_item(&item)
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "fast_path_resolved")
+        .expect("the fast-path span appends");
+    assert_eq!(
+        span.attrs.get("intent").and_then(serde_json::Value::as_str),
+        Some("health_check")
+    );
+    let response = span
+        .attrs
+        .get("response")
+        .and_then(serde_json::Value::as_str)
+        .expect("the resolution's response rides the span");
+    assert!(response.contains("pong"));
+
+    // The fold: the item answers `answered`, carrying the intent — the
+    // same shape `/api/workitems` reads (issue #169).
+    let view = spiral_core::state::fold(&store.read_item(&item).spans);
+    assert_eq!(view.state, Some(spiral_core::state::ItemState::Answered));
+    assert_eq!(
+        view.intent,
+        Some(spiral_core::intent::TaskIntent::HealthCheck)
+    );
+    assert!(view.recovery_instructions.is_none());
+
+    // The comment: the fast-path ack, the marker last — a comment the
+    // loop guard can never read as user speech.
+    let comments = fake.comments();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].repo, "masoudghanbarii/spiral");
+    assert_eq!(comments[0].issue, 41);
+    assert!(comments[0].body.contains("resolved (no run scheduled)"));
+    assert!(comments[0].body.contains("`health_check`"));
+    assert!(comments[0].body.contains("pong"));
+    assert!(comments[0].body.ends_with("<!-- probe-runner -->"));
+
+    // The ledger: the event is consumed with an acknowledged disposition
+    // (the note keys the same identity the lead admission carried).
+    let records = admissions_of(&home).records().expect("the ledger reads");
+    let lead = records
+        .iter()
+        .find(|record| record.item.as_deref() == Some("masoudghanbarii/spiral#41"))
+        .expect("the ping was admitted");
+    let noted = records
+        .iter()
+        .find(|record| {
+            record.event_key == lead.event_key
+                && record.disposition == Some(spiral_core::admission::Disposition::Acknowledged)
+        })
+        .expect("the disposition is noted");
+    assert!(noted.run.is_none(), "the fast path never took a run id");
 
     std::fs::remove_dir_all(home).unwrap();
     std::fs::remove_dir_all(root).unwrap();
@@ -1093,17 +1303,22 @@ fn an_unwired_loop_queues_without_comments() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "unwire-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     assert_eq!(state.queue.len(), 1);
@@ -1111,6 +1326,455 @@ fn an_unwired_loop_queues_without_comments() {
 
     std::fs::remove_dir_all(home).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// The contention guard (issue #224): a rerun or reply event arriving
+// while its item's run is queued or in flight, resolved by `[contention]`
+// `policy` — reject, defer (the default) or replace
+// ---------------------------------------------------------------------------
+
+/// The shared shape of the contention tests: two signed comment events
+/// for the same item (the rerun-or-reply shape — each comment claims
+/// its own intake key, where a second `issues.opened` would hit the
+/// registry's held claim and never reach the judge), driven through the
+/// loop with the wiring's queue live. The caller names every binding
+/// (`$policy` spliced into the factory text; `""` keeps the shipped
+/// defaults — no `[contention]` section).
+macro_rules! contention_loop {
+    ($policy:literal, $home:ident, $root:ident, $store:ident, $wiring:ident, $fake:ident, $state:ident, $factory:ident) => {
+        let $home = temp_dir("contention-home");
+        std::fs::create_dir_all(&$home).unwrap();
+        write_local(&$home, Some((RELAY_URL, HOOK_SECRET)));
+        let $root = temp_dir("contention-root");
+        std::fs::create_dir_all(&$root).unwrap();
+        // The cooldown is off (a rerun re-triggers without pause) and
+        // the policy spliced where factory text has room — `""` for the
+        // default, the test's `[contention]` section otherwise.
+        write_factory_with(&$root, "on", "cooldown_seconds = 0\n", $policy);
+        let $store = TraceStore::open(&$home).unwrap();
+        let $fake = spiral_exec::github::FakeGitHub::new();
+        let $wiring = RunnerWiring {
+            queue: spiral_exec::runner::JobQueue::new(),
+            chain: vec!["test/model".to_string()],
+            marker: "<!-- probe-runner -->".to_string(),
+            provenance: spiral_store::provenance::ProvenanceIndex::new(),
+            github: Some(&$fake),
+            selection: spiral_core::runner_resolve::RunnerSelection::default(),
+            workspace_runners: Default::default(),
+            runner_default: String::new(),
+            selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+                Box::new(|_: &str| None),
+            )),
+            runner: None,
+        };
+        let $factory = factory_of(&$root);
+        let claims = claims_of(&$home);
+        let owners = spiral_core::owners::TargetOwners::default();
+        // The reruns: issue #40's two replies, distinct texts (their
+        // digests ride the pre-computed vectors), distinct deliveries.
+        let source = FakeEventSource::new_broken(
+            [
+                runaway_envelope("del-c1", "please retry 1", D_RUNAWAY_1),
+                String::new(),
+                runaway_envelope("del-c2", "please retry 2", D_RUNAWAY_2),
+                String::new(),
+            ],
+            "curl_exit_7",
+        );
+        let opener = FakeEventSourceFactory::new([Some(source)]);
+        let stop_opener = opener.clone();
+        // The clock: two events judged — the loop stops when the source
+        // runs dry, so the extra epochs dangle harmlessly.
+        let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![
+            1.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0,
+            140.0,
+        ])));
+        let mut now_fn = {
+            let queue = Rc::clone(&epoch_queue);
+            move || {
+                queue
+                    .borrow_mut()
+                    .pop_front()
+                    .expect("the script ran out of epochs")
+            }
+        };
+        let mut sleep_fn = |_: u64| {};
+        let mut stop_fn = move || stop_opener.is_exhausted();
+        let mut hooks = LoopHooks {
+            now: &mut now_fn,
+            sleep: &mut sleep_fn,
+            stop: &mut stop_fn,
+            factory_changed: None,
+        };
+        let admissions = admissions_of(&$home);
+        let frame = LoopFrame {
+            store: &$store,
+            claims: &claims,
+            admissions: &admissions,
+            factory: &$factory,
+            version: "contention-version",
+            owners: &owners,
+            definition: "test-checkout",
+            sync: None,
+            plugins: None,
+        };
+        let $state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&$wiring));
+    };
+}
+
+/// The run id an ack comment names: the bodies start
+/// `⏭ **Issue agent · run N · queued**` — the guard's assertions need
+/// the contender's id, and the counter is global (each test's ids ride
+/// whatever earlier tests took).
+fn ack_run(body: &str) -> u64 {
+    let start = body.find("run ").expect("the ack names its run") + "run ".len();
+    let rest = &body[start..];
+    let end = rest.find(' ').expect("the run id ends in spaces");
+    rest[..end].parse().expect("the run id is numeric")
+}
+
+#[test]
+fn a_rerun_while_its_run_waits_defers_by_default_and_names_the_contender() {
+    contention_loop!("", home, root, store, wiring, fake, state, factory);
+    // The default policy queues the rerun exactly as pre-#224 did —
+    // both events in the queue, both acks posted — its contention now
+    // visible as its own span.
+    assert_eq!(state.queue.len(), 2);
+    assert_eq!(wiring.queue.len(), 2);
+    let comments = fake.comments();
+    assert_eq!(comments.len(), 2);
+    assert!(comments[1].body.contains("position 2 in queue"));
+    let contender = ack_run(&comments[0].body);
+    assert_eq!(
+        factory.contention.policy,
+        spiral_core::factory::ContentionPolicy::Defer,
+        "no `[contention]` section is `defer`"
+    );
+
+    // The verdict span: policy and resolution named apart, the
+    // contender's run id with the state it was seen in, nothing
+    // retired.
+    let item = store.read_item(&ItemRef::parse("masoudghanbarii/spiral#40").unwrap());
+    let mut kinds: Vec<&str> = item.spans.iter().map(|span| span.kind.as_str()).collect();
+    kinds.sort_unstable();
+    assert_eq!(
+        kinds,
+        ["contention", "event_seen", "event_seen", "queued", "queued"]
+    );
+    let contention = item
+        .spans
+        .iter()
+        .find(|span| span.kind == "contention")
+        .expect("the rerun's contention is its own span");
+    assert_eq!(
+        contention.attrs.get("policy"),
+        Some(&serde_json::json!("defer"))
+    );
+    assert_eq!(
+        contention.attrs.get("resolution"),
+        Some(&serde_json::json!("deferred"))
+    );
+    assert_eq!(
+        contention.attrs.get("existing_run"),
+        Some(&serde_json::json!(contender)),
+        "the waiting run's id names the contender"
+    );
+    assert_eq!(
+        contention.attrs.get("existing_state"),
+        Some(&serde_json::json!("queued"))
+    );
+    assert!(
+        contention.attrs.get("retired_run").is_none(),
+        "nothing was retired under defer"
+    );
+
+    // The fold keeps the count and the newest resolution on the item.
+    let view = spiral_core::state::fold(&item.spans);
+    assert_eq!(view.contentions, 1);
+    assert_eq!(view.last_contention.as_deref(), Some("deferred"));
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_reject_policy_refuses_the_rerun_but_names_the_contender() {
+    contention_loop!(
+        "[contention]\npolicy = \"reject\"\n",
+        home,
+        root,
+        store,
+        wiring,
+        fake,
+        state,
+        factory
+    );
+    // The active run carries on alone: the rerun never queued — the
+    // ledger holds one job, the wiring's queue one — yet the event was
+    // judged (seen) and its verdict spanned. No second ack.
+    assert_eq!(state.queue.len(), 1);
+    assert_eq!(state.queue[0].delivery, "del-c1");
+    assert_eq!(wiring.queue.len(), 1);
+    assert!(state.deliveries.contains_key("del-c2"));
+    assert_eq!(fake.comments().len(), 1);
+    // The contender is the sole queued job — its id goes into the span.
+    let (_, contender) = wiring.queue.try_pop().expect("the sole job pops");
+
+    let item = store.read_item(&ItemRef::parse("masoudghanbarii/spiral#40").unwrap());
+    let mut kinds: Vec<&str> = item.spans.iter().map(|span| span.kind.as_str()).collect();
+    kinds.sort_unstable();
+    assert_eq!(
+        kinds,
+        ["contention", "event_seen", "event_seen", "queued"],
+        "the refusal queues nothing: one queued span, its verdict"
+    );
+    let contention = item
+        .spans
+        .iter()
+        .find(|span| span.kind == "contention")
+        .expect("the refusal's verdict is its own span");
+    assert_eq!(
+        contention.attrs.get("policy"),
+        Some(&serde_json::json!("reject"))
+    );
+    assert_eq!(
+        contention.attrs.get("resolution"),
+        Some(&serde_json::json!("rejected"))
+    );
+    assert_eq!(
+        contention.attrs.get("existing_run"),
+        Some(&serde_json::json!(contender))
+    );
+    assert_eq!(
+        contention.attrs.get("existing_state"),
+        Some(&serde_json::json!("queued"))
+    );
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_replace_policy_retires_the_waiting_run_and_takes_the_head() {
+    contention_loop!(
+        "[contention]\npolicy = \"replace\"\n",
+        home,
+        root,
+        store,
+        wiring,
+        fake,
+        state,
+        factory
+    );
+    // One job only in the live queue: the first event's wait died with
+    // the rerun's arrival, and the rerun took the queue's head (its ack
+    // says position 1 — the elevated push). The intake's own ledger
+    // keeps both events' records — append-only like the trail, whose
+    // two queued spans also stay.
+    assert_eq!(state.queue.len(), 2);
+    assert_eq!(wiring.queue.len(), 1);
+    let (popped, run) = wiring.queue.try_pop().expect("the replacement pops");
+    assert_eq!(popped.delivery, "del-c2", "the newest event is the run");
+    let comments = fake.comments();
+    assert_eq!(comments.len(), 2);
+    assert!(comments[1].body.contains("position 1 in queue"));
+    // The contender's id rides its own ack; the replacement's id is
+    // fresh (a retired wait's id never re-issues).
+    let contender = ack_run(&comments[0].body);
+    assert_ne!(run, contender, "the retired wait's id never re-issues");
+
+    let item = store.read_item(&ItemRef::parse("masoudghanbarii/spiral#40").unwrap());
+    let mut kinds: Vec<&str> = item.spans.iter().map(|span| span.kind.as_str()).collect();
+    kinds.sort_unstable();
+    assert_eq!(
+        kinds,
+        ["contention", "event_seen", "event_seen", "queued", "queued"]
+    );
+    let contention = item
+        .spans
+        .iter()
+        .find(|span| span.kind == "contention")
+        .expect("the replacement's verdict is its own span");
+    assert_eq!(
+        contention.attrs.get("policy"),
+        Some(&serde_json::json!("replace"))
+    );
+    assert_eq!(
+        contention.attrs.get("resolution"),
+        Some(&serde_json::json!("replaced"))
+    );
+    assert_eq!(
+        contention.attrs.get("existing_run"),
+        Some(&serde_json::json!(contender))
+    );
+    assert_eq!(
+        contention.attrs.get("existing_state"),
+        Some(&serde_json::json!("queued"))
+    );
+    assert_eq!(
+        contention.attrs.get("retired_run"),
+        Some(&serde_json::json!(contender)),
+        "the retired wait is named: its queue-ack's promise died"
+    );
+
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// The base-branch watch (issue #224): a checkout's branch moving while
+// the daemon stays up lands as a `base_branch_changed` span
+// ---------------------------------------------------------------------------
+
+/// One git invocation inside `dir`, hard-failing on a non-zero exit —
+/// the fixtures build their own checkouts (`git init`, a branch
+/// switch); nothing else a test reaches out with.
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A real git checkout on branch `branch`, one empty commit in — the
+/// branch watch's fixture.
+fn git_checkout(label: &str, branch: &str) -> PathBuf {
+    let dir = temp_dir(label);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-b", branch]);
+    git(&dir, &["config", "user.email", "agent@example.com"]);
+    git(&dir, &["config", "user.name", "spiral-test"]);
+    git(&dir, &["commit", "--allow-empty", "-m", "fixture"]);
+    dir
+}
+
+#[test]
+fn a_branch_move_while_the_daemon_stays_up_is_spanned() {
+    let checkout = git_checkout("branch-watch-home", "trunk");
+    let home = spiral_core::runner::runner_home_config(&format!(
+        "[repos]\n\"octo/spiral\" = \"{}\"\n",
+        checkout.display()
+    ))
+    .expect("the runner home parses");
+    let store = TraceStore::open(temp_dir("branch-watch-store")).unwrap();
+    let queue = spiral_exec::runner::JobQueue::new();
+    // Run 5 in flight on the watched checkout: the change routes to its
+    // item with the run's number on it.
+    queue.set_current(Some(spiral_exec::runner::Current {
+        run: 5,
+        repo: "octo/spiral".to_string(),
+        issue: 7,
+        started_epoch: 0.0,
+        agent: None,
+    }));
+    let mut known = std::collections::HashMap::new();
+
+    // The first sight of the repo is the baseline: remembered, spanned
+    // not.
+    assert_eq!(
+        base_branch_tick(&queue, &store, &home, "watch-version", &mut known),
+        0
+    );
+    let item = ItemRef::parse("octo/spiral#7").unwrap();
+    assert!(store.read_item(&item).spans.is_empty());
+
+    // The branch moved under the daemon: one span, old and new named,
+    // the in-flight run's number on it.
+    git(&checkout, &["checkout", "-b", "feature-next"]);
+    assert_eq!(
+        base_branch_tick(&queue, &store, &home, "watch-version", &mut known),
+        1
+    );
+    let trail = store.read_item(&item);
+    assert_eq!(trail.spans.len(), 1);
+    let change = &trail.spans[0];
+    assert_eq!(change.kind, "base_branch_changed");
+    assert_eq!(change.run, Some(5));
+    assert_eq!(
+        change.attrs.get("repo"),
+        Some(&serde_json::json!("octo/spiral"))
+    );
+    assert_eq!(change.attrs.get("old"), Some(&serde_json::json!("trunk")));
+    assert_eq!(
+        change.attrs.get("new"),
+        Some(&serde_json::json!("feature-next"))
+    );
+
+    // Unchanged ticks are silence.
+    assert_eq!(
+        base_branch_tick(&queue, &store, &home, "watch-version", &mut known),
+        0
+    );
+    assert_eq!(store.read_item(&item).spans.len(), 1);
+
+    // The fold keeps the branch current on the item view.
+    let view = spiral_core::state::fold(&trail.spans);
+    assert_eq!(view.base_branch.as_deref(), Some("feature-next"));
+    assert_eq!(view.branch_changes, 1);
+
+    std::fs::remove_dir_all(checkout).unwrap();
+}
+
+#[test]
+fn the_branch_watch_anchors_a_waiting_run_too() {
+    let checkout = git_checkout("branch-watch-wait", "main-wait");
+    let home = spiral_core::runner::runner_home_config(&format!(
+        "[repos]\n\"octo/spiral\" = \"{}\"\n",
+        checkout.display()
+    ))
+    .expect("the runner home parses");
+    let store = TraceStore::open(temp_dir("branch-watch-wait-store")).unwrap();
+    let queue = spiral_exec::runner::JobQueue::new();
+    // Nothing in flight: a waiting run's item anchors its repo's watch.
+    queue.push(spiral_core::intake::IntakeJob {
+        item: ItemRef::parse("octo/spiral#9").unwrap(),
+        event: "issue_comment".into(),
+        action: "created".into(),
+        delivery: "del-wait".into(),
+        queued_epoch: 1.0,
+        payload: None,
+        owner: None,
+        runner: None,
+        model: None,
+        force_start: false,
+        stage: String::new(),
+        step: String::new(),
+    });
+    let mut known = std::collections::HashMap::new();
+
+    // Baseline first, then the move: the span routes to the waiting
+    // item, no run id on it (nothing is in flight).
+    assert_eq!(
+        base_branch_tick(&queue, &store, &home, "watch-version", &mut known),
+        0
+    );
+    git(&checkout, &["checkout", "-b", "feature-later"]);
+    assert_eq!(
+        base_branch_tick(&queue, &store, &home, "watch-version", &mut known),
+        1
+    );
+    let item = ItemRef::parse("octo/spiral#9").unwrap();
+    let trail = store.read_item(&item);
+    assert_eq!(trail.spans.len(), 1);
+    assert_eq!(trail.spans[0].kind, "base_branch_changed");
+    assert_eq!(trail.spans[0].run, None);
+    assert_eq!(
+        trail.spans[0].attrs.get("old"),
+        Some(&serde_json::json!("main-wait"))
+    );
+    assert_eq!(
+        trail.spans[0].attrs.get("new"),
+        Some(&serde_json::json!("feature-later"))
+    );
+
+    std::fs::remove_dir_all(checkout).unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -1193,6 +1857,13 @@ fn a_self_identified_followup_is_stamped_with_the_inflight_run() {
         marker: "<!-- probe-runner -->".to_string(),
         provenance: spiral_store::provenance::ProvenanceIndex::new(),
         github: Some(&fake),
+        runner: None,
+        selection: spiral_core::runner_resolve::RunnerSelection::default(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(|_: &str| None),
+        )),
     };
     // The in-flight slot the runner thread keeps: run 452, unpinned.
     wiring.queue.set_current(Some(spiral_exec::runner::Current {
@@ -1220,17 +1891,22 @@ fn a_self_identified_followup_is_stamped_with_the_inflight_run() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let factory = factory_of(&root);
     let claims = claims_of(&home);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "provenance-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
     // Both follow-ups queued (the marker gate guards the automation's
@@ -1347,16 +2023,21 @@ fn the_owner_gate_queues_the_resolved_and_skips_the_unresolved() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let store = TraceStore::open(&home).unwrap();
     let claims = claims_of(&home);
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "owner-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -1419,16 +2100,21 @@ fn the_owner_gate_skips_the_unresolved_and_leaves_no_queue_entry() {
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let store = TraceStore::open(&home).unwrap();
     let claims = claims_of(&home);
+    let admissions = admissions_of(&home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version: "owner-fail-version",
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
 
@@ -1616,18 +2302,23 @@ fn loop_for_source(
         now: &mut now_fn,
         sleep: &mut sleep_fn,
         stop: &mut stop_fn,
+        factory_changed: None,
     };
     let store = store_of(home);
     let claims = claims_of(home);
     let factory = factory_of(root);
     let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(home);
     let frame = LoopFrame {
         store: &store,
         claims: &claims,
+        admissions: &admissions,
         factory: &factory,
         version,
         owners: &owners,
         definition: "test-checkout",
+        sync: None,
+        plugins: None,
     };
     let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     (store, claims, state)
@@ -1724,13 +2415,22 @@ fn one_event_delivered_twice_queues_once() {
         vec!["event_seen", "event_seen", "queued", "skipped"],
         "{kinds:?}"
     );
-    let skip = skip_of(&store, 40, "claimed_elsewhere");
+    let skip = skip_of(&store, 40, "already_admitted");
+    // Issue #249: the ledger is the pre-queue authority — the second
+    // relay's copy of the same occurrence refuses at the admission
+    // ledger, with the disposition the first delivery's entry holds
+    // (no wiring here: admitted, run-less).
     assert_eq!(
-        skip.attrs.get("claiming_definition"),
-        Some(&serde_json::json!("test-checkout")),
-        "the winner's own re-consultation reads itself the authority"
+        skip.attrs.get("disposition"),
+        Some(&serde_json::json!("admitted")),
+        "the refusal names the entry's disposition"
     );
-    // One claim record, one key: the held fork appended nothing.
+    assert!(
+        !skip.attrs.contains_key("admitted_run"),
+        "no wiring, no run ever noted"
+    );
+    // One claim record, one key: the held fork appended nothing — to
+    // the registry or the ledger.
     assert_eq!(
         claim_records(&claims),
         vec![(KEY_EVENT.to_string(), "test-checkout".to_string())]
@@ -2029,4 +2729,439 @@ fn the_daemon_prints_the_overlap_before_the_relay_gate() {
     clean(&home);
     clean(&root);
     clean(&sibling);
+}
+
+// --------------------------------------------------- fleet access (#208)
+
+/// The wiring of one factory's fleet half (issue #208): the test repo's
+/// target explicitly selecting a restricted `sec` fleet, the target's
+/// owner the principal, the fleet's members as spelled.
+fn fleet_wiring<'a>(
+    queue: &spiral_exec::runner::JobQueue,
+    fake: &'a spiral_exec::github::FakeGitHub,
+    members: &[&str],
+) -> RunnerWiring<'a> {
+    let mut selection = spiral_core::runner_resolve::RunnerSelection::default();
+    selection
+        .targets
+        .insert("masoudghanbarii/spiral".to_string(), "sec".to_string());
+    selection.owners.insert(
+        "masoudghanbarii/spiral".to_string(),
+        "owner@example.com".to_string(),
+    );
+    selection.fleets.insert(
+        "sec".to_string(),
+        spiral_core::factory::RunnerFleet {
+            name: "sec".to_string(),
+            members: members.iter().map(|m| m.to_string()).collect(),
+            max_concurrent: None,
+            subscription: false,
+        },
+    );
+    let fleets = selection.fleets.clone();
+    RunnerWiring {
+        queue: queue.clone(),
+        chain: vec!["test/model".to_string()],
+        marker: "<!-- probe-runner -->".to_string(),
+        provenance: spiral_store::provenance::ProvenanceIndex::new(),
+        github: Some(fake),
+        selection,
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(move |name: &str| fleets.get(name).cloned()),
+        )),
+        runner: None,
+    }
+}
+
+#[test]
+fn an_event_for_a_fleet_its_owner_is_no_member_of_never_queues() {
+    let home = temp_dir("fleet-deny-home");
+    ensure(&home);
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("fleet-deny-root");
+    ensure(&root);
+    write_factory(&root, "on");
+    let store = store_of(&home);
+
+    let source = FakeEventSource::new_broken(
+        [envelope_line("del-fleet-1", 41, D41), String::new()],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source), None]);
+    let stop_opener = opener.clone();
+    let fake = spiral_exec::github::FakeGitHub::new();
+    let wiring_queue = spiral_exec::runner::JobQueue::new();
+    let wiring = fleet_wiring(&wiring_queue, &fake, &["other@example.com"]);
+
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: None,
+    };
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "fleet-version",
+        owners: &owners,
+        definition: "test-checkout",
+        sync: None,
+        plugins: None,
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
+
+    // The event never queues: one skipped span carries the fleet it
+    // named and the stable access reason — seen recorded, no ack
+    // comment, no label, no rerun onto another fleet.
+    assert_eq!(state.queue.len(), 0);
+    let spans = store.read_item(&item_of(41)).spans;
+    let skipped = spans
+        .iter()
+        .find(|span| span.kind == "skipped")
+        .expect("the event's skip span");
+    assert_eq!(
+        skipped.attrs.get("reason").and_then(|v| v.as_str()),
+        Some("fleet_unauthorized")
+    );
+    assert_eq!(
+        skipped.attrs.get("fleet").and_then(|v| v.as_str()),
+        Some("sec")
+    );
+    assert_eq!(
+        skipped.attrs.get("access_reason").and_then(|v| v.as_str()),
+        Some("not_a_member")
+    );
+    assert!(fake.comments().is_empty());
+
+    clean(&home);
+    clean(&root);
+}
+
+#[test]
+fn a_member_owner_queues_under_the_targets_fleet() {
+    let home = temp_dir("fleet-ok-home");
+    ensure(&home);
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("fleet-ok-root");
+    ensure(&root);
+    write_factory(&root, "on");
+    let store = store_of(&home);
+
+    let source = FakeEventSource::new_broken(
+        [envelope_line("del-fleet-2", 41, D41), String::new()],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source), None]);
+    let stop_opener = opener.clone();
+    let fake = spiral_exec::github::FakeGitHub::new();
+    let wiring_queue = spiral_exec::runner::JobQueue::new();
+    let wiring = fleet_wiring(&wiring_queue, &fake, &["owner@example.com"]);
+
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let mut now_fn = {
+        let queue = Rc::clone(&epoch_queue);
+        move || {
+            queue
+                .borrow_mut()
+                .pop_front()
+                .expect("the script ran out of epochs")
+        }
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: None,
+    };
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "fleet-version",
+        owners: &owners,
+        definition: "test-checkout",
+        sync: None,
+        plugins: None,
+    };
+    let state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
+
+    // The owner is a member: the event queues, and the record names
+    // the fleet with its resolution's step (the target's own pick).
+    assert_eq!(state.queue.len(), 1);
+    let queued = store
+        .read_item(&item_of(41))
+        .spans
+        .into_iter()
+        .find(|span| span.kind == "queued")
+        .expect("the queued record");
+    assert_eq!(
+        queued.attrs.get("runner").and_then(|v| v.as_str()),
+        Some("sec")
+    );
+    assert_eq!(
+        queued.attrs.get("runner_via").and_then(|v| v.as_str()),
+        Some("target")
+    );
+
+    clean(&home);
+    clean(&root);
+}
+
+// ---------------------------------------------------------------------------
+// The durable event-admission ledger (issue #249)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_durable_ledger_refuses_a_redelivery_after_the_jobs_are_gone() {
+    let home = temp_dir("ledger-lifecycle-home");
+    ensure(&home);
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir("ledger-lifecycle-root");
+    ensure(&root);
+    write_factory(&root, "on");
+
+    let body = plain_body(51);
+
+    // LOOP 1: the occurrence admits, queues, takes its run id and its
+    // queued-ack comment lands — the ledger holds the whole truth.
+    let source = FakeEventSource::new_broken(
+        [envelope_of("del-ledger-1", D51, &body), String::new()],
+        "curl_exit_7",
+    );
+    let opener = FakeEventSourceFactory::new([Some(source)]);
+    let stop_opener = opener.clone();
+    let fake = spiral_exec::github::FakeGitHub::new();
+    let wiring = RunnerWiring {
+        queue: spiral_exec::runner::JobQueue::new(),
+        chain: vec!["test/model".to_string()],
+        marker: "<!-- probe-runner -->".to_string(),
+        provenance: spiral_store::provenance::ProvenanceIndex::new(),
+        github: Some(&fake),
+        selection: spiral_core::runner_resolve::RunnerSelection::default(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(|_: &str| None),
+        )),
+        runner: None,
+    };
+    let clock = Rc::new(RefCell::new(1.0f64));
+    let mut now_fn = {
+        let clock = Rc::clone(&clock);
+        move || {
+            let mut now = clock.borrow_mut();
+            let current = *now;
+            *now += 11.0;
+            current
+        }
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: None,
+    };
+    let store = store_of(&home);
+    let claims = claims_of(&home);
+    let factory = factory_of(&root);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "ledger-version",
+        owners: &owners,
+        definition: "test-checkout",
+        sync: None,
+        plugins: None,
+    };
+    let state1 = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
+    assert_eq!(state1.queue.len(), 1, "the first delivery queues");
+    assert_eq!(
+        admissions.records().unwrap().len(),
+        3,
+        "lead, run, acknowledged"
+    );
+    // The run id the first delivery's job took — read off the ledger's
+    // own fold, the run counter itself being the process's.
+    let run_a = admissions
+        .entries()
+        .unwrap()
+        .iter()
+        .find(|entry| entry.item.as_deref() == Some("masoudghanbarii/spiral#51"))
+        .unwrap()
+        .run
+        .unwrap();
+
+    // COMPLETE, then DELETE the job lifecycle: the queue is in-memory
+    // and dies with the loop the way a drain-and-reload does; the
+    // fresh loop below carries none of it. The ledger file is all
+    // that outlives the job history — the issue's whole point.
+    drop(state1);
+    drop(wiring);
+
+    // LOOP 2: fresh everything in the same home. The SAME occurrence
+    // redelivered on a fresh GUID is refused without consulting the
+    // job lifecycle at all; a genuinely new occurrence still admits.
+    let source2 = FakeEventSource::new_broken(
+        [
+            envelope_of("del-ledger-2", D51, &body),
+            String::new(),
+            envelope_of(
+                "del-ledger-3",
+                D50,
+                &marked_body(50, 452, "<!-- probe-runner -->"),
+            ),
+            String::new(),
+        ],
+        "curl_exit_7",
+    );
+    let opener2 = FakeEventSourceFactory::new([Some(source2)]);
+    let stop_opener2 = opener2.clone();
+    let fake2 = spiral_exec::github::FakeGitHub::new();
+    let wiring2 = RunnerWiring {
+        queue: spiral_exec::runner::JobQueue::new(),
+        chain: vec!["test/model".to_string()],
+        marker: "<!-- probe-runner -->".to_string(),
+        provenance: spiral_store::provenance::ProvenanceIndex::new(),
+        github: Some(&fake2),
+        selection: spiral_core::runner_resolve::RunnerSelection::default(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(|_: &str| None),
+        )),
+        runner: None,
+    };
+    let mut now_fn2 = {
+        let clock = Rc::clone(&clock);
+        move || {
+            let mut now = clock.borrow_mut();
+            let current = *now;
+            *now += 11.0;
+            current
+        }
+    };
+    let mut sleep_fn2 = |_: u64| {};
+    let mut stop_fn2 = move || stop_opener2.is_exhausted();
+    let mut hooks2 = LoopHooks {
+        now: &mut now_fn2,
+        sleep: &mut sleep_fn2,
+        stop: &mut stop_fn2,
+        factory_changed: None,
+    };
+    let store2 = store_of(&home);
+    let claims2 = claims_of(&home);
+    let admissions2 = admissions_of(&home);
+    let frame2 = LoopFrame {
+        store: &store2,
+        claims: &claims2,
+        admissions: &admissions2,
+        factory: &factory,
+        version: "ledger-version",
+        owners: &owners,
+        definition: "test-checkout",
+        sync: None,
+        plugins: None,
+    };
+    let state2 = stream_loop(&opener2, HOOK_SECRET, &frame2, &mut hooks2, Some(&wiring2));
+
+    // The same occurrence never re-queued; the new one did.
+    assert_eq!(state2.queue.len(), 1, "only the new occurrence queues");
+    assert_eq!(
+        state2.queue.front().unwrap().item,
+        item_of(50),
+        "the survivor is the new occurrence"
+    );
+
+    // The refusal names its consumed truth: the run the first
+    // delivery took and the disposition it ended under.
+    let skip = skip_of(&store2, 51, "already_admitted");
+    assert_eq!(
+        skip.attrs.get("disposition"),
+        Some(&serde_json::json!("acknowledged")),
+        "the skip names the disposition"
+    );
+    assert_eq!(
+        skip.attrs.get("admitted_run"),
+        Some(&serde_json::json!(run_a)),
+        "the skip names the run the first delivery took"
+    );
+    assert_eq!(
+        kinds_of(&store2, 51),
+        vec!["event_seen", "event_seen", "queued", "skipped"],
+        "loop 1 queued the event, loop 2 saw and skipped the redelivery"
+    );
+
+    // The write-once ledger: loop 2 appended notes for the new
+    // occurrence only, never for the refused one.
+    assert_eq!(
+        admissions2.records().unwrap().len(),
+        6,
+        "lead+run+ack per occurrence, no re-admission writes"
+    );
+    let entries = admissions2.entries().unwrap();
+    let first = entries
+        .iter()
+        .find(|entry| entry.item.as_deref() == Some("masoudghanbarii/spiral#51"))
+        .unwrap();
+    assert_eq!(first.run, Some(run_a), "the run the first delivery took");
+    assert_eq!(
+        first.disposition,
+        spiral_core::admission::Disposition::Acknowledged
+    );
+    assert_eq!(
+        first.recency, first.admitted_at,
+        "one frame's notes share the judgement epoch"
+    );
+    let second_entry = entries
+        .iter()
+        .find(|entry| entry.item.as_deref() == Some("masoudghanbarii/spiral#50"))
+        .unwrap();
+    assert!(
+        second_entry.run.is_some(),
+        "the fresh loop notes its own run"
+    );
+    assert_eq!(
+        second_entry.disposition,
+        spiral_core::admission::Disposition::Acknowledged
+    );
+
+    // The claim registry saw one claim per occurrence: the refused
+    // redelivery never re-claimed and never touched the ledger.
+    assert_eq!(claim_records(&claims2).len(), 2);
+
+    clean(&home);
+    clean(&root);
 }

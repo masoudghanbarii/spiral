@@ -294,6 +294,13 @@
       "file": "frames/settings-about.html",
       "page": "Settings",
       "tier": "Tier 2"
+    },
+    {
+      "frame": "Branding — Logo & App Icon",
+      "id": "95ddfcb8-41d0-4c74-8c54-cabce048be3b",
+      "file": "frames/branding-logo-app-icon.html",
+      "page": "Main window",
+      "tier": "Tier 1"
     }
   ]
 }

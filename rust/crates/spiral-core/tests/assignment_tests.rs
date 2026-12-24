@@ -382,6 +382,100 @@ fn the_seen_ring_stays_bounded_and_evicts_the_oldest() {
     assert_eq!(pinned.map(|a| a.agent_id), Some("c".into()));
 }
 
+/// The eviction order is FIFO by first-seen insertion, never LRU: a
+/// duplicate delivery is skipped and NOT re-recorded, so re-seeing an
+/// old delivery does not refresh its place — the oldest is evicted even
+/// if it was just re-seen. (Documented posture, issue #107: the ring is
+/// a duplicate guard sized far beyond any realistic redelivery window,
+/// not a recency cache.)
+#[test]
+fn eviction_is_fifo_by_first_seen_not_lru() {
+    let mut state = three_members();
+    // Fill to exactly the capacity: nothing is evicted yet.
+    for i in 0..SEEN_CAPACITY {
+        state
+            .next_task_agent(&format!("d{i}"))
+            .expect("members exist");
+    }
+    assert_eq!(
+        state.seen.len(),
+        SEEN_CAPACITY,
+        "at capacity, nothing evicted"
+    );
+    assert!(state.seen.contains(&"d0".to_string()));
+    assert!(state.seen.contains(&"d4095".to_string()));
+
+    // Re-see the oldest member of the ring: duplicate → skipped, no
+    // re-record, no refresh of its position.
+    assert_eq!(
+        state.next_task_agent("d0").expect("the guard answers"),
+        None,
+        "a still-ringed delivery is a duplicate"
+    );
+    assert_eq!(state.seen.len(), SEEN_CAPACITY, "duplicates take no slot");
+
+    // One more delivery evicts d0 — the FIFO victim — even though d0
+    // was just re-seen. (An LRU would have kept d0 and evicted d1.)
+    state.next_task_agent("fresh").expect("members exist");
+    assert!(
+        !state.seen.contains(&"d0".to_string()),
+        "first-seen order evicted d0"
+    );
+    assert!(state.seen.contains(&"d1".to_string()));
+    assert!(state.seen.contains(&"fresh".to_string()));
+    assert_eq!(state.seen.len(), SEEN_CAPACITY, "the ring stays bounded");
+
+    // Evictions keep running in first-seen order: re-delivering the
+    // evicted d0 records it fresh and evicts the next-oldest (d1);
+    // d0's eviction never gave it a protected place, and d2 stays
+    // ringed as the next in line.
+    assert_eq!(
+        state
+            .next_task_agent("d0")
+            .expect("members exist")
+            .map(|a| a.agent_id),
+        Some("c".into())
+    );
+    assert!(
+        !state.seen.contains(&"d1".to_string()),
+        "the eviction moved on to d1"
+    );
+    assert!(
+        state.seen.contains(&"d2".to_string()),
+        "d2 is next in line, still ringed"
+    );
+}
+
+/// A duplicate delivery inside a filling sequence consumes no ring
+/// slot: the ring's contents follow the distinct deliveries only, so
+/// capacity counts distinct events — mixed duplicates never shrink the
+/// effective window.
+#[test]
+fn duplicates_in_a_filling_sequence_take_no_slot() {
+    let mut state = three_members();
+    for i in 0..SEEN_CAPACITY / 2 {
+        state
+            .next_task_agent(&format!("d{i}"))
+            .expect("members exist");
+        // The same delivery again: skipped every time.
+        assert_eq!(
+            state
+                .next_task_agent(&format!("d{i}"))
+                .expect("the guard answers"),
+            None
+        );
+    }
+    assert_eq!(
+        state.seen.len(),
+        SEEN_CAPACITY / 2,
+        "only the distinct deliveries are held"
+    );
+    assert!(
+        state.seen.contains(&"d0".to_string()),
+        "nothing was evicted early"
+    );
+}
+
 // ------------------------------------------------------- persistence shape
 
 #[test]
@@ -397,4 +491,121 @@ fn the_state_round_trips_through_serde_pointer_and_all() {
         restored, state,
         "pointer, revision, reservation and ring survive"
     );
+}
+
+// ------------------------------------------------------- the turn counter
+// (issue #210)
+
+/// Every real dispatch advances the counter exactly once and the pin
+/// names the number it rode: duplicates and refusals stay silent and
+/// move nothing.
+#[test]
+fn every_dispatch_names_the_turn_it_rode_and_refusals_consume_none() {
+    let mut state = three_members();
+
+    // Three turns: one, two, three, alternating across the pool.
+    for (delivery, agent, turn) in [("d1", "a", 1u64), ("d2", "b", 2), ("d3", "c", 3)] {
+        let pin = state.next_task_agent(delivery).expect("members remain");
+        let pin = pin.expect("a fresh delivery");
+        assert_eq!(pin.agent_id, agent);
+        assert_eq!(pin.turn, turn, "the pin names its own turn");
+    }
+
+    // A duplicate: no turn, no advance.
+    let duplicate = state.next_task_agent("d1").expect("members remain");
+    assert_eq!(duplicate, None, "the duplicate spends nothing");
+    assert_eq!(state.turn, 3, "the counter never moved");
+
+    // The pointer has swept the pool; the fourth fresh delivery wraps
+    // to a and names the next number.
+    let fourth = state.next_task_agent("d4").expect("members remain");
+    let fourth = fourth.expect("a fresh delivery");
+    assert_eq!(fourth.agent_id, "a");
+    assert_eq!(fourth.turn, 4);
+}
+
+/// The taskless reservation names the turn it will become; the first
+/// real task's pin carries exactly that number, and the pair spends
+/// one turn total.
+#[test]
+fn the_taskless_reservation_stamps_the_turn_its_task_confirms() {
+    let mut state = three_members();
+
+    let warm = state.taskless_agent("warm-up").expect("members exist");
+    let warm = warm.expect("a fresh delivery");
+    assert_eq!(warm.agent_id, "a");
+    assert_eq!(warm.turn, 1, "the reservation previews the next turn");
+    assert_eq!(state.turn, 0, "a reservation is never a spent turn");
+
+    let real = state.next_task_agent("real-1").expect("members exist");
+    let real = real.expect("a fresh delivery");
+    assert_eq!(real.agent_id, "a", "the task rides the reservation");
+    assert_eq!(real.turn, 1, "the shared turn: the reservation's number");
+    assert_eq!(state.turn, 1, "exactly one turn for the pair");
+
+    // The sweep continues from the shared turn's park.
+    let next = state.next_task_agent("real-2").expect("members exist");
+    let next = next.expect("a fresh delivery");
+    assert_eq!(next.agent_id, "b");
+    assert_eq!(next.turn, 2);
+}
+
+/// A dead reservation falls back to the plain scan and still takes
+/// exactly one numbered turn — never two, never the dead member's.
+#[test]
+fn a_dead_reservation_falls_back_and_still_takes_one_turn() {
+    let mut state = three_members();
+
+    let warm = state.taskless_agent("warm-up").expect("members exist");
+    assert_eq!(warm.map(|a| a.turn), Some(1));
+
+    state
+        .remove_member("a", state.revision())
+        .expect("the removal passes");
+    let real = state.next_task_agent("real-1").expect("members remain");
+    let real = real.expect("a fresh delivery");
+    assert_eq!(
+        (real.agent_id, real.turn),
+        ("b".to_string(), 1),
+        "the fallback scan takes the one reserved turn"
+    );
+    assert_eq!(state.turn, 1);
+}
+
+/// The counter is dispatch-owned, mutation-safe, and serde-defaulted:
+/// a pre-#210 rotation document (no `turn` key anywhere) loads with
+/// the counter at zero and the next dispatch is numbered one.
+#[test]
+fn a_pre_210_rotation_document_loads_with_the_counter_at_zero() {
+    // The old shape: members, pointer, revision, ring — no `turn`.
+    let body = serde_json::json!({
+        "members": [
+            {"agent_id": "a", "credential": "cred-a", "subscription_connected": true},
+            {"agent_id": "b", "credential": "cred-b", "subscription_connected": true}
+        ],
+        "pointer": 0,
+        "revision": 2,
+        "seen": []
+    })
+    .to_string();
+
+    let mut restored: RotationState =
+        serde_json::from_str(&body).expect("the legacy document loads");
+    assert_eq!(
+        restored.turn, 0,
+        "the legacy history reads as zero turns taken"
+    );
+
+    // The next dispatch numbers itself 1.
+    let pin = restored.next_task_agent("d1").expect("members exist");
+    assert_eq!(pin.map(|a| (a.agent_id, a.turn)), Some(("a".into(), 1)));
+
+    // And the counter round-trips: a fresh document carries it.
+    let body = serde_json::to_string(&restored).expect("the state serializes");
+    assert!(
+        body.contains("\"turn\":1"),
+        "the counter serialises: {body}"
+    );
+    let round: RotationState = serde_json::from_str(&body).expect("the state restores");
+    assert_eq!(round.turn, 1);
 }

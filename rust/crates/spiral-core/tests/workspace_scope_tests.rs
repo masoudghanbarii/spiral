@@ -3,7 +3,7 @@
 //! no I/O, deterministic.
 
 use serde_json::json;
-use spiral_core::workspace_scope::{ScopeRegistry, ScopeState};
+use spiral_core::workspace_scope::{PrincipalOwner, ScopeRegistry, ScopeState};
 use spiral_core::{review, span};
 
 const ITEM: &str = "masoudghanbarii/spiral#146";
@@ -202,4 +202,118 @@ fn commit_diverged_reason_serialises() {
         review::BlockReason::CommitDiverged.as_str(),
         "merge_commit_diverged"
     );
+}
+
+// ── per-user principal isolation (issue #1818) ─────────────────────────────
+
+/// Two runs by different principals; each scope belongs to its own
+/// principal. `check_principal` enforces the boundary.
+#[test]
+fn per_user_scope_isolation() {
+    let mut reg = ScopeRegistry::new();
+    let item = ITEM.parse::<span::ItemRef>().unwrap();
+
+    // Alice acquires a scope.
+    {
+        let alice_scope = reg
+            .acquire_for_principal(
+                &item,
+                1,
+                "2026-12-14T07:00:00Z",
+                Some("m1"),
+                None,
+                &PrincipalOwner {
+                    principal: "alice".into(),
+                    workspace_root: "/home/alice/workspaces".into(),
+                },
+            )
+            .expect("alice acquires");
+        assert_eq!(alice_scope.principal.as_deref(), Some("alice"));
+        assert_eq!(
+            alice_scope.workspace_root.as_deref(),
+            Some("/home/alice/workspaces")
+        );
+    }
+
+    // Bob acquires a scope.
+    {
+        let bob_scope = reg
+            .acquire_for_principal(
+                &item,
+                2,
+                "2026-12-14T08:00:00Z",
+                Some("m1"),
+                None,
+                &PrincipalOwner {
+                    principal: "bob".into(),
+                    workspace_root: "/home/bob/workspaces".into(),
+                },
+            )
+            .expect("bob acquires");
+        assert_eq!(bob_scope.principal.as_deref(), Some("bob"));
+    }
+
+    // Alice's scope is accessible to Alice.
+    let alice_id = "scope/run-1-1";
+    assert!(reg.check_principal(alice_id, "alice").is_ok());
+    // Bob cannot access Alice's scope.
+    assert!(reg.check_principal(alice_id, "bob").is_err());
+    // Bob's scope is accessible to Bob.
+    let bob_id = "scope/run-2-2";
+    assert!(reg.check_principal(bob_id, "bob").is_ok());
+    // Alice cannot access Bob's scope.
+    assert!(reg.check_principal(bob_id, "alice").is_err());
+
+    // scopes_for_principal returns only the right scopes.
+    let alice_scopes = reg.scopes_for_principal("alice");
+    assert_eq!(alice_scopes.len(), 1);
+    let bob_scopes = reg.scopes_for_principal("bob");
+    assert_eq!(bob_scopes.len(), 1);
+}
+
+/// A legacy scope (no principal) is accessible to any principal — the
+/// unattributed-scope fallback.
+#[test]
+fn legacy_scope_no_principal_accessible() {
+    let mut reg = ScopeRegistry::new();
+    let item = ITEM.parse::<span::ItemRef>().unwrap();
+
+    let scope_id = {
+        let scope = reg
+            .acquire(&item, 3, "2026-12-14T09:00:00Z", None, None)
+            .expect("acquires");
+        assert!(scope.principal.is_none());
+        scope.id.clone()
+    };
+
+    // Any principal can access a scope with no principal.
+    assert!(reg.check_principal(&scope_id, "alice").is_ok());
+    assert!(reg.check_principal(&scope_id, "bob").is_ok());
+}
+
+/// Per-user workspace root confinement: the scope's workspace_root is
+/// recorded and readable.
+#[test]
+fn per_user_workspace_root_recorded() {
+    let mut reg = ScopeRegistry::new();
+    let item = ITEM.parse::<span::ItemRef>().unwrap();
+
+    let root = {
+        let scope = reg
+            .acquire_for_principal(
+                &item,
+                4,
+                "2026-12-14T10:00:00Z",
+                None,
+                None,
+                &PrincipalOwner {
+                    principal: "carol".into(),
+                    workspace_root: "/srv/spiral/users/carol".into(),
+                },
+            )
+            .expect("acquires");
+        scope.workspace_root.clone()
+    };
+
+    assert_eq!(root.as_deref(), Some("/srv/spiral/users/carol"));
 }

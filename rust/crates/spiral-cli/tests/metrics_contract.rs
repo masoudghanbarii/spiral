@@ -201,6 +201,8 @@ fn json(out: &Output) -> Value {
 
 fn make_options(home: &str) -> Options {
     Options {
+        client_dir: String::new(),
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),
@@ -208,7 +210,9 @@ fn make_options(home: &str) -> Options {
         daemon_log: String::new(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: home.to_string(),
+        factory_root: String::new(),
     }
 }
 
@@ -255,9 +259,14 @@ const EXPECTED: &str = r#"{
     "verifier_pass_rate": 1.0,
     "park_rate": 0.0,
     "fail_rate": 0.3333333333333333,
+    "no_change_rate": 0.0,
+    "interrupted_rate": 0.0,
+    "split_rate": 0.0,
     "escaped_defect_rate": 0.5,
     "runs_per_shipped_item": 1.5,
-    "median_duration_s": 3600.0
+    "median_duration_s": 3600.0,
+    "pool_hit_rate": null,
+    "cold_start_rate": null
 }"#;
 
 fn expected_metrics() -> Value {
@@ -369,6 +378,17 @@ fn cli_last_narrows_to_the_latest_items() {
     let _ = fs::remove_dir_all(&home);
 }
 
+/// The GET's payload with the response envelope (issue #292) taken
+/// off — the envelope is the transport's, and the CLI-vs-API parity
+/// asserts the payload numbers, not the transport.
+fn unsealed(payload: Value) -> Value {
+    let mut exposed = payload;
+    if let Value::Object(fields) = &mut exposed {
+        fields.remove("schema_version");
+    }
+    exposed
+}
+
 /// GET /api/metrics returns `{"metrics": {...}, "by_factory": [...]}`,
 /// honours `?last=<n>`, and the CLI prints the same numbers for the
 /// same store (the acceptance parity item).
@@ -401,12 +421,20 @@ fn http_metrics_matches_the_cli_for_the_same_store() {
     assert_eq!(status, 200);
     assert_eq!(api_bad["metrics"], expected_metrics());
 
-    // The parity acceptance item: the same store, the same numbers.
+    // The parity acceptance item: the same store, the same numbers,
+    // minus the transport's sealed envelope (issue #292).
     let out = run_metrics(&home, &["--by-factory"]);
-    assert_eq!(json(&out), api, "CLI --by-factory vs GET /api/metrics");
+    assert_eq!(
+        json(&out),
+        unsealed(api),
+        "CLI --by-factory vs GET /api/metrics"
+    );
     let out = run_metrics(&home, &["--by-factory", "--last", "1"]);
-    assert_eq!(json(&out), api_last, "CLI --last vs GET /api/metrics?last");
-
+    assert_eq!(
+        json(&out),
+        unsealed(api_last),
+        "CLI --last vs GET /api/metrics?last"
+    );
     // The dashboard page carries the Factory metrics section.
     let page = spiral_cli::page::PAGE;
     assert!(page.contains("Factory metrics"));
@@ -434,6 +462,9 @@ fn empty_store_yields_null_rates_on_both_surfaces() {
             "verifier_pass_rate",
             "park_rate",
             "fail_rate",
+            "no_change_rate",
+            "interrupted_rate",
+            "split_rate",
             "escaped_defect_rate",
             "runs_per_shipped_item",
             "median_duration_s",
@@ -486,7 +517,7 @@ fn by_source_is_on_both_surfaces_without_a_flag() {
     let out_factory = run_metrics(&home, &["--by-factory"]);
     assert_eq!(
         json(&out_factory),
-        api,
+        unsealed(api),
         "parity holds with the source dimension on"
     );
     let _ = fs::remove_dir_all(&home);
@@ -599,12 +630,13 @@ fn by_source_is_on_both_surfaces_without_a_flag() {
     let port = serve(&home);
     let (status, api) = get(port, "/api/metrics");
     assert_eq!(status, 200);
+    // The source dimension is identical on every surface shape (read
+    // before the parity compare — the compare takes the payload).
+    assert_eq!(api["by_source"], cli["by_source"]);
     assert_eq!(
         json(&run_metrics(&home, &["--by-factory"])),
-        api,
+        unsealed(api),
         "CLI (flags) vs GET /api/metrics"
     );
-    // The source dimension is identical on every surface shape.
-    assert_eq!(api["by_source"], cli["by_source"]);
     let _ = fs::remove_dir_all(&home);
 }

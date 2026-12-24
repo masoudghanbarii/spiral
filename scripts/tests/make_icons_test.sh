@@ -240,36 +240,46 @@ for i in range(w * h):
 assert ring_white > 50, ("spiral-logo-full.png", "spiral does not cross the square", ring_white)
 print(f"full-logo checks passed ({square} square px, {ring_white} crossings)")
 
-# the iconset members: the square above 32 px, spiral-only at 32 px and below
-members = {
-    "icon_16x16.png": 16, "icon_16x16@2x.png": 32, "icon_32x32.png": 32,
-    "icon_32x32@2x.png": 64, "icon_128x128.png": 128, "icon_128x128@2x.png": 256,
-    "icon_256x256.png": 256, "icon_256x256@2x.png": 512,
-    "icon_512x512.png": 512, "icon_512x512@2x.png": 1024,
-}
-for name, size in sorted(members.items(), key=lambda kv: kv[1]):
-    w, h, px = png_decode(f"{dir_}/AppIcon.iconset/{name}")
-    assert (w, h) == (size, size), (name, w, h)
-    counts = {"sq": 0, "spiral": 0}
-    for i in range(w * h):
-        o = i * 4
-        if px[o + 3] >= 200:
-            c = (px[o], px[o + 1], px[o + 2])
-            # the square's blue-grey hue (b-r = 37) survives any scaling;
-            # the plate and the border stay within b-r <= 6
-            if c[2] - c[0] >= 10:
-                counts["sq"] += 1
-            # the spiral at small sizes is a grey blend of white over the
-            # plate, still far brighter than the plate (max ~9) and the
-            # border (~26 at 16 px, dimmer when scaled)
-            elif min(c) >= 45 and max(c) - min(c) <= 12:
-                counts["spiral"] += 1
-    assert counts["spiral"] > 0, (name, "no spiral", counts)
-    if size <= 32:
-        assert counts["sq"] == 0, (name, "the square leaks at a small size", counts["sq"])
-    else:
-        assert counts["sq"] > 0, (name, "the square is missing", counts["sq"])
-print("iconset member checks passed")
+import os
+
+iconset = f"{dir_}/AppIcon.iconset"
+# the iconset exists only on tool-backed platforms (sips + iconutil);
+# on a tool-less runner the member assertions are vacuous (issue #191
+# fork-PR hosted-runner case — the generation section asserts the
+# iconset's absence above).
+if os.path.isdir(iconset):
+    # the iconset members: the square above 32 px, spiral-only at 32 px and below
+    members = {
+        "icon_16x16.png": 16, "icon_16x16@2x.png": 32, "icon_32x32.png": 32,
+        "icon_32x32@2x.png": 64, "icon_128x128.png": 128, "icon_128x128@2x.png": 256,
+        "icon_256x256.png": 256, "icon_256x256@2x.png": 512,
+        "icon_512x512.png": 512, "icon_512x512@2x.png": 1024,
+    }
+    for name, size in sorted(members.items(), key=lambda kv: kv[1]):
+        w, h, px = png_decode(f"{dir_}/AppIcon.iconset/{name}")
+        assert (w, h) == (size, size), (name, w, h)
+        counts = {"sq": 0, "spiral": 0}
+        for i in range(w * h):
+            o = i * 4
+            if px[o + 3] >= 200:
+                c = (px[o], px[o + 1], px[o + 2])
+                # the square's blue-grey hue (b-r = 37) survives any scaling;
+                # the plate and the border stay within b-r <= 6
+                if c[2] - c[0] >= 10:
+                    counts["sq"] += 1
+                # the spiral at small sizes is a grey blend of white over the
+                # plate, still far brighter than the plate (max ~9) and the
+                # border (~26 at 16 px, dimmer when scaled)
+                elif min(c) >= 45 and max(c) - min(c) <= 12:
+                    counts["spiral"] += 1
+        assert counts["spiral"] > 0, (name, "no spiral", counts)
+        if size <= 32:
+            assert counts["sq"] == 0, (name, "the square leaks at a small size", counts["sq"])
+        else:
+            assert counts["sq"] > 0, (name, "the square is missing", counts["sq"])
+    print("iconset member checks passed")
+else:
+    print("iconset member checks skipped — no sips/iconutil")
 
 # the SVGs: parse, one polyline with round caps, ring only in the full logo,
 # re-rasterised spiral vs the PNG it belongs to

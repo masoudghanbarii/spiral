@@ -580,6 +580,12 @@ pub fn feedback_comment(verdict: &Verdict, criteria: &[Criterion]) -> String {
             comment.push_str(&format!("  Evidence: {evidence}\n"));
         }
     }
+    // A non-empty note names what the evidence gates missed (issue
+    // #248): the criteria above may all pass while the visual or
+    // failure-mode evidence fails, so the note is the actionable part.
+    if !verdict.note.is_empty() {
+        comment.push_str(&format!("\nNote: {}\n", verdict.note));
+    }
     comment.push_str("Please fix the failing criteria and push to the same branch.");
     comment
 }

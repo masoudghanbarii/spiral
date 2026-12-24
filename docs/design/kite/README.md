@@ -4,7 +4,7 @@ Source of truth: Kite file **"Spiral — Warp parity desktop UI"** (https://kite
 These files are a read-only export for implementation agents. Kite stays the editable master;
 a frame change is re-exported in a dedicated PR. Do not edit these files by hand.
 
-Each file in `frames/` is the complete HTML of one frame as drawn (inline styles, `data-id` node ids).
+Each file in `frames/` is one frame's complete markup as drawn: a `div` fragment with inline styles and `data-id` node ids (not a standalone document).
 Tokens are in [`tokens/tokens.md`](tokens/tokens.md); machine-readable mapping in [`manifest.json`](manifest.json).
 
 ## Tiers
@@ -17,6 +17,7 @@ Tokens are in [`tokens/tokens.md`](tokens/tokens.md); machine-readable mapping i
 
 | Page | Frame | File | Tier |
 |---|---|---|---|
+| Main window | Branding — Logo & App Icon | [`frames/branding-logo-app-icon.html`](frames/branding-logo-app-icon.html) | Tier 1 |
 | Main window | Main — New agent conversation | [`frames/main-new-agent-conversation.html`](frames/main-new-agent-conversation.html) | Tier 1 |
 | Main window | Main — Terminal blocks | [`frames/main-terminal-blocks.html`](frames/main-terminal-blocks.html) | Tier 1 |
 | Main window | Design System — Components | [`frames/design-system-components.html`](frames/design-system-components.html) | Tier 1 |
@@ -59,6 +60,14 @@ Tokens are in [`tokens/tokens.md`](tokens/tokens.md); machine-readable mapping i
 | Settings | Settings — Spiral Drive | [`frames/settings-spiral-drive.html`](frames/settings-spiral-drive.html) | Tier 3 |
 | Settings | Settings — Privacy | [`frames/settings-privacy.html`](frames/settings-privacy.html) | Tier 2 |
 | Settings | Settings — About | [`frames/settings-about.html`](frames/settings-about.html) | Tier 2 |
+
+## Snapshots
+
+`snapshots/gallery.png` is the approved headless baseline for the component gallery
+(SPR-2590), not a Kite export. `snapshots/gallery.before-font-colour.png` is kept as the
+before image for the font/colour gate. Regenerate into a temp file with
+`cargo run --bin snapshot` in `rust/crates/spiral-gpui`; after the owner approves the
+image, copy it over `snapshots/gallery.png`.
 
 ## Re-exporting
 

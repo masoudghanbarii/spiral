@@ -44,13 +44,13 @@ pub const GOLD_900: Color32 = Color32::from_rgb(0x3A, 0x28, 0x00);
 /// `onGold`: text on top of any gold fill.
 pub const ON_GOLD: Color32 = Color32::from_rgb(0x1A, 0x12, 0x00);
 /// `success`: positive, running-late states (with glyph).
-pub const SUCCESS: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
+pub const SUCCESS: Color32 = Color32::from_rgb(0x86, 0xA9, 0x8F);
 /// `warning`: parked attention (with glyph).
-pub const WARNING: Color32 = Color32::from_rgb(0xFB, 0x92, 0x3C);
+pub const WARNING: Color32 = Color32::from_rgb(0xC9, 0x90, 0x4F);
 /// `error`: failure and rollback (with glyph).
-pub const ERROR: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+pub const ERROR: Color32 = Color32::from_rgb(0xC9, 0x6F, 0x63);
 /// `info`: verifying state (with glyph).
-pub const INFO: Color32 = Color32::from_rgb(0x7D, 0xD3, 0xFC);
+pub const INFO: Color32 = Color32::from_rgb(0x8B, 0x95, 0xA7);
 
 // ----------------------------------------------------------------- alpha ---
 

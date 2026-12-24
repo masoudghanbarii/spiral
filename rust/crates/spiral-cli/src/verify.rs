@@ -56,8 +56,9 @@ pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("deliveries") => deliveries(&args[1..]),
         Some("quality") => crate::quality::run(&args[1..]),
+        Some("qa") => qa(&args[1..]),
         Some(other) => usage(&format!("unrecognized subcommand: verify {other}\n")),
-        None => usage("expected `verify deliveries` or `verify quality`\n"),
+        None => usage("expected `verify deliveries`, `verify quality` or `verify qa`\n"),
     }
 }
 
@@ -196,4 +197,226 @@ fn append_span(store: &TraceStore, span: &spiral_core::span::Span) {
     if let Err(e) = store.append(span) {
         eprintln!("span append failed: {e}");
     }
+}
+
+/// `spiral verify qa` — the daily structured QA verification run
+/// (spiral #343).
+///
+/// Reads the feature map, works out which rows its code covers has
+/// moved, re-verifies each on a fresh stack, records the outcome, files
+/// the regressions a pass-to-fail transition produced, and surfaces the
+/// blocked rows so incomplete coverage is visible instead of silent.
+///
+///   --map <path>       the feature-map file (default `docs/feature-map.yml`)
+///   --hash <sha>       the code state under test; defaults to the
+///                      working tree's HEAD SHA
+///   --changed <path>   a path that changed since the last run; repeatable
+///   --stamp <rfc3339>  the timestamp recorded on re-verified rows
+///   --json             emit the report as JSON instead of Markdown
+///
+/// Exit status: `0` when nothing regressed, `1` when a regression was
+/// filed, `2` when the map could not be read.
+pub const QA_USAGE: &str = "\
+usage: spiral verify qa [--map <path>] [--hash <sha>] [--changed <path>]... \
+[--stamp <rfc3339>] [--json]
+
+Daily structured QA verification (spiral #343): re-verify the feature-map
+rows whose code changed, file the regressions, surface the blocked rows.
+";
+
+fn qa(flags: &[String]) -> i32 {
+    let mut map_path = std::path::PathBuf::from("docs/feature-map.yml");
+    let mut hash: Option<String> = None;
+    let mut changed: Vec<String> = Vec::new();
+    let mut stamp: Option<String> = None;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < flags.len() {
+        match flags[i].as_str() {
+            "--map" => match flags.get(i + 1) {
+                Some(v) => {
+                    map_path = std::path::PathBuf::from(v);
+                    i += 2;
+                }
+                None => {
+                    eprintln!("spiral: --map needs a path\n{QA_USAGE}");
+                    return 2;
+                }
+            },
+            "--hash" => match flags.get(i + 1) {
+                Some(v) => {
+                    hash = Some(v.clone());
+                    i += 2;
+                }
+                None => {
+                    eprintln!("spiral: --hash needs a value\n{QA_USAGE}");
+                    return 2;
+                }
+            },
+            "--changed" => match flags.get(i + 1) {
+                Some(v) => {
+                    changed.push(v.clone());
+                    i += 2;
+                }
+                None => {
+                    eprintln!("spiral: --changed needs a path\n{QA_USAGE}");
+                    return 2;
+                }
+            },
+            "--stamp" => match flags.get(i + 1) {
+                Some(v) => {
+                    stamp = Some(v.clone());
+                    i += 2;
+                }
+                None => {
+                    eprintln!("spiral: --stamp needs a value\n{QA_USAGE}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            other => {
+                eprintln!("spiral: unrecognized flag: {other}\n{QA_USAGE}");
+                return 2;
+            }
+        }
+    }
+
+    let text = match std::fs::read_to_string(&map_path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!(
+                "spiral: cannot read feature map {}: {e}",
+                map_path.display()
+            );
+            return 2;
+        }
+    };
+    let map = match spiral_core::feature_map::parse_map(&text) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("spiral: {e}");
+            return 2;
+        }
+    };
+
+    let current = hash.unwrap_or_else(head_sha);
+    let stamp = stamp.unwrap_or_else(|| spiral_core::intake::iso(unix_now()));
+
+    // The probe the daily pass uses: a row whose assertions cannot
+    // execute is blocked, never skipped. Without a stack runner wired
+    // in, every assertion is unexecutable — which the run reports as
+    // blocked coverage rather than as a silent pass.
+    let (next, report) =
+        spiral_core::feature_map::verify_map(&map, &changed, &current, &stamp, &probe_unavailable);
+
+    if let Err(e) = std::fs::write(&map_path, spiral_core::feature_map::render_map(&next)) {
+        eprintln!(
+            "spiral: cannot write feature map {}: {e}",
+            map_path.display()
+        );
+    }
+
+    emit_blocked_spans(&report, &next);
+
+    if as_json {
+        println!("{}", qa_json(&report, &current));
+    } else {
+        print!("{}", spiral_core::feature_map::render_report(&report));
+    }
+
+    if report.has_regressions() {
+        1
+    } else {
+        0
+    }
+}
+
+/// The probe used when no stack runner is wired in: the assertions
+/// cannot execute, so the row is blocked. This is the pitfall-2 rule at
+/// the CLI edge — an unexecutable row is surfaced, never passed.
+fn probe_unavailable(
+    row: &spiral_core::feature_map::FeatureRow,
+) -> spiral_core::feature_map::Outcome {
+    let _ = row;
+    spiral_core::feature_map::Outcome::Blocked
+}
+
+/// Append one trace span per blocked row, so the dashboard shows that
+/// verification coverage is incomplete (spiral #343, pitfall 2). The
+/// spans are fleet-level (`item: None`): a blocked row belongs to the
+/// map, not to a work item.
+fn emit_blocked_spans(
+    report: &spiral_core::feature_map::RunReport,
+    map: &spiral_core::feature_map::FeatureMap,
+) {
+    if report.blocked.is_empty() {
+        return;
+    }
+    let home = spiral_home();
+    let Ok(store) = TraceStore::open(&home) else {
+        return;
+    };
+    let ts = spiral_core::intake::iso(unix_now());
+    for payload in spiral_core::feature_map::blocked_events(report, map) {
+        let feature = payload
+            .get("feature")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let span = spiral_core::span::Span::new(
+            spiral_core::span::span_id("spiral", &format!("{ts}|feature_map_blocked|{feature}")),
+            ts.clone(),
+            None,
+            None,
+            spiral_core::span::Stage::Intake,
+            spiral_core::feature_map::BLOCKED_EVENT,
+            "spiral",
+            "",
+            {
+                let mut attrs = serde_json::Map::new();
+                attrs.insert("feature".to_string(), payload.clone());
+                attrs.insert(
+                    "coverage".to_string(),
+                    serde_json::Value::String("incomplete".to_string()),
+                );
+                attrs
+            },
+        );
+        append_span(&store, &span);
+    }
+}
+
+/// The JSON form of a pass report.
+fn qa_json(report: &spiral_core::feature_map::RunReport, current: &str) -> String {
+    json!({
+        "code_hash": current,
+        "rows_run": report.results.len(),
+        "passed": report.passed(),
+        "blocked": report.blocked,
+        "reverified": report.reverified,
+        "regressions": report.regressions.iter().map(|r| json!({
+            "feature": r.feature,
+            "expected": r.expected,
+            "observed": r.observed,
+            "baseline": r.baseline,
+            "current": r.current,
+        })).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
+/// The working tree's HEAD SHA, used as the default code state under
+/// test. `None` when the tree is not a git checkout.
+fn head_sha() -> String {
+    std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
 }

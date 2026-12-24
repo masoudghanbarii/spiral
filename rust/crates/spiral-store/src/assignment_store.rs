@@ -171,6 +171,20 @@ impl AssignmentStore {
         &self.dir
     }
 
+    /// Whether the rotation document exists (issue #210): the
+    /// dispatch-time signal that the rotation is *configured*. An
+    /// absent document is the unconfigured legacy rotation — the
+    /// runner dispatches unpinned, exactly as #107 shipped. A present
+    /// document turns every dispatch refusal (an empty or
+    /// fully-ineligible pool above all) into a loud parked failure:
+    /// the job waits with its reason instead of silently falling back
+    /// to the default credential path. The check is the file's
+    /// existence alone — no read, no parse (the reads happen under the
+    /// dispatch queries, already fail-closed).
+    pub fn has_document(&self) -> bool {
+        self.state_path.exists()
+    }
+
     /// The fresh state (issue #107), lock-free by design: a reader's
     /// view of the rotation for the CLI and operators — never a
     /// mutation's base (those are cut fresh under the lock). A missing
