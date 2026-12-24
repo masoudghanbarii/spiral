@@ -521,10 +521,6 @@ mod tests {
         assert!(chunks.len() > 1);
         for chunk in &chunks {
             // Both ends are code point starts.
-            assert_eq!(
-                text[chunk.start..].chars().next().unwrap().len_utf8() >= 1,
-                true
-            );
             let start_ok = chunk.start == 0 || text.as_bytes()[chunk.start] & 0xC0 != 0x80;
             let end_ok = chunk.end == text.len() || text.as_bytes()[chunk.end] & 0xC0 != 0x80;
             assert!(start_ok, "chunk start splits a code point");
