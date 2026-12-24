@@ -16,6 +16,7 @@ pub mod credit_ledger;
 pub mod device_pairing;
 pub mod factory_files;
 pub mod liveness;
+pub mod sync_api;
 pub mod factory_specs;
 pub mod health;
 pub mod hooks;
