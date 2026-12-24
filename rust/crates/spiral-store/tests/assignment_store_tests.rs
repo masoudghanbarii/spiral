@@ -9,17 +9,16 @@
 use spiral_core::assignment::{AgentMember, AssignmentError};
 use spiral_store::assignment_store::{AssignmentStore, AssignmentStoreError};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
-static N: AtomicU64 = AtomicU64::new(0);
-
-/// A unique temp home the OS cleans up between runs.
+/// A fresh temp home, created here and so never one an earlier process
+/// left behind: a name built from the pid comes back when the pid does.
 fn temp_home(label: &str) -> PathBuf {
-    let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "spiral-assignment-{label}-{}-{id}",
-        std::process::id() as u64 + id * 1_000_000,
-    ))
+    tempfile::Builder::new()
+        .prefix(&format!("spiral-assignment-{label}-"))
+        .tempdir()
+        .expect("the temp home is created")
+        .keep()
 }
 
 /// Seed the roster directly: two connected members, revision 2.
@@ -296,32 +295,37 @@ fn concurrent_dispatches_never_lose_a_turn() {
     // Ten dispatchers race the same store. The row lock serializes the
     // turn-taking: every dispatch either answers with an agent (a turn
     // consumed) or Busy (retryable — the skip-locked posture) — and the
-    // pointer's total advance matches the turns actually taken: a
-    // patient bounded spin, since busy callers never block and a test
-    // dispatcher has no unpinned degradation to fall back on.
+    // pointer's total advance matches the turns actually taken. Busy
+    // only says another dispatcher is mid-turn, so the spin is bounded
+    // by time, not by probes: a loaded machine can deschedule the lock
+    // holder for longer than hundreds of probes take. The deadline is
+    // there to fail a lock that is never released, not to time a turn.
+    let deadline = Instant::now() + Duration::from_secs(30);
     let handles: Vec<_> = (0..10)
         .map(|i| {
             let home = home.clone();
             std::thread::spawn(move || {
                 let store = AssignmentStore::open(&home).expect("the store opens");
                 let delivery = format!("d{i}");
-                for _ in 0..200 {
+                loop {
                     match store.next_task_agent(&delivery) {
                         Ok(Some(assignment)) => return assignment.agent_id,
                         Ok(None) => return "skipped-duplicate".to_string(),
                         Err(e) if e.is_retryable() => {
+                            assert!(
+                                Instant::now() < deadline,
+                                "dispatch {i} stayed busy: the row lock is never released"
+                            );
                             // The bounded spin never hogs the core a
                             // turn-taker needs to release the lock:
                             // a patient dispatcher yields between
                             // probes (an oversubscribed CI runner is
                             // exactly where a yieldless spin starves).
                             std::thread::yield_now();
-                            continue;
                         }
                         Err(e) => panic!("dispatch {i} failed: {e}"),
                     }
                 }
-                panic!("dispatch {i} stayed busy through 200 attempts");
             })
         })
         .collect();

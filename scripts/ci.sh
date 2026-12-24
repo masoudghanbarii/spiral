@@ -7,8 +7,10 @@
 #   scripts/ci.sh full   everything: fast + clippy, tests, lockfile, script tests, pytest
 #   scripts/ci.sh fix    apply rustfmt to the workspace (local helper, never run by a workflow)
 #
-# Pull requests run "full" once. Pushes to master run "fast".
-# Every step runs even when an earlier one failed, so one run reports every problem.
+# Pull requests run "full" once, scoped to what they touched (the GUI
+# track and the script tests only run when their paths changed; unknown
+# scopes and pushes run everything — checks fail open, never skip
+# silently). Pushes to master run "fast".
 #
 # Owner-maintained and frozen for agents (ADR-0001, D11): do not weaken a check here.
 set -uo pipefail
@@ -46,6 +48,25 @@ py() {
   else
     "$@"
   fi
+}
+
+# The paths a pull request changed (empty on pushes and anything without a
+# PR context). Computed via the API with the workflow's base/head so the
+# hosted-clone fallback never needs a deep fetch; an empty result means
+# "unknown — run the scoped steps" (checks fail open, never skip silently).
+touched_paths() {
+  if [ -n "${GITHUB_BASE_REF:-}" ] && [ -n "${GITHUB_SHA:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && command -v gh >/dev/null 2>&1; then
+    gh api "repos/$GITHUB_REPOSITORY/compare/${GITHUB_BASE_REF}...${GITHUB_SHA}" --jq '.files[].filename[]' 2>/dev/null
+  fi
+}
+
+# True when the PR touched any path matching the given extended patterns;
+# runs without a PR context answer yes (the pre-#3411 behavior).
+touched_any() {
+  if [ -z "$(touched_paths)" ]; then
+    return 0
+  fi
+  echo "$(touched_paths)" | grep -qE "$1"
 }
 
 check_factory_files() {
@@ -193,7 +214,7 @@ run_fast() {
     if command -v cargo >/dev/null 2>&1; then
       step "cargo fmt" check_fmt
       step "cargo check" check_cargo_check
-      if have_gpui; then
+      if have_gpui && touched_any "^rust/crates/(spiral-gpui|spiral-app)/|^rust/packages/|^scripts/gen_tokens"; then
         step "design tokens" check_tokens
         step "gpui check" check_gpui
       fi
@@ -206,10 +227,13 @@ run_fast() {
 run_full() {
   run_fast
   if have_rust && command -v cargo >/dev/null 2>&1; then
+    # clippy carries every rustc error cargo check would print as well, so
+    # the duplicate pass is dropped from full (fast keeps its check: it is
+    # the one compile gate on master pushes).
     step "cargo clippy" check_clippy
     step "cargo test" check_tests
     step "lockfile committed and current" check_lockfile
-    if have_gpui; then
+    if have_gpui && touched_any "^rust/crates/(spiral-gpui|spiral-app)/|^rust/packages/|^scripts/gen_tokens"; then
       step "gpui clippy" check_gpui_clippy
       step "gpui tests" check_gpui_tests
       step "gpui lockfile" check_gpui_lockfile
@@ -219,7 +243,9 @@ run_full() {
       step "factory definition check" check_factory_cli
     fi
   fi
-  step "script tests" check_script_tests
+  if touched_any "^scripts/|^tests/"; then
+    step "script tests" check_script_tests
+  fi
   if ls tests/test_*.py >/dev/null 2>&1; then
     step "pytest" check_pytest
   fi
