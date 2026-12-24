@@ -1,0 +1,803 @@
+//! The Fleet desk: the pure state and view models behind the GPUI Fleet
+//! screen. The shell sends [`DeskMsg`]s and paints what [`rows`],
+//! [`agents`] and [`feed_status`] return; every filter, sort and grouping
+//! decision is made here (AGENTS.md, "Crate layout").
+//!
+//! The trace store is history. What runs *now* and what waits *now* is the
+//! issue agent's own registry and queue ([`DaemonSnapshot`]), so a run the
+//! trace never saw finish does not read as "building" forever.
+
+use std::collections::BTreeMap;
+
+use crate::app::{relative_time, AppState, Effect, Toast};
+use crate::scorecard::rfc3339_utc_to_epoch;
+use crate::span::{ts_key, ItemRef};
+use crate::state::{ItemState, ItemView};
+
+/// An ingest pass older than this no longer counts as a live feed.
+pub const FEED_STALE_SECONDS: u64 = 60;
+
+/// A traced run the issue agent does not know, quiet for this long, has
+/// stopped. The agent traces a running job at least every ten minutes.
+pub const RUN_QUIET_SECONDS: u64 = 900;
+
+/// One run the issue agent has in flight.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveRun {
+    pub item: ItemRef,
+    pub run: u64,
+    /// Unix seconds the run started at.
+    pub started: u64,
+    /// The model working on it, when the run log names one.
+    pub agent: Option<String>,
+}
+
+/// The issue agent's own view of now: what runs and what waits, in order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DaemonSnapshot {
+    pub live: Vec<LiveRun>,
+    pub queue: Vec<ItemRef>,
+}
+
+/// What GitHub says about one open issue.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueFacts {
+    pub number: u64,
+    pub title: String,
+    pub labels: Vec<String>,
+}
+
+/// The stage chip's choices, in the order a click walks them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StageFilter {
+    #[default]
+    All,
+    NotStarted,
+    Queued,
+    Building,
+    Verifying,
+    Review,
+    Attention,
+    Done,
+}
+
+impl StageFilter {
+    const ORDER: [StageFilter; 8] = [
+        StageFilter::All,
+        StageFilter::NotStarted,
+        StageFilter::Queued,
+        StageFilter::Building,
+        StageFilter::Verifying,
+        StageFilter::Review,
+        StageFilter::Attention,
+        StageFilter::Done,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StageFilter::All => "All stages",
+            StageFilter::NotStarted => "Not started",
+            StageFilter::Queued => "Queued",
+            StageFilter::Building => "Building",
+            StageFilter::Verifying => "Verifying",
+            StageFilter::Review => "Review",
+            StageFilter::Attention => "Attention",
+            StageFilter::Done => "Done",
+        }
+    }
+
+    pub fn next(self) -> StageFilter {
+        let at = Self::ORDER.iter().position(|s| *s == self).unwrap_or(0);
+        Self::ORDER[(at + 1) % Self::ORDER.len()]
+    }
+
+    fn matches(self, state: Option<ItemState>) -> bool {
+        self == StageFilter::All || self == stage_of(state)
+    }
+}
+
+/// The stage a state belongs to; never [`StageFilter::All`].
+fn stage_of(state: Option<ItemState>) -> StageFilter {
+    match state {
+        None | Some(ItemState::Seen) => StageFilter::NotStarted,
+        Some(ItemState::Queued) => StageFilter::Queued,
+        Some(ItemState::Planning | ItemState::Building) => StageFilter::Building,
+        Some(ItemState::Verifying) => StageFilter::Verifying,
+        Some(ItemState::ReviewPending | ItemState::Partial | ItemState::AwaitingInput) => {
+            StageFilter::Review
+        }
+        Some(
+            ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Interrupted,
+        ) => StageFilter::Attention,
+        Some(
+            ItemState::Merged
+            | ItemState::Released
+            | ItemState::Live
+            | ItemState::Closed
+            | ItemState::Answered
+            | ItemState::Archived,
+        ) => StageFilter::Done,
+    }
+}
+
+/// What moves first in the stage sort: running, then what needs a person,
+/// then what waits.
+fn stage_rank(stage: StageFilter) -> u8 {
+    match stage {
+        StageFilter::Building => 0,
+        StageFilter::Verifying => 1,
+        StageFilter::Review => 2,
+        StageFilter::Queued => 3,
+        StageFilter::Attention => 4,
+        StageFilter::NotStarted | StageFilter::All => 5,
+        StageFilter::Done => 6,
+    }
+}
+
+/// The sort chip's choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortBy {
+    #[default]
+    Stage,
+    Recent,
+    Newest,
+}
+
+impl SortBy {
+    pub fn label(self) -> &'static str {
+        match self {
+            SortBy::Stage => "stage",
+            SortBy::Recent => "recent",
+            SortBy::Newest => "newest issue",
+        }
+    }
+
+    pub fn next(self) -> SortBy {
+        match self {
+            SortBy::Stage => SortBy::Recent,
+            SortBy::Recent => SortBy::Newest,
+            SortBy::Newest => SortBy::Stage,
+        }
+    }
+}
+
+/// The desk's slice of [`AppState`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Desk {
+    /// Unix seconds of the last ingest pass that succeeded.
+    pub last_ingest: Option<u64>,
+    /// Why the newest ingest pass failed; `None` after a success.
+    pub ingest_error: Option<String>,
+    /// `None` until the issue agent's files were read once, and again when
+    /// they cannot be read: the trace alone then decides.
+    pub daemon: Option<DaemonSnapshot>,
+    /// Open issues by `owner/repo`; a repo is absent until it was read.
+    pub issues: BTreeMap<String, BTreeMap<u64, IssueFacts>>,
+    pub stage: StageFilter,
+    pub sort: SortBy,
+    /// Only this agent's items; `None` shows every agent.
+    pub agent: Option<String>,
+    /// The Fleet sidebar's search text.
+    pub agent_query: String,
+}
+
+/// One message to the desk.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeskMsg {
+    /// An ingest pass ended at `at` (unix seconds).
+    IngestFinished {
+        at: u64,
+        result: Result<(), String>,
+    },
+    /// The issue agent's registry and queue were read.
+    DaemonLoaded(Option<DaemonSnapshot>),
+    /// One repository's open issues were read.
+    IssuesLoaded {
+        repo: String,
+        result: Result<Vec<IssueFacts>, String>,
+    },
+    CycleStage,
+    CycleSort,
+    /// Filter to one agent; the same agent again clears the filter.
+    ToggleAgent(String),
+    SetAgentQuery(String),
+}
+
+/// Fold one desk message into the state.
+pub fn fold(state: &mut AppState, msg: DeskMsg) -> Vec<Effect> {
+    match msg {
+        DeskMsg::IngestFinished { at, result } => match result {
+            Ok(()) => {
+                state.desk.last_ingest = Some(at);
+                state.desk.ingest_error = None;
+            }
+            Err(error) => {
+                // One toast per outage, not one per failed pass.
+                if state.desk.ingest_error.is_none() {
+                    warn(state, format!("Live data stopped: {error}"));
+                }
+                state.desk.ingest_error = Some(error);
+            }
+        },
+        DeskMsg::DaemonLoaded(snapshot) => state.desk.daemon = snapshot,
+        DeskMsg::IssuesLoaded { repo, result } => match result {
+            Ok(issues) => {
+                let facts = issues.into_iter().map(|i| (i.number, i)).collect();
+                state.desk.issues.insert(repo, facts);
+            }
+            Err(error) => warn(state, format!("Issue titles for {repo}: {error}")),
+        },
+        DeskMsg::CycleStage => state.desk.stage = state.desk.stage.next(),
+        DeskMsg::CycleSort => state.desk.sort = state.desk.sort.next(),
+        DeskMsg::ToggleAgent(agent) => {
+            state.desk.agent = if state.desk.agent.as_ref() == Some(&agent) {
+                None
+            } else {
+                Some(agent)
+            };
+        }
+        DeskMsg::SetAgentQuery(query) => state.desk.agent_query = query,
+    }
+    Vec::new()
+}
+
+fn warn(state: &mut AppState, text: String) {
+    state.toast = Some(Toast {
+        ok: false,
+        text,
+        since: state.now,
+    });
+}
+
+/// The feed as the title bar and the sidebar footer show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeedStatus {
+    /// `None` until the first ingest pass ended.
+    pub healthy: Option<bool>,
+    /// Seconds since the last ingest pass that succeeded.
+    pub age: Option<u64>,
+}
+
+/// Healthy means an ingest pass succeeded within [`FEED_STALE_SECONDS`]:
+/// reading an old store is not a live feed.
+pub fn feed_status(state: &AppState) -> FeedStatus {
+    let age = state
+        .desk
+        .last_ingest
+        .map(|at| state.now.saturating_sub(at));
+    let healthy = match (age, &state.desk.ingest_error) {
+        (None, None) => None,
+        (Some(age), None) => Some(age <= FEED_STALE_SECONDS),
+        (_, Some(_)) => Some(false),
+    };
+    FeedStatus { healthy, age }
+}
+
+fn repo_of(item: &ItemRef) -> String {
+    format!("{}/{}", item.owner, item.repo)
+}
+
+/// The issue's facts, when its repository was read and it is open.
+pub fn issue_facts<'a>(state: &'a AppState, item: &ItemRef) -> Option<&'a IssueFacts> {
+    state.desk.issues.get(&repo_of(item))?.get(&item.issue)
+}
+
+/// The run in flight on this item, if any.
+pub fn live_run<'a>(state: &'a AppState, item: &ItemRef) -> Option<&'a LiveRun> {
+    let daemon = state.desk.daemon.as_ref()?;
+    daemon.live.iter().find(|run| run.item == *item)
+}
+
+/// The item's one-based place in the issue agent's queue.
+pub fn queue_position(state: &AppState, item: &ItemRef) -> Option<usize> {
+    let daemon = state.desk.daemon.as_ref()?;
+    daemon.queue.iter().position(|q| q == item).map(|at| at + 1)
+}
+
+/// What the item is doing now: the issue agent's registry and queue first,
+/// then the trace, corrected where the trace only holds a stale promise.
+pub fn state_now(state: &AppState, view: &ItemView) -> Option<ItemState> {
+    let index = QueueIndex::new(state);
+    state_with(state, &index, view)
+}
+
+/// The queue as a set, so a whole list resolves without rescanning it.
+struct QueueIndex<'a>(std::collections::HashSet<&'a ItemRef>);
+
+impl<'a> QueueIndex<'a> {
+    fn new(state: &'a AppState) -> Self {
+        QueueIndex(
+            state
+                .desk
+                .daemon
+                .iter()
+                .flat_map(|daemon| daemon.queue.iter())
+                .collect(),
+        )
+    }
+}
+
+fn state_with(state: &AppState, queue: &QueueIndex, view: &ItemView) -> Option<ItemState> {
+    let (Some(item), Some(_)) = (&view.item, &state.desk.daemon) else {
+        return view.state;
+    };
+    if live_run(state, item).is_some() {
+        // Verifying is a finer word for the same live run.
+        return Some(match view.state {
+            Some(ItemState::Verifying) => ItemState::Verifying,
+            _ => ItemState::Building,
+        });
+    }
+    if queue.0.contains(item) {
+        return Some(ItemState::Queued);
+    }
+    let closed = state
+        .desk
+        .issues
+        .get(&repo_of(item))
+        .is_some_and(|open| !open.contains_key(&item.issue));
+    let quiet = view
+        .last_ts
+        .as_deref()
+        .and_then(rfc3339_utc_to_epoch)
+        .is_none_or(|at| state.now as f64 - at > RUN_QUIET_SECONDS as f64);
+    match view.state {
+        // Only words that promise movement can go stale.
+        None | Some(ItemState::Seen | ItemState::Queued) if closed => Some(ItemState::Closed),
+        Some(ItemState::Queued) => Some(ItemState::Seen),
+        Some(ItemState::Planning | ItemState::Building | ItemState::Verifying) if quiet => {
+            Some(if closed {
+                ItemState::Closed
+            } else {
+                ItemState::Interrupted
+            })
+        }
+        other => other,
+    }
+}
+
+/// The item's name: the operator's alias, the issue's title, or its number.
+pub fn title(state: &AppState, item: Option<&ItemRef>) -> String {
+    let Some(item) = item else {
+        return "Work item".to_string();
+    };
+    crate::app::alias_for(&state.aliases, Some(item))
+        .map(str::to_string)
+        .or_else(|| issue_facts(state, item).map(|facts| facts.title.clone()))
+        .unwrap_or_else(|| format!("Work item #{}", item.issue))
+}
+
+/// The agent on an item: the run in flight, then the trace.
+pub fn agent_of(state: &AppState, view: &ItemView) -> Option<String> {
+    view.item
+        .as_ref()
+        .and_then(|item| live_run(state, item))
+        .and_then(|run| run.agent.clone())
+        .or_else(|| view.agent.clone())
+}
+
+const UNASSIGNED: &str = "unassigned";
+
+/// One work row, ready to paint.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeskRow {
+    pub item: ItemRef,
+    pub title: String,
+    pub state: Option<ItemState>,
+    /// Time in the run in flight; `None` while nothing runs.
+    pub elapsed: Option<String>,
+}
+
+/// The Work items list: filtered by stage, agent and search, then sorted.
+pub fn rows(state: &AppState) -> Vec<DeskRow> {
+    let terms: Vec<String> = state
+        .filter
+        .query
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let queue = QueueIndex::new(state);
+    let mut found: Vec<(&ItemView, DeskRow)> = Vec::new();
+    for view in &state.items {
+        let Some(item) = &view.item else { continue };
+        let now = state_with(state, &queue, view);
+        if !state.desk.stage.matches(now) {
+            continue;
+        }
+        let agent = agent_of(state, view);
+        if let Some(wanted) = &state.desk.agent {
+            if agent.as_deref().unwrap_or(UNASSIGNED) != wanted {
+                continue;
+            }
+        }
+        let title = title(state, Some(item));
+        if !terms.is_empty() {
+            let text = format!(
+                "{title} {item} {} {}",
+                agent.as_deref().unwrap_or(""),
+                now.map(|s| s.as_name().replace('_', " "))
+                    .unwrap_or_default()
+            )
+            .to_lowercase();
+            if !terms.iter().all(|term| text.contains(term.as_str())) {
+                continue;
+            }
+        }
+        let elapsed =
+            live_run(state, item).map(|run| duration(state.now.saturating_sub(run.started)));
+        found.push((
+            view,
+            DeskRow {
+                item: item.clone(),
+                title,
+                state: now,
+                elapsed,
+            },
+        ));
+    }
+    let recent = |view: &ItemView| ts_key(view.last_ts.as_deref().unwrap_or(""));
+    match state.desk.sort {
+        SortBy::Stage => {
+            let place: BTreeMap<&ItemRef, usize> = state
+                .desk
+                .daemon
+                .iter()
+                .flat_map(|daemon| daemon.queue.iter().enumerate())
+                .map(|(at, item)| (item, at))
+                .collect();
+            found.sort_by_cached_key(|(view, row)| {
+                (
+                    stage_rank(stage_of(row.state)),
+                    place.get(&row.item).copied().unwrap_or(usize::MAX),
+                    std::cmp::Reverse(recent(view)),
+                )
+            });
+        }
+        SortBy::Recent => found.sort_by_cached_key(|(view, _)| std::cmp::Reverse(recent(view))),
+        SortBy::Newest => found.sort_by_cached_key(|(_, row)| std::cmp::Reverse(row.item.issue)),
+    }
+    found.into_iter().map(|(_, row)| row).collect()
+}
+
+/// `03:12` under an hour, `1h04` above it.
+pub fn duration(seconds: u64) -> String {
+    if seconds < 3600 {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    } else {
+        format!("{}h{:02}", seconds / 3600, seconds % 3600 / 60)
+    }
+}
+
+/// Everything the Inspector paints for the selected item.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InspectorView {
+    pub item: ItemRef,
+    pub title: String,
+    pub state: Option<ItemState>,
+    pub elapsed: Option<String>,
+    pub agent: Option<String>,
+    /// The Details rows, in order. `None` paints the frame's dash.
+    pub details: Vec<(&'static str, Option<String>)>,
+}
+
+/// The Inspector for the selected item; `None` while nothing is selected.
+pub fn inspector(state: &AppState) -> Option<InspectorView> {
+    let item = state.selected.clone()?;
+    let unknown = ItemView {
+        item: Some(item.clone()),
+        ..ItemView::default()
+    };
+    let view = state
+        .items
+        .iter()
+        .find(|view| view.item.as_ref() == Some(&item))
+        .unwrap_or(&unknown);
+    let live = live_run(state, &item);
+    let agent = agent_of(state, view);
+    // The frame's rows first; the facts it does not draw follow only when
+    // there is something to say.
+    let mut details = vec![
+        ("Issue", Some(format!("{}#{}", item.repo, item.issue))),
+        ("Agent", agent.clone()),
+        ("Branch", None),
+        ("Worktree", None),
+        ("Diff", None),
+        ("Stream", None),
+        ("Tokens", None),
+    ];
+    let mut also = |name, value: Option<String>| {
+        if value.is_some() {
+            details.push((name, value));
+        }
+    };
+    also(
+        "Queue place",
+        queue_position(state, &item).map(|at| at.to_string()),
+    );
+    also(
+        "Last activity",
+        view.last_ts
+            .as_deref()
+            .map(|ts| relative_time(Some(ts), state.now)),
+    );
+    also("Pull request", view.pr.map(|pr| format!("#{pr}")));
+    also(
+        "Head",
+        view.head_sha
+            .as_deref()
+            .map(|sha| sha.chars().take(10).collect()),
+    );
+    Some(InspectorView {
+        title: title(state, Some(&item)),
+        state: state_now(state, view),
+        elapsed: live.map(|run| duration(state.now.saturating_sub(run.started))),
+        agent,
+        details,
+        item,
+    })
+}
+
+/// One Fleet sidebar row: an agent, its newest item and how many it has.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeskAgent {
+    pub name: String,
+    pub state: Option<ItemState>,
+    pub item: Option<ItemRef>,
+    pub count: usize,
+}
+
+/// Every agent with items, live ones first, then by name.
+pub fn agents(state: &AppState) -> Vec<DeskAgent> {
+    type Newest = (bool, Option<(u64, u64, u64, u64, u64, u64, u64)>);
+    let needle = state.desk.agent_query.to_lowercase();
+    let queue = QueueIndex::new(state);
+    let mut by_name: BTreeMap<String, (DeskAgent, Newest)> = BTreeMap::new();
+    for view in &state.items {
+        let name = agent_of(state, view).unwrap_or_else(|| UNASSIGNED.to_string());
+        if !name.to_lowercase().contains(&needle) {
+            continue;
+        }
+        let live = view
+            .item
+            .as_ref()
+            .is_some_and(|item| live_run(state, item).is_some());
+        let newest = (live, view.last_ts.as_deref().and_then(ts_key));
+        let entry = by_name.entry(name.clone()).or_insert_with(|| {
+            (
+                DeskAgent {
+                    name,
+                    state: None,
+                    item: None,
+                    count: 0,
+                },
+                (false, None),
+            )
+        });
+        entry.0.count += 1;
+        if entry.0.item.is_none() || newest > entry.1 {
+            entry.0.item = view.item.clone();
+            entry.0.state = state_with(state, &queue, view);
+            entry.1 = newest;
+        }
+    }
+    let mut agents: Vec<_> = by_name.into_values().collect();
+    agents.sort_by_key(|(_, (live, _))| !live);
+    agents.into_iter().map(|(agent, _)| agent).collect()
+}
+
+/// Building / verifying / queued counts for the sidebar footer.
+pub fn counts(state: &AppState) -> (u32, u32, u32) {
+    let queue = QueueIndex::new(state);
+    let mut counts = (0, 0, 0);
+    for view in &state.items {
+        match state_with(state, &queue, view) {
+            Some(ItemState::Building) => counts.0 += 1,
+            Some(ItemState::Verifying) => counts.1 += 1,
+            Some(ItemState::Queued) => counts.2 += 1,
+            _ => {}
+        }
+    }
+    counts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{update, Msg};
+
+    fn item(issue: u64) -> ItemRef {
+        ItemRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            issue,
+        }
+    }
+
+    fn view(issue: u64, state: ItemState, ts: &str) -> ItemView {
+        ItemView {
+            item: Some(item(issue)),
+            state: Some(state),
+            last_ts: Some(ts.into()),
+            ..Default::default()
+        }
+    }
+
+    /// 2026-12-24T12:00:00Z.
+    const NOW: u64 = 1_798_113_600;
+
+    fn desk_state() -> AppState {
+        let mut state = AppState {
+            now: NOW,
+            items: vec![
+                view(1, ItemState::Building, "2026-12-24T11:59:00Z"),
+                view(2, ItemState::Building, "2026-12-12T09:00:00Z"),
+                view(3, ItemState::Queued, "2026-12-24T11:00:00Z"),
+                view(4, ItemState::Queued, "2026-12-24T11:30:00Z"),
+                view(5, ItemState::Merged, "2026-12-24T10:00:00Z"),
+            ],
+            ..AppState::default()
+        };
+        state.desk.daemon = Some(DaemonSnapshot {
+            live: vec![LiveRun {
+                item: item(1),
+                run: 9,
+                started: NOW - 192,
+                agent: Some("qwen4".into()),
+            }],
+            queue: vec![item(4)],
+        });
+        state
+    }
+
+    fn send(state: &mut AppState, msg: DeskMsg) {
+        assert!(update(state, Msg::Desk(msg)).is_empty());
+    }
+
+    fn issues_of(rows: &[DeskRow]) -> Vec<u64> {
+        rows.iter().map(|row| row.item.issue).collect()
+    }
+
+    #[test]
+    fn the_issue_agent_decides_what_runs_and_waits_now() {
+        let state = desk_state();
+        let now: Vec<_> = state.items.iter().map(|v| state_now(&state, v)).collect();
+        assert_eq!(
+            now,
+            vec![
+                Some(ItemState::Building),
+                Some(ItemState::Interrupted), // no such run, quiet for days
+                Some(ItemState::Seen),        // left the queue
+                Some(ItemState::Queued),
+                Some(ItemState::Merged),
+            ]
+        );
+        assert_eq!(counts(&state), (1, 0, 1));
+        assert_eq!(queue_position(&state, &item(4)), Some(1));
+    }
+
+    #[test]
+    fn without_the_issue_agent_the_trace_decides() {
+        let mut state = desk_state();
+        state.desk.daemon = None;
+        assert_eq!(
+            state_now(&state, &state.items[1]),
+            Some(ItemState::Building)
+        );
+    }
+
+    #[test]
+    fn an_issue_that_is_no_longer_open_reads_closed() {
+        let mut state = desk_state();
+        send(
+            &mut state,
+            DeskMsg::IssuesLoaded {
+                repo: "o/r".into(),
+                result: Ok(vec![IssueFacts {
+                    number: 1,
+                    title: "Fix the gate".into(),
+                    labels: vec![],
+                }]),
+            },
+        );
+        assert_eq!(state_now(&state, &state.items[2]), Some(ItemState::Closed));
+        assert_eq!(title(&state, Some(&item(1))), "Fix the gate");
+        assert_eq!(title(&state, Some(&item(3))), "Work item #3");
+    }
+
+    #[test]
+    fn rows_put_moving_work_first_and_time_the_live_run() {
+        let state = desk_state();
+        let rows = rows(&state);
+        assert_eq!(issues_of(&rows), vec![1, 4, 2, 3, 5]);
+        assert_eq!(rows[0].elapsed.as_deref(), Some("03:12"));
+    }
+
+    #[test]
+    fn stage_agent_and_search_narrow_the_rows() {
+        let mut state = desk_state();
+        send(&mut state, DeskMsg::CycleStage);
+        assert_eq!(state.desk.stage, StageFilter::NotStarted);
+        assert_eq!(issues_of(&rows(&state)), vec![3]);
+        state.desk.stage = StageFilter::All;
+
+        send(&mut state, DeskMsg::ToggleAgent("qwen4".into()));
+        assert_eq!(issues_of(&rows(&state)), vec![1]);
+        send(&mut state, DeskMsg::ToggleAgent("qwen4".into()));
+        assert_eq!(rows(&state).len(), 5);
+
+        update(&mut state, Msg::SetQuery("r#5 merged".into()));
+        assert_eq!(issues_of(&rows(&state)), vec![5]);
+    }
+
+    #[test]
+    fn every_stage_is_reachable_and_the_chip_comes_back_round() {
+        let mut stage = StageFilter::All;
+        for _ in 0..StageFilter::ORDER.len() {
+            stage = stage.next();
+        }
+        assert_eq!(stage, StageFilter::All);
+    }
+
+    #[test]
+    fn agents_group_items_and_lead_with_the_live_one() {
+        let mut state = desk_state();
+        let found = agents(&state);
+        assert_eq!(found[0].name, "qwen4");
+        assert_eq!(found[0].item, Some(item(1)));
+        assert_eq!((found[1].name.as_str(), found[1].count), (UNASSIGNED, 4));
+        send(&mut state, DeskMsg::SetAgentQuery("QWEN".into()));
+        assert_eq!(agents(&state).len(), 1);
+    }
+
+    #[test]
+    fn the_feed_is_healthy_only_while_passes_succeed() {
+        let mut state = desk_state();
+        assert_eq!(feed_status(&state).healthy, None);
+        send(
+            &mut state,
+            DeskMsg::IngestFinished {
+                at: NOW - 5,
+                result: Ok(()),
+            },
+        );
+        assert_eq!(
+            feed_status(&state),
+            FeedStatus {
+                healthy: Some(true),
+                age: Some(5)
+            }
+        );
+        state.now += FEED_STALE_SECONDS;
+        assert_eq!(feed_status(&state).healthy, Some(false));
+        state.now = NOW;
+        send(
+            &mut state,
+            DeskMsg::IngestFinished {
+                at: NOW,
+                result: Err("no spiral".into()),
+            },
+        );
+        assert_eq!(feed_status(&state).healthy, Some(false));
+        assert!(state.toast.is_some());
+    }
+
+    #[test]
+    fn the_inspector_follows_the_selection() {
+        let mut state = desk_state();
+        assert!(inspector(&state).is_none());
+        update(&mut state, Msg::Select(item(4)));
+        let Some(view) = inspector(&state) else {
+            panic!("an inspector for the selected item")
+        };
+        assert_eq!(view.state, Some(ItemState::Queued));
+        assert!(view.details.contains(&("Queue place", Some("1".into()))));
+        assert_eq!(view.elapsed, None);
+    }
+
+    #[test]
+    fn durations_read_like_the_frame() {
+        assert_eq!(duration(107), "01:47");
+        assert_eq!(duration(3900), "1h05");
+    }
+}

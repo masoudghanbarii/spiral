@@ -42,6 +42,7 @@ pub mod definition;
 pub mod delivery;
 pub mod delivery_gaps;
 pub mod delivery_limits;
+pub mod desk;
 pub mod diff_guard;
 pub mod display;
 pub mod dora;

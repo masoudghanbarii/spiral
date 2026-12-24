@@ -2,13 +2,15 @@
 //! stream-health slot), the vertical tabs panel, the Fleet sidebar, the work
 //! items and Inspector zones, and the command palette.
 
-use std::collections::BTreeMap;
 use std::process::Command;
+use std::rc::Rc;
 
-use spiral_core::state::{ItemState, ItemView};
+use spiral_core::desk::{DeskAgent, DeskRow, InspectorView};
+use spiral_core::span::ItemRef;
+use spiral_core::state::ItemState;
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, SharedString};
+use gpui::{div, px, rgb, uniform_list, App, SharedString, UniformListScrollHandle, Window};
 
 use crate::kit::{
     compact_button, fleet_agent_row, mono_chip, session_tab, ButtonKind, FleetAgent, SessionTab,
@@ -25,6 +27,70 @@ const MENUS: [&str; 9] = [
     "File", "Edit", "View", "Tab", "Blocks", "AI", "Drive", "Window", "Help",
 ];
 
+/// What a click in the shell asks for. The painters only report it; the
+/// window turns it into a core message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellAction {
+    /// Type into a search field.
+    Edit(Field),
+    ToggleAgent(String),
+    Select(ItemRef),
+    CycleStage,
+    CycleSort,
+    CloseInspector,
+}
+
+/// The shell's text fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// The title bar's search, over the work items.
+    Items,
+    /// The Fleet sidebar's search, over the agents.
+    Agents,
+}
+
+/// Where the painters send their [`ShellAction`]s.
+pub type OnAction = Rc<dyn Fn(ShellAction, &mut Window, &mut App)>;
+
+/// The snapshot subjects' handler: a picture does nothing.
+fn inert() -> OnAction {
+    Rc::new(|_, _, _| {})
+}
+
+/// Make an element send one action when clicked.
+fn acts(
+    id: impl Into<gpui::ElementId>,
+    on: &OnAction,
+    action: ShellAction,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    let on = on.clone();
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .cursor_pointer()
+        .on_click(move |_, window, cx| on(action.clone(), window, cx))
+        .child(content)
+}
+
+/// A search field's text and whether the keyboard types into it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchText {
+    pub text: String,
+    pub active: bool,
+}
+
+impl SearchText {
+    /// The text with a caret while typing, or the placeholder.
+    fn shown(&self, placeholder: &str) -> (String, u32) {
+        match (self.active, self.text.is_empty()) {
+            (true, _) => (format!("{}▏", self.text), TEXT),
+            (false, true) => (placeholder.to_string(), TEXT_MUTED),
+            (false, false) => (self.text.clone(), TEXT),
+        }
+    }
+}
+
 /// What the title bar's right-hand slot reports for the current screen.
 #[derive(Clone)]
 pub enum TitleBarStatus {
@@ -38,7 +104,12 @@ pub enum TitleBarStatus {
 }
 
 /// Window title bar: traffic lights, menus, centered global search, status.
-pub fn title_bar(status: Option<TitleBarStatus>) -> impl IntoElement {
+pub fn title_bar(
+    status: Option<TitleBarStatus>,
+    search: &SearchText,
+    on: &OnAction,
+) -> impl IntoElement {
+    let (search_text, search_color) = search.shown("Search sessions, agents, files…");
     div()
         .flex()
         .flex_row()
@@ -76,22 +147,27 @@ pub fn title_bar(status: Option<TitleBarStatus>) -> impl IntoElement {
                 .children(MENUS.into_iter().map(|menu| div().child(menu))),
         )
         .child(
-            div()
-                .ml_auto()
-                .mr_auto()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(340.0))
-                .h(px(28.0))
-                .flex_shrink_0()
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .bg(rgb(SURFACE2))
-                .text_size(px(LABEL_SIZE))
-                .text_color(rgb(TEXT_MUTED))
-                .child("Search sessions, agents, files…"),
+            div().ml_auto().mr_auto().child(acts(
+                "search-items",
+                on,
+                ShellAction::Edit(Field::Items),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(340.0))
+                    .h(px(28.0))
+                    .flex_shrink_0()
+                    .rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
+                    .bg(rgb(SURFACE2))
+                    .text_size(px(LABEL_SIZE))
+                    .text_color(rgb(search_color))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(search_text),
+            )),
         )
         .when_some(status, |bar, status| bar.child(status_slot(status)))
 }
@@ -215,13 +291,13 @@ pub fn tabs_panel(session: &SessionTab, settings: &SessionTab) -> impl IntoEleme
 /// and the two-line stream/stage footer from the Fleet frame.
 pub fn fleet_sidebar(
     agents: &[FleetAgent],
-    active: usize,
-    building: u32,
-    verifying: u32,
-    queued: u32,
+    (building, verifying, queued): (u32, u32, u32),
     healthy: Option<bool>,
     ingest_age: Option<u64>,
+    search: &SearchText,
+    on: &OnAction,
 ) -> impl IntoElement {
+    let (search_text, search_color) = search.shown("⌕ Search agents…");
     let mut list = div()
         .flex()
         .flex_col()
@@ -266,28 +342,38 @@ pub fn fleet_sidebar(
                         .child(format!("{} agents", agents.len())),
                 ),
         )
-        .child(
+        .child(acts(
+            "search-agents",
+            on,
+            ShellAction::Edit(Field::Agents),
             div()
                 .mt(px(8.0))
                 .py(px(9.0))
                 .px(px(12.0))
                 .rounded(px(RADIUS_MD))
                 .border_1()
-                .border_color(rgb(BORDER_STRONG))
+                .border_color(rgb(if search.active {
+                    GOLD400
+                } else {
+                    BORDER_STRONG
+                }))
                 .bg(rgb(SURFACE2))
                 .font_family(FONT_MONO)
                 .text_size(px(LABEL_SIZE))
                 .line_height(px(16.0))
-                .text_color(rgb(TEXT_MUTED))
+                .text_color(rgb(search_color))
                 .mb(px(8.0))
-                .child("⌕ Search agents…"),
-        );
+                .child(search_text),
+        ));
     for (index, agent) in agents.iter().enumerate() {
-        let mut row = agent.clone();
-        row.active = index == active;
-        list = list.child(fleet_agent_row(&row));
+        list = list.child(acts(
+            ("agent", index),
+            on,
+            ShellAction::ToggleAgent(agent.name.to_string()),
+            fleet_agent_row(agent),
+        ));
     }
-    if !agents.is_empty() {
+    if healthy.is_some() || !agents.is_empty() {
         list = list.child(
             div()
                 .flex()
@@ -352,10 +438,14 @@ impl Render for TabsPanelPreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(Some(TitleBarStatus::Diff {
-                added: 996,
-                removed: 104,
-            })))
+            .child(title_bar(
+                Some(TitleBarStatus::Diff {
+                    added: 996,
+                    removed: 104,
+                }),
+                &SearchText::default(),
+                &inert(),
+            ))
             .child(
                 div()
                     .flex()
@@ -423,17 +513,28 @@ impl Render for FleetSidebarPreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(Some(TitleBarStatus::Stream {
-                healthy: true,
-                last_ingest: Some(2),
-            })))
+            .child(title_bar(
+                Some(TitleBarStatus::Stream {
+                    healthy: true,
+                    last_ingest: Some(2),
+                }),
+                &SearchText::default(),
+                &inert(),
+            ))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(fleet_sidebar(&agents, 0, 1, 1, 1, Some(true), Some(2))),
+                    .child(fleet_sidebar(
+                        &agents,
+                        (1, 1, 1),
+                        Some(true),
+                        Some(2),
+                        &SearchText::default(),
+                        &inert(),
+                    )),
             )
     }
 }
@@ -461,7 +562,11 @@ impl Render for TitleBarPreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(self.status.clone()))
+            .child(title_bar(
+                self.status.clone(),
+                &SearchText::default(),
+                &inert(),
+            ))
     }
 }
 
@@ -516,15 +621,6 @@ fn stage_rank(state: Option<ItemState>) -> Option<usize> {
     }
 }
 
-/// A work row: the core view plus the title the screen already has.
-pub struct WorkItemRow {
-    pub view: ItemView,
-    pub title: SharedString,
-    pub elapsed: Option<SharedString>,
-    /// The newest command block; `None` until a source records one.
-    pub latest_block: Option<LatestBlock>,
-}
-
 /// The Inspector's latest command block: the command, its output lines, and
 /// the closing line with its highlighted first word.
 #[derive(Clone)]
@@ -534,8 +630,24 @@ pub struct LatestBlock {
     pub result: Option<(SharedString, SharedString)>,
 }
 
-/// Work-items zone: header plus the kit row for each item.
-pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement {
+/// The Work items zone's inputs: rows and words, already decided.
+pub struct WorkItems<'a> {
+    pub rows: Rc<Vec<DeskRow>>,
+    pub selected: Option<&'a ItemRef>,
+    pub stage: &'a str,
+    pub sort: &'a str,
+    /// Said in place of the rows while there are none.
+    pub empty: &'a str,
+    /// The newest outcome, shown in the footer: whether it went well, and
+    /// its words.
+    pub notice: Option<(bool, String)>,
+    pub scroll: UniformListScrollHandle,
+}
+
+/// Work-items zone: header plus the kit row for each item. Only the rows in
+/// view are built, so the list can hold thousands.
+pub fn work_items_panel(view: WorkItems, on: &OnAction) -> impl IntoElement {
+    let count = view.rows.len();
     let panel = div()
         .flex()
         .flex_col()
@@ -567,8 +679,18 @@ pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement
                         .flex_row()
                         .items_center()
                         .gap(px(SPACE_S2))
-                        .child(mono_chip("All stages ⌄".into()))
-                        .child(mono_chip("Sort: stage ⌄".into()))
+                        .child(acts(
+                            "stage",
+                            on,
+                            ShellAction::CycleStage,
+                            mono_chip(format!("{} ⌄", view.stage).into()),
+                        ))
+                        .child(acts(
+                            "sort",
+                            on,
+                            ShellAction::CycleSort,
+                            mono_chip(format!("Sort: {} ⌄", view.sort).into()),
+                        ))
                         .child(compact_button(
                             "+ Assign".into(),
                             ButtonKind::Primary,
@@ -578,37 +700,52 @@ pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement
                 ),
         );
     // The rows scroll on their own, so a long list never hides the footer.
-    let mut list = div()
-        .id("work-items-list")
-        .flex()
-        .flex_col()
+    let list = if count == 0 {
+        div()
+            .flex_1()
+            .py(px(14.0))
+            .px(px(18.0))
+            .text_size(px(LABEL_SIZE))
+            .text_color(rgb(TEXT_MUTED))
+            .child(view.empty.to_string())
+            .into_any_element()
+    } else {
+        let rows = view.rows.clone();
+        let selected = view.selected.cloned();
+        let on = on.clone();
+        uniform_list("work-items-list", count, move |range, _, _| {
+            range
+                .map(|index| {
+                    let row = &rows[index];
+                    let on = on.clone();
+                    let item = row.item.clone();
+                    div()
+                        .id(("work-item", index))
+                        .w_full()
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            on(ShellAction::Select(item.clone()), window, cx)
+                        })
+                        .child(work_row(row, selected.as_ref() == Some(&row.item)))
+                })
+                .collect()
+        })
+        .track_scroll(&view.scroll)
         .flex_1()
         .min_h(px(0.0))
-        .overflow_y_scroll();
-    for (index, row) in rows.iter().enumerate() {
-        let (glyph, label, color, dim) = state_parts(row.view.state);
-        let issue = row
-            .view
-            .item
-            .as_ref()
-            .map(|item| {
-                format!(
-                    "{}#{} · {}/{}",
-                    item.repo, item.issue, item.owner, item.repo
-                )
-            })
-            .unwrap_or_else(|| "—".into());
-        list = list.child(crate::kit::work_item_row(
-            glyph.into(),
-            color,
-            row.title.clone(),
-            issue.into(),
-            label.into(),
-            row.elapsed.clone(),
-            index == active,
-            dim,
-        ));
-    }
+        .into_any_element()
+    };
+    let (footer, color) = match view.notice {
+        Some((true, text)) => (format!("✓ {text}"), SUCCESS),
+        Some((false, text)) => (format!("⚡ {text}"), ERROR),
+        None => (
+            format!(
+                "{count} {} · queue → building → verifying → review → merged → released · ⌘P command palette",
+                if count == 1 { "item" } else { "items" }
+            ),
+            TEXT_MUTED,
+        ),
+    };
     panel.child(list).child(
         div()
             .flex_shrink_0()
@@ -617,43 +754,39 @@ pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement
             .border_t_1()
             .border_color(rgb(BORDER))
             .text_size(px(CAPTION_SIZE))
-            .text_color(rgb(TEXT_MUTED))
-            .child(format!(
-                "{} items · queue → building → verifying → review → merged → released · ⌘P command palette",
-                rows.len()
-            )),
+            .text_color(rgb(color))
+            .child(footer),
+    )
+}
+
+fn work_row(row: &DeskRow, selected: bool) -> impl IntoElement {
+    let (glyph, label, color, dim) = state_parts(row.state);
+    let item = &row.item;
+    crate::kit::work_item_row(
+        glyph.into(),
+        color,
+        row.title.clone().into(),
+        format!(
+            "{}#{} · {}/{}",
+            item.repo, item.issue, item.owner, item.repo
+        )
+        .into(),
+        label.into(),
+        row.elapsed.clone().map(Into::into),
+        selected,
+        dim,
     )
 }
 
 /// Inspector zone (340px): the selected item's lifecycle and real details.
 /// It is only composed while an item is selected.
-pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
-    let view = &row.view;
+pub fn inspector(
+    view: &InspectorView,
+    block: Option<&LatestBlock>,
+    on: &OnAction,
+) -> impl IntoElement {
     let (glyph, label, color, _dim) = state_parts(view.state);
-    let issue = view
-        .item
-        .as_ref()
-        .map(|item| format!("{}#{}", item.repo, item.issue))
-        .unwrap_or_else(|| "—".into());
-    let repo = view
-        .item
-        .as_ref()
-        .map(|item| format!("{}/{}", item.owner, item.repo))
-        .unwrap_or_else(|| "—".into());
-    // The frame's seven rows, `—` where the trace has no value yet. The real
-    // facts the frame does not draw follow only when the trace carries them.
-    let mut details: Vec<(&str, String)> = vec![
-        ("Issue", issue),
-        ("Agent", view.agent.clone().unwrap_or_else(|| "—".into())),
-        ("Branch", "—".into()),
-        ("Worktree", "—".into()),
-        ("Diff", "—".into()),
-        ("Stream", "—".into()),
-        ("Tokens", "—".into()),
-    ];
-    details.extend(view.last_ts.clone().map(|ts| ("Last activity", ts)));
-    details.extend(view.pr.map(|pr| ("Pull request", format!("#{pr}"))));
-    details.extend(view.head_sha.clone().map(|sha| ("Head", sha)));
+    let item = &view.item;
     let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
     if let Some(rank) = stage_rank(view.state) {
         let assigned = match &view.agent {
@@ -694,7 +827,7 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                     )
                     .child(div().flex_1().child(stage.clone()))
                     .when_some(
-                        row.elapsed.clone().filter(|_| index == rank),
+                        view.elapsed.clone().filter(|_| index == rank),
                         |line, elapsed| {
                             line.child(
                                 div()
@@ -755,12 +888,15 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                         .line_height(px(19.0))
                         .child("Inspector"),
                 )
-                .child(
+                .child(acts(
+                    "close-inspector",
+                    on,
+                    ShellAction::CloseInspector,
                     div()
                         .line_height(px(19.0))
                         .text_color(rgb(TEXT_MUTED))
                         .child("✕"),
-                ),
+                )),
         )
         .child(
             div()
@@ -768,7 +904,7 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                 .text_size(px(BODY_SIZE))
                 .font_weight(gpui::FontWeight(crate::theme::HEADING_WEIGHT as f32))
                 .line_height(px(20.0))
-                .child(row.title.clone()),
+                .child(view.title.clone()),
         )
         .child(
             div()
@@ -779,12 +915,7 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                 .text_size(px(CAPTION_SIZE))
                 .line_height(px(15.0))
                 .text_color(rgb(TEXT_MUTED))
-                .child(
-                    view.item
-                        .as_ref()
-                        .map(|item| format!("{repo}#{} · ", item.issue))
-                        .unwrap_or_else(|| format!("{repo} · ")),
-                )
+                .child(format!("{item} · "))
                 .child(
                     div()
                         .text_color(rgb(color))
@@ -812,7 +943,7 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                 .line_height(px(17.0))
                 .child("Details"),
         )
-        .children(details.into_iter().map(|(name, value)| {
+        .children(view.details.iter().map(|(name, value)| {
             div()
                 .flex()
                 .flex_row()
@@ -823,8 +954,12 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                 .border_color(rgb(BORDER))
                 .text_size(px(LABEL_SIZE))
                 .line_height(px(16.0))
-                .child(div().text_color(rgb(TEXT_MUTED)).child(name))
-                .child(div().font_family(FONT_MONO).child(value))
+                .child(div().text_color(rgb(TEXT_MUTED)).child(*name))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .child(value.clone().unwrap_or_else(|| "—".into())),
+                )
         }))
         .child(
             div()
@@ -836,7 +971,7 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                 .line_height(px(17.0))
                 .child("Latest block"),
         )
-        .child(latest_block(row.latest_block.as_ref()))
+        .child(latest_block(block))
         .child(
             div()
                 .flex()
@@ -907,70 +1042,60 @@ impl Render for ThreeZonePreview {
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        use spiral_core::span::ItemRef;
-        let make = |issue: u64, state: ItemState| ItemView {
-            item: ItemRef::parse(&format!("masoudghanbarii/spiral#{issue}")).ok(),
+        let row = |issue: u64, state: ItemState, title: &str, elapsed: Option<&str>| DeskRow {
+            item: ItemRef {
+                owner: "masoudghanbarii".into(),
+                repo: "spiral".into(),
+                issue,
+            },
+            title: title.into(),
             state: Some(state),
-            ..Default::default()
+            elapsed: elapsed.map(Into::into),
         };
+        use ItemState::*;
         let rows = vec![
-            WorkItemRow {
-                view: make(122, ItemState::Queued),
-                title: "Fix release gate token validator".into(),
-                elapsed: None,
-                latest_block: None,
-            },
-            WorkItemRow {
-                view: {
-                    let mut view = make(131, ItemState::Building);
-                    view.agent = Some("claude-opus".into());
-                    view
-                },
-                title: "GPUI shell spike: window + tabs".into(),
-                elapsed: Some("03:12".into()),
-                latest_block: Some(LatestBlock {
-                    command: "cargo build -p spiral-gpui".into(),
-                    output: vec![" Compiling gpui v0.3.0".into()],
-                    result: Some(("Finished".into(), "dev profile in 41.2s".into())),
-                }),
-            },
-            WorkItemRow {
-                view: make(140, ItemState::Verifying),
-                title: "Design token codegen from tokens.json".into(),
-                elapsed: Some("01:47".into()),
-                latest_block: None,
-            },
-            WorkItemRow {
-                view: make(141, ItemState::ReviewPending),
-                title: "Component kit + gallery view".into(),
-                elapsed: None,
-                latest_block: None,
-            },
-            WorkItemRow {
-                view: make(118, ItemState::Merged),
-                title: "egui inspector parity checklist".into(),
-                elapsed: None,
-                latest_block: None,
-            },
-            WorkItemRow {
-                view: make(115, ItemState::Parked),
-                title: "SSH remote device-host transport".into(),
-                elapsed: None,
-                latest_block: None,
-            },
-            WorkItemRow {
-                view: make(132, ItemState::Failed),
-                title: "CI gate failure on pricing work".into(),
-                elapsed: None,
-                latest_block: None,
-            },
-            WorkItemRow {
-                view: make(109, ItemState::Released),
-                title: "Release v2026.12.21".into(),
-                elapsed: None,
-                latest_block: None,
-            },
+            row(122, Queued, "Fix release gate token validator", None),
+            row(
+                131,
+                Building,
+                "GPUI shell spike: window + tabs",
+                Some("03:12"),
+            ),
+            row(
+                140,
+                Verifying,
+                "Design token codegen from tokens.json",
+                Some("01:47"),
+            ),
+            row(141, ReviewPending, "Component kit + gallery view", None),
+            row(118, Merged, "egui inspector parity checklist", None),
+            row(115, Parked, "SSH remote device-host transport", None),
+            row(132, Failed, "CI gate failure on pricing work", None),
+            row(109, Released, "Release v2026.12.21", None),
         ];
+        let selected = rows[1].clone();
+        let agent = Some("claude-opus".to_string());
+        let detail = InspectorView {
+            item: selected.item.clone(),
+            title: selected.title.clone(),
+            state: selected.state,
+            elapsed: selected.elapsed.clone(),
+            agent: agent.clone(),
+            details: vec![
+                ("Issue", Some("spiral#131".into())),
+                ("Agent", agent),
+                ("Branch", None),
+                ("Worktree", None),
+                ("Diff", None),
+                ("Stream", None),
+                ("Tokens", None),
+            ],
+        };
+        let block = LatestBlock {
+            command: "cargo build -p spiral-gpui".into(),
+            output: vec![" Compiling gpui v0.3.0".into()],
+            result: Some(("Finished".into(), "dev profile in 41.2s".into())),
+        };
         let agents = vec![
             FleetAgent {
                 name: "claude-opus".into(),
@@ -1019,19 +1144,41 @@ impl Render for ThreeZonePreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(Some(TitleBarStatus::Stream {
-                healthy: true,
-                last_ingest: Some(2),
-            })))
+            .child(title_bar(
+                Some(TitleBarStatus::Stream {
+                    healthy: true,
+                    last_ingest: Some(2),
+                }),
+                &SearchText::default(),
+                &inert(),
+            ))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(fleet_sidebar(&agents, 0, 1, 1, 1, Some(true), Some(2)))
-                    .child(work_items_panel(&rows, 1))
-                    .child(inspector(&rows[1])),
+                    .child(fleet_sidebar(
+                        &agents,
+                        (1, 1, 1),
+                        Some(true),
+                        Some(2),
+                        &SearchText::default(),
+                        &inert(),
+                    ))
+                    .child(work_items_panel(
+                        WorkItems {
+                            rows: Rc::new(rows),
+                            selected: Some(&selected.item),
+                            stage: "All stages",
+                            sort: "stage",
+                            empty: "",
+                            notice: None,
+                            scroll: UniformListScrollHandle::new(),
+                        },
+                        &inert(),
+                    ))
+                    .child(inspector(&detail, Some(&block), &inert())),
             )
     }
 }
@@ -1041,6 +1188,7 @@ pub enum PaletteAction {
     Fleet,
     Work,
     Inspector,
+    Search,
     Close,
 }
 
@@ -1054,6 +1202,7 @@ pub fn palette_entries(has_inspector: bool) -> Vec<(&'static str, &'static str, 
     if has_inspector {
         entries.push(("Focus Inspector", "⌘3", PaletteAction::Inspector));
     }
+    entries.push(("Search work items", "⌘F", PaletteAction::Search));
     entries.push(("Close palette", "esc", PaletteAction::Close));
     entries
 }
@@ -1184,87 +1333,37 @@ impl Render for PalettePreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(None))
+            .child(title_bar(None, &SearchText::default(), &inert()))
             .child(command_palette("", 0, &commands))
     }
 }
 
-/// Fleet rows from the ingested work items, one per `ItemView.agent`. The
-/// row shows that agent's newest item by trace timestamp; extra items are
-/// counted in the detail. A missing agent stays "unassigned".
-pub fn fleet_agents(rows: &[WorkItemRow]) -> Vec<FleetAgent> {
-    fn agent_for(row: &WorkItemRow) -> FleetAgent {
-        let (glyph, label, color, _dim) = state_parts(row.view.state);
-        let issue = row
-            .view
-            .item
-            .as_ref()
-            .map(|item| format!("{}#{}", item.repo, item.issue))
-            .unwrap_or_else(|| "—".into());
-        FleetAgent {
-            name: row
-                .view
-                .agent
-                .clone()
-                .unwrap_or_else(|| "unassigned".into())
-                .into(),
-            shortcut: "".into(),
-            glyph: glyph.into(),
-            glyph_color: color,
-            detail: format!("{label} · {issue}").into(),
-            active: false,
-        }
-    }
-
-    type Key = Option<(u64, u64, u64, u64, u64, u64, u64)>;
-    let mut by_agent: BTreeMap<String, (FleetAgent, usize, Key)> = BTreeMap::new();
-    for row in rows {
-        let name = row
-            .view
-            .agent
-            .clone()
-            .unwrap_or_else(|| "unassigned".into());
-        let key = row
-            .view
-            .last_ts
-            .as_deref()
-            .and_then(spiral_core::span::ts_key);
-        by_agent
-            .entry(name)
-            .and_modify(|(agent, count, newest)| {
-                *count += 1;
-                if key > *newest {
-                    *agent = agent_for(row);
-                    *newest = key;
-                }
-            })
-            .or_insert_with(|| (agent_for(row), 1, key));
-    }
-    by_agent
-        .into_values()
-        .map(|(mut agent, count, _)| {
-            if count > 1 {
-                agent.detail = format!("{} · {count} items", agent.detail).into();
+/// The kit's sidebar rows for the core's agents. `active` is the agent the
+/// Work items are filtered to.
+pub fn fleet_agents(agents: &[DeskAgent], active: Option<&str>) -> Vec<FleetAgent> {
+    agents
+        .iter()
+        .map(|agent| {
+            let (glyph, label, color, _dim) = state_parts(agent.state);
+            let issue = agent
+                .item
+                .as_ref()
+                .map(|item| format!("{}#{}", item.repo, item.issue))
+                .unwrap_or_else(|| "—".into());
+            let mut detail = format!("{label} · {issue}");
+            if agent.count > 1 {
+                detail.push_str(&format!(" · {} items", agent.count));
             }
-            agent
+            FleetAgent {
+                name: agent.name.clone().into(),
+                shortcut: "".into(),
+                glyph: glyph.into(),
+                glyph_color: color,
+                detail: detail.into(),
+                active: active == Some(agent.name.as_str()),
+            }
         })
         .collect()
-}
-
-/// Building / verifying / queued counts for the Fleet footer.
-pub fn fleet_counts(rows: &[WorkItemRow]) -> (u32, u32, u32) {
-    let mut building = 0;
-    let mut verifying = 0;
-    let mut queued = 0;
-    for row in rows {
-        match row.view.state {
-            Some(ItemState::Building) => building += 1,
-            Some(ItemState::Verifying) => verifying += 1,
-            Some(ItemState::Queued) => queued += 1,
-            _ => {}
-        }
-    }
-    (building, verifying, queued)
 }
 
 #[cfg(test)]
@@ -1300,30 +1399,20 @@ mod tests {
     }
 
     #[test]
-    fn fleet_groups_by_agent_and_shows_the_newest_item() {
+    fn fleet_rows_name_the_stage_the_issue_and_the_count() {
+        use spiral_core::desk::DeskAgent;
         use spiral_core::span::ItemRef;
-        use spiral_core::state::{ItemState, ItemView};
-        let row = |issue: u64, state: ItemState, ts: &str| super::WorkItemRow {
-            view: ItemView {
-                item: ItemRef::parse(&format!("o/r#{issue}")).ok(),
-                state: Some(state),
-                agent: Some("claude-opus".into()),
-                last_ts: Some(ts.into()),
-                ..Default::default()
-            },
-            title: format!("item {issue}").into(),
-            elapsed: None,
-            latest_block: None,
-        };
-        let rows = [
-            row(10, ItemState::Merged, "2026-12-23T01:00:00Z"),
-            row(11, ItemState::Building, "2026-12-23T02:00:00Z"),
-        ];
-        let agents = super::fleet_agents(&rows);
-        assert_eq!(agents.len(), 1);
-        assert_eq!(agents[0].glyph.as_ref(), "●");
-        assert!(agents[0].detail.contains("building"));
-        assert!(agents[0].detail.contains("2 items"));
+        let agents = [DeskAgent {
+            name: "claude-opus".into(),
+            state: Some(spiral_core::state::ItemState::Building),
+            item: ItemRef::parse("o/r#11").ok(),
+            count: 2,
+        }];
+        let rows = super::fleet_agents(&agents, Some("claude-opus"));
+        assert_eq!(rows[0].glyph.as_ref(), "●");
+        assert_eq!(rows[0].detail.as_ref(), "building · r#11 · 2 items");
+        assert!(rows[0].active);
+        assert!(!super::fleet_agents(&agents, None)[0].active);
     }
 
     // ---- Issue #1579: sleep-state visuals for parked workspaces. ----
