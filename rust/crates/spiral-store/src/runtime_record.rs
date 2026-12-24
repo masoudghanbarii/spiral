@@ -177,8 +177,6 @@ pub fn apply_spans_to_record(record: &mut RuntimeRecord, spans: &[Span], now: Da
         return false;
     }
 
-    let mut updated = false;
-
     // Re-fold the record from scratch (deterministic). This is the simplest
     // approach and ensures idempotence. A future optimization could do
     // incremental updates, but the fold is cheap and correctness first.
@@ -210,13 +208,11 @@ pub fn apply_spans_to_record(record: &mut RuntimeRecord, spans: &[Span], now: Da
     record.mark_awake(now);
 
     // Check if anything actually changed.
-    updated = record.state != old_state
+    record.state != old_state
         || record.runs != old_runs
         || record.verdict != old_verdict
         || record.pr != old_pr
-        || record.head_sha != old_head_sha;
-
-    updated
+        || record.head_sha != old_head_sha
 }
 
 #[cfg(test)]
