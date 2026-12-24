@@ -33,7 +33,7 @@ env:
 jobs:
   checks:
     name: checks (${{ github.event_name == 'push' && 'fast' || 'full' }})
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["self-hosted", "hmac"]') }}
     timeout-minutes: 45
     env:
       CI_ARTIFACTS: ${{ github.workspace }}/.ci-artifacts
@@ -97,7 +97,7 @@ jobs:
 
   ok:
     name: ci ok
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["self-hosted", "hmac"]') }}
     timeout-minutes: 5
     needs: [checks]
     if: always()
