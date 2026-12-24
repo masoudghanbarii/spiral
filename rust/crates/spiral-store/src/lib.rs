@@ -17,6 +17,7 @@ pub mod owner_directory;
 pub mod provenance;
 pub mod regressions;
 pub mod run_logs;
+pub mod runtime_record;
 pub mod setup_store;
 pub mod stage_history;
 pub mod stage_index;
