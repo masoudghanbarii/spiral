@@ -5,12 +5,12 @@
 
 #[cfg(test)]
 mod tests {
+    use chrono::Utc;
+    use spiral_core::span::ItemRef;
     use spiral_store::device_pairing::DevicePairingRegistry;
     use spiral_store::liveness::LivenessRegistry;
     use spiral_store::runtime_record::{Liveness, RuntimeRecord};
     use spiral_store::sync_api::SyncEngine;
-    use spiral_core::span::ItemRef;
-    use chrono::{DateTime, Utc};
 
     /// Test that the mobile list is served from runtime records, not live
     /// desktop queries. This is the critical requirement for issue #1582.
@@ -96,7 +96,7 @@ mod tests {
     #[test]
     fn test_record_replay_deterministic_and_idempotent() {
         let now = Utc::now();
-        
+
         // Create a record directly.
         let record = RuntimeRecord {
             item: ItemRef {
@@ -154,7 +154,8 @@ mod tests {
         assert_eq!(registry.list().len(), 1); // No duplicate
 
         // Re-pair the device (increments generation).
-        let re_paired = registry.re_pair("device-1".to_string(), now + chrono::Duration::seconds(60));
+        let re_paired =
+            registry.re_pair("device-1".to_string(), now + chrono::Duration::seconds(60));
         assert!(re_paired);
         assert_eq!(registry.find("device-1").unwrap().generation, 2);
 
@@ -225,8 +226,8 @@ mod tests {
 
         // Verify that we fetched all 10 records without gaps.
         assert_eq!(all_records.len(), 10);
-        for i in 0..10 {
-            assert_eq!(all_records[i].item.issue, (i + 1) as u64);
+        for (i, record) in all_records.iter().enumerate() {
+            assert_eq!(record.item.issue, (i as u64) + 1);
         }
     }
 
@@ -235,7 +236,7 @@ mod tests {
     #[test]
     fn test_stopped_process_no_stale_active_states() {
         let now = Utc::now();
-        
+
         // Create a record.
         let record = RuntimeRecord {
             item: ItemRef {
@@ -264,7 +265,7 @@ mod tests {
         liveness_registry.record_heartbeat(item_key.clone(), now);
 
         let pairing_registry = DevicePairingRegistry::new();
-        let mut engine = SyncEngine::new(vec![record], pairing_registry, liveness_registry);
+        let engine = SyncEngine::new(vec![record], pairing_registry, liveness_registry);
 
         // Initially, the item is awake.
         assert!(engine.is_item_awake(&item_key, now));

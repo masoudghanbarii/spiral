@@ -166,7 +166,10 @@ impl SyncEngine {
     /// Get the liveness status for a record: awake if its last heartbeat is
     /// within the grace window, otherwise asleep.
     pub fn get_record_liveness(&self, record: &RuntimeRecord, now: DateTime<Utc>) -> Liveness {
-        let item_key = format!("{}-{}-{}", record.item.owner, record.item.repo, record.item.issue);
+        let item_key = format!(
+            "{}-{}-{}",
+            record.item.owner, record.item.repo, record.item.issue
+        );
         if self.is_item_awake(&item_key, now) {
             Liveness::Awake
         } else {

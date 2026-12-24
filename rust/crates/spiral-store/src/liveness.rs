@@ -218,7 +218,10 @@ mod tests {
         let mut registry = LivenessRegistry::new();
 
         registry.record_heartbeat("test/repo#1".to_string(), now);
-        registry.record_heartbeat("test/repo#2".to_string(), now + chrono::Duration::seconds(30));
+        registry.record_heartbeat(
+            "test/repo#2".to_string(),
+            now + chrono::Duration::seconds(30),
+        );
 
         let items = registry.list_items();
         assert_eq!(items.len(), 2);

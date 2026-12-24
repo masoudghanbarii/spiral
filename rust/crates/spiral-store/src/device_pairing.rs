@@ -163,11 +163,7 @@ mod tests {
     #[test]
     fn test_device_pairing_new() {
         let now = Utc::now();
-        let pairing = DevicePairing::new(
-            "device-123".to_string(),
-            "iPhone 14".to_string(),
-            now,
-        );
+        let pairing = DevicePairing::new("device-123".to_string(), "iPhone 14".to_string(), now);
 
         assert_eq!(pairing.device_id, "device-123");
         assert_eq!(pairing.label, "iPhone 14");
@@ -179,11 +175,7 @@ mod tests {
     #[test]
     fn test_device_pairing_re_pair() {
         let now = Utc::now();
-        let mut pairing = DevicePairing::new(
-            "device-456".to_string(),
-            "iPad".to_string(),
-            now,
-        );
+        let mut pairing = DevicePairing::new("device-456".to_string(), "iPad".to_string(), now);
 
         assert_eq!(pairing.generation, 1);
         pairing.re_pair(now + chrono::Duration::seconds(60));
@@ -193,14 +185,13 @@ mod tests {
     #[test]
     fn test_device_pairing_update_sync() {
         let now = Utc::now();
-        let mut pairing = DevicePairing::new(
-            "device-789".to_string(),
-            "Mac".to_string(),
-            now,
-        );
+        let mut pairing = DevicePairing::new("device-789".to_string(), "Mac".to_string(), now);
 
         assert_eq!(pairing.last_sync_cursor, None);
-        pairing.update_sync("cursor-abc".to_string(), now + chrono::Duration::seconds(30));
+        pairing.update_sync(
+            "cursor-abc".to_string(),
+            now + chrono::Duration::seconds(30),
+        );
         assert_eq!(pairing.last_sync_cursor, Some("cursor-abc".to_string()));
     }
 
@@ -225,7 +216,8 @@ mod tests {
         registry.pair("device-2".to_string(), "Tablet".to_string(), now);
         assert_eq!(registry.find("device-2").unwrap().generation, 1);
 
-        let re_paired = registry.re_pair("device-2".to_string(), now + chrono::Duration::seconds(60));
+        let re_paired =
+            registry.re_pair("device-2".to_string(), now + chrono::Duration::seconds(60));
         assert!(re_paired);
         assert_eq!(registry.find("device-2").unwrap().generation, 2);
     }
@@ -252,11 +244,8 @@ mod tests {
         let now = Utc::now();
         let old_time = now - chrono::Duration::seconds(600);
 
-        let mut pairing = DevicePairing::new(
-            "device-4".to_string(),
-            "Laptop".to_string(),
-            old_time,
-        );
+        let mut pairing =
+            DevicePairing::new("device-4".to_string(), "Laptop".to_string(), old_time);
 
         assert!(pairing.is_stale(now, 300)); // 600s old > 300s grace window
         pairing.update_sync("cursor".to_string(), now);

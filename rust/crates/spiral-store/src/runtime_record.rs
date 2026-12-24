@@ -172,7 +172,11 @@ pub fn fold_to_record(spans: &[Span], now: DateTime<Utc>) -> Option<RuntimeRecor
 ///
 /// Returns `true` if the record was updated, `false` if the spans were empty
 /// or all duplicates (no change).
-pub fn apply_spans_to_record(record: &mut RuntimeRecord, spans: &[Span], now: DateTime<Utc>) -> bool {
+pub fn apply_spans_to_record(
+    record: &mut RuntimeRecord,
+    spans: &[Span],
+    now: DateTime<Utc>,
+) -> bool {
     if spans.is_empty() {
         return false;
     }
@@ -258,12 +262,14 @@ mod tests {
             repo: "repo".to_string(),
             issue: 42,
         };
-        let mut view = ItemView::default();
-        view.item = Some(item.clone());
-        view.state = Some(ItemState::Building);
-        view.last_ts = Some("2026-12-24T00:00:00Z".to_string());
-        view.runs = vec![1, 2];
-        view.owner = Some("test@example.com".to_string());
+        let view = ItemView {
+            item: Some(item.clone()),
+            state: Some(ItemState::Building),
+            last_ts: Some("2026-12-24T00:00:00Z".to_string()),
+            runs: vec![1, 2],
+            owner: Some("test@example.com".to_string()),
+            ..Default::default()
+        };
 
         let now = Utc::now();
         let record = RuntimeRecord::from_view(&view, now);
@@ -284,12 +290,14 @@ mod tests {
             repo: "repo".to_string(),
             issue: 1,
         };
-        let mut view = ItemView::default();
-        view.item = Some(item.clone());
-        view.state = Some(ItemState::Queued);
-        view.last_ts = Some("2026-12-24T00:00:00Z".to_string());
-        view.runs = vec![10];
-        view.owner = Some("owner@example.com".to_string());
+        let view = ItemView {
+            item: Some(item.clone()),
+            state: Some(ItemState::Queued),
+            last_ts: Some("2026-12-24T00:00:00Z".to_string()),
+            runs: vec![10],
+            owner: Some("owner@example.com".to_string()),
+            ..Default::default()
+        };
 
         let now = Utc::now();
         let mut record = RuntimeRecord::from_view(&view, now);
