@@ -187,12 +187,17 @@ struct QueueCache {
     items: Vec<ItemRef>,
 }
 
+/// The issue agent's runs in flight, by run number.
+pub(crate) fn read_registry(dir: &Path) -> Option<Value> {
+    let file = dir.join("state/run_registry.json");
+    serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+}
+
 /// One look at the issue agent's registry and queue. `None` when neither
 /// file exists or one cannot be read: "unknown" is not "nothing runs".
 fn read_daemon(dir: &Path, cache: &mut QueueCache) -> Option<DaemonSnapshot> {
     let state = dir.join("state");
-    let registry: Value =
-        serde_json::from_slice(&std::fs::read(state.join("run_registry.json")).ok()?).ok()?;
+    let registry = read_registry(dir)?;
     let live = registry
         .as_object()?
         .iter()

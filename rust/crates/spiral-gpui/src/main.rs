@@ -153,6 +153,8 @@ impl Shell {
                 self.send([Msg::Desk(DeskMsg::CycleSort)], cx);
                 self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
             }
+            ShellAction::Assign => self.send([Msg::Desk(DeskMsg::Assign)], cx),
+            ShellAction::Stop => self.send([Msg::Desk(DeskMsg::Stop)], cx),
             ShellAction::CloseInspector => self.send([Msg::ClearSelection], cx),
         }
     }
@@ -343,6 +345,7 @@ impl Render for Shell {
                 selected: state.selected.as_ref(),
                 stage: state.desk.stage.label(),
                 sort: state.desk.sort.label(),
+                assign: desk::assign_label(state),
                 empty: if state.items.is_empty() {
                     "Reading the trace store…"
                 } else {

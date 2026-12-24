@@ -38,6 +38,8 @@ pub enum ShellAction {
     CycleStage,
     CycleSort,
     CloseInspector,
+    Assign,
+    Stop,
 }
 
 /// The shell's text fields.
@@ -636,6 +638,8 @@ pub struct WorkItems<'a> {
     pub selected: Option<&'a ItemRef>,
     pub stage: &'a str,
     pub sort: &'a str,
+    /// The gold button's words for the selection.
+    pub assign: &'static str,
     /// Said in place of the rows while there are none.
     pub empty: &'a str,
     /// The newest outcome, shown in the footer: whether it went well, and
@@ -691,11 +695,11 @@ pub fn work_items_panel(view: WorkItems, on: &OnAction) -> impl IntoElement {
                             ShellAction::CycleSort,
                             mono_chip(format!("Sort: {} ⌄", view.sort).into()),
                         ))
-                        .child(compact_button(
-                            "+ Assign".into(),
-                            ButtonKind::Primary,
-                            12.0,
-                            5.0,
+                        .child(acts(
+                            "assign",
+                            on,
+                            ShellAction::Assign,
+                            compact_button(view.assign.into(), ButtonKind::Primary, 12.0, 5.0),
                         )),
                 ),
         );
@@ -976,6 +980,7 @@ pub fn inspector(
             div()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .flex_shrink_0()
                 .gap(px(SPACE_S2))
                 .mt(px(16.0))
@@ -990,7 +995,15 @@ pub fn inspector(
                     ButtonKind::Secondary,
                     14.0,
                     7.0,
-                )),
+                ))
+                .when_some(view.stop, |row, words| {
+                    row.child(acts(
+                        "stop",
+                        on,
+                        ShellAction::Stop,
+                        compact_button(words.into(), ButtonKind::Secondary, 14.0, 7.0),
+                    ))
+                }),
         )
 }
 
@@ -1090,6 +1103,7 @@ impl Render for ThreeZonePreview {
                 ("Stream", None),
                 ("Tokens", None),
             ],
+            stop: None,
         };
         let block = LatestBlock {
             command: "cargo build -p spiral-gpui".into(),
@@ -1172,6 +1186,7 @@ impl Render for ThreeZonePreview {
                             selected: Some(&selected.item),
                             stage: "All stages",
                             sort: "stage",
+                            assign: "+ Assign",
                             empty: "",
                             notice: None,
                             scroll: UniformListScrollHandle::new(),

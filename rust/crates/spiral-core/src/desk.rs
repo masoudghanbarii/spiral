@@ -7,7 +7,7 @@
 //! issue agent's own registry and queue ([`DaemonSnapshot`]), so a run the
 //! trace never saw finish does not read as "building" forever.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::{relative_time, AppState, Effect, Toast};
 use crate::scorecard::rfc3339_utc_to_epoch;
@@ -20,6 +20,9 @@ pub const FEED_STALE_SECONDS: u64 = 60;
 /// A traced run the issue agent does not know, quiet for this long, has
 /// stopped. The agent traces a running job at least every ten minutes.
 pub const RUN_QUIET_SECONDS: u64 = 900;
+
+/// How long the first click on "Stop run" waits for the second.
+pub const STOP_CONFIRM_SECONDS: u64 = 5;
 
 /// One run the issue agent has in flight.
 #[derive(Debug, Clone, PartialEq)]
@@ -179,6 +182,22 @@ pub struct Desk {
     pub agent: Option<String>,
     /// The Fleet sidebar's search text.
     pub agent_query: String,
+    /// Items with an assign or stop on its way: a second click waits.
+    pub pending: BTreeSet<ItemRef>,
+    /// The run a first "Stop run" click named, and when.
+    pub stop_armed: Option<(u64, u64)>,
+}
+
+/// What the desk asks its worker to do; each answers with
+/// [`DeskMsg::ActionFinished`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeskEffect {
+    /// Put the `agent-ready` label on the issue: the issue agent queues it.
+    Assign(ItemRef),
+    /// Move a queued issue to the front of the issue agent's queue.
+    RunNext(ItemRef),
+    /// End this run, and take `agent-ready` off so it does not come back.
+    Stop { item: ItemRef, run: u64 },
 }
 
 /// One message to the desk.
@@ -201,6 +220,15 @@ pub enum DeskMsg {
     /// Filter to one agent; the same agent again clears the filter.
     ToggleAgent(String),
     SetAgentQuery(String),
+    /// Assign the selected item, or run it next when it already waits.
+    Assign,
+    /// Stop the selected item's run; it takes two clicks.
+    Stop,
+    /// An assign or stop ended, with the words for the footer.
+    ActionFinished {
+        item: ItemRef,
+        result: Result<String, String>,
+    },
 }
 
 /// Fold one desk message into the state.
@@ -237,13 +265,104 @@ pub fn fold(state: &mut AppState, msg: DeskMsg) -> Vec<Effect> {
             };
         }
         DeskMsg::SetAgentQuery(query) => state.desk.agent_query = query,
+        DeskMsg::Assign => return assign(state),
+        DeskMsg::Stop => return stop(state),
+        DeskMsg::ActionFinished { item, result } => {
+            state.desk.pending.remove(&item);
+            match result {
+                Ok(text) => say(state, true, text),
+                Err(text) => warn(state, text),
+            }
+        }
     }
     Vec::new()
 }
 
+/// Hand the selected item to the issue agent, or say why not.
+fn assign(state: &mut AppState) -> Vec<Effect> {
+    let Some(item) = state.selected.clone() else {
+        warn(state, "Select a work item to assign".into());
+        return Vec::new();
+    };
+    if state.desk.pending.contains(&item) {
+        return Vec::new();
+    }
+    let refusal = if live_run(state, &item).is_some() {
+        Some("is already running")
+    } else if queue_position(state, &item) == Some(1) {
+        Some("is already next in the queue")
+    } else if is_closed(state, &item) {
+        Some("is closed on GitHub")
+    } else {
+        None
+    };
+    if let Some(why) = refusal {
+        warn(state, format!("{item} {why}"));
+        return Vec::new();
+    }
+    state.desk.pending.insert(item.clone());
+    vec![Effect::Desk(if queue_position(state, &item).is_some() {
+        DeskEffect::RunNext(item)
+    } else {
+        DeskEffect::Assign(item)
+    })]
+}
+
+/// The first click arms, a second within [`STOP_CONFIRM_SECONDS`] stops.
+fn stop(state: &mut AppState) -> Vec<Effect> {
+    let Some(item) = state.selected.clone() else {
+        return Vec::new();
+    };
+    let Some(run) = live_run(state, &item).map(|live| live.run) else {
+        warn(state, format!("{item} has no run to stop"));
+        return Vec::new();
+    };
+    if state.desk.pending.contains(&item) {
+        return Vec::new();
+    }
+    if !stop_is_armed(state, run) {
+        state.desk.stop_armed = Some((run, state.now));
+        return Vec::new();
+    }
+    state.desk.stop_armed = None;
+    state.desk.pending.insert(item.clone());
+    vec![Effect::Desk(DeskEffect::Stop { item, run })]
+}
+
+fn stop_is_armed(state: &AppState, run: u64) -> bool {
+    state.desk.stop_armed.is_some_and(|(armed, at)| {
+        armed == run && state.now.saturating_sub(at) <= STOP_CONFIRM_SECONDS
+    })
+}
+
+/// The Work items header button for the selection.
+pub fn assign_label(state: &AppState) -> &'static str {
+    match &state.selected {
+        Some(item) if state.desk.pending.contains(item) => "Working…",
+        Some(item) if queue_position(state, item).is_some_and(|at| at > 1) => "Run next",
+        _ => "+ Assign",
+    }
+}
+
+/// The Inspector's stop button; `None` while nothing runs on the item.
+fn stop_label(state: &AppState, item: &ItemRef) -> Option<&'static str> {
+    let run = live_run(state, item)?.run;
+    Some(if state.desk.pending.contains(item) {
+        "Stopping…"
+    } else if stop_is_armed(state, run) {
+        "Click again to stop"
+    } else {
+        "Stop run"
+    })
+}
+
 fn warn(state: &mut AppState, text: String) {
+    say(state, false, text);
+}
+
+fn say(state: &mut AppState, ok: bool, text: String) {
     state.toast = Some(Toast {
-        ok: false,
+        ok,
         text,
         since: state.now,
     });
@@ -280,6 +399,11 @@ fn repo_of(item: &ItemRef) -> String {
 /// The issue's facts, when its repository was read and it is open.
 pub fn issue_facts<'a>(state: &'a AppState, item: &ItemRef) -> Option<&'a IssueFacts> {
     state.desk.issues.get(&repo_of(item))?.get(&item.issue)
+}
+
+/// Whether GitHub says the issue is closed; unknown reads as open.
+fn is_closed(state: &AppState, item: &ItemRef) -> bool {
+    state.desk.issues.contains_key(&repo_of(item)) && issue_facts(state, item).is_none()
 }
 
 /// The run in flight on this item, if any.
@@ -479,6 +603,8 @@ pub struct InspectorView {
     pub agent: Option<String>,
     /// The Details rows, in order. `None` paints the frame's dash.
     pub details: Vec<(&'static str, Option<String>)>,
+    /// The stop button's words; `None` while nothing runs.
+    pub stop: Option<&'static str>,
 }
 
 /// The Inspector for the selected item; `None` while nothing is selected.
@@ -534,6 +660,7 @@ pub fn inspector(state: &AppState) -> Option<InspectorView> {
         elapsed: live.map(|run| duration(state.now.saturating_sub(run.started))),
         agent,
         details,
+        stop: stop_label(state, &item),
         item,
     })
 }
@@ -793,6 +920,70 @@ mod tests {
         assert_eq!(view.state, Some(ItemState::Queued));
         assert!(view.details.contains(&("Queue place", Some("1".into()))));
         assert_eq!(view.elapsed, None);
+    }
+
+    fn click(state: &mut AppState, msg: DeskMsg) -> Vec<Effect> {
+        update(state, Msg::Desk(msg))
+    }
+
+    #[test]
+    fn assign_labels_or_moves_and_refuses_what_cannot_run() {
+        let mut state = desk_state();
+        assert!(click(&mut state, DeskMsg::Assign).is_empty());
+        assert!(state.toast.is_some());
+
+        state.selected = Some(item(3));
+        let sent = click(&mut state, DeskMsg::Assign);
+        assert_eq!(sent, vec![Effect::Desk(DeskEffect::Assign(item(3)))]);
+        // A second click while the first is on its way does nothing.
+        assert_eq!(assign_label(&state), "Working…");
+        assert!(click(&mut state, DeskMsg::Assign).is_empty());
+        let done = DeskMsg::ActionFinished {
+            item: item(3),
+            result: Ok("done".into()),
+        };
+        send(&mut state, done);
+        assert_eq!(state.toast.as_ref().map(|t| t.ok), Some(true));
+        assert_eq!(assign_label(&state), "+ Assign");
+
+        // Running, first in the queue, or closed: nothing to do.
+        for issue in [1, 4] {
+            state.selected = Some(item(issue));
+            assert!(click(&mut state, DeskMsg::Assign).is_empty());
+        }
+        state.desk.issues.insert("o/r".into(), BTreeMap::new());
+        state.selected = Some(item(3));
+        assert!(click(&mut state, DeskMsg::Assign).is_empty());
+
+        if let Some(daemon) = &mut state.desk.daemon {
+            daemon.queue = vec![item(4), item(3)];
+        }
+        state.desk.issues.clear();
+        assert_eq!(assign_label(&state), "Run next");
+        let sent = click(&mut state, DeskMsg::Assign);
+        assert_eq!(sent, vec![Effect::Desk(DeskEffect::RunNext(item(3)))]);
+    }
+
+    #[test]
+    fn stop_takes_two_clicks_in_time() {
+        let mut state = desk_state();
+        state.selected = Some(item(4));
+        assert!(click(&mut state, DeskMsg::Stop).is_empty());
+        assert!(state.desk.stop_armed.is_none());
+
+        state.selected = Some(item(1));
+        assert!(click(&mut state, DeskMsg::Stop).is_empty());
+        state.now += STOP_CONFIRM_SECONDS + 1;
+        // Too late: this click arms again.
+        assert!(click(&mut state, DeskMsg::Stop).is_empty());
+        let words = inspector(&state).and_then(|view| view.stop);
+        assert_eq!(words, Some("Click again to stop"));
+        let sent = click(&mut state, DeskMsg::Stop);
+        let stop = DeskEffect::Stop {
+            item: item(1),
+            run: 9,
+        };
+        assert_eq!(sent, vec![Effect::Desk(stop)]);
     }
 
     #[test]
