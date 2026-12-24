@@ -1075,10 +1075,11 @@ reviewers = []
 # per-item watch state, the diff route's error branches and the watcher
 # lifecycle's tests — the unwrap-on-join and the fixture helpers of the
 # contract tests; every other limit is untouched.
-
-
-
-
+#
+# Ratchet (#3706): panicking_calls 6500 -> 6507 for the command line's
+# retry-of surface: the driver contract's fixture unwrap chain, the
+# span builder's constructor, the reference resolver's stores, and the
+# two governance-fix unwraps that master carried in the same window.
 
 [quality_budget]
 [[quality_budget.metrics]]
@@ -1087,15 +1088,8 @@ limit = 70
 since = "2026-12-24T16:10:18Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6500
-since = "2026-12-24T16:10:18Z"
-# Ratchet (#3706): panicking_calls 6500 -> 6505 for the command line's
-# retry-of surface: the driver contract's fixture unwrap chain, the
-# span builder's constructor and the reference resolver's stores.
-[[quality_budget.metrics]]
-name = "panicking_calls"
-limit = 6505
-since = "2026-12-24T21:56:00Z"
+limit = 6507
+since = "2026-12-24T23:55:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
