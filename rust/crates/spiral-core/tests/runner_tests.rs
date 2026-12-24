@@ -107,6 +107,8 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             None,
             None,
             None,
+            None,
+            None,
         ),
         agent_exit_span(
             &item,
@@ -115,6 +117,7 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             1,
             15.0,
             Some("ses_a1"),
+            None,
             None,
             None,
             None,
@@ -132,6 +135,7 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             None,
             None,
             None,
+            None,
             TS[3],
             VERSION,
         ),
@@ -140,6 +144,7 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             "success",
             Some("beta"),
             Some("ses_b1"),
+            None,
             None,
             185.0,
             TS[4],
@@ -158,13 +163,15 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             None,
             None,
             None,
+            None,
+            None,
         ),
         run_elapsed_warning_span(&item, 2, 10, TS[6], VERSION),
         agent_exit_span(
-            &item, 0, "alpha", 124, 3600.0, None, None, None, None, TS[7], VERSION,
+            &item, 0, "alpha", 124, 3600.0, None, None, None, None, None, TS[7], VERSION,
         ),
         model_retry_span(&item, 2, 0, "alpha", 124, TS[8], VERSION),
-        run_finished_span(2, "timeout", None, None, None, 3600.5, TS[9], VERSION),
+        run_finished_span(2, "timeout", None, None, None, None, 3600.5, TS[9], VERSION),
     ]
 }
 
@@ -173,7 +180,7 @@ fn runner_spans_fold_and_score_like_the_daemons_records() {
     // Daemon side: every fixture line through the ingest conversion.
     let mut daemon_spans = Vec::new();
     for line in daemon_records() {
-        let span = daemon_line_to_span(&line, VERSION)
+        let span = daemon_line_to_span(&line, VERSION, None)
             .expect("the fixture line parses")
             .expect("the fixture line is a record");
         daemon_spans.push(span);
@@ -245,5 +252,9 @@ fn the_fixture_folds_to_the_states_the_daemon_led() {
     assert_eq!(run2.run, 2);
     assert_eq!(run2.fallbacks, 1);
     assert_eq!(run2.model.as_deref(), Some("alpha"));
-    assert_eq!(run2.outcome, spiral_core::scorecard::Outcome::Failed);
+    // Issue #217: run 2 hit its timeout limit — the finish spells
+    // `timeout`, and the classifier reads the kill as the interrupted
+    // stop it is: a non-failure stop, never a build failure.
+    assert_eq!(run2.outcome, spiral_core::scorecard::Outcome::Interrupted);
+    assert!(!run2.classification.is_failure);
 }

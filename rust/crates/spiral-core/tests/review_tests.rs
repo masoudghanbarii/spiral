@@ -21,13 +21,14 @@
 //!     letting an approved one through.
 
 use serde_json::{json, Value};
+use spiral_core::decide::{VERIFIER_UNAVAILABLE, VERIFY_STATUS_UNPUBLISHED};
 use spiral_core::review::{
-    current_token, decisions_from_spans, is_review_span, merge_verdict, round_open_for,
-    round_token, span_merge_blocked, span_review_decision, span_review_requested, staleness,
-    validate_decision, BlockReason, Decision, RecordError, ReviewRules, StaleReason, TokenScope,
-    Verdict as GateVerdict, SOURCE,
+    current_token, decisions_from_spans, is_review_span, merge_gate, merge_verdict, reviewed_sha,
+    round_open_for, round_token, span_merge_blocked, span_review_decision, span_review_requested,
+    staleness, status_publish_parked, validate_decision, BlockReason, Decision, RecordError,
+    ReviewRules, StaleReason, TokenScope, Verdict as GateVerdict, SOURCE,
 };
-use spiral_core::span::{span_id, Span, Stage};
+use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::{fold, ItemState};
 
 const ITEM: &str = "octo/sp#7";
@@ -625,4 +626,201 @@ fn round_verdict_reports_the_open_round_the_dashboard_reads() {
         GateVerdict::Allow
     );
     let _ = Value::Null; // the json import anchors the row shapes above
+}
+
+// ── the publish gate (issue #237) ─────────────────────────────────────────
+
+/// The reviewed commit of an item: the newest `verdict` span's SHA — the
+/// exact commit the verifier judged — with the newest `ci_completed`
+/// fact as the fallback while no verdict exists yet.
+#[test]
+fn reviewed_sha_reads_the_newest_verdict_then_the_newest_ci_fact() {
+    let item = ITEM.parse().unwrap();
+    assert_eq!(reviewed_sha(&[], &item), None, "no evidence, no answer");
+
+    let ci_only = vec![
+        span(
+            "2026-12-10T09:00:00Z",
+            "ci_completed",
+            json!({"sha": "aaa111"}),
+        ),
+        span(
+            "2026-12-10T10:00:00Z",
+            "ci_completed",
+            json!({"sha": "bbb222"}),
+        ),
+    ];
+    assert_eq!(
+        reviewed_sha(&ci_only, &item),
+        Some(String::from("bbb222")),
+        "no verdict yet: the newest CI fact is the best known cover"
+    );
+
+    let with_verdict = vec![
+        span(
+            "2026-12-10T09:00:00Z",
+            "ci_completed",
+            json!({"sha": "bbb222"}),
+        ),
+        verdict("2026-12-10T10:00:00Z", "aaa111", "pass"),
+    ];
+    assert_eq!(
+        reviewed_sha(&with_verdict, &item),
+        Some(String::from("aaa111")),
+        "a verdict outranks CI: the verifier's judged commit comes first"
+    );
+}
+
+/// A verdict without a readable sha is skipped (the CI fallback holds),
+/// and another item's evidence never answers for this one.
+#[test]
+fn reviewed_sha_skips_unreadable_and_foreign_evidence() {
+    let item: ItemRef = ITEM.parse().unwrap();
+    // This item's own evidence: a sha-less verdict (nothing to read),
+    // then its CI fact — the fallback answers.
+    let ours = vec![
+        span(
+            "2026-12-10T09:00:00Z",
+            "verdict",
+            json!({"overall": "pass"}),
+        ),
+        span(
+            "2026-12-10T09:50:00Z",
+            "ci_completed",
+            json!({"sha": "ccc333"}),
+        ),
+    ]
+    .into_iter()
+    .map(|mut span| {
+        span.item = Some(item.clone());
+        span
+    })
+    .collect::<Vec<_>>();
+    assert_eq!(
+        reviewed_sha(&ours, &item),
+        Some(String::from("ccc333")),
+        "the sha-less verdict is skipped; the CI fact answers"
+    );
+
+    // Another item's verdict (and its CI) never answers for ITEM —
+    // the `span` fixture stamps ITEM, so the foreign rows carry #8.
+    let other: ItemRef = "octo/sp#8".parse().unwrap();
+    let foreign = vec![verdict("2026-12-10T09:30:00Z", "zzz999", "pass")]
+        .into_iter()
+        .map(|mut span| {
+            span.item = Some(other.clone());
+            span
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(reviewed_sha(&foreign, &item), None);
+}
+
+/// The unpublished-status park reads only the gate's own note, only on
+/// the newest cycle: a later verdict clears the hold, a different park
+/// note never matches, and a foreign-source parked span is no gate
+/// record.
+#[test]
+fn status_publish_parked_reads_its_own_note_and_only_the_newest_cycle() {
+    let item = ITEM.parse().unwrap();
+    let park = |ts: &str, note: &str, source: &str| Span {
+        source: source.into(),
+        ..span(ts, "parked", json!({"sha": "aaa111", "note": note}))
+    };
+    let held = vec![
+        verdict("2026-12-10T09:00:00Z", "aaa111", "pass"),
+        park("2026-12-10T10:00:00Z", VERIFY_STATUS_UNPUBLISHED, SOURCE),
+    ];
+    assert!(
+        status_publish_parked(&held, &item),
+        "the newest cycle ended with the verdict's status unpublished"
+    );
+
+    let cleared = vec![
+        park("2026-12-10T10:00:00Z", VERIFY_STATUS_UNPUBLISHED, SOURCE),
+        verdict("2026-12-10T11:00:00Z", "aaa111", "pass"),
+    ];
+    assert!(
+        !status_publish_parked(&cleared, &item),
+        "the next cycle's verdict clears the hold"
+    );
+
+    let other_note = vec![park("2026-12-10T10:00:00Z", VERIFIER_UNAVAILABLE, SOURCE)];
+    assert!(
+        !status_publish_parked(&other_note, &item),
+        "a different park (verifier unavailable) is the #29 hold, not this one"
+    );
+
+    let spoofed = vec![park(
+        "2026-12-10T10:00:00Z",
+        VERIFY_STATUS_UNPUBLISHED,
+        "daemon",
+    )];
+    assert!(
+        !status_publish_parked(&spoofed, &item),
+        "a foreign-source parked span is never the gate's hold"
+    );
+}
+
+/// The merge gate of #237: judged on the SHA the verifier *reviewed* —
+/// not the live head the CI happened to cover last — and blocked while
+/// the verdict's status write is parked unpublished.
+#[test]
+fn merge_gate_judges_the_reviewed_sha_and_the_published_status() {
+    let item = ITEM.parse().unwrap();
+    // The stale-verdict hole (the issue's scenario): the verifier passed
+    // `aaa111`, a push landed `bbb222`, and the builder-side CI covered
+    // `bbb222` — the old `(ci_completed, head)` pair allowed the merge
+    // of a commit no verifier ever judged.
+    let stale = vec![
+        span(
+            "2026-12-10T09:00:00Z",
+            "pr_opened",
+            json!({"pr": 5, "sha": "aaa111"}),
+        ),
+        span(
+            "2026-12-10T10:00:00Z",
+            "ci_completed",
+            json!({"pr": 5, "sha": "bbb222", "conclusion": "success"}),
+        ),
+        verdict("2026-12-10T09:30:00Z", "aaa111", "pass"),
+    ];
+    assert_eq!(
+        merge_gate(&stale, &item, None, Some("bbb222")),
+        GateVerdict::Block(BlockReason::CommitDiverged),
+        "the head moved past the reviewed SHA: no unreviewed output lands"
+    );
+
+    // The fix's other half: the verdict is of the head, but its status
+    // write was refused and the item sits parked — no published
+    // `spiral/verify` status, no merge.
+    let unpublished = vec![
+        verdict("2026-12-10T10:00:00Z", "aaa111", "pass"),
+        span(
+            "2026-12-10T11:00:00Z",
+            "parked",
+            json!({"sha": "aaa111", "note": VERIFY_STATUS_UNPUBLISHED}),
+        ),
+    ];
+    assert_eq!(
+        merge_gate(&unpublished, &item, None, Some("aaa111")),
+        GateVerdict::Block(BlockReason::Unpublished),
+        "a verdict whose status never went out holds the merge too"
+    );
+
+    // The reviewed SHA matches the merge candidate, nothing parked: the
+    // merge passes (rules None here — the review verdict layers on top).
+    let aligned = vec![verdict("2026-12-10T10:00:00Z", "aaa111", "pass")];
+    assert_eq!(
+        merge_gate(&aligned, &item, None, Some("aaa111")),
+        GateVerdict::Allow
+    );
+}
+
+/// The unpublished reason serialises for the spans and the board.
+#[test]
+fn unpublished_reason_serialises() {
+    assert_eq!(
+        BlockReason::Unpublished.as_str(),
+        "verify_status_unpublished"
+    );
 }

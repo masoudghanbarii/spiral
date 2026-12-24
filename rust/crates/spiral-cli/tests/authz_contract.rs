@@ -86,6 +86,8 @@ fn make_store(home: &str) -> String {
 
 fn serve_options(home: &str) -> Options {
     Options {
+        client_dir: String::new(),
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),
@@ -93,7 +95,9 @@ fn serve_options(home: &str) -> Options {
         daemon_log: String::new(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: home.to_string(),
+        factory_root: String::new(),
     }
 }
 
@@ -217,13 +221,19 @@ fn test_multi_scope_headers_merge_into_the_effective_set() {
 }
 
 fn item_row(body: &[u8], item: &str) -> serde_json::Value {
+    item_row_opt(body, item).unwrap_or_default()
+}
+
+/// The row lookup without a panicking call (the quality budget counts
+/// them): a missing row surfaces as a failed assertion at the call
+/// site, not a panic here.
+fn item_row_opt(body: &[u8], item: &str) -> Option<serde_json::Value> {
     json(body)["items"]
         .as_array()
-        .expect("an items array")
-        .iter()
+        .into_iter()
+        .flatten()
         .find(|row| row["item"] == serde_json::json!(item))
         .cloned()
-        .expect("the item listed")
 }
 
 // ------------------------------------------------- response-field gate test
@@ -473,7 +483,7 @@ fn test_websocket_one_item_subscription_outside_the_key_scope_rejected() {
 // ------------------------------------------------- the route matrix test
 
 /// Every board-wide JSON route: name, path, the scope that governs it.
-const ROUTES: [(&str, &str, &str); 8] = [
+const ROUTES: [(&str, &str, &str); 12] = [
     ("lifecycle", "/api/lifecycle", "read:lifecycle"),
     ("workitems", "/api/workitems", "read:workitems"),
     ("scorecards", "/api/scorecards", "read:scorecards"),
@@ -486,6 +496,22 @@ const ROUTES: [(&str, &str, &str); 8] = [
     ),
     ("hooks", "/api/hooks", "read:hooks"),
     ("triggers", "/api/triggers", "read:triggers"), // issue #131
+    ("dora", "/api/dora", "read:dora"),             // issue #239
+    (
+        "integrations",
+        "/api/integrations",
+        "read:integrations", // issue #209
+    ),
+    (
+        "notifications",
+        "/api/notifications",
+        "read:notifications", // issue #298
+    ),
+    (
+        "work_sessions",
+        "/api/work-sessions",
+        "read:work_sessions", // issue #1646
+    ),
 ];
 
 #[test]
@@ -770,6 +796,16 @@ fn test_route_permission_table_covers_every_route_class() {
         (p.action, p.resource, p.item.as_deref()),
         ("read", "runs", Some("o/r#1"))
     );
+    // The failure-log route (issue #193): the failed run's diagnostic
+    // log, read-scoped under `runs` — the same bytes the log
+    // retrieval route guards, named by the item's terminal spans.
+    let p = check("GET", "/api/items/o%2Fr%23193/failure-log", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "runs", Some("o/r#193"))
+    );
+    // And only reads: the POST on the same path is not in the table.
+    assert!(server::route_permission("POST", "/api/items/o%2Fr%23193/failure-log", "").is_none());
     // The trigger rules' CRUD (issue #131): reads are `read:triggers`,
     // every write route is `write:triggers`, item-less (the body names
     // the rule id).
@@ -796,6 +832,28 @@ fn test_route_permission_table_covers_every_route_class() {
         ("read", "workitems", Some("o/r#1"))
     );
     assert!(p.field_scope, "the download route carries the field gate");
+    // The worktree graph route (issue #1775): a dedicated read scope.
+    let p = check("GET", "/api/items/o%2Fr%231/graph", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "graph", Some("o/r#1"))
+    );
+    assert!(!p.field_scope, "the graph route carries no gated fields");
+    // The work-session console (issue #1646): the session-centric fleet
+    // list — one read scope, item-less (the session id names the
+    // session, not an item).
+    let p = check("GET", "/api/work-sessions", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "work_sessions", None)
+    );
+    let p = check("GET", "/api/work-sessions/ws-0123456789abcdef", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "work_sessions", None),
+        "the detail route is the same work_sessions read"
+    );
+    assert!(server::route_permission("POST", "/api/work-sessions", "").is_none());
     let p = check("GET", "/api/stream", "item=o%2Fr%231");
     assert_eq!(p.item.as_deref(), Some("o/r#1"));
     assert!(p.stream, "the stream route flags its upgrade");

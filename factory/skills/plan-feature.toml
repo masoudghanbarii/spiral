@@ -1,0 +1,29 @@
+# plan-feature (issue #153): the skill a feature request routes to.
+#
+# Every skill file carries the four required fields — a name, a
+# description, selection criteria and stop rules — plus its version and
+# the router's priority (the lower number is evaluated first). The
+# schema in spiral-core::skills validates this file at startup; the
+# router records every selection as a `skill_decision` span.
+
+schema = 1
+name = "plan-feature"
+version = 1
+priority = 10
+description = """
+Turn a feature request into one concrete, testable slice: the acceptance
+criteria are written out, the smallest useful shape of the change is
+chosen, and the slice is verifiable end to end before the build begins.
+"""
+
+[[selection]]
+label = "enhancement"
+
+[[selection]]
+label = "feature"
+
+[[stop_rules]]
+states = ["merged", "released", "live", "closed", "failed", "parked", "rolled_back"]
+
+[[stop_rules]]
+runs_reached = 3

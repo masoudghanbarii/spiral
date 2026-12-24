@@ -62,6 +62,15 @@ pub fn reset_connection_count_for_tests() {
     OPEN_CONNECTIONS.store(0, Ordering::SeqCst);
 }
 
+/// Issue #352 (test support): the model discovery cache's generation
+/// back to pristine - a stale generation a test left behind must not
+/// poison the next test's invalidation assertions. `doc(hidden)` test
+/// plumbing.
+#[doc(hidden)]
+pub fn reset_discovery_generation_for_tests() {
+    crate::model_discovery_state::reset_for_tests();
+}
+
 /// Which step of the setup sequence failed. The error a step closure
 /// returns; [`ConnectionScope::establish`] passes it through after the
 /// cleanup ran.
@@ -141,6 +150,12 @@ pub struct ConnectionParams {
     /// The queue the consumer claims — the exclusive queue two
     /// reconnection routines would otherwise compete for.
     pub queue: String,
+    /// The model discovery provider this connection serves (issue
+    /// #352): the cached listing of this name is invalidated the moment
+    /// the connection comes up or goes down, so the dashboard never
+    /// shows a stale provider state. Empty (the default) for connections
+    /// that serve no discovery provider — no invalidation fires.
+    pub provider: String,
 }
 
 /// The owned setup sequence (issue #135): one struct owns the
@@ -238,6 +253,13 @@ impl<C: Connection> ConnectionScope<C> {
         self.handle = Some(opened);
         self.state = ScopeState::Connected;
         OPEN_CONNECTIONS.fetch_add(1, Ordering::SeqCst);
+        // Issue #352: the connection is up — the cached listing of the
+        // provider it serves is stale at once. Invalidate before any
+        // later step can fail; an empty provider name (a connection
+        // that serves no discovery provider) invalidates nothing.
+        if !self.params.provider.is_empty() {
+            crate::model_discovery_state::on_connection_established(&self.params.provider);
+        }
 
         // Steps 3–5 — authenticate, declare, consume. Each fallible step
         // resolves to a result first, then the failure path runs cleanup
@@ -284,6 +306,12 @@ impl<C: Connection> ConnectionScope<C> {
             Some(mut handle) => {
                 handle.close();
                 OPEN_CONNECTIONS.fetch_sub(1, Ordering::SeqCst);
+                // Issue #352: the connection is down — the cached
+                // listing of the provider it served is stale at once
+                // (the event-driven invalidation, not a TTL wait).
+                if !self.params.provider.is_empty() {
+                    crate::model_discovery_state::on_connection_closed(&self.params.provider);
+                }
                 true
             }
             None => false,
@@ -448,6 +476,7 @@ mod tests {
         ConnectionParams {
             endpoint: "amqp://127.0.0.1:5672/%2F".to_string(),
             queue: "spiral.intake.exclusive".to_string(),
+            provider: String::new(),
         }
     }
 

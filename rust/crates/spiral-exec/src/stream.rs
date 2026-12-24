@@ -15,7 +15,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::rc::Rc;
 
@@ -98,6 +98,7 @@ impl SseOpener for CurlEventSourceFactory {
 pub struct CurlEventSource {
     child: Child,
     reader: BufReader<ChildStdout>,
+    after_cr: bool,
     last_error: Option<String>,
 }
 
@@ -120,16 +121,51 @@ impl CurlEventSource {
         Some(CurlEventSource {
             child,
             reader: BufReader::new(stdout),
+            after_cr: false,
             last_error: None,
         })
     }
 }
 
+/// Return lines like the scripted source does, without the wire delimiters.
+/// A CR ends a line immediately. Waiting for a possible LF here could stall
+/// delivery of a complete CR-only event on an otherwise idle connection.
+fn read_sse_line(reader: &mut impl BufRead, after_cr: &mut bool) -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    loop {
+        let bytes = match reader.fill_buf() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            other => other?,
+        };
+        if bytes.is_empty() {
+            if line.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if std::mem::take(after_cr) && bytes[0] == b'\n' {
+            reader.consume(1);
+            continue;
+        }
+        if let Some(end) = bytes.iter().position(|&b| b == b'\r' || b == b'\n') {
+            line.extend_from_slice(&bytes[..end]);
+            *after_cr = bytes[end] == b'\r';
+            reader.consume(end + 1);
+            break;
+        }
+        line.extend_from_slice(bytes);
+        let len = bytes.len();
+        reader.consume(len);
+    }
+    String::from_utf8(line)
+        .map(Some)
+        .map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
 impl EventSource for CurlEventSource {
     fn next_line(&mut self) -> Option<String> {
-        let mut line = String::new();
-        match self.reader.read_line(&mut line) {
-            Ok(0) => {
+        match read_sse_line(&mut self.reader, &mut self.after_cr) {
+            Ok(None) => {
                 // EOF: the stream closed. The exit code is the safe
                 // class (7 connect refused, 28 timeout, …); no code is
                 // "unknown_curl_end".
@@ -142,7 +178,7 @@ impl EventSource for CurlEventSource {
                 self.last_error = Some(format!("curl_exit_{code}"));
                 None
             }
-            Ok(_) => Some(line),
+            Ok(Some(line)) => Some(line),
             Err(_) => {
                 self.last_error = Some("read_failed".into());
                 None
@@ -263,6 +299,64 @@ impl SseOpener for FakeEventSourceFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wire_reader_returns_the_same_lines_as_the_fake() -> io::Result<()> {
+        for ending in ["\n", "\r\n", "\r"] {
+            let input = ["data: ação", "", "data: B", "", ""].join(ending);
+            for size in 1..=input.len() {
+                let mut reader = BufReader::with_capacity(size, input.as_bytes());
+                let mut after_cr = false;
+                for expected in ["data: ação", "", "data: B", ""] {
+                    let line = read_sse_line(&mut reader, &mut after_cr)?;
+                    assert_eq!(line.as_deref(), Some(expected));
+                }
+                assert_eq!(read_sse_line(&mut reader, &mut after_cr)?, None);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_endings_keep_blank_lines_and_the_unterminated_tail() -> io::Result<()> {
+        let mut reader = &b"\r\n: ping\rdata: X\n\rdata: Y"[..];
+        let mut after_cr = false;
+        for expected in ["", ": ping", "data: X", "", "data: Y"] {
+            let line = read_sse_line(&mut reader, &mut after_cr)?;
+            assert_eq!(line.as_deref(), Some(expected));
+        }
+        assert_eq!(read_sse_line(&mut reader, &mut after_cr)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cr_dispatches_before_the_next_read_and_read_errors_propagate() -> io::Result<()> {
+        struct Broken;
+        impl io::Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::ConnectionReset.into())
+            }
+        }
+        use io::Read;
+        let mut reader = BufReader::new(b"data: X\r\r".as_slice().chain(Broken));
+        let mut after_cr = false;
+        let mut next = || read_sse_line(&mut reader, &mut after_cr);
+        assert_eq!(next()?.as_deref(), Some("data: X"));
+        assert_eq!(next()?.as_deref(), Some(""));
+        assert_eq!(next().unwrap_err().kind(), io::ErrorKind::ConnectionReset);
+
+        let mut partial = BufReader::new(b"data: unfinished".as_slice().chain(Broken));
+        let error = read_sse_line(&mut partial, &mut false).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_utf8_does_not_turn_into_a_valid_line() {
+        let mut reader = &b"data: \xc3\n"[..];
+        let error = read_sse_line(&mut reader, &mut false).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn the_backoff_doubles_to_sixty() {

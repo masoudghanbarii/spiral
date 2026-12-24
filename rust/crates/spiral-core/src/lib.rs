@@ -3,54 +3,184 @@
 //! Takes data and returns data: no I/O, no clock, no process spawning; time
 //! is passed in as a parameter. Enforced by `tests/purity.rs`.
 
+pub mod action_catalog;
+pub mod action_class;
+pub mod admission;
+pub mod agent_archive;
+pub mod api_error;
 pub mod app;
+pub mod archive;
+pub mod artifact_registry;
 pub mod assignment;
 pub mod attribution;
 pub mod authz;
 pub mod automation;
 pub mod automation_yaml;
+pub mod backend;
+pub mod batch;
 pub mod capabilities;
+pub mod chat;
+pub mod checkpoint;
 pub mod ci;
+pub mod ci_feedback;
+pub mod ci_poll;
+pub mod cmd_safety;
+pub mod commit_attribution;
+pub mod confidence;
+pub mod confidence_gate;
 pub mod context;
+pub mod context_usage;
+pub mod contract;
 pub mod cost;
+pub mod credential_resolution;
+pub mod credential_scopes;
+pub mod credential_session;
+pub mod credits;
 pub mod decide;
 pub mod defects;
+pub mod definition;
 pub mod delivery;
 pub mod delivery_gaps;
+pub mod delivery_limits;
+pub mod diff_guard;
+pub mod display;
+pub mod dora;
+pub mod eligibility;
 pub mod error_classification;
+pub mod evidence;
 pub mod experiment;
 pub mod factory;
+pub mod factory_automation;
+pub mod factory_diff;
+pub mod factory_lifecycle;
+pub mod failed_step;
+pub mod feature_map;
+pub mod fetch_enrichment;
+pub mod fetch_policy;
+pub mod flags;
 pub mod force_start;
+pub mod git_identity;
+pub mod governance;
+pub mod graph;
+pub mod grouping;
 pub mod hooks;
+pub mod identity;
 pub mod ingest_daemon;
 pub mod intake;
 pub mod intake_registry;
+pub mod intent;
+pub mod keybindings;
 pub mod intake_source;
 pub mod lifecycle;
+pub mod linkage;
 pub mod loop_guard;
+pub mod memory;
+pub mod merge_gate;
+pub mod merge_permissions;
 pub mod metrics;
 pub mod migrate;
+/// The pure half of the provider model discovery subsystem (issue
+/// #352): provider endpoint config, the discovery cache with
+/// event-driven invalidation, the opaque model identifier parser and
+/// the live-model ordering of a dispatch plan.
+pub mod model_discovery;
+pub mod model_fallback;
+pub mod model_resolver;
+/// Grace-period gating for desktop completion notifications (issue
+/// #1967): the pure scheduler that gates toast scheduling off the folded
+/// transitions into completion-family states, cancels pending toasts on
+/// continuation runs within the grace window, and pauses/restores around
+/// stale snapshots.
+pub mod notification_grace;
+pub mod notifications;
+pub mod notify;
+pub mod observability;
+pub mod operations;
+pub mod outbox;
 pub mod owners;
+pub mod permissions;
+pub mod pipeline;
+/// Plugin and extension loading validation for factory targets (issue
+/// #293): the reference type, the classed errors and the two-layer
+/// validation the issue asks for (definition load and run queue).
+pub mod plugins;
+pub mod pr_import;
+pub mod profiles;
 pub mod provenance;
 pub mod quality;
+pub mod quota;
+pub mod reconcile;
+pub mod redact;
+pub mod redact_patterns;
+pub mod refresh;
 pub mod release;
+pub mod rename;
+pub mod repair_intake;
+pub mod repo_slug;
+pub mod result_delivery;
 pub mod retry;
 pub mod review;
+pub mod review_history;
+pub mod run_artifact;
+pub mod run_control;
+pub mod run_events;
+pub mod run_lifecycle;
+/// The derived working/stalled/idle liveness state for runs (issue
+/// #1570): computed from span ingest freshness, not from an explicit
+/// daemon flag, so every view reads the same fold and cannot disagree.
+pub mod run_liveness;
 pub mod run_summary;
+pub mod run_type;
+pub mod run_view_merge;
+pub mod runbook;
 pub mod runner;
+pub mod runner_image;
+pub mod runner_log;
+pub mod runner_resolve;
+pub mod running;
+pub mod scanner;
+pub mod schedule_edit;
+pub mod scheduler;
 pub mod scorecard;
+pub mod settings_fetch;
+pub mod settings_sync;
+pub mod sidebar_scope;
 pub mod signatures;
+pub mod skills;
 pub mod span;
+pub mod stage_action;
 pub mod stage_history;
+pub mod stage_pipeline;
 pub mod state;
 pub mod stdout_sanitizer;
+pub mod stream_client;
 pub mod stuck;
+pub mod subscription_runner;
+pub mod supersession;
+pub mod switches;
+pub mod sync;
+pub mod sync_plan;
+pub mod task_chat;
+pub mod tool_errors;
+pub mod tracker;
 pub mod transcript;
 pub mod trigger_engine;
+pub mod turn_activity;
+pub mod ui_state;
+pub mod usage;
+pub mod user_state;
 pub mod verify;
+pub mod version_registry;
 pub mod watch;
+pub mod work_session;
 pub mod workspace;
 pub mod workspace_scope;
+/// The pure logic of the auto-refreshing diff tabs (issue #1567): a
+/// per-run worktree write watcher's debounce window, the freshness stamp
+/// a diff tab shows, the content-hash change detector, and the scroll
+/// anchor that survives a refresh. Filesystem reads, the `git` spawns and
+/// the clock live in the serve layer (ADR-0001 D2).
+pub mod worktree_watch;
 
 /// The JSON vocabulary `span.attrs` is spelt in, re-exported so tests and
 /// tools that build spans can name it as `spiral_core::serde_json` without

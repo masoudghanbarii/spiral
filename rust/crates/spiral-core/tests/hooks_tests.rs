@@ -86,6 +86,7 @@ fn secrets_never_reach_logs_spans_or_errors_in_plaintext() {
     let span = spiral_core::ingest_daemon::daemon_line_to_span(
         r#"{"ts":"2026-12-13T00:00:00Z","kind":"hook_provision","repo":"acme/widgets","secret":"hook-signing-plaintext","hook_secret":"hook-signing-plaintext"}"#,
         "test",
+        None,
     )
     .expect("converts")
     .expect("is a record");

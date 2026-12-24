@@ -10,9 +10,18 @@
 //! and appends every converted span through [`TraceStore::append`], which
 //! drops duplicates — so a whole-file re-read is safe and the pass is
 //! idempotent (ADR-0001 D4). A missing file counts as zero records and is
-//! not an error. The conversion itself is pure and lives in
-//! `spiral_core::ingest_daemon`; this module only does file I/O, cursors
-//! and counting (ADR-0001 D2).
+//! not an error.
+//!
+//! Issue #198 splits the pass in two. The **planning** half — the record
+//! reads and conversions, the cursor positions, the exact list of spans
+//! the pass will append — moved to [`crate::sync_plan`]
+//! ([`crate::sync_plan::plan_daemon_sync`]), where it runs against the
+//! store's read-only handle and can neither fail on, nor stall behind, a
+//! concurrent writer. This module is the **apply** half: the span
+//! appends, the atomic cursor rewrite, the run-log mirror — every write
+//! the pass makes, in functions that take a real [`TraceStore`]. The
+//! public entry points are unchanged; each pass is now plan, then apply,
+//! and a pass that plans but never applies has written nothing.
 //!
 //! Cursors: `cursors/daemon.json` holds one byte offset per file. The
 //! JSONL logs are append-only, so the offset is a resume position; when a
@@ -26,34 +35,26 @@
 //! The per-run log files (`logs/runs/`, ADR-0001 A4) are also the
 //! daemon's — but the app reads them through the store, not the daemon
 //! (issue #82: reads outside its own area are what trip macOS's privacy
-//! prompts). Every pass therefore mirrors them with
-//! [`sync_run_logs`]: a best-effort copy that can never fail the pass.
+//! prompts). Every pass therefore mirrors them with [`sync_run_logs`]: a
+//! best-effort copy that can never fail the pass.
+//!
+//! Hardening (issue #220) is unchanged: each log read is bounded (see
+//! [`LOG_PASS_CAP`]), the cursor file is written atomically (temporary
+//! file, fsync, rename — a crash mid-write leaves the previous cursors
+//! whole), and only a *missing* cursor file reads as an empty cursor —
+//! any other read error is a real failure of the plan, never a silent
+//! reset of the positions (issue #220's error-differentiation pitfall).
 
 use crate::run_logs::RUNS;
+use crate::sync_plan::{plan_daemon_sync, DaemonSyncPlan};
 use crate::trace::{AppendStatus, TraceStore};
-use serde_json::{json, Map, Value};
-use spiral_core::ingest_daemon::{daemon_line_to_span, ledger_run_to_span};
-use spiral_core::span::Span;
+use serde_json::{Map, Value};
 use std::fs;
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// The per-file ingest cursor file under `cursors/` (ADR-0001 F3).
-pub const CURSOR_FILE: &str = "daemon.json";
-
-/// Cursor schema (issue #90). v2 maps `notify_only … closed` log lines to
-/// `issue_closed` spans — spans the v1 pass could not produce. On a
-/// schema mismatch the offsets reset to 0 and the logs are re-read once:
-/// re-reading is duplicate-safe (span ids derive from the record bytes,
-/// and the v2 id for a closed line differs from the v1 id), so the bump
-/// costs one pass of `duplicates` and heals the store retroactively.
-pub const CURSOR_SCHEMA: u64 = 2;
-
-/// Relative daemon-dir paths, in read order (rotated file first).
-const LOG_ROTATED: &str = "logs/daemon.jsonl.1";
-const LOG_LIVE: &str = "logs/daemon.jsonl";
-const LEDGER: &str = "state/ledger.json";
+pub use crate::sync_plan::{CURSOR_FILE, CURSOR_SCHEMA, LOG_PASS_CAP};
 
 /// The outcome of one ingest pass, in record counts (ADR-0001 F3). An
 /// all-zero report is a healthy pass over nothing (no daemon directory /
@@ -69,6 +70,8 @@ pub struct IngestReport {
     pub duplicates: usize,
     /// Records that could not become spans (bad JSON, no kind, no ts).
     pub parse_errors: usize,
+    /// Corrupted items recorded in the registry (issue #334).
+    pub corrupted_items: usize,
 }
 
 /// Run one ingest pass. `daemon_dir` may be missing altogether — the
@@ -77,106 +80,78 @@ pub fn ingest_daemon(
     store: &TraceStore,
     daemon_dir: &Path,
     factory_version: &str,
+    environment: Option<&str>,
 ) -> io::Result<IngestReport> {
-    let mut report = IngestReport::default();
-    let cursors = load_cursors(&cursor_path(store));
-    // Schema bump: a stored schema below CURSOR_SCHEMA re-reads both logs
-    // from 0 once (duplicate-safe; see CURSOR_SCHEMA). Writes stamp the
-    // new schema so the bump is one-shot.
-    let bump = cursor_of(&cursors, "schema") < CURSOR_SCHEMA;
+    ingest_daemon_capped(
+        store,
+        daemon_dir,
+        factory_version,
+        LOG_PASS_CAP,
+        environment,
+    )
+}
 
-    // -- the two JSONL logs: resume at the byte cursor --------------------
-    let mut offsets = Map::new();
-    for (rel, prior) in [
-        (
-            LOG_ROTATED,
-            if bump {
-                0
-            } else {
-                cursor_of(&cursors, LOG_ROTATED)
-            },
-        ),
-        (
-            LOG_LIVE,
-            if bump {
-                0
-            } else {
-                cursor_of(&cursors, LOG_LIVE)
-            },
-        ),
-    ] {
-        let path = daemon_dir.join(rel);
-        let content = match fs::read_to_string(&path) {
-            Ok(content) => content,
-            // A missing file is zero records. Restart from 0 next time:
-            // re-reading is always safe, the store drops the duplicates.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                offsets.insert(rel.to_string(), json!(0));
-                continue;
-            }
-            // Unreadable (mid-rotation, permissions): count one error and
-            // keep the old cursor — the next pass retries from where the
-            // previous one stopped.
-            Err(_) => {
-                report.parse_errors += 1;
-                offsets.insert(rel.to_string(), json!(prior));
-                continue;
-            }
-        };
-        // Rotation: a file shorter than its cursor (re)starts reading at 0.
-        let start = if (content.len() as u64) < prior {
-            0
-        } else {
-            prior
-        };
-        // Guard the resume boundary (must be a char boundary after a
-        // '\n'); a bogus cursor falls back to the whole file, which the
-        // store's dedup makes safe.
-        let tail = content.get(start as usize..).unwrap_or(&content);
-        let mut consumed = 0usize;
-        for line in tail.split_inclusive('\n') {
-            if !line.ends_with('\n') {
-                // The last line is still being written; it is read on a
-                // later pass once it has its newline.
-                break;
-            }
-            consumed += line.len();
-            ingest_line(&mut report, store, line, factory_version)?;
-        }
-        offsets.insert(rel.to_string(), json!(start + consumed as u64));
+/// One ingest pass with an explicit per-file byte cap on the JSONL log
+/// reads (issue #220): [`ingest_daemon`] runs this with
+/// [`LOG_PASS_CAP`]; tests drive a small cap to prove the bound.
+///
+/// Issue #198's shape: the pass **plans** against the store's lock-free
+/// read-only handle and then **applies** the plan's writes. A plan error
+/// — a cursor artifact that genuinely cannot be read — is the pass's
+/// error; the io::Error the fused callers see spells the attempt-tagged
+/// detail, so the daemon's log line and every error surface carry the
+/// same attempt id. An apply error aborts before any cursor write: the
+/// next pass re-reads the whole window and the store's duplicate drop
+/// makes the overlap safe.
+pub fn ingest_daemon_capped(
+    store: &TraceStore,
+    daemon_dir: &Path,
+    factory_version: &str,
+    log_pass_cap: u64,
+    environment: Option<&str>,
+) -> io::Result<IngestReport> {
+    let reader = store.reader();
+    match plan_daemon_sync(
+        &reader,
+        daemon_dir,
+        factory_version,
+        log_pass_cap,
+        environment,
+    ) {
+        Ok(plan) => apply_daemon_sync(store, plan, daemon_dir),
+        // The error's detail (never the safe message) is the log
+        // spelling: the attempt id rides along, so a failed pass is
+        // traceable from the caller's log line back — under the exact
+        // io kind the pass has always propagated (a PermissionDenied
+        // cursor stays PermissionDenied, an InvalidData stays InvalidData).
+        Err(e) => Err(io::Error::from(e)),
     }
+}
 
-    // -- the ledger: a rewritten document, re-read whole every pass -------
-    let ledger_path = daemon_dir.join(LEDGER);
-    let doc: Value = match fs::read_to_string(&ledger_path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            offsets.insert(LEDGER.to_string(), json!(0));
-            Value::Null
-        }
-        Err(_) => {
-            report.parse_errors += 1;
-            offsets.insert(LEDGER.to_string(), json!(0));
-            Value::Null
-        }
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(doc) => doc,
-            Err(_) => {
-                report.parse_errors += 1;
-                offsets.insert(LEDGER.to_string(), json!(0));
-                Value::Null
-            }
-        },
+/// Perform one planned ingest pass (issue #198): the plan's spans append
+/// through [`TraceStore::append`] (the store drops duplicates, ADR-0001
+/// D4), the plan's cursor offsets land atomically, the run-log mirror and
+/// the stage-context index finish the pass. Writes only — and the
+/// reports' `read`/`parse_errors` come from the plan; the append counts
+/// accrue here, where they happen.
+pub fn apply_daemon_sync(
+    store: &TraceStore,
+    plan: DaemonSyncPlan,
+    daemon_dir: &Path,
+) -> io::Result<IngestReport> {
+    let mut report = IngestReport {
+        read: plan.read,
+        parse_errors: plan.parse_errors,
+        corrupted_items: plan.corrupted_items,
+        ..IngestReport::default()
     };
-    for row in ledger_rows(&doc) {
-        report.read += 1;
-        if let Some(span) = ledger_run_to_span(row, factory_version) {
-            append_span(&mut report, store, &span)?;
+    for span in &plan.spans {
+        match store.append(span)? {
+            AppendStatus::Appended => report.appended += 1,
+            AppendStatus::Duplicate => report.duplicates += 1,
         }
     }
-    offsets.insert(LEDGER.to_string(), json!(0));
-    offsets.insert("schema".to_string(), json!(CURSOR_SCHEMA));
-
-    write_cursors(&cursor_path(store), &offsets)?;
+    write_cursors(&cursor_path(store), &plan.offsets)?;
 
     // The run logs' mirror (issue #82): the app tails the store's copy,
     // never the daemon's own directory.
@@ -208,7 +183,14 @@ pub fn sync_run_logs(store: &TraceStore, daemon_dir: &Path) -> usize {
     // The snapshot stamp (issue #117): after this pass's copy decision,
     // how far each mirrored log has landed — the one store-side truth
     // the dashboard and the desktop app read for the finished-run gate.
-    let mut stamps = load_cursors(&run_log_stamp_path(store));
+    // Only a missing stamp file reads as empty (a fresh store); any
+    // other read error keeps the previous stamps untouched and skips
+    // this pass's stamping (issue #220's error-differentiation pitfall):
+    // writing from a blank map would silently reset the known stamps.
+    let mut stamps = match crate::trace::load_cursors(&run_log_stamp_path(store)) {
+        Ok(stamps) => stamps,
+        Err(_) => return copied,
+    };
     for entry in entries.flatten() {
         let Ok(source) = entry.metadata() else {
             continue;
@@ -263,7 +245,7 @@ pub fn sync_run_logs(store: &TraceStore, daemon_dir: &Path) -> usize {
 
 /// The snapshot stamp file (issue #117), under the store's cursors: the
 /// landed bytes of every mirrored run log against its source's.
-fn run_log_stamp_path(store: &TraceStore) -> std::path::PathBuf {
+fn run_log_stamp_path(store: &TraceStore) -> PathBuf {
     store.home().join("cursors").join("run_logs.json")
 }
 
@@ -274,89 +256,46 @@ fn mkdir_0700(dir: &Path) -> io::Result<()> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 }
 
-/// Which array holds the run rows: a bare array document, or an object's
-/// `runs` key; anything else (a deliveries-only legacy ledger) has none.
-fn ledger_rows(doc: &Value) -> Vec<&Value> {
-    match doc {
-        Value::Array(rows) => rows.iter().collect(),
-        doc => doc
-            .get("runs")
-            .and_then(Value::as_array)
-            .map(|rows| rows.iter().collect())
-            .unwrap_or_default(),
-    }
-}
-
-/// One raw log line into the report: blank lines are padding (not
-/// records), malformed records are counted and skipped (ADR-0001 F3:
-/// one bad line never stops the pass).
-fn ingest_line(
-    report: &mut IngestReport,
-    store: &TraceStore,
-    raw_line: &str,
-    factory_version: &str,
-) -> io::Result<()> {
-    let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    match daemon_line_to_span(line, factory_version) {
-        Ok(None) => {}
-        Ok(Some(span)) => {
-            report.read += 1;
-            append_span(report, store, &span)?;
-        }
-        Err(_) => {
-            report.read += 1;
-            report.parse_errors += 1;
-        }
-    }
-    Ok(())
-}
-
-fn append_span(report: &mut IngestReport, store: &TraceStore, span: &Span) -> io::Result<()> {
-    match store.append(span)? {
-        AppendStatus::Appended => report.appended += 1,
-        AppendStatus::Duplicate => report.duplicates += 1,
-    }
-    Ok(())
-}
-
-fn cursor_path(store: &TraceStore) -> std::path::PathBuf {
+fn cursor_path(store: &TraceStore) -> PathBuf {
     store.home().join("cursors").join(CURSOR_FILE)
 }
 
-/// The stored offset for `rel`, or 0.
-fn cursor_of(cursors: &Map<String, Value>, rel: &str) -> u64 {
-    cursors.get(rel).and_then(Value::as_u64).unwrap_or(0)
-}
-
-/// The cursor file as a map, or an empty map when it is missing or
-/// malformed — a broken cursor never blocks ingest (ADR-0001 D4: readers
-/// never fail on one file they could still use).
-fn load_cursors(path: &Path) -> Map<String, Value> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(_) => return Map::new(),
-    };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(value) => value.as_object().cloned().unwrap_or_default(),
-        Err(_) => Map::new(),
-    }
-}
-
-/// Write the cursor map back, owner-only (ADR-0001 D12: files 0600).
+/// Write the cursor map back, owner-only (ADR-0001 D12: files 0600) and
+/// atomically (issue #220's atomic-write pitfall): the bytes land in a
+/// uniquely named `0600` temporary sibling, are flushed and fsynced, then
+/// rename over the target — a crash mid-write leaves the previous
+/// cursors whole, and no reader ever sees a truncated document.
 fn write_cursors(path: &Path, offsets: &Map<String, Value>) -> io::Result<()> {
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
     let doc = serde_json::to_string(&Value::Object(offsets.clone()))
         .expect("cursor serialisation is infallible");
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(doc.as_bytes())?;
-    file.write_all(b"\n")?;
-    Ok(())
+    // Unique per call: two concurrent writers (`spiral ingest` while the
+    // daemon's pass runs) must never collide on one temp name.
+    static TEMP: AtomicU64 = AtomicU64::new(0);
+    let mut raw = path.as_os_str().to_os_string();
+    raw.push(format!(
+        ".tmp{}-{}",
+        std::process::id(),
+        TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temp = PathBuf::from(raw);
+    let result = (|| -> io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(doc.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -364,14 +303,15 @@ mod tests {
     use super::*;
 
     use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     /// A v1 cursor (no schema, stale offsets) must not block the bump on
     /// issue #90: one pass re-reads the log from 0, appends both the plain
     /// and the `issue_closed` span, and the second pass is all duplicates.
     #[test]
     fn schema_bump_re_reads_and_appends_issue_closed() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
         let home = std::env::temp_dir().join(format!("spiral-ingest-{}", stamp));
@@ -393,13 +333,16 @@ mod tests {
         )
         .expect("cursor");
 
-        let first = ingest_daemon(&store, &daemon_dir, "test").expect("first pass");
+        let first = ingest_daemon(&store, &daemon_dir, "test", None).expect("first pass");
         assert_eq!(first.read, 1, "bump must re-read from 0");
         assert_eq!(first.appended, 1, "the issue_closed span appends");
         assert_eq!(first.parse_errors, 0);
 
-        let second = ingest_daemon(&store, &daemon_dir, "test").expect("second pass");
+        let second = ingest_daemon(&store, &daemon_dir, "test", None).expect("second pass");
         assert_eq!(second.read, 0, "cursor consumed after the bump pass");
         assert_eq!(second.appended, 0, "idempotent");
+
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&daemon_dir);
     }
 }

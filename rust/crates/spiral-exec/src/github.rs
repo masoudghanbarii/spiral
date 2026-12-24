@@ -27,6 +27,9 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use spiral_core::merge_permissions::TokenPermissions;
+use spiral_test_timing::{TestClock, WallClock};
+
 /// The per-call limit: a `gh` call still running after this long is killed
 /// (issue #16, ADR-0001 F6).
 pub const GH_TIMEOUT_SECS: u64 = 30;
@@ -64,12 +67,25 @@ impl fmt::Display for GhError {
                 write!(f, "gh call killed after the {seconds}s limit")
             }
             GhError::Failed { stderr } => {
-                let detail = if stderr.is_empty() {
-                    "(no stderr)"
+                // The condensed report (issue #192): a stderr that
+                // carries a gateway's or firewall's HTML page reports
+                // one structured, capped line — the status gh named and
+                // the page's plain-text excerpt — and raw markup never
+                // leaves this edge. Plain prose keeps its own words.
+                if let Some(line) =
+                    spiral_core::refresh::normalize_error_text(stderr, "github api (gh)")
+                {
+                    // The structured line is the whole report: status,
+                    // endpoint and the page's plain-text title only.
+                    write!(f, "gh exited non-zero: {line}")
                 } else {
-                    stderr
-                };
-                write!(f, "gh exited non-zero: {detail}")
+                    let detail = if stderr.is_empty() {
+                        "(no stderr)"
+                    } else {
+                        stderr
+                    };
+                    write!(f, "gh exited non-zero: {detail}")
+                }
             }
             GhError::Json(detail) => write!(f, "gh JSON is not the expected shape: {detail}"),
         }
@@ -77,6 +93,41 @@ impl fmt::Display for GhError {
 }
 
 impl std::error::Error for GhError {}
+
+impl GhError {
+    /// Whether the failure reads as the status API refusing this
+    /// caller (issue #237): an HTTP 403 (permission denied) or 404
+    /// (the protected resource or the repo unreadable for these
+    /// credentials), or gh's own permissions wording ("resource not
+    /// accessible", "forbidden") when the status line is cut. A
+    /// refused status write is *the* permissions failure a fork's or
+    /// app-runner's token hits; the executor parks the item on it
+    /// instead of retrying a write that will never succeed. An stderr
+    /// carrying an HTML error page is the edge's failure (issue #192),
+    /// never this refusal: it retries.
+    pub fn is_permissions_error(&self) -> bool {
+        match self {
+            // The HTML deny page (issue #192): a 403 whose body rides
+            // an HTML page is the edge's refusal — its own
+            // `spiral_core::refresh::RefreshErrorKind::PermissionDeniedHtml`
+            // class, never the API's permissions error, so the
+            // park-vs-retry decision differs: the page retries, the
+            // refusal parks.
+            GhError::Failed { stderr }
+                if spiral_core::refresh::normalize_error_text(stderr, "github api (gh)")
+                    .is_none() =>
+            {
+                let lower = stderr.to_lowercase();
+                lower.contains("http 403")
+                    || lower.contains("http 404")
+                    || lower.contains("resource not accessible")
+                    || lower.contains("forbidden")
+                    || lower.contains("not accessible by")
+            }
+            _ => false,
+        }
+    }
+}
 
 /// One pull request seen through the trait (ADR-0001 F6). `state` is gh's,
 /// lowercased (`open`, `closed`, `merged`); a merged PR carries `merged_at`.
@@ -96,6 +147,25 @@ pub struct PullRequest {
     pub created_at: String,
     /// When the PR was merged, for merged PRs.
     pub merged_at: Option<String>,
+}
+
+/// One open pull request, as the import's candidate listing (issue #196)
+/// reads it: the host's open PRs with the head facts the import stamps
+/// onto the queued span. Open only — a merged pull request is history,
+/// not work to import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPr {
+    /// The PR number.
+    pub number: u64,
+    /// The PR title, display only.
+    pub title: String,
+    /// The commit the PR's head currently points at (pinned at import:
+    /// the item's own record).
+    pub head_sha: String,
+    /// The head branch the PR builds from.
+    pub branch: String,
+    /// The author login.
+    pub author: String,
 }
 
 /// One CI check of a pull request's status rollup (ADR-0001 F6). Both gh
@@ -173,6 +243,11 @@ pub trait GitHub {
     /// branch accumulated several (`--state all`), `None` when there is
     /// none.
     fn pr_for_branch(&self, repo: &str, branch: &str) -> Result<Option<PullRequest>, GhError>;
+    /// One pull request by number on `repo` (issue #182): the
+    /// reconciliation pass's per-row host read — `None` names a pull
+    /// request the host carries no answer for (removed), an `Err` a read
+    /// that failed for another reason; neither is ever read as a closure.
+    fn pr(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, GhError>;
     /// The status-rollup checks of pull request `pr` on `repo` (the checks
     /// of the PR's head SHA).
     fn checks(&self, repo: &str, pr: u64) -> Result<Vec<Check>, GhError>;
@@ -191,6 +266,11 @@ pub trait GitHub {
     /// in gh's order (newest first), at most a bounded list — whose
     /// `Revert`-titled members fold into `revert_merged` facts.
     fn recent_merged_prs(&self, repo: &str, since_ts: &str) -> Result<Vec<PullRequest>, GhError>;
+    /// The open pull requests of `repo` (issue #196), as gh answers
+    /// (newest first), at most `limit` — the import's candidates. Open
+    /// only: a merged pull request is work already landed, never a
+    /// candidate, and a failed read is the caller's error to answer.
+    fn open_pull_requests(&self, repo: &str, limit: usize) -> Result<Vec<OpenPr>, GhError>;
     /// The unified git diff of pull request `pr` on `repo` (issue #29):
     /// the verifier's `{{diff}}` material. An empty string for a PR with
     /// no diff.
@@ -204,6 +284,16 @@ pub trait GitHub {
     /// ADR-0001 D7): the soak-policy `changed_files` material, in gh's
     /// order.
     fn pr_files(&self, repo: &str, pr: u64) -> Result<Vec<String>, GhError>;
+    /// The review submissions of pull request `pr` on `repo` (issue
+    /// #204), the review history REST returns paginated, in ascending
+    /// submission order (the API's own order, never webhook arrival
+    /// order). A failed read is the caller's unknown decision — never
+    /// approval, never a block.
+    fn pr_reviews(
+        &self,
+        repo: &str,
+        pr: u64,
+    ) -> Result<Vec<spiral_core::review_history::ReviewSubmission>, GhError>;
     /// Publish one release on `repo` (issue #33, ADR-0001 D7): create the
     /// Git tag `tag` at `target_sha` with `notes` as the release body.
     /// The executor performs this only in mode `On`.
@@ -248,6 +338,11 @@ pub trait GitHub {
         base: &str,
         body: &str,
     ) -> Result<PullRequest, GhError>;
+    /// Set one pull request's body (issue #172): the publish path's
+    /// linkage enforcement — the pass appends or corrects the closing
+    /// reference when the agent's body lacks it. Returns only the
+    /// write's outcome; the next read sees the new body.
+    fn edit_pull_request(&self, repo: &str, pr: u64, body: &str) -> Result<(), GhError>;
     /// The open issues of `repo` carrying `label` (issue #37): the
     /// engine analysis reads its own improvement issues back, to skip
     /// the signatures one open issue already covers. In gh's order.
@@ -264,6 +359,10 @@ pub trait GitHub {
     /// app's release-hold and retrigger actions. Removing a label the
     /// issue does not carry is not an error for gh.
     fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), GhError>;
+    /// The labels of issue `number` of `repo` (issue #235): the
+    /// merge-gate tripwire's stale-label cleanup reads the labels the
+    /// pull request carries now before it drops the gate's stale ones.
+    fn issue_labels(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError>;
     /// Assign one login to issue `number` of `repo` (issue #41): the
     /// runner's in-flight visibility, the daemon's `assignment_apply`.
     fn add_assignee(&self, repo: &str, number: u64, login: &str) -> Result<(), GhError>;
@@ -276,6 +375,24 @@ pub trait GitHub {
     /// before it writes the done note — the daemon's `gh api …
     /// /comments?per_page=50` read. A missing body survives as no read.
     fn issue_comments(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError>;
+    /// The id of issue `number`'s first comment carrying `needle`
+    /// (issue #235): the merge-gate verdict's dedup needle — the HTML
+    /// marker naming the evaluated head and the fired rule ids. `None`
+    /// when no comment carries it, the post's green light.
+    fn comment_id_for(&self, repo: &str, number: u64, needle: &str)
+        -> Result<Option<u64>, GhError>;
+    /// Edit one comment's body (issue #235): `gh api -X PATCH
+    /// repos/<repo>/issues/comments/<id> -F body=<body>` — the same
+    /// comment the gate owns, updated in place instead of a second post
+    /// (the dedup contract, pitfall 3).
+    fn edit_comment(&self, repo: &str, comment_id: u64, body: &str) -> Result<(), GhError>;
+    /// The daemon token's effective permissions (issue #246): the
+    /// GitHub App installation endpoint (`gh api /installation`) and
+    /// its `permissions` map, parsed — the introspection the merge
+    /// step's scope gate compares against the factory's `[merge]`
+    /// manifest. Any failure (a non-App token's 404, no network) is
+    /// the gate's fail-closed `unverified` verdict, never an allow.
+    fn token_permissions(&self) -> Result<TokenPermissions, GhError>;
     /// Set one commit status of `repo` on `sha` (ADR-0001 D6.4, issue #26):
     /// `pending` when a pull request opens, the verdict (V3) later. The
     /// executor performs this only in mode `On`.
@@ -287,6 +404,13 @@ pub trait GitHub {
         state: &str,
         description: &str,
     ) -> Result<(), GhError>;
+    /// The branch-protection required status checks of `repo`'s `branch`
+    /// (issue #237): the configured contexts' names, the readiness read
+    /// the run pass warns from — the verifier's verdict holds a merge
+    /// only while branch protection requires `spiral/verify`. No
+    /// protection configured (or an unreadable one) is the caller's
+    /// warning case, its error carries gh's.
+    fn required_status_checks(&self, repo: &str, branch: &str) -> Result<Vec<String>, GhError>;
     /// The repository webhooks of `repo` (issue #108): the hooks' ids,
     /// activity and URLs as the hooks API answers them — the sync flow's
     /// "what already exists on the repository" read, and the readiness
@@ -311,6 +435,46 @@ pub trait GitHub {
     /// repository call. Deleting an id the repository no longer has
     /// fails with gh's own error (the sync flow reads the list first).
     fn delete_repo_hook(&self, repo: &str, hook_id: u64) -> Result<(), GhError>;
+    /// The check runs of `repo` on `sha` (issue #253): `gh api
+    /// repos/<repo>/commits/<sha>/check-runs`, every run's id, name,
+    /// external id and state — the publisher's recovery read. The list
+    /// answers the exact commit, never a branch's current head.
+    fn check_runs(&self, repo: &str, sha: &str) -> Result<Vec<CheckRun>, GhError>;
+    /// Create one check run of `repo` on `sha` (issue #253): `name`,
+    /// the stable `external_id`, the output as a `(title, summary)`
+    /// pair, and — when `conclusion` is set — a completed run with that
+    /// terminal conclusion, otherwise an `in_progress` one. The answer
+    /// is the created run (with gh's id).
+    fn create_check_run(
+        &self,
+        repo: &str,
+        sha: &str,
+        name: &str,
+        external_id: &str,
+        output: (&str, &str),
+        conclusion: Option<&str>,
+    ) -> Result<CheckRun, GhError>;
+    /// Update check run `id` of `repo` (issue #253): the output
+    /// (`title`/`summary`) and — when `conclusion` is set — the
+    /// transition to `completed` with it, otherwise the run stays
+    /// `in_progress`. The answer is the updated run.
+    fn update_check_run(
+        &self,
+        repo: &str,
+        id: u64,
+        title: &str,
+        summary: &str,
+        conclusion: Option<&str>,
+    ) -> Result<CheckRun, GhError>;
+    /// Merge pull request `pr` on `repo` (issue #229): the standing
+    /// merge authorization's effect, a squash merge of the reviewed
+    /// head. `expected_sha` is the pinned commit the authorization was
+    /// granted for — the adapter re-reads the pull request's live head
+    /// and refuses the merge when it moved (`GhError::Failed` naming
+    /// the divergence), so a push after the review can never ride the
+    /// standing policy through. Only ever merged when `state` reads
+    /// `open`; a merged or closed pull request is refused.
+    fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError>;
 }
 
 /// Pull request builders, shared by [`FakeGitHub`] and tests.
@@ -375,6 +539,74 @@ impl Check {
             conclusion: None,
             completed_at: None,
         }
+    }
+}
+
+/// One check run of a commit, as the checks API answers it (issue
+/// #253). `external_id` is the writer's stable id: the publisher's
+/// recovery matches on it, so an interrupted creation is found instead
+/// of duplicated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRun {
+    /// The check run's id on the repository.
+    pub id: u64,
+    /// The check's display name (`spiral/verify`).
+    pub name: String,
+    /// The caller's stable external id, exactly as the create carried
+    /// it, when the run has one.
+    pub external_id: Option<String>,
+    /// Lowercase (`queued`, `in_progress`, `completed`).
+    pub status: String,
+    /// The terminal conclusion, lowercased (`success`, `failure`,
+    /// `cancelled`, …); none while still running.
+    pub conclusion: Option<String>,
+    /// The commit the run attaches to.
+    pub head_sha: String,
+}
+
+/// Check-run builders, shared by [`FakeGitHub`] and tests.
+impl CheckRun {
+    /// A check run still going (`in_progress`).
+    pub fn pending(
+        id: u64,
+        name: impl Into<String>,
+        external_id: impl Into<String>,
+        head_sha: impl Into<String>,
+    ) -> Self {
+        CheckRun {
+            id,
+            name: name.into(),
+            external_id: Some(external_id.into()),
+            status: "in_progress".into(),
+            conclusion: None,
+            head_sha: head_sha.into(),
+        }
+    }
+
+    /// A completed check run with a terminal conclusion.
+    pub fn completed(
+        id: u64,
+        name: impl Into<String>,
+        external_id: impl Into<String>,
+        head_sha: impl Into<String>,
+        conclusion: impl Into<String>,
+    ) -> Self {
+        CheckRun {
+            id,
+            name: name.into(),
+            external_id: Some(external_id.into()),
+            status: "completed".into(),
+            conclusion: Some(conclusion.into()),
+            head_sha: head_sha.into(),
+        }
+    }
+
+    /// Whether the run reached a terminal state (`completed` with a
+    /// conclusion) — the states a later write must respect (issue
+    /// #253: a delayed pending never reopens a final run, a recovery
+    /// never downgrades a success).
+    pub fn is_completed(&self) -> bool {
+        self.status == "completed" && self.conclusion.is_some()
     }
 }
 
@@ -618,6 +850,32 @@ pub struct PrCreateCall {
     pub number: u64,
 }
 
+/// One merge call, recorded by [`FakeGitHub`] (issue #229): the standing
+/// merge authorization's effect, in call order — repository, pull
+/// request number and the pinned head the call was granted for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeCall {
+    /// The repository the merge went to, `owner/name`.
+    pub repo: String,
+    /// The pull request the call merged.
+    pub pr: u64,
+    /// The pinned head the call expected and accepted.
+    pub sha: String,
+}
+
+/// One `edit_pull_request` call, recorded by [`FakeGitHub`]
+/// (issue #172): the linkage gate's body write, exactly as the pass
+/// asked for it — the appended or corrected reference included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrEditCall {
+    /// The repository the PR lives in, `owner/name`.
+    pub repo: String,
+    /// The pull request whose body was set.
+    pub pr: u64,
+    /// The new body, exactly as asked.
+    pub body: String,
+}
+
 /// One repository-hook call, recorded by [`FakeGitHub`] (issue #108):
 /// the hook effect the sync asked for, in call order. The secret is
 /// *never* recorded — a create call's shape is the url, never the
@@ -635,12 +893,48 @@ pub struct HookCall {
     pub url: String,
 }
 
+/// One check-run call, recorded by [`FakeGitHub`] (issue #253): the
+/// check-run effect the publisher asked for, in call order across
+/// lists, creates and updates — so a test asserts the recovery read
+/// happened before the write, and that a guard skipped the write
+/// entirely.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRunCall {
+    /// `list`, `create` or `update`.
+    pub call: String,
+    /// The repository the call went to, `owner/name`.
+    pub repo: String,
+    /// The commit the call targeted (list/create); empty on an update.
+    pub sha: String,
+    /// The check's display name (create); empty otherwise.
+    pub name: String,
+    /// The stable external id (create); empty otherwise.
+    pub external_id: String,
+    /// The written state: `in_progress` or the terminal conclusion;
+    /// empty on a list.
+    pub result: String,
+    /// The run's id (the created/updated run); 0 on a list.
+    pub id: u64,
+}
+
 /// The queued conflict responses per `(repo, head)` (issue #128): each
 /// creation attempt on that pair consumes one; an exhausted queue
 /// creates the PR. `None` on the attempt means success.
 type PrCreateFlaws = std::cell::RefCell<
     std::collections::BTreeMap<(String, String), std::collections::VecDeque<Option<GhError>>>,
 >;
+
+/// The queued failure responses of `edit_pull_request`, keyed per
+/// `(repo, pr)` (issue #172) — the edit-flaw twin of [`PrCreateFlaws`].
+type PrEditFlaws = std::cell::RefCell<
+    std::collections::BTreeMap<(String, u64), std::collections::VecDeque<Option<GhError>>>,
+>;
+
+/// The id the fake's first comment answers (issue #235): posted and
+/// preset comments alike number from 9500, clear of the created issues
+/// (1000+), the created hooks (9000+) and the created check runs
+/// (8000+).
+const FAKE_COMMENT_ID_BASE: u64 = 9500;
 
 /// The in-memory [`GitHub`] (ADR-0001 D2): the tests' fake. Everything
 /// unconfigured answers read-only defaults — no PR for a branch, no checks,
@@ -652,7 +946,10 @@ type PrCreateFlaws = std::cell::RefCell<
 /// state caused no GitHub calls at all.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeGitHub {
-    prs: std::collections::BTreeMap<(String, String), Vec<PullRequest>>,
+    /// The pull requests per `(repo, branch)`, newest first. `RefCell`
+    /// (issue #172): the edit's body rewrite reads back on the next
+    /// read — the dedupe path an appended reference takes.
+    prs: std::cell::RefCell<std::collections::BTreeMap<(String, String), Vec<PullRequest>>>,
     checks: std::collections::BTreeMap<(String, u64), Vec<Check>>,
     issues: std::collections::BTreeMap<(String, u64), Issue>,
     releases: std::collections::BTreeMap<String, Vec<Release>>,
@@ -663,12 +960,22 @@ pub struct FakeGitHub {
     /// --state merged` answers it (issue #35). Unconfigured repos answer
     /// no pull requests.
     recent_prs: std::collections::BTreeMap<String, Vec<PullRequest>>,
+    /// The open pull requests per repo (issue #196), as gh `pr list
+    /// --state open` answers — the import's candidates.
+    open_prs: std::collections::BTreeMap<String, Vec<OpenPr>>,
     diffs: std::collections::BTreeMap<(String, u64), String>,
     /// Branch-head CI per `(repo, branch)` (issue #33). Unconfigured
     /// branches answer `unknown`.
     branch_cis: std::collections::BTreeMap<(String, String), (String, String)>,
     /// Changed files per `(repo, pr)` (issue #33).
     files: std::collections::BTreeMap<(String, u64), Vec<String>>,
+    /// Review submissions per `(repo, pr)` (issue #204), in the order
+    /// the fake answers (ascending submission order, like the fetched
+    /// history). Unconfigured PRs answer none.
+    reviews: std::collections::BTreeMap<
+        (String, u64),
+        Vec<spiral_core::review_history::ReviewSubmission>,
+    >,
     /// Deploy runs per `(repo, workflow)` (issue #34), in the configured
     /// order. Unconfigured workflows answer no runs.
     workflows: std::collections::BTreeMap<(String, String), Vec<Run>>,
@@ -682,6 +989,20 @@ pub struct FakeGitHub {
     /// plus what [`FakeGitHub::with_comments`] preset — the read side of
     /// [`GitHub::issue_comments`] (issue #41).
     texts: std::cell::RefCell<std::collections::BTreeMap<(String, u64), Vec<String>>>,
+    /// The comment bodies by id (issue #235): `(id → (repo, issue,
+    /// body))`, the read side of the gate's dedup needle
+    /// ([`GitHub::comment_id_for`]) and of [`GitHub::edit_comment`].
+    /// Every comment — preset or posted — gets an id from 9500.
+    comment_bodies: std::cell::RefCell<std::collections::BTreeMap<u64, (String, u64, String)>>,
+    /// The id the next comment answers (issue #235), from 9500 — clear
+    /// of both the created issues (1000+) and the created check runs
+    /// (8000+).
+    next_comment: std::cell::Cell<u64>,
+    /// The labels each `(repo, issue)` carries right now (issue #235):
+    /// the `add_label`/`remove_label` calls keep their call records AND
+    /// this state, so the gate's stale-label cleanup reads the labels
+    /// back the way the real `gh api …/labels` answers.
+    label_state: std::cell::RefCell<std::collections::BTreeMap<(String, u64), Vec<String>>>,
     releases_created: std::cell::RefCell<Vec<ReleaseCall>>,
     /// Every `run_workflow` call, in call order (issue #34).
     workflow_calls: std::cell::RefCell<Vec<WorkflowCall>>,
@@ -704,13 +1025,78 @@ pub struct FakeGitHub {
     /// The id the next created hook answers (`create_repo_hook`,
     /// issue #108): created hooks number from 9000.
     next_hook: std::cell::Cell<u64>,
+    /// The check runs per `(repo, sha)` (issue #253), as
+    /// `gh api repos/<repo>/commits/<sha>/check-runs` answers them —
+    /// the configured ones plus every run the fake's check-run calls
+    /// made. Unconfigured commits answer none.
+    check_runs: std::cell::RefCell<std::collections::BTreeMap<(String, String), Vec<CheckRun>>>,
+    /// Every check-run call, in call order (issue #253): lists,
+    /// creates and updates, so a test asserts exactly what the
+    /// publisher asked GitHub for.
+    check_run_calls: std::cell::RefCell<Vec<CheckRunCall>>,
+    /// The queued check-run failures (issue #253): each check-run call
+    /// — list, create or update, in call order — consumes one queued
+    /// error and fails with it before doing anything else; an
+    /// exhausted queue lets the call through. The publisher's bounded
+    /// permission retries are tested against this.
+    check_run_flaws: std::cell::RefCell<std::collections::VecDeque<GhError>>,
+    /// The id the next created check run answers (`create_check_run`,
+    /// issue #253): created runs number from 8000, clear of any
+    /// configured run.
+    next_check_run: std::cell::Cell<u64>,
     /// Every `create_pull_request` call, in call order (issue #128).
     pr_creates: std::cell::RefCell<Vec<PrCreateCall>>,
+    /// Every `merge_pr` call, in call order (issue #229): the standing
+    /// merge authorization's effects, so a test asserts exactly what
+    /// the daemon asked GitHub to merge and at which pinned commit.
+    merges: std::cell::RefCell<Vec<MergeCall>>,
     /// The queued conflict responses per `(repo, head)` (issue #128):
     /// each creation attempt on that pair consumes one; an exhausted
     /// queue creates the PR. `None` on the attempt means success.
     pr_create_flaws: PrCreateFlaws,
+    /// Every `edit_pull_request` call, in call order (issue #172): the
+    /// linkage gate's body writes, so a test asserts exactly what the
+    /// pass wrote and where.
+    pr_edits: std::cell::RefCell<Vec<PrEditCall>>,
+    /// The queued failure responses per `(repo, pr)` (issue #172): each
+    /// edit attempt on that pair consumes one; an exhausted queue edits
+    /// the PR. `None` on the attempt means success.
+    pr_edit_flaws: PrEditFlaws,
+    /// The per-PR by-number reads (issue #182): the reconciliation pass's
+    /// `gh pr view <nr>` — the configured truths. An unconfigured
+    /// (repo, number) answers `None` (the host carries no answer for one
+    /// it has removed). `RefCell` (issue #172) so the edit's body
+    /// rewrite reads back on the next read.
+    prs_by_number: std::cell::RefCell<std::collections::BTreeMap<(String, u64), PullRequest>>,
+    /// The queued per-PR read flaws (issue #182): each `pr()` call
+    /// consumes one queued error and fails with it before doing anything
+    /// else; an exhausted queue lets the call through — the same shape
+    /// the check-run calls' flaw queue has (issue #253).
+    pr_read_flaws: std::cell::RefCell<std::collections::VecDeque<GhError>>,
+    /// The queued `pr_reviews` read flaws (issue #204): each review-history
+    /// read consumes one queued error and fails with it; an exhausted
+    /// queue lets the call through. The failed lookup the reconciliation
+    /// tests inject (a 404, a rate limit).
+    review_flaws: std::cell::RefCell<std::collections::VecDeque<GhError>>,
+    /// The queued `set_status` flaws (issue #237): each `set_status`
+    /// call on `repo` consumes one queued error and fails with it
+    /// before recording anything; `None` = success. The permissions
+    /// failure a fork's or install-token's status write hits — the
+    /// executor's park path.
+    set_status_flaws:
+        std::cell::RefCell<std::collections::BTreeMap<String, std::collections::VecDeque<GhError>>>,
+    /// The branch-protection required status checks per `(repo, branch)`
+    /// (issue #237), as `gh api
+    /// repos/<repo>/branches/<branch>/protection/required_status_checks`
+    /// lists the contexts. Unconfigured means no protection: the read
+    /// fails with gh's 404, the warning case.
+    required_checks: std::collections::BTreeMap<(String, String), Vec<String>>,
     failing_repo: Option<String>,
+    /// The token's introspection answer (issue #246): the canned `gh
+    /// api /installation` JSON (`Some(Ok(..))`), or the canned
+    /// failure (`Some(Err(stderr))`). Unconfigured, the call fails
+    /// closed — the gate's `unverified` verdict — never an allow.
+    token_answer: Option<Result<Value, String>>,
     /// Total calls, `Cell` because the trait reads through `&self`.
     calls: std::cell::Cell<u64>,
 }
@@ -722,11 +1108,50 @@ impl FakeGitHub {
     }
 
     /// Configure the pull request of one branch.
-    pub fn with_pr(mut self, repo: &str, branch: &str, pr: PullRequest) -> Self {
+    pub fn with_pr(self, repo: &str, branch: &str, pr: PullRequest) -> Self {
         self.prs
+            .borrow_mut()
             .entry((repo.into(), branch.into()))
             .or_default()
-            .push(pr);
+            .push(pr.clone());
+        // The by-number read sees the same truth (issue #182).
+        self.prs_by_number
+            .borrow_mut()
+            .insert((repo.into(), pr.number), pr);
+        self
+    }
+
+    /// Queue one per-PR read flaw (issue #182): the next `pr()` read
+    /// consumes it and fails with it — the reconciliation tests inject
+    /// the rate-limit and the unreachable reads precisely.
+    pub fn with_pr_read_flaw(self, flaw: GhError) -> Self {
+        self.pr_read_flaws.borrow_mut().push_back(flaw);
+        self
+    }
+
+    /// Queue the edit answers for one `(repo, pr)` pair (issue #172):
+    /// each `edit_pull_request` attempt on that pair consumes one —
+    /// the bounded retry's flaky rate-limits (`Some(Err(..))` each) or
+    /// a configured success (`None`). An exhausted or absent queue
+    /// lets the edit through; only the edits that land are recorded in
+    /// [`FakeGitHub::pr_edits`] and rewritten into the stored bodies.
+    pub fn with_pr_edit_failures(
+        self,
+        repo: &str,
+        pr: u64,
+        failures: Vec<Option<GhError>>,
+    ) -> Self {
+        self.pr_edit_flaws
+            .borrow_mut()
+            .insert((repo.into(), pr), failures.into());
+        self
+    }
+
+    /// Queue one review-history read flaw (issue #204): the next
+    /// `pr_reviews` read consumes it and fails with it — the failed
+    /// lookup the fold routes to `unknown`, never to approval or a block.
+    pub fn with_review_flaw(self, flaw: GhError) -> Self {
+        self.review_flaws.borrow_mut().push_back(flaw);
         self
     }
 
@@ -762,6 +1187,13 @@ impl FakeGitHub {
         self
     }
 
+    /// Configure the repo's open-pull-request list, newest first, as gh
+    /// `pr list --state open` answers (issue #196).
+    pub fn with_open_prs(mut self, repo: &str, prs: Vec<OpenPr>) -> Self {
+        self.open_prs.insert(repo.into(), prs);
+        self
+    }
+
     /// Configure the diff of one pull request (issue #29).
     pub fn with_diff(mut self, repo: &str, pr: u64, diff: &str) -> Self {
         self.diffs.insert((repo.into(), pr), diff.into());
@@ -784,6 +1216,19 @@ impl FakeGitHub {
         self
     }
 
+    /// Configure the review submissions of one pull request (issue
+    /// #204), in the order the fetch answers (ascending submission
+    /// order — the history's own shape the fold reads).
+    pub fn with_reviews(
+        mut self,
+        repo: &str,
+        pr: u64,
+        reviews: Vec<spiral_core::review_history::ReviewSubmission>,
+    ) -> Self {
+        self.reviews.insert((repo.into(), pr), reviews);
+        self
+    }
+
     /// Configure the runs of one workflow (issue #34), in the order gh
     /// lists them (newest first).
     pub fn with_workflows(mut self, repo: &str, workflow: &str, runs: Vec<Run>) -> Self {
@@ -798,11 +1243,98 @@ impl FakeGitHub {
         self
     }
 
+    /// Configure the check runs of one commit (issue #253), as `gh api
+    /// repos/<repo>/commits/<sha>/check-runs` answers them — the
+    /// pre-existing state a publisher's recovery read finds.
+    pub fn with_check_runs(self, repo: &str, sha: &str, runs: Vec<CheckRun>) -> Self {
+        self.check_runs
+            .borrow_mut()
+            .insert((repo.into(), sha.into()), runs);
+        self
+    }
+
+    /// Queue check-run failures (issue #253): each check-run call —
+    /// list, create or update, in call order — consumes one and fails
+    /// with it, before doing anything else. An exhausted queue lets
+    /// every later call through, so the bounded-retry tests script
+    /// exactly as many failures as the bound allows.
+    pub fn with_check_run_failures(self, flaws: Vec<GhError>) -> Self {
+        self.check_run_flaws.borrow_mut().extend(flaws);
+        self
+    }
+
+    /// Every check-run call recorded so far, lists and writes together
+    /// in call order (issue #253).
+    pub fn check_run_calls(&self) -> Vec<CheckRunCall> {
+        self.check_run_calls.borrow().clone()
+    }
+
+    /// The check runs the fake holds for `(repo, sha)` right now —
+    /// configured ones plus everything its check-run calls made
+    /// (issue #253), newest last.
+    pub fn check_runs_of(&self, repo: &str, sha: &str) -> Vec<CheckRun> {
+        self.check_runs
+            .borrow()
+            .get(&(repo.to_string(), sha.to_string()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Take one queued check-run failure, if any (issue #253): the
+    /// scripted flaw a call fails with before it does anything else.
+    fn check_run_flaw(&self) -> Result<(), GhError> {
+        match self.check_run_flaws.borrow_mut().pop_front() {
+            Some(flaw) => Err(flaw),
+            None => Ok(()),
+        }
+    }
+
     /// Make every call on `repo` fail — the per-item error isolation of one
     /// repo never stops the ingest pass (issue #16), and a failing
     /// `set_status` is the executor's failure path (issue #26).
     pub fn with_failing_repo(mut self, repo: &str) -> Self {
         self.failing_repo = Some(repo.into());
+        self
+    }
+
+    /// Queue the failure responses of `set_status` per `repo`
+    /// (issue #237): the fake answers each call with the queue's next
+    /// error, then records freely once the queue is exhausted — the
+    /// refused status write (an HTTP 403/404, the permissions class).
+    pub fn with_set_status_failures(self, repo: &str, flaws: Vec<GhError>) -> Self {
+        self.set_status_flaws
+            .borrow_mut()
+            .entry(repo.into())
+            .or_default()
+            .extend(flaws);
+        self
+    }
+
+    /// Configure the branch-protection required status checks of one
+    /// branch (issue #237), as the protection read answers the
+    /// contexts' names.
+    pub fn with_required_checks(mut self, repo: &str, branch: &str, contexts: Vec<String>) -> Self {
+        self.required_checks
+            .insert((repo.into(), branch.into()), contexts);
+        self
+    }
+
+    /// Configure the token's introspection answer (issue #246): the
+    /// canned JSON the fake's `gh api /installation` read answers —
+    /// the installation object's `permissions` map (or the bare map).
+    /// The gate parses it at the call, so a malformed shape is the
+    /// gate's `unverified` verdict at run time, not a build error.
+    pub fn with_token_permissions(mut self, answer: Value) -> Self {
+        self.token_answer = Some(Ok(answer));
+        self
+    }
+
+    /// Configure the token's introspection failure (issue #246): the
+    /// canned stderr the fake's read fails with — a non-App token, no
+    /// network, the endpoint unreachable. The gate's `unverified`
+    /// verdict names it.
+    pub fn with_token_permissions_error(mut self, stderr: &str) -> Self {
+        self.token_answer = Some(Err(stderr.into()));
         self
     }
 
@@ -844,6 +1376,21 @@ impl FakeGitHub {
         self.pr_creates.borrow().clone()
     }
 
+    /// The pull-request edit calls so far, in call order (issue #172):
+    /// every body write the linkage gate asked for — the appended and
+    /// the corrected references alike. Failed attempts never record
+    /// (the write the retry never got through is `pr_edit_flaws`' story,
+    /// told by the park span it leaves).
+    pub fn pr_edits(&self) -> Vec<PrEditCall> {
+        self.pr_edits.borrow().clone()
+    }
+
+    /// The merge calls so far, in call order (issue #229): every
+    /// standing-merge authorization effect the runner asked for.
+    pub fn merges(&self) -> Vec<MergeCall> {
+        self.merges.borrow().clone()
+    }
+
     /// How many GitHub calls were made in total.
     pub fn calls(&self) -> u64 {
         self.calls.get()
@@ -873,14 +1420,33 @@ impl FakeGitHub {
 
     /// Configure the issue's comment bodies `issue_comments` answers
     /// with (issue #41) — the agent's landed reporter comments a test
-    /// wants the runner's `· summary` scan to find.
+    /// wants the runner's `· summary` scan to find. Each preset body
+    /// also registers with an id the gate's dedup read addresses.
     pub fn with_comments(self, repo: &str, number: u64, bodies: Vec<String>) -> Self {
         let key = (repo.to_string(), number);
         self.texts
             .borrow_mut()
             .entry(key)
             .or_default()
-            .extend(bodies);
+            .extend(bodies.clone());
+        {
+            let mut posted = self.comment_bodies.borrow_mut();
+            for body in bodies {
+                let id = FAKE_COMMENT_ID_BASE + self.next_comment.get();
+                self.next_comment.set(self.next_comment.get() + 1);
+                posted.insert(id, (repo.into(), number, body));
+            }
+        }
+        self
+    }
+
+    /// Configure the labels one issue carries right now (issue #235):
+    /// the merge-gate re-run's stale-label cleanup reads them; the
+    /// `add_label`/`remove_label` calls keep the state fresh.
+    pub fn with_issue_labels(self, repo: &str, number: u64, labels: Vec<String>) -> Self {
+        self.label_state
+            .borrow_mut()
+            .insert((repo.into(), number), labels);
         self
     }
 
@@ -937,12 +1503,43 @@ impl GitHub for FakeGitHub {
         self.fail(repo)?;
         Ok(self
             .prs
+            .borrow()
             .get(&(repo.to_string(), branch.to_string()))
             .and_then(|prs| {
                 prs.iter()
                     .max_by(|a, b| ordered_ts(&a.created_at).cmp(&ordered_ts(&b.created_at)))
                     .cloned()
             }))
+    }
+
+    fn pr(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, GhError> {
+        self.fail(repo)?;
+        // A queued flaw consumes one read (the same shape the check-run
+        // calls' flaw queue has, issue #253): the reconciliation's
+        // rate-limit and unreachable tests inject the read's failure
+        // precisely. An exhausted queue lets the call through.
+        if let Some(flaw) = self.pr_read_flaws.borrow_mut().pop_front() {
+            return Err(flaw);
+        }
+        if let Some(found) = self
+            .prs_by_number
+            .borrow()
+            .get(&(repo.to_string(), number))
+            .cloned()
+        {
+            return Ok(Some(found));
+        }
+        // The branch-keyed storage (`pr_for_branch`'s `prs`): a test may
+        // have configured the pull request there; one scan by number,
+        // and a miss stays the no-answer answer (`None`).
+        Ok(self
+            .prs
+            .borrow()
+            .iter()
+            .filter(|((key_repo, _), _)| key_repo == repo)
+            .flat_map(|(_, prs)| prs.iter())
+            .find(|candidate| candidate.number == number)
+            .cloned())
     }
 
     fn checks(&self, repo: &str, pr: u64) -> Result<Vec<Check>, GhError> {
@@ -1005,6 +1602,18 @@ impl GitHub for FakeGitHub {
         Ok(filter_after(prs, since_ts, |pr| pr.merged_at.clone()))
     }
 
+    fn open_pull_requests(&self, repo: &str, limit: usize) -> Result<Vec<OpenPr>, GhError> {
+        self.fail(repo)?;
+        Ok(self
+            .open_prs
+            .get(repo)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .take(limit)
+            .collect())
+    }
+
     fn pr_diff(&self, repo: &str, pr: u64) -> Result<String, GhError> {
         self.fail(repo)?;
         Ok(self
@@ -1027,6 +1636,22 @@ impl GitHub for FakeGitHub {
         self.fail(repo)?;
         Ok(self
             .files
+            .get(&(repo.to_string(), pr))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn pr_reviews(
+        &self,
+        repo: &str,
+        pr: u64,
+    ) -> Result<Vec<spiral_core::review_history::ReviewSubmission>, GhError> {
+        if let Some(flaw) = self.review_flaws.borrow_mut().pop_front() {
+            return Err(flaw);
+        }
+        self.fail(repo)?;
+        Ok(self
+            .reviews
             .get(&(repo.to_string(), pr))
             .cloned()
             .unwrap_or_default())
@@ -1062,6 +1687,14 @@ impl GitHub for FakeGitHub {
             .entry(key)
             .or_default()
             .push(body.into());
+        // The gate's dedup read (issue #235): every posted comment gets
+        // a stable id the `comment_id_for` scan and the `edit_comment`
+        // update address.
+        let id = FAKE_COMMENT_ID_BASE + self.next_comment.get();
+        self.next_comment.set(self.next_comment.get() + 1);
+        self.comment_bodies
+            .borrow_mut()
+            .insert(id, (repo.into(), number, body.into()));
         Ok(())
     }
 
@@ -1073,6 +1706,11 @@ impl GitHub for FakeGitHub {
             label: label.into(),
             added: true,
         });
+        let mut state = self.label_state.borrow_mut();
+        let labels = state.entry((repo.into(), number)).or_default();
+        if !labels.iter().any(|known| known == label) {
+            labels.push(label.into());
+        }
         Ok(())
     }
 
@@ -1084,6 +1722,13 @@ impl GitHub for FakeGitHub {
             label: label.into(),
             added: false,
         });
+        if let Some(labels) = self
+            .label_state
+            .borrow_mut()
+            .get_mut(&(repo.into(), number))
+        {
+            labels.retain(|known| known != label);
+        }
         Ok(())
     }
 
@@ -1115,6 +1760,78 @@ impl GitHub for FakeGitHub {
         Ok(self.texts.borrow().get(&key).cloned().unwrap_or_default())
     }
 
+    fn issue_labels(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError> {
+        self.fail(repo)?;
+        Ok(self
+            .label_state
+            .borrow()
+            .get(&(repo.to_string(), number))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn comment_id_for(
+        &self,
+        repo: &str,
+        number: u64,
+        needle: &str,
+    ) -> Result<Option<u64>, GhError> {
+        self.fail(repo)?;
+        for (id, (comment_repo, comment_issue, body)) in self.comment_bodies.borrow().iter() {
+            if comment_repo == repo && *comment_issue == number && body.contains(needle) {
+                return Ok(Some(*id));
+            }
+        }
+        Ok(None)
+    }
+
+    fn edit_comment(&self, repo: &str, comment_id: u64, body: &str) -> Result<(), GhError> {
+        self.fail(repo)?;
+        let (old, key) = {
+            let mut bodies = self.comment_bodies.borrow_mut();
+            let Some(entry) = bodies.get_mut(&comment_id) else {
+                return Err(GhError::Failed {
+                    stderr: format!("PATCH repos/…/issues/comments/{comment_id}: no such comment"),
+                });
+            };
+            if entry.0 != repo {
+                return Err(GhError::Failed {
+                    stderr: format!(
+                        "PATCH repos/…/issues/comments/{comment_id}: belongs to {}",
+                        entry.0
+                    ),
+                });
+            }
+            let old = std::mem::replace(&mut entry.2, body.to_string());
+            (old, (entry.0.clone(), entry.1))
+        };
+        // The texts map mirrors the comments API read: the edited body
+        // replaces the old one there, so `issue_comments` sees the edit.
+        if let Some(list) = self.texts.borrow_mut().get_mut(&key) {
+            if let Some(slot) = list.iter_mut().find(|text| **text == old) {
+                *slot = body.into();
+            }
+        }
+        Ok(())
+    }
+
+    fn token_permissions(&self) -> Result<TokenPermissions, GhError> {
+        match &self.token_answer {
+            Some(Ok(answer)) => TokenPermissions::parse(answer).map_err(GhError::Json),
+            // The configured failure, and the unconfigured fake (the
+            // gate's fail-closed default): the verdict is `unverified`,
+            // the reason names the canned stderr.
+            Some(Err(stderr)) => Err(GhError::Failed {
+                stderr: stderr.clone(),
+            }),
+            None => Err(GhError::Failed {
+                stderr: "no token introspection answer configured (issue #246: the \
+                         merge-scope gate fails closed)"
+                    .into(),
+            }),
+        }
+    }
+
     fn set_status(
         &self,
         repo: &str,
@@ -1124,6 +1841,16 @@ impl GitHub for FakeGitHub {
         description: &str,
     ) -> Result<(), GhError> {
         self.fail(repo)?;
+        // The queued flaw, before anything is recorded (issue #237): a
+        // refused write leaves no status behind.
+        if let Some(error) = self
+            .set_status_flaws
+            .borrow_mut()
+            .get_mut(repo)
+            .and_then(|flaws| flaws.pop_front())
+        {
+            return Err(error);
+        }
         self.statuses.borrow_mut().push(StatusCall {
             repo: repo.into(),
             sha: sha.into(),
@@ -1132,6 +1859,22 @@ impl GitHub for FakeGitHub {
             description: description.into(),
         });
         Ok(())
+    }
+
+    /// The branch protection of `(repo, branch)` (issue #237): the
+    /// configured contexts; unconfigured is GitHub's 404 — no
+    /// protection configured for the read to answer.
+    fn required_status_checks(&self, repo: &str, branch: &str) -> Result<Vec<String>, GhError> {
+        self.fail(repo)?;
+        match self
+            .required_checks
+            .get(&(repo.to_string(), branch.to_string()))
+        {
+            Some(contexts) => Ok(contexts.clone()),
+            None => Err(GhError::Failed {
+                stderr: "gh: Not Found (HTTP 404)".into(),
+            }),
+        }
     }
 
     /// The repo's configured hooks plus the ones this fake created
@@ -1210,6 +1953,114 @@ impl GitHub for FakeGitHub {
             url: String::new(),
         });
         Ok(())
+    }
+
+    /// The live check runs of the commit (issue #253): the configured
+    /// ones plus every run a fake create made, in id order, as the
+    /// checks API lists them.
+    fn check_runs(&self, repo: &str, sha: &str) -> Result<Vec<CheckRun>, GhError> {
+        self.fail(repo)?;
+        self.check_run_flaw()?;
+        self.check_run_calls.borrow_mut().push(CheckRunCall {
+            call: "list".into(),
+            repo: repo.into(),
+            sha: sha.into(),
+            name: String::new(),
+            external_id: String::new(),
+            result: String::new(),
+            id: 0,
+        });
+        let mut runs: Vec<CheckRun> = self
+            .check_runs
+            .borrow()
+            .get(&(repo.to_string(), sha.to_string()))
+            .cloned()
+            .unwrap_or_default();
+        runs.sort_by_key(|run| run.id);
+        Ok(runs)
+    }
+
+    /// Create the check run (issue #253): the run goes into the
+    /// commit's list with a fresh id (`8000 + n`) and every call is
+    /// recorded exactly as the request carried it.
+    fn create_check_run(
+        &self,
+        repo: &str,
+        sha: &str,
+        name: &str,
+        external_id: &str,
+        _output: (&str, &str),
+        conclusion: Option<&str>,
+    ) -> Result<CheckRun, GhError> {
+        self.fail(repo)?;
+        self.check_run_flaw()?;
+        let id = 8000 + self.next_check_run.get();
+        self.next_check_run.set(self.next_check_run.get() + 1);
+        let run = CheckRun {
+            id,
+            name: name.into(),
+            external_id: Some(external_id.into()),
+            status: if conclusion.is_some() {
+                "completed".into()
+            } else {
+                "in_progress".into()
+            },
+            conclusion: conclusion.map(str::to_string),
+            head_sha: sha.into(),
+        };
+        self.check_run_calls.borrow_mut().push(CheckRunCall {
+            call: "create".into(),
+            repo: repo.into(),
+            sha: sha.into(),
+            name: name.into(),
+            external_id: external_id.into(),
+            result: run.conclusion.clone().unwrap_or_else(|| run.status.clone()),
+            id,
+        });
+        self.check_runs
+            .borrow_mut()
+            .entry((repo.to_string(), sha.to_string()))
+            .or_default()
+            .push(run.clone());
+        Ok(run)
+    }
+
+    /// Update the check run (issue #253): the run's state and conclusion
+    /// take the request's shape and the call is recorded. An id the fake
+    /// does not hold is gh's own error shape, not a silent no-op.
+    fn update_check_run(
+        &self,
+        repo: &str,
+        id: u64,
+        _title: &str,
+        _summary: &str,
+        conclusion: Option<&str>,
+    ) -> Result<CheckRun, GhError> {
+        self.fail(repo)?;
+        self.check_run_flaw()?;
+        self.check_run_calls.borrow_mut().push(CheckRunCall {
+            call: "update".into(),
+            repo: repo.into(),
+            sha: String::new(),
+            name: String::new(),
+            external_id: String::new(),
+            result: conclusion.unwrap_or("in_progress").to_string(),
+            id,
+        });
+        for runs in self.check_runs.borrow_mut().values_mut() {
+            if let Some(run) = runs.iter_mut().find(|run| run.id == id) {
+                run.status = if conclusion.is_some() {
+                    "completed".into()
+                } else {
+                    "in_progress".into()
+                };
+                run.conclusion = conclusion.map(str::to_string);
+                return Ok(run.clone());
+            }
+        }
+        Err(GhError::Json(format!(
+            "the fake holds no check run {id} to update"
+        )))
     }
 
     fn workflow_runs(
@@ -1334,6 +2185,86 @@ impl GitHub for FakeGitHub {
         });
         Ok(answer)
     }
+
+    /// Set one pull request's body (issue #172): the queued flaw for
+    /// `(repo, pr)` answers first — the flaky write the bounded retry
+    /// fights through — then the fake records the call and rewrites the
+    /// stored bodies (by branch and by number), so the next read sees
+    /// the edit the way the real GitHub would.
+    fn edit_pull_request(&self, repo: &str, pr: u64, body: &str) -> Result<(), GhError> {
+        self.fail(repo)?;
+        let next_flaw = self
+            .pr_edit_flaws
+            .borrow_mut()
+            .get_mut(&(repo.to_string(), pr))
+            .and_then(|flaws| flaws.pop_front());
+        if let Some(Some(fail)) = next_flaw {
+            return Err(fail);
+        }
+        for branch_prs in self.prs.borrow_mut().values_mut() {
+            for stored in branch_prs.iter_mut().filter(|stored| stored.number == pr) {
+                stored.body = Some(body.into());
+            }
+        }
+        if let Some(stored) = self
+            .prs_by_number
+            .borrow_mut()
+            .get_mut(&(repo.to_string(), pr))
+        {
+            stored.body = Some(body.into());
+        }
+        self.pr_edits.borrow_mut().push(PrEditCall {
+            repo: repo.into(),
+            pr,
+            body: body.into(),
+        });
+        Ok(())
+    }
+
+    /// Merge the pull request (issue #229): the pinned-commit guard
+    /// first — the configured pull request's head and state answer for
+    /// the adapter's fresh read, a moved head or a non-open pull
+    /// request refuses — then the call records and the fake's PR
+    /// answers `merged` with the next ingest's `merged_at` unset (the
+    /// caller stamps it when the merge record needs one).
+    fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError> {
+        self.fail(repo)?;
+        // The fake's fresh read: the configured truth answers for the
+        // `pr view` the adapter issues (issue #182's by-number read).
+        // An unconfigured pull request has no head to compare, so the
+        // merge refuses (fail closed).
+        let Some(PullRequest {
+            state, head_sha, ..
+        }) = self
+            .prs_by_number
+            .borrow()
+            .get(&(repo.to_string(), pr))
+            .cloned()
+        else {
+            return Err(GhError::Failed {
+                stderr: format!("pr merge: pr view {pr}: no such pull request"),
+            });
+        };
+        if state != "open" {
+            return Err(GhError::Failed {
+                stderr: format!("pr merge: pull request {pr} is {state}, not open"),
+            });
+        }
+        if head_sha != expected_sha {
+            return Err(GhError::Failed {
+                stderr: format!(
+                    "pr merge: the head moved after the review ({expected_sha} was pinned, \
+                     {head_sha} is live) — the standing merge authorization refuses"
+                ),
+            });
+        }
+        self.merges.borrow_mut().push(MergeCall {
+            repo: repo.into(),
+            pr,
+            sha: expected_sha.into(),
+        });
+        Ok(())
+    }
 }
 
 /// Chronological key of an RFC 3339 UTC timestamp (spiral-core `ts_key`),
@@ -1424,9 +2355,9 @@ impl GhCli {
         let finished = wait_for(
             self.timeout,
             &mut || child.try_wait().map(|status| status.is_some()),
-            // The shipped path sleeps for real; tests inject their own step
-            // function into the same loop.
-            &mut |step| thread::sleep(step),
+            // The shipped path drives the wall clock; tests inject a
+            // virtual clock into the same loop (issue #156).
+            &mut WallClock::new(),
         )
         .map_err(|e| GhError::Spawn(e.to_string()))?;
         if !finished {
@@ -1494,6 +2425,29 @@ impl GitHub for GhCli {
         // wins whichever order gh listed in.
         prs.sort_by_key(|pr| std::cmp::Reverse(ordered_ts(&pr.created_at)));
         Ok(prs.into_iter().next())
+    }
+
+    /// One pull request by number (issue #182): the reconciliation pass's
+    /// per-row read. `gh pr view` answers one row's truth; a missing or
+    /// removed pull request is gh's non-zero exit — the failure's
+    /// `stderr` is what the pass classifies (never interpreted as a
+    /// closure), `Ok(None)` never happens here.
+    fn pr(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, GhError> {
+        let args = vec![
+            "pr".to_string(),
+            "view".to_string(),
+            number.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--json".into(),
+            "number,title,body,headRefOid,state,createdAt,mergedAt".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        // One view answers ONE object; the list parser's array shape is
+        // a different command. A single row parsed from the object, an
+        // error class on anything else — never a misread. The body rides
+        // the read (issue #248): the visual-evidence gate's description.
+        Ok(parse_pr_view(&value))
     }
 
     fn checks(&self, repo: &str, pr: u64) -> Result<Vec<Check>, GhError> {
@@ -1596,6 +2550,26 @@ impl GitHub for GhCli {
         Ok(filter_after(prs, since_ts, |pr| pr.merged_at.clone()))
     }
 
+    /// The repo's open pull requests (issue #196), at most `limit`, as
+    /// gh answers (newest first) — the import's candidates, each with
+    /// its head facts (`headRefName`, `headRefOid`, `author`).
+    fn open_pull_requests(&self, repo: &str, limit: usize) -> Result<Vec<OpenPr>, GhError> {
+        let args = vec![
+            "pr".to_string(),
+            "list".to_string(),
+            "-R".into(),
+            repo.into(),
+            "--state".into(),
+            "open".into(),
+            "--limit".into(),
+            limit.to_string(),
+            "--json".into(),
+            "number,title,headRefName,headRefOid,author".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        parse_open_pr_list(&value)
+    }
+
     fn releases(&self, repo: &str, limit: usize) -> Result<Vec<Release>, GhError> {
         let args = vec![
             "release".to_string(),
@@ -1656,6 +2630,36 @@ impl GitHub for GhCli {
             format!("description={description}"),
         ];
         self.gh_run(&args)
+    }
+
+    /// The branch protection's required checks (issue #237):
+    /// `gh api repos/<repo>/branches/<branch>/protection/required_status_checks`
+    /// — `{"contexts": [...]}` shape. GitHub removed the endpoint for
+    /// repos without branch protection (gh's 404) and answers
+    /// `contexts` as strings; a legacy object entry is read by its
+    /// `context` key and anything else is skipped. The unreadable read
+    /// is the caller's warning case, not a pass error.
+    fn required_status_checks(&self, repo: &str, branch: &str) -> Result<Vec<String>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/branches/{branch}/protection/required_status_checks"),
+        ];
+        let value = self.gh_json(&args)?;
+        let contexts = value
+            .get("contexts")
+            .and_then(Value::as_array)
+            .ok_or_else(|| GhError::Json("required status checks answered no contexts".into()))?;
+        Ok(contexts
+            .iter()
+            .filter_map(|entry| match entry {
+                Value::String(name) => Some(name.clone()),
+                Value::Object(object) => object
+                    .get("context")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                _ => None,
+            })
+            .collect())
     }
 
     /// The repo's hooks (issue #108): `gh api repos/<repo>/hooks` — a
@@ -1733,6 +2737,110 @@ impl GitHub for GhCli {
         self.gh_run(&args)
     }
 
+    /// The check runs of the commit (issue #253): `gh api
+    /// repos/<repo>/commits/<sha>/check-runs?per_page=100` — the runs
+    /// array's rows parse into [`CheckRun`]s (id, name, external id,
+    /// status, conclusion, head sha). The head-sha read answers the
+    /// exact commit, never the branch's current head.
+    fn check_runs(&self, repo: &str, sha: &str) -> Result<Vec<CheckRun>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/commits/{sha}/check-runs?per_page=100"),
+        ];
+        let value = self.gh_json(&args)?;
+        let entries = value
+            .get("check_runs")
+            .and_then(Value::as_array)
+            .ok_or_else(|| GhError::Json("check-run list carries no check_runs".into()))?;
+        entries.iter().map(parse_check_run).collect()
+    }
+
+    /// Create one check run (issue #253): `gh api
+    /// repos/<repo>/check-runs` with the head sha, the name, the
+    /// stable external id and the output title/summary as form fields
+    /// — a set `conclusion` completes the run, none leaves it
+    /// `in_progress`. The answer (the created run) gives the id the
+    /// recovery matches on.
+    fn create_check_run(
+        &self,
+        repo: &str,
+        sha: &str,
+        name: &str,
+        external_id: &str,
+        output: (&str, &str),
+        conclusion: Option<&str>,
+    ) -> Result<CheckRun, GhError> {
+        let (title, summary) = output;
+        let mut args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/check-runs"),
+            "-F".into(),
+            format!("head_sha={sha}"),
+            "-f".into(),
+            format!("name={name}"),
+            "-f".into(),
+            format!("external_id={external_id}"),
+            "-f".into(),
+            format!(
+                "status={}",
+                if conclusion.is_some() {
+                    "completed"
+                } else {
+                    "in_progress"
+                }
+            ),
+            "-f".into(),
+            format!("output[title]={title}"),
+            "-f".into(),
+            format!("output[summary]={summary}"),
+        ];
+        if let Some(conclusion) = conclusion {
+            args.push("-f".into());
+            args.push(format!("conclusion={conclusion}"));
+        }
+        let value = self.gh_json(&args)?;
+        parse_check_run(&value)
+    }
+
+    /// Update one check run (issue #253): `gh api -X PATCH
+    /// repos/<repo>/check-runs/<id>` with the output title/summary —
+    /// a set `conclusion` completes the run, none refreshes the
+    /// in-progress state. The answer (the updated run) goes back.
+    fn update_check_run(
+        &self,
+        repo: &str,
+        id: u64,
+        title: &str,
+        summary: &str,
+        conclusion: Option<&str>,
+    ) -> Result<CheckRun, GhError> {
+        let mut args = vec![
+            "api".to_string(),
+            "-X".into(),
+            "PATCH".into(),
+            format!("repos/{repo}/check-runs/{id}"),
+            "-f".into(),
+            format!("output[title]={title}"),
+            "-f".into(),
+            format!("output[summary]={summary}"),
+        ];
+        args.push("-f".into());
+        args.push(format!(
+            "status={}",
+            if conclusion.is_some() {
+                "completed"
+            } else {
+                "in_progress"
+            }
+        ));
+        if let Some(conclusion) = conclusion {
+            args.push("-f".into());
+            args.push(format!("conclusion={conclusion}"));
+        }
+        let value = self.gh_json(&args)?;
+        parse_check_run(&value)
+    }
+
     /// The pull request diff (issue #29): `gh pr diff <pr>` — plain text
     /// on stdout, read straight through.
     fn pr_diff(&self, repo: &str, pr: u64) -> Result<String, GhError> {
@@ -1785,6 +2893,24 @@ impl GitHub for GhCli {
         ];
         let value = self.gh_json(&args)?;
         parse_pr_files(&value)
+    }
+
+    /// The review submissions of one pull request (issue #204): the
+    /// reviews REST endpoint, paged whole (`--paginate --slurp`) so the
+    /// answer is the complete history in ascending submission order.
+    fn pr_reviews(
+        &self,
+        repo: &str,
+        pr: u64,
+    ) -> Result<Vec<spiral_core::review_history::ReviewSubmission>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/pulls/{pr}/reviews?per_page=100"),
+            "--paginate".into(),
+            "--slurp".into(),
+        ];
+        let value = self.gh_json(&args)?;
+        Ok(parse_pr_reviews(&value))
     }
 
     /// Publish one release (issue #33): `gh release create <tag>
@@ -1904,6 +3030,88 @@ impl GitHub for GhCli {
             .filter_map(|entry| entry.get("body").and_then(Value::as_str))
             .map(str::to_string)
             .collect())
+    }
+
+    /// The issue's labels (issue #235): `gh api
+    /// repos/<repo>/issues/<number>/labels?per_page=50` — the read the
+    /// gate's stale-label cleanup takes before it drops the prefix's
+    /// stale members.
+    fn issue_labels(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/issues/{number}/labels?per_page=50"),
+        ];
+        let value = self.gh_json(&args)?;
+        let Some(list) = value.as_array() else {
+            return Err(GhError::Json("issue labels: not a list".into()));
+        };
+        Ok(list
+            .iter()
+            .filter_map(|entry| entry.get("name").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// The id of the issue's first comment carrying the needle (issue
+    /// #235): the same comments read the bodies scan, but the `id` is
+    /// kept — the handle the gate's edit-addressed dedup needs.
+    fn comment_id_for(
+        &self,
+        repo: &str,
+        number: u64,
+        needle: &str,
+    ) -> Result<Option<u64>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/issues/{number}/comments?per_page=50"),
+        ];
+        let value = self.gh_json(&args)?;
+        let Some(list) = value.as_array() else {
+            return Err(GhError::Json("issue comments: not a list".into()));
+        };
+        for entry in list {
+            let body = entry
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if body.contains(needle) {
+                // The comments API answers an integer id; anything else
+                // is an unreadable answer, not a missing needle.
+                let id = entry
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| GhError::Json("issue comments: comment id missing".into()))?;
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Edit one comment's body (issue #235): `gh api -X PATCH
+    /// repos/<repo>/issues/comments/<id> -F body=<body>` — the dedup
+    /// contract's update in place.
+    fn edit_comment(&self, repo: &str, comment_id: u64, body: &str) -> Result<(), GhError> {
+        let args = vec![
+            "api".to_string(),
+            "-X".to_string(),
+            "PATCH".to_string(),
+            format!("repos/{repo}/issues/comments/{comment_id}"),
+            "-F".to_string(),
+            format!("body={body}"),
+        ];
+        self.gh_run(&args)
+    }
+
+    /// The token's effective permissions (issue #246): `gh api
+    /// /installation` — the installation endpoint's answer for the
+    /// GitHub App the daemon authenticates as (`{"permissions":
+    /// {…}}`), parsed by the core. A non-App token's 404/403 lands
+    /// here as `GhError::Failed` — the gate's `unverified` verdict,
+    /// never an allow.
+    fn token_permissions(&self) -> Result<TokenPermissions, GhError> {
+        let args = vec!["api".to_string(), "/installation".to_string()];
+        let value = self.gh_json(&args)?;
+        TokenPermissions::parse(&value).map_err(GhError::Json)
     }
 
     /// The deploy runs (issue #34): `gh run list --workflow <workflow>
@@ -2042,27 +3250,97 @@ impl GitHub for GhCli {
             merged_at: None,
         })
     }
+
+    /// Set one pull request's body (issue #172): `gh pr edit <pr>
+    /// --body <body> -R <repo>` — the linkage gate's write, one call,
+    /// the outcome the bounded retry reads. No read back: the next
+    /// pass's `pr view` carries the new body the same way the real
+    /// GitHub would.
+    fn edit_pull_request(&self, repo: &str, pr: u64, body: &str) -> Result<(), GhError> {
+        let args = vec![
+            "pr".to_string(),
+            "edit".to_string(),
+            pr.to_string(),
+            "--body".to_string(),
+            body.to_string(),
+            "-R".to_string(),
+            repo.to_string(),
+        ];
+        self.gh_run(&args)
+    }
+
+    /// Merge the pull request (issue #229): the standing merge
+    /// authorization's squash merge, under the pinned-commit guard. The
+    /// adapter re-reads the pull request's live head and state first —
+    /// `gh pr view <n> -R <repo> --json headRefOid,state` — and refuses
+    /// the merge when the head moved after the review or the request is
+    /// no longer open: the validation step that rejects an auto-merge
+    /// whose commit changed. Only then does `gh pr merge --squash` run.
+    fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError> {
+        let view_args = vec![
+            "pr".to_string(),
+            "view".to_string(),
+            pr.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--json".into(),
+            "headRefOid,state".into(),
+        ];
+        let value = self.gh_json(&view_args)?;
+        let state = value
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if state != "open" {
+            return Err(GhError::Failed {
+                stderr: format!("pr merge: pull request {pr} is {state:?}, not open"),
+            });
+        }
+        let head = value
+            .get("headRefOid")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if head != expected_sha {
+            return Err(GhError::Failed {
+                stderr: format!(
+                    "pr merge: the head moved after the review ({expected_sha} was pinned, \
+                     {head} is live) — the standing merge authorization refuses"
+                ),
+            });
+        }
+        self.gh_run(&[
+            "pr".to_string(),
+            "merge".to_string(),
+            pr.to_string(),
+            "-R".into(),
+            repo.into(),
+            "--squash".into(),
+        ])
+    }
 }
 
-/// Poll `poll` until it returns `Ok(true)` or `timeout` of injected sleep
-/// has passed; `Ok(false)` means "timed out". `sleep` is injected so the
-/// enforcement loop is tested without spawning anything (issue #16: no
-/// test spawns a process).
+/// Poll `poll` until it returns `Ok(true)` or `timeout` of the clock
+/// has passed; `Ok(false)` means "timed out". The clock is injected
+/// (`spiral-test-timing::TestClock`, issue #156 — the generalization of
+/// issue #16's injected sleep): the shipped path drives a real
+/// [`WallClock`], the tests inject a [`VirtualClock`]-shaped step
+/// function into the same loop, so the enforcement is tested without
+/// spawning anything and without waiting on the wall clock (issue #16:
+/// no test spawns a process).
 pub(crate) fn wait_for(
     timeout: Duration,
     poll: &mut dyn FnMut() -> io::Result<bool>,
-    sleep: &mut dyn FnMut(Duration),
+    clock: &mut dyn TestClock,
 ) -> io::Result<bool> {
-    let mut waited = Duration::ZERO;
+    let start = clock.now();
     loop {
         if poll()? {
             return Ok(true);
         }
-        if waited >= timeout {
+        if clock.now() - start >= timeout {
             return Ok(false);
         }
-        sleep(POLL_INTERVAL);
-        waited += POLL_INTERVAL;
+        clock.sleep(POLL_INTERVAL);
     }
 }
 
@@ -2089,6 +3367,37 @@ fn nested_string(value: &Value, field: &str, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// gh's `pr view --json number,title,headRefOid,state,createdAt,mergedAt`:
+/// ONE object, the reconciliation pass's per-row read (issue #182).
+/// A value that is not that object answers `None` — the host carries no
+/// such row (a removed PR), never a misread state.
+fn parse_pr_view(value: &Value) -> Option<PullRequest> {
+    let number = value.get("number")?.as_u64()?;
+    Some(PullRequest {
+        number,
+        title: value
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        body: value
+            .get("body")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        head_sha: as_string(value.get("headRefOid"), "pr headRefOid").unwrap_or_default(),
+        state: value
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_lowercase(),
+        created_at: as_string(value.get("createdAt"), "pr createdAt").unwrap_or_default(),
+        merged_at: value
+            .get("mergedAt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
 /// gh's `pr list --json number,title,body,headRefOid,state,createdAt,mergedAt`.
 fn parse_pr_list(value: &Value) -> Result<Vec<PullRequest>, GhError> {
     let entries = value
@@ -2096,30 +3405,101 @@ fn parse_pr_list(value: &Value) -> Result<Vec<PullRequest>, GhError> {
         .ok_or_else(|| GhError::Json("pr list is not an array".into()))?;
     let mut prs = Vec::with_capacity(entries.len());
     for entry in entries {
-        prs.push(PullRequest {
-            number: entry
-                .get("number")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| GhError::Json("pr has no number".into()))?,
-            title: entry
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            body: entry
-                .get("body")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            head_sha: as_string(entry.get("headRefOid"), "pr headRefOid")?,
-            state: as_string(entry.get("state"), "pr state")?.to_lowercase(),
-            created_at: as_string(entry.get("createdAt"), "pr createdAt")?,
-            merged_at: entry
-                .get("mergedAt")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        });
+        prs.push(parse_pr_object(entry)?);
     }
     Ok(prs)
+}
+
+/// One pull request from one gh JSON entry (`number,title,body,
+/// headRefOid,state,createdAt,mergedAt`).
+fn parse_pr_object(entry: &Value) -> Result<PullRequest, GhError> {
+    Ok(PullRequest {
+        number: entry
+            .get("number")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| GhError::Json("pr has no number".into()))?,
+        title: entry
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        body: entry
+            .get("body")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        head_sha: as_string(entry.get("headRefOid"), "pr headRefOid")?,
+        state: as_string(entry.get("state"), "pr state")?.to_lowercase(),
+        created_at: as_string(entry.get("createdAt"), "pr createdAt")?,
+        merged_at: entry
+            .get("mergedAt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+/// gh's `pr list --json number,title,headRefName,headRefOid,author` —
+/// the import's candidate listing (issue #196).
+fn parse_open_pr_list(value: &Value) -> Result<Vec<OpenPr>, GhError> {
+    let entries = value
+        .as_array()
+        .ok_or_else(|| GhError::Json("pr list is not an array".into()))?;
+    let mut prs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        prs.push(parse_open_pr_object(entry)?);
+    }
+    Ok(prs)
+}
+
+/// One open pull request from one gh JSON entry (`number,title,
+/// headRefName,headRefOid,author`). gh's `author` is a user object;
+/// its `login` is the author the import stamps.
+fn parse_open_pr_object(entry: &Value) -> Result<OpenPr, GhError> {
+    Ok(OpenPr {
+        number: entry
+            .get("number")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| GhError::Json("pr has no number".into()))?,
+        title: entry
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        head_sha: as_string(entry.get("headRefOid"), "pr headRefOid")?,
+        branch: as_string(entry.get("headRefName"), "pr headRefName")?,
+        author: entry
+            .get("author")
+            .and_then(|author| author.get("login"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
+/// One check-run row → a [`CheckRun`] (issue #253). `external_id` and
+/// `conclusion` may be null on GitHub's side; nulls survive as no
+/// read, everything else is required.
+fn parse_check_run(entry: &Value) -> Result<CheckRun, GhError> {
+    Ok(CheckRun {
+        id: entry
+            .get("id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| GhError::Json("check run has no id".into()))?,
+        name: entry
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        external_id: entry
+            .get("external_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        status: as_string(entry.get("status"), "check run status")?.to_lowercase(),
+        conclusion: entry
+            .get("conclusion")
+            .and_then(Value::as_str)
+            .map(str::to_lowercase),
+        head_sha: as_string(entry.get("head_sha"), "check run head_sha")?,
+    })
 }
 
 /// One status-rollup entry → a [`Check`], normalising both gh check runs
@@ -2297,6 +3677,59 @@ fn parse_pr_files(value: &Value) -> Result<Vec<String>, GhError> {
         .collect())
 }
 
+/// The review history `gh api repos/…/pulls/…/reviews?per_page=100
+/// --paginate --slurp` answers (issue #204): the reviews' JSON, the
+/// pages slurped into one array of page-arrays, flattened in the
+/// answer's order — ascending submission order, the API's own shape.
+/// A plain single array (a page without slurp, or one short answer)
+/// reads the same. Entries with no usable `id` are skipped, never a
+/// shape error: a review the caller cannot order is a review the fold
+/// cannot place.
+fn parse_pr_reviews(value: &Value) -> Vec<spiral_core::review_history::ReviewSubmission> {
+    use spiral_core::review_history::ReviewSubmission;
+    let pages: Vec<&Value> = match value {
+        // `--slurp`: one array whose members are each page's array.
+        Value::Array(pages) => pages
+            .iter()
+            .flat_map(|page| match page {
+                Value::Array(entries) => entries.iter().collect(),
+                // A slurped answer with a bare member stays readable.
+                entry => vec![entry],
+            })
+            .collect(),
+        other => vec![other],
+    };
+    let mut submissions = Vec::new();
+    for entry in pages {
+        let Some(id) = entry.get("id").and_then(Value::as_u64) else {
+            continue;
+        };
+        let state = entry
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_lowercase();
+        let reviewer = entry
+            .pointer("/user/login")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let submitted_at = entry
+            .get("submitted_at")
+            .or_else(|| entry.get("submittedAt"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        submissions.push(ReviewSubmission {
+            reviewer,
+            state,
+            submission: id,
+            submitted_at,
+        });
+    }
+    submissions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2309,12 +3742,15 @@ mod tests {
     }
 
     /// The bounded-run loop keeps polling while the child runs and stops as
-    /// soon as it is done — with injected sleeps, no process spawned.
+    /// soon as it is done — with an injected clock (issue #156: the
+    /// virtual clock's auto-advance stands in for the sleep), no process
+    /// spawned and no wall time spent.
     #[test]
     fn wait_for_returns_true_when_the_child_finishes() {
         let mut remaining = 2;
         let mut polls = 0;
-        let mut slept = Duration::ZERO;
+        let mut clock = spiral_test_timing::VirtualClock::new();
+        let start = clock.now();
         let done = wait_for(
             Duration::from_secs(30),
             &mut || {
@@ -2326,51 +3762,60 @@ mod tests {
                     Ok(false)
                 }
             },
-            &mut |step| slept += step,
+            &mut clock,
         )
         .expect("poll never errors");
         assert!(done, "the finishing poll wins");
         assert_eq!(polls, 3);
-        assert_eq!(slept, 2 * POLL_INTERVAL);
+        // Two auto-advanced sleeps stand in for the child's exits.
+        assert_eq!(clock.now() - start, 2 * POLL_INTERVAL);
     }
 
     /// A child still running at the timeout yields `Ok(false)` — the caller
-    /// then kills. The poll count shows the deadline gates the loop.
+    /// then kills. The poll count shows the deadline gates the loop, and
+    /// the virtual clock's own arithmetic names the waited schedule.
     #[test]
     fn wait_for_returns_false_at_the_deadline() {
         let mut polls = 0;
-        let mut sleeps = 0;
+        let mut clock = spiral_test_timing::VirtualClock::new();
+        let start = clock.now();
         let done = wait_for(
             Duration::from_millis(100),
             &mut || {
                 polls += 1;
                 Ok(false)
             },
-            &mut |_step| {
-                sleeps += 1;
-            },
+            &mut clock,
         )
         .expect("poll never errors");
         assert!(!done, "the deadline closes the loop");
         // POLL_INTERVAL is 25ms: 4 sleeps cover 100ms.
-        assert_eq!(sleeps, 4);
+        assert_eq!(clock.now() - start, 4 * POLL_INTERVAL);
         assert_eq!(polls, 5); // before each sleep, plus once at the deadline
     }
 
-    /// A failing poll is the error path of the loop.
+    /// A failing poll is the error path of the loop — and a step of the
+    /// clock that never happens: the error short-circuits the schedule.
     #[test]
     fn wait_for_propagates_a_failing_poll() {
         let mut polls = 0;
+        let mut clock = spiral_test_timing::VirtualClock::new();
+        let start = clock.now();
         let result = wait_for(
             Duration::from_secs(30),
             &mut || {
                 polls += 1;
                 Err(io::Error::other("kaboom"))
             },
-            &mut |_step| {},
+            &mut clock,
         );
         assert!(result.is_err());
         assert_eq!(polls, 1);
+        assert_eq!(
+            clock.now() - start,
+            Duration::ZERO,
+            "no sleep before the error"
+        );
     }
 
     #[test]
@@ -2608,6 +4053,130 @@ mod tests {
         assert!(gh.pr_for_branch("octo/good", "agent/issue-1").is_ok());
     }
 
+    /// The permissions classifier (issue #237): GitHub's 403 (the
+    /// refused write), 404 (the protected resource), and gh's own
+    /// "not accessible" wording; any other failure is not.
+    #[test]
+    fn the_permissions_classifier_reads_the_refusal_wording() {
+        for stderr in [
+            "gh: HTTP 403: Resource not accessible by integration",
+            "gh: HTTP 404: Not Found",
+            "gh: Branch not protected: forbidden",
+            "HTTP 403: Resource not accessible by personal access token",
+        ] {
+            assert!(
+                GhError::Failed {
+                    stderr: stderr.into()
+                }
+                .is_permissions_error(),
+                "reads as refused: {stderr}"
+            );
+        }
+        for stderr in [
+            "gh: HTTP 502: Bad Gateway",
+            "gh: HTTP 500: Internal Server Error",
+            "gh: no pull requests found for branch",
+            "",
+        ] {
+            assert!(
+                !GhError::Failed {
+                    stderr: stderr.into()
+                }
+                .is_permissions_error(),
+                "not a refusal: {stderr}"
+            );
+        }
+        assert!(
+            !GhError::TimedOut { seconds: 30 }.is_permissions_error(),
+            "a timeout is a retry, never a refusal"
+        );
+    }
+
+    // Issue #192: the gh edge's HTML-page failures condense to one
+    // structured line and never read as the API's permissions refusal.
+    #[test]
+    fn an_html_page_on_the_gh_edge_condenses_and_never_parks() {
+        let gateway = GhError::Failed {
+            stderr: "gh: * request failed: HTTP 502: <html><head><title>Bad Gateway</title>\
+                     </head><body>the page nginx wrote</body></html>"
+                .into(),
+        };
+        let deny = GhError::Failed {
+            stderr: "gh: * request failed: HTTP 403: <html><head><title>Access Denied</title>\
+                     </head><body>firewall block</body></html>"
+                .into(),
+        };
+        // The words: one line, the status, no markup.
+        assert!(gateway.to_string().contains("Bad Gateway"), "{}", gateway);
+        assert!(!gateway.to_string().contains('<'), "{}", gateway);
+        assert!(!deny.to_string().contains("firewall block"), "{}", deny);
+        // The class: the edge's page is not the API's refusal.
+        assert!(!gateway.is_permissions_error(), "{}", gateway);
+        assert!(!deny.is_permissions_error(), "{}", deny);
+        // The API's own refusal keeps its class.
+        assert!(GhError::Failed {
+            stderr: "gh: HTTP 403: Resource not accessible".into()
+        }
+        .is_permissions_error());
+    }
+
+    /// The fake's queued `set_status` failures (issue #237): every call
+    /// until the queue is exhausted fails with the next error and
+    /// records no status; then the status lands.
+    #[test]
+    fn the_fakes_set_status_failures_consume_and_then_release() {
+        let gh = FakeGitHub::new().with_set_status_failures(
+            "octo/sp",
+            vec![
+                GhError::Failed {
+                    stderr: "gh: HTTP 403: Resource not accessible".into(),
+                },
+                GhError::Failed {
+                    stderr: "gh: HTTP 404: Not Found".into(),
+                },
+            ],
+        );
+        let first = gh.set_status("octo/sp", "a", "spiral/verify", "pending", "d");
+        assert!(first.is_err(), "the first refused call fails");
+        assert!(gh.statuses().is_empty(), "a refused write leaves no status");
+        assert!(gh
+            .set_status("octo/sp", "a", "spiral/verify", "pending", "d")
+            .is_err());
+        assert!(gh
+            .set_status("octo/sp", "a", "spiral/verify", "success", "done")
+            .is_ok());
+        let recorded = gh.statuses();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].state, "success");
+        // The queue rides on `repo`: another repo fails from the start.
+        let untouched = FakeGitHub::new();
+        assert!(untouched
+            .set_status("octo/other", "b", "spiral/verify", "pending", "d")
+            .is_ok());
+    }
+
+    /// The fake's required-checks read (issue #237): the configured
+    /// branch answers its contexts, an unconfigured (or unprotected)
+    /// branch is GitHub's 404, and a failing repo fails the read.
+    #[test]
+    fn the_fakes_required_checks_answer_configured_and_404() {
+        let gh = FakeGitHub::new()
+            .with_required_checks(
+                "octo/sp",
+                "master",
+                vec!["spiral/verify".into(), "ci/full".into()],
+            )
+            .with_failing_repo("octo/bad");
+        assert_eq!(
+            gh.required_status_checks("octo/sp", "master")
+                .expect("the configured answer"),
+            vec!["spiral/verify".to_string(), "ci/full".to_string()]
+        );
+        let unprotected = gh.required_status_checks("octo/sp", "dev");
+        assert!(unprotected.is_err(), "no protection: the 404 case");
+        assert!(gh.required_status_checks("octo/bad", "master").is_err());
+    }
+
     /// gh's `pr view --json files`, and the broken entries filtered out.
     #[test]
     fn parse_pr_files_reads_the_gh_shape_and_skips_broken_entries() {
@@ -2663,5 +4232,48 @@ mod tests {
             1,
             "the failing repo recorded nothing"
         );
+    }
+}
+
+#[cfg(test)]
+mod open_pr_tests {
+    use super::*;
+
+    /// The open-PR read (issue #196): the FakeGitHub serves the list
+    /// the builder staged, in order, and an unknown repo answers empty
+    /// — the import treats both spellings the same way.
+    #[test]
+    fn the_fake_serves_the_open_pull_requests_of_a_target() {
+        let gh = FakeGitHub::new().with_open_prs(
+            "octo/sp",
+            vec![
+                OpenPr {
+                    number: 12,
+                    title: "fast path".into(),
+                    head_sha: "abc".into(),
+                    branch: "feat/fast".into(),
+                    author: "octocat".into(),
+                },
+                OpenPr {
+                    number: 13,
+                    title: "fix".into(),
+                    head_sha: "def".into(),
+                    branch: "fix/one".into(),
+                    author: "hubot".into(),
+                },
+            ],
+        );
+        let open = gh.open_pull_requests("octo/sp", 10).expect("open prs");
+        assert_eq!(open.len(), 2);
+        assert_eq!(open[0].number, 12);
+        assert_eq!(open[0].branch, "feat/fast");
+        assert_eq!(open[0].author, "octocat");
+        assert_eq!(open[1].head_sha, "def");
+        assert!(gh
+            .open_pull_requests("octo/other", 10)
+            .expect("unknown repo")
+            .is_empty());
+        // A lower limit caps the list, never truncates to a surprise.
+        assert_eq!(gh.open_pull_requests("octo/sp", 1).expect("limit").len(), 1);
     }
 }

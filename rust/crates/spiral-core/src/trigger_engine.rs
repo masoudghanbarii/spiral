@@ -44,7 +44,7 @@
 
 use crate::span::{ItemRef, Stage};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// The schema version of the trigger artifact's records.
@@ -84,12 +84,16 @@ pub enum EventKind {
     RunStarted,
     /// An agent run finished.
     RunFinished,
+    /// A stage-action catalog move landed (issue #188): the item's
+    /// stage changed by the guarded move action, and every declarative
+    /// automation keyed on the move may fire.
+    StageMoved,
 }
 
 impl EventKind {
     /// Every event kind, in vocabulary order (the API's and the UI's
     /// event list).
-    pub const ALL: [EventKind; 11] = [
+    pub const ALL: [EventKind; 12] = [
         EventKind::PrMerged,
         EventKind::PrClosed,
         EventKind::PrOpened,
@@ -101,6 +105,7 @@ impl EventKind {
         EventKind::Queued,
         EventKind::RunStarted,
         EventKind::RunFinished,
+        EventKind::StageMoved,
     ];
 
     /// The event kind's canonical name (its serialisation: the span
@@ -118,6 +123,7 @@ impl EventKind {
             EventKind::Queued => "queued",
             EventKind::RunStarted => "run_started",
             EventKind::RunFinished => "run_finished",
+            EventKind::StageMoved => "stage_moved",
         }
     }
 
@@ -277,6 +283,13 @@ pub struct TriggerRule {
     /// pitfall 2). Only pull-request events consult it.
     #[serde(default)]
     pub pr_filter: PrScopeFilter,
+    /// The creating/patching request's opaque body extensions (issue
+    /// #292): the POST keys outside the rule schema's named fields,
+    /// verbatim — accepted and persisted, never stripped and never
+    /// rejected. Empty (and not serialized) for rules a pre-#292
+    /// client or another surface created.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub extensions: Map<String, Value>,
 }
 
 /// Why a rule document was refused (`TriggerRule::validated`).
@@ -300,7 +313,13 @@ impl std::fmt::Display for RuleError {
                 f,
                 "rule id {text:?} is not a 1-64 character slug of a-z, 0-9, '.', '_' or '-'"
             ),
-            RuleError::BadRepo(text) => write!(f, "repo scope {text:?} is not owner/name"),
+            RuleError::BadRepo(text) => {
+                let reason = match crate::repo_slug::parse(text) {
+                    Err(e) => e.reason(),
+                    Ok(_) => "not owner/name",
+                };
+                write!(f, "repo scope {text:?} is not owner/name: {reason}")
+            }
             RuleError::BadItem(text) => write!(f, "item scope {text:?} is not owner/repo#issue"),
             RuleError::BadAction(reason) => write!(f, "{reason}"),
         }
@@ -337,7 +356,10 @@ impl TriggerRule {
             return Err(RuleError::BadId(id));
         }
         if let Some(repo) = &repo {
-            if repo.matches('/').count() != 1 || repo.split('/').any(str::is_empty) {
+            // The slug rules (issue #225): the scope is judged by the one
+            // repository-slug validator, the dot-prefixed special
+            // repositories included.
+            if crate::repo_slug::parse(repo).is_err() {
                 return Err(RuleError::BadRepo(repo.clone()));
             }
         }
@@ -380,6 +402,7 @@ impl TriggerRule {
             action,
             enabled,
             pr_filter,
+            extensions: Map::new(),
         })
     }
 

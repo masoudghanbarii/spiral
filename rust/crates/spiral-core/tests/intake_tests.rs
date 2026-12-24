@@ -25,33 +25,62 @@ const SECRET: &str = "hook-secret";
 /// A factory with one watched target and the daemon's effective budgets.
 fn test_factory() -> Factory {
     Factory {
+        identity: None,
+        agent: spiral_core::factory::AgentSettings::default(),
+        providers: Vec::new(),
+        usage_windows: Vec::new(),
+        merge_policy: Default::default(),
+        pipeline: Default::default(),
+        switch: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
+        contention: spiral_core::factory::ContentionConfig::default(),
+        outbox: None,
         stuck: None,
+        merge_gate: Default::default(),
+        flags: None,
+        runbook: None,
+        confidence_gate: None,
+        ci_feedback: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".into()],
         modes: Modes {
+            script: Mode::Off,
             optimize: spiral_core::factory::Mode::Off,
+            stage: spiral_core::factory::Mode::Off,
+            scan: spiral_core::factory::Mode::Off,
+            outbox: Mode::Off,
             delivery: spiral_core::factory::Mode::Off,
             verify: Mode::On,
             release: Mode::Shadow,
             rollback: Mode::Off,
             improve: Mode::Shadow,
             intake: Mode::On,
+            result_delivery: Mode::Off,
+            agent_archive: Mode::Off,
         },
         promotion: Promotion { after: 5 },
         budgets: Budgets {
+            script_seconds: 30,
+            script_operations: 200,
+            command_deadline_seconds: 300,
             retries_per_item: 3,
             run_minutes: 60,
             runs_per_hour: 10,
             cooldown_seconds: 420,
             max_pending: 12,
+            max_artifact_inflated_bytes: 1_073_741_824,
         },
         models: Models {
             chain: vec!["ollama-cloud/glm-5.3-flash:cloud".into()],
             efforts: std::collections::BTreeMap::new(),
+            effort: None,
+            advisor: None,
+            advisors: std::collections::BTreeMap::new(),
+            routes: std::collections::BTreeMap::new(),
+            aliases: std::collections::BTreeMap::new(),
         },
         release: Release { quiet_minutes: 60 },
         watch: Watch {
@@ -69,19 +98,41 @@ fn test_factory() -> Factory {
             guard_delta: 0.1,
         },
         frozen: Frozen { paths: vec![] },
+        runner_fleets: Vec::new(),
+        commit_attribution: None,
+        credential_scopes: Default::default(),
+        delivery_limits: Default::default(),
+        governance_intake: None,
         target: vec![Target {
+            plugins: Vec::new(),
+            identity: None,
+            agent: None,
             repo: "masoudghanbarii/spiral".into(),
             default_branch: "master".into(),
+            max_diff_lines: None,
             release: "tag".into(),
             cd: false,
             soak_paths: vec![],
             deploy_workflow: None,
             rollback_input: None,
             owner: None,
+            runner: None,
             human_review: false,
             reviewers: vec![],
+            confidence_gate: None,
+            line_automation_id: None,
         }],
         quality_budget: None,
+        // Issue #157: no manifest in the fixture — the permission
+        // layer is inert, the runs behave exactly as before.
+        permissions: Default::default(),
+        merge: None,
+        diff_guard: Default::default(),
+        scheduling: Default::default(),
+        max_simultaneous_runs: None,
+        review_thresholds: None,
+        backend: Default::default(),
+        tracker: Default::default(),
     }
 }
 
@@ -441,6 +492,10 @@ fn admit_skips_duplicate_delivery() {
             payload: event.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
+            model: Some("ollama-cloud/glm-5.3-flash:cloud".into()),
+            runner: Option::None,
         })
     );
     state.record_queued(
@@ -453,6 +508,10 @@ fn admit_skips_duplicate_delivery() {
             payload: event.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
+            model: None,
+            runner: Option::None,
         },
         0.0,
     );
@@ -516,6 +575,10 @@ fn admit_skips_the_daemon_marker_comment() {
             payload: human.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
+            model: Some("ollama-cloud/glm-5.3-flash:cloud".into()),
+            runner: Option::None,
         })
     );
 }
@@ -587,6 +650,10 @@ fn admit_skips_cooldown() {
             payload: other.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
+            model: Some("ollama-cloud/glm-5.3-flash:cloud".into()),
+            runner: Option::None,
         })
     );
     // Just past the window, the same item queues again.
@@ -603,6 +670,10 @@ fn admit_skips_cooldown() {
             payload: later.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
+            model: Some("ollama-cloud/glm-5.3-flash:cloud".into()),
+            runner: Option::None,
         })
     );
 }
@@ -637,6 +708,10 @@ fn admit_skips_hourly_cap() {
             payload: event.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
+            model: Some("ollama-cloud/glm-5.3-flash:cloud".into()),
+            runner: Option::None,
         })
     );
 }
@@ -648,13 +723,18 @@ fn admit_skips_queue_full_and_drops_the_new_job() {
     // the queue can overflow — the drop fires when the queue is already
     // full (a tighter knob, or queue state restored across a restart).
     let factory = Factory {
+        identity: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         budgets: Budgets {
+            script_seconds: 30,
+            script_operations: 200,
+            command_deadline_seconds: 300,
             retries_per_item: 3,
             run_minutes: 60,
             runs_per_hour: 100,
             cooldown_seconds: 1,
             max_pending: 2,
+            max_artifact_inflated_bytes: 1_073_741_824,
         },
         ..test_factory()
     };
@@ -714,6 +794,10 @@ fn admit_queues_when_every_gate_passes() {
             payload: event.body.clone(),
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
+            model: Some("ollama-cloud/glm-5.3-flash:cloud".into()),
+            runner: Option::None,
         })
     );
 }
@@ -859,6 +943,10 @@ fn the_event_level_spans_carry_their_facts() {
             payload: None,
             owner: None,
             force_start: false,
+            stage: String::new(),
+            step: String::new(),
+            model: None,
+            runner: Option::None,
         },
         TS,
         FACTORY_VERSION,
@@ -1060,6 +1148,10 @@ fn the_queued_span_carries_the_owner_when_the_job_has_one() {
         payload: None,
         owner: owner.map(str::to_string),
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
+        model: None,
+        runner: Option::None,
     };
     let with = queued_span(&job(Some("who@example.com")), TS, FACTORY_VERSION);
     assert_eq!(
@@ -1070,6 +1162,57 @@ fn the_queued_span_carries_the_owner_when_the_job_has_one() {
     let without = queued_span(&job(None), TS, FACTORY_VERSION);
     assert!(without.attrs.get("owner").is_none(), "absent, never empty");
     assert!(with.validate().is_ok() && without.validate().is_ok());
+}
+
+/// The queued span carries the requested model as `attrs.model` (issue
+/// #190): the chain entry the job's planning resolved at enqueue — and
+/// a model-less job carries no attribute, never an empty string.
+#[test]
+fn the_queued_span_carries_the_requested_model_when_the_job_has_one() {
+    let item = issues_opened().item().expect("the event names an item");
+    let job = |model: Option<&str>| IntakeJob {
+        item: item.clone(),
+        event: "issues".into(),
+        action: "opened".into(),
+        delivery: "del-42".into(),
+        queued_epoch: 12.0,
+        payload: None,
+        owner: None,
+        force_start: false,
+        stage: String::new(),
+        step: String::new(),
+        model: model.map(str::to_string),
+        runner: Option::None,
+    };
+    let with = queued_span(&job(Some("ollama-cloud/m")), TS, FACTORY_VERSION);
+    assert_eq!(
+        with.attrs.get("model"),
+        Some(&serde_json::json!("ollama-cloud/m")),
+        "the requested model rides the queued span"
+    );
+    let without = queued_span(&job(None), TS, FACTORY_VERSION);
+    assert!(without.attrs.get("model").is_none(), "absent, never empty");
+    assert!(with.validate().is_ok() && without.validate().is_ok());
+}
+
+/// The admitted job snapshots the resolved model at queue time (issue
+/// #190): `admit` reads the factory's models once, at planning — a
+/// mid-flight change of the workspace default rewrites nothing, the
+/// job (and the queued span beneath it) keeps the enqueue-time
+/// spelling for every later surface to read.
+#[test]
+fn the_admitted_job_snapshots_the_resolved_model_at_queue_time() {
+    let factory = test_factory();
+    let state = IntakeState::default();
+    let event = issues_opened();
+    let Admit::Queue(job) = admit(&event, &state, &factory, 0.0) else {
+        panic!("the gates pass; the job queues");
+    };
+    assert_eq!(
+        job.model.as_deref(),
+        Some("ollama-cloud/glm-5.3-flash:cloud"),
+        "the first chain entry, resolved once at planning"
+    );
 }
 
 // ------------------------------------------------- the loop guard (issue #139)
@@ -1249,6 +1392,10 @@ fn the_count_ledger_is_windowed_and_pruned() {
         payload: None,
         owner: None,
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
+        model: None,
+        runner: Option::None,
     };
     state.record_queued(job("del-w1", 100.0), 100.0);
     state.record_queued(job("del-w2", 200.0), 200.0);
@@ -1317,4 +1464,81 @@ fn the_unmatched_webhook_span_names_the_provided_sha() {
         Some(&serde_json::json!("f00d0000"))
     );
     assert_eq!(span.attrs.get("event"), Some(&serde_json::json!("status")));
+}
+
+// ----------------------------------------------- the stage pipeline (issue #200)
+
+/// The entry stage's admission limit (issue #200): a line that declares
+/// stages admits against stage 0's live capacity — a full entry stage
+/// skips with the same QueueFull spelling — and the job the gate queues
+/// carries the entry stage stamp, the `stage`/`step` queue metadata.
+#[test]
+fn a_staged_line_admits_against_the_entry_stage_capacity() {
+    let mut factory = test_factory();
+    factory.pipeline.stage_editing = false;
+    factory.pipeline.stages = vec![
+        spiral_core::stage_pipeline::StageDef {
+            key: "review".into(),
+            steps: vec!["triage".into()],
+            capacity: Some(1),
+            auto_advance: false,
+        },
+        spiral_core::stage_pipeline::StageDef {
+            key: "soak".into(),
+            steps: Vec::new(),
+            capacity: None,
+            auto_advance: false,
+        },
+    ];
+    let mut state = IntakeState::default();
+
+    // The first job queues, stamped with the entry stage.
+    match admit(&issues_opened(), &state, &factory, 0.0) {
+        Admit::Queue(job) => {
+            assert_eq!(job.stage, "review", "the entry stage stamps the job");
+            assert_eq!(job.step, "", "intake queues the dispatch, not a step");
+            state.record_queued(job, 0.0);
+        }
+        other => panic!("the first staged job queues, got {other:?}"),
+    }
+
+    // The entry stage is full (limit 1): the next event skips, even
+    // though the GLOBAL queue ceiling (max_pending 2) would still take it.
+    let mut second = issues_opened();
+    second.delivery = "del-43".into();
+    second.body = Some(serde_json::json!({
+        "action": "opened",
+        "sender": {"login": "masoudghanbarii"},
+        "repository": {"full_name": "masoudghanbarii/spiral"},
+        "issue": {"number": 43},
+    }));
+    assert_eq!(
+        admit(&second, &state, &factory, 0.0),
+        Admit::Skip(SkipReason::QueueFull),
+        "the entry stage's own limit decides before the global one"
+    );
+
+    // The queued span stamps `attrs.stage` when the job carries one.
+    let job = state.queue[0].clone();
+    let span = queued_span(&job, TS, FACTORY_VERSION);
+    assert_eq!(span.attrs.get("stage"), Some(&serde_json::json!("review")));
+    assert!(span.attrs.get("step").is_none(), "never an empty step");
+    assert!(span.validate().is_ok());
+}
+
+/// The flat queue (no stages) admits exactly as before and the queued
+/// span carries NO stage attribute at all — the pre-#200 spelling.
+#[test]
+fn the_flat_queue_stamps_no_stage_metadata() {
+    let state = IntakeState::default();
+    let factory = test_factory();
+    let job = match admit(&issues_opened(), &state, &factory, 0.0) {
+        Admit::Queue(job) => job,
+        other => panic!("the flat queue admits, got {other:?}"),
+    };
+    assert_eq!(job.stage, "");
+    let span = queued_span(&job, TS, FACTORY_VERSION);
+    assert!(span.attrs.get("stage").is_none());
+    assert!(span.attrs.get("step").is_none());
+    assert!(span.validate().is_ok());
 }

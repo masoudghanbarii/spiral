@@ -79,6 +79,13 @@ pub struct ContextConfig {
     /// The capability modes, capability → `off`/`shadow`/`on`
     /// (ADR-0001 D10), as the factory declares them.
     pub capability_modes: BTreeMap<String, String>,
+    /// The `[runbook.scheduled]` recipe's constraints (issue #231) —
+    /// the schedule, its breakers and the two distinct authorities —
+    /// injected into every run's config. `None` when the factory has
+    /// no `[runbook.scheduled]`: the envelope carries nothing new and
+    /// agents read exactly the context they read before #231.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runbook_scheduled: Option<crate::runbook::ScheduledRunbookNote>,
 }
 
 /// One acceptance criterion as the body carries it (issue #136): the
@@ -90,6 +97,37 @@ pub struct CriterionNote {
     pub text: String,
     /// Whether the body's checkbox was ticked.
     pub checked: bool,
+}
+
+/// The selected skill's note (issue #153): what the router routed the
+/// item to, carried into the agent's context. Injected only when the
+/// decision was a real selection — a halt or a no-match injects
+/// nothing (see [`crate::skills::inject`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillNote {
+    /// The skill's name.
+    pub name: String,
+    /// The skill's version active at the selection.
+    pub version: u64,
+    /// What the skill is for.
+    pub description: String,
+    /// The matched selection condition's index, file order.
+    pub condition: usize,
+    /// The stop rules, named as their reasons — the agent watches
+    /// these during the run and halts when one fires.
+    pub stop_rules: Vec<String>,
+}
+
+/// One principle of the registry (issue #153): the declarative
+/// statement the agent receives as context, never a procedure.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrincipleNote {
+    /// The principle's unique id.
+    pub id: String,
+    /// The principle's version.
+    pub version: u64,
+    /// The statement.
+    pub statement: String,
 }
 
 /// One prior-span entry of the history (issue #136): the trail's
@@ -171,6 +209,14 @@ pub struct ContextEnvelope {
     pub diff: DiffNote,
     /// The CI results attached to the item, oldest first.
     pub ci: Vec<CiNote>,
+    /// The structured recovery instructions (issue #169): the newest
+    /// `agent_startup_failed` span's `attrs.recovery`, carried to the
+    /// next attempt — an agent whose last invocation never started
+    /// reads what to fix (the required dirs, the suggested env
+    /// fixes) before it runs. Absent while the item never saw a
+    /// startup failure, never an empty string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
     /// The recent span history for the item (at most
     /// [`SPAN_HISTORY_MAX`]), oldest first.
     pub span_history: Vec<SpanNote>,
@@ -183,6 +229,15 @@ pub struct ContextEnvelope {
     /// rode; none when the default envelope passed untouched or the
     /// override fell back.
     pub override_mode: Option<String>,
+    /// The selected skill (issue #153), when the router routed the item
+    /// to one and no stop rule fired; absent otherwise. `assemble`
+    /// never sets it — the runner injects the routing's outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<SkillNote>,
+    /// The principle registry (issue #153), injected as context
+    /// whenever the startup loaded principles; empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub principles: Vec<PrincipleNote>,
 }
 
 impl ContextEnvelope {
@@ -262,6 +317,10 @@ pub struct ContextPropagationConfig {
     pub frozen_paths: Vec<String>,
     /// The capability modes the envelope's config carries.
     pub capability_modes: BTreeMap<String, String>,
+    /// The `[runbook.scheduled]` recipe's constraints the envelope's
+    /// config carries (issue #231); `None` — no injection — when the
+    /// factory has no scheduled recipe.
+    pub runbook_scheduled: Option<crate::runbook::ScheduledRunbookNote>,
 }
 
 /// The default envelope's fields an override expression may name:
@@ -414,6 +473,18 @@ pub fn assemble(
             run: span.run,
         })
         .collect::<Vec<_>>();
+    // The recovery instructions (issue #169): the newest
+    // `agent_startup_failed` span's own words — the ordered trail's
+    // last readable `recovery`, empty never carried. A retry assembles
+    // this envelope per attempt, so the next invocation of a chain
+    // whose earlier attempt never started reads the why and the fix.
+    let recovery = ordered
+        .iter()
+        .filter(|span| span.kind == "agent_startup_failed")
+        .filter_map(|span| span.attrs.get("recovery").and_then(Value::as_str))
+        .next_back()
+        .filter(|recovery| !recovery.is_empty())
+        .map(str::to_string);
     ContextEnvelope {
         schema: CONTEXT_SCHEMA,
         item,
@@ -434,10 +505,13 @@ pub fn assemble(
             head_sha: view.and_then(|view| view.head_sha.clone()),
         },
         ci,
+        recovery,
         span_history,
         config,
         caller_context: None,
         override_mode: None,
+        skill: None,
+        principles: Vec::new(),
     }
 }
 
@@ -451,7 +525,7 @@ fn stage_name(stage: &Stage) -> String {
 
 /// The snake_case name of a lifecycle state (the spans' serialized
 /// shape) — `building`, `merged`, ….
-fn item_state_name(state: ItemState) -> String {
+pub fn item_state_name(state: ItemState) -> String {
     match serde_json::to_value(state) {
         Ok(Value::String(name)) => name,
         _ => String::new(),
@@ -470,6 +544,7 @@ pub fn modes_map(modes: &crate::factory::Modes) -> BTreeMap<String, String> {
     map.insert("intake".into(), modes.intake.to_string());
     map.insert("delivery".into(), modes.delivery.to_string());
     map.insert("optimize".into(), modes.optimize.to_string());
+    map.insert("result_delivery".into(), modes.result_delivery.to_string());
     map
 }
 
