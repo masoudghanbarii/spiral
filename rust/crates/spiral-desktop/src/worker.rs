@@ -28,9 +28,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::SystemTime;
 
 use spiral_core::app::{
-    detail, factory_view, AutomationsView, Effect, FailureSlice, ItemDetail, MergeGateOutcome,
-    MergeGateRuleView, MergeGateView, Msg, PipelinesView, ReactorHealth, RunTail, StreamHealth,
-    TriggersCounts, TriggersView, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
+    detail, factory_view, AutomationsView, DiffFile, Effect, FailureSlice, ItemDetail,
+    MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PipelinesView, ReactorHealth, RunTail,
+    StreamHealth, TriggersCounts, TriggersView, WorktreeDiff, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
 };
 use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::running::RunningSnapshot;
@@ -212,6 +212,15 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                 let _ = out.send(Msg::RunTailLoaded(spiral_core::supersession::Request::new(
                     token,
                     tail_run_log(&home, &item, run, offset),
+                )));
+            }
+            // The worktree diff read (issue #1567): resolve the item's
+            // worktree under the repo checkout and read its diff — the
+            // raw-write truth the Diff tab paints.
+            Effect::LoadDiff { token, item } => {
+                let _ = out.send(Msg::DiffLoaded(spiral_core::supersession::Request::new(
+                    token,
+                    read_worktree_diff(&home, &item),
                 )));
             }
             // The failure panel's anchored window (issue #193): resolve
@@ -1653,6 +1662,130 @@ fn tail_run_log(home: &Path, item: &ItemRef, run: u64, offset: u64) -> RunTail {
     }
     answer
 }
+
+/// The worktree diff read (issue #1567): resolve the item's worktree
+/// under the repo checkout and read its `git diff HEAD`. The worker is
+/// the app's I/O edge — it reads the worktree directly, the raw-write
+/// truth (pitfall 1). A missing checkout, missing worktree or git
+/// failure answers an empty diff with `worktree: None`; the tab says
+/// "no worktree" and the fold keeps whatever it had.
+fn read_worktree_diff(home: &Path, item: &ItemRef) -> WorktreeDiff {
+    let mut answer = WorktreeDiff {
+        item: item.clone(),
+        worktree: None,
+        files: Vec::new(),
+        complete: true,
+        changed_at: None,
+    };
+    // Resolve the repo checkout from local.toml's [repos] map.
+    let local_text = match std::fs::read_to_string(home.join("local.toml")) {
+        Ok(text) => text,
+        Err(_) => return answer,
+    };
+    let runner_home = match spiral_core::runner::runner_home_config(&local_text) {
+        Some(rh) => rh,
+        None => return answer,
+    };
+    let key = format!("{}/{}", item.owner, item.repo);
+    let repo = match runner_home.repos.get(&key) {
+        Some(path) => PathBuf::from(path),
+        None => return answer,
+    };
+    // Resolve the worktree: scan wt/ for issue-{num}-*, newest first.
+    let prefix = format!("issue-{}-", item.issue);
+    let wt_dir = repo.join("wt");
+    let worktree = match std::fs::read_dir(&wt_dir) {
+        Ok(entries) => {
+            let mut candidates: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .map(|n| n.to_string_lossy().starts_with(&prefix))
+                            .unwrap_or(false)
+                })
+                .collect();
+            candidates.sort();
+            candidates.pop()
+        }
+        Err(_) => None,
+    };
+    let worktree = match worktree {
+        Some(wt) => wt,
+        None => return answer,
+    };
+    answer.worktree = worktree
+        .file_name()
+        .map(|n| format!("wt/{}", n.to_string_lossy()));
+    // Read the unified diff.
+    let diff_output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["--no-pager", "diff", "HEAD"])
+        .output();
+    let diff_text = match diff_output {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+        _ => return answer,
+    };
+    // Read the file list from porcelain status.
+    let status_output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output();
+    let files = match status_output {
+        Ok(output) if output.status.success() => {
+            let mut files: Vec<DiffFile> = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .filter_map(|line| {
+                    let status = line.get(0..2).unwrap_or("??");
+                    let path = line
+                        .get(3..)
+                        .unwrap_or("")
+                        .trim_start()
+                        .rsplit(" -> ")
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    if path.is_empty() {
+                        return None;
+                    }
+                    let kind = match status.trim() {
+                        "??" => "added",
+                        "D" | " D" => "removed",
+                        _ => "modified",
+                    };
+                    Some(DiffFile {
+                        path,
+                        kind: kind.to_string(),
+                        diff: diff_text.clone(),
+                    })
+                })
+                .collect();
+            files.truncate(DIFF_MAX_FILES);
+            files
+        }
+        _ => Vec::new(),
+    };
+    answer.files = files;
+    answer.complete = answer.files.len() < DIFF_MAX_FILES;
+    // The freshness stamp: now, epoch seconds.
+    answer.changed_at = Some(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64(),
+    );
+    answer
+}
+
+/// The file-count cap for the worker's diff read (issue #1567): the
+/// same bound the serve route uses.
+const DIFF_MAX_FILES: usize = 512;
 
 /// One anchored window of a failed run's log (issue #193): the bare log
 /// name the item's fold `failure_log` recorded, resolved through

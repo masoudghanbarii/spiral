@@ -155,6 +155,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         rename_target: None,
         rename_draft: String::new(),
         loads: LoadState::default(),
+        diff: Default::default(),
         focused: true,
         artifacts: Default::default(),
         running: None,

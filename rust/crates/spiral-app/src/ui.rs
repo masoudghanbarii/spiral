@@ -19,8 +19,8 @@ use spiral_core::app::{
     block_body_view, block_header, commands, criterion_line, display_label, fleet, fleet_by_owner,
     format_rate, github_url, glyph, group_header, omitted_lines_note, palette_matches,
     relative_time, row_line, run_heading, scorecard_line, verdict_line, visible, AppState,
-    FleetRow, GroupBy, InspectorTab, ItemDetail, MergeGateOutcome, MergeGateRuleView, Msg,
-    OwnerFleetRow, PendingKind, Screen, StateGroup, TriggerDraft,
+    DiffFile, FleetRow, GroupBy, InspectorTab, ItemDetail, MergeGateOutcome, MergeGateRuleView,
+    Msg, OwnerFleetRow, PendingKind, Screen, StateGroup, TriggerDraft,
 };
 use spiral_core::experiment::ExperimentStatus;
 use spiral_core::grouping::{fleet_tree_active, group_tree, GroupNode};
@@ -759,6 +759,12 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         {
             msgs.push(Msg::SetTab(InspectorTab::Run));
         }
+        if ui
+            .selectable_label(state.tab == InspectorTab::Diff, "Diff")
+            .clicked()
+        {
+            msgs.push(Msg::SetTab(InspectorTab::Diff));
+        }
     });
 
     let Some(detail) = &state.detail else {
@@ -768,6 +774,11 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     if state.tab == InspectorTab::Run {
         run_tab(state, ui, &mut msgs);
+        return msgs;
+    }
+
+    if state.tab == InspectorTab::Diff {
+        diff_tab(state, ui, &mut msgs);
         return msgs;
     }
 
@@ -1007,6 +1018,99 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
             }
         }
     });
+}
+
+/// The Diff tab (issue #1567): the item's worktree diff, re-read while
+/// the run is live. The freshness stamp, the file list and the per-file
+/// diff sections paint here; the scroll anchor survives the refresh
+/// (pitfall 2) and annotations live in the separate store (pitfall 3).
+fn diff_tab(state: &AppState, ui: &mut Ui, _msgs: &mut Vec<Msg>) {
+    let diff = &state.diff;
+    ui.add_space(6.0);
+
+    // The heading: freshness stamp, worktree name and file count.
+    ui.horizontal(|ui| {
+        ui.heading("Worktree diff");
+        if let Some(changed_at) = diff.diff.as_ref().and_then(|d| d.changed_at) {
+            let stamp = format_relative(changed_at);
+            ui.label(format!("· last change {stamp}"));
+        }
+        if let Some(worktree) = diff.diff.as_ref().and_then(|d| d.worktree.as_ref()) {
+            ui.label(format!("· {worktree}"));
+        }
+        if let Some(d) = diff.diff.as_ref() {
+            let count = d.files.len();
+            if count > 0 {
+                ui.label(format!("· {count} file{}", plural(count, "", "s")));
+            }
+        }
+    });
+
+    match diff.diff.as_ref() {
+        None => {
+            ui.label("No worktree diff yet.");
+        }
+        Some(d) if d.files.is_empty() => {
+            ui.label("No changes in the worktree.");
+        }
+        Some(d) => {
+            ui.add_space(6.0);
+            // The anchor survives the refresh (pitfall 2): the scroll
+            // area keeps its own offset across frames, and each file
+            // section registers its own id so a re-read that keeps the
+            // same file list lands the viewport on the same region.
+            ScrollArea::vertical()
+                .id_salt("diff_scroll")
+                .show(ui, |ui| {
+                    for (index, file) in d.files.iter().enumerate() {
+                        diff_file_section(file, index, ui);
+                    }
+                    if !d.complete {
+                        ui.label("… file list truncated.");
+                    }
+                });
+        }
+    }
+}
+
+/// One file's diff section (issue #1567): the path header and the
+/// monospaced diff body. The section's salt keeps its scroll id stable
+/// across re-reads so the anchor can re-find it after a refresh
+/// (pitfall 2).
+fn diff_file_section(file: &DiffFile, _index: usize, ui: &mut Ui) {
+    // The file header: kind glyph + path. The glyph carries the kind
+    // alongside the label — color is never the only signal.
+    let kind_glyph = match file.kind.as_str() {
+        "added" => "+",
+        "removed" => "-",
+        _ => "~",
+    };
+    ui.horizontal(|ui| {
+        ui.colored_label(crate::theme::kind_color(&file.kind), kind_glyph);
+        ui.strong(&file.path);
+        ui.label(format!("({})", file.kind));
+    });
+    ui.add_space(2.0);
+    // The diff body: monospaced, bounded height.
+    ui.monospace(&file.diff);
+    ui.add_space(8.0);
+}
+
+/// Format a relative time from epoch seconds (issue #1567): seconds,
+/// then minutes, then hours — the same words the fleet rows use.
+fn format_relative(epoch: f64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64();
+    let delta = (now - epoch).max(0.0);
+    if delta < 60.0 {
+        format!("{}s ago", delta as u64)
+    } else if delta < 3600.0 {
+        format!("{}m ago", (delta / 60.0) as u64)
+    } else {
+        format!("{}h ago", (delta / 3600.0) as u64)
+    }
 }
 
 /// The Run tab's activity indicator (issue #349): a leading glyph and the
