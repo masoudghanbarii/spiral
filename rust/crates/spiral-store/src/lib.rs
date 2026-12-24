@@ -26,6 +26,7 @@ pub mod memory_store;
 pub mod migrate;
 pub mod notifications;
 pub mod observability_store;
+pub mod outbox;
 pub mod owner_directory;
 pub mod pipeline_store;
 /// The server-side plugin-catalog store (issue #293): the resolution

@@ -3272,6 +3272,16 @@ fn test_reviews_route_permissions() {
     assert!(server::DASHBOARD_SCOPES.contains(&"write:reviews"));
 }
 
+/// The served outbox route permission (issue #1594): reads need
+/// `read:outbox`, and the resource is in the shipped scope vocabulary.
+#[test]
+fn test_outbox_route_permission() {
+    let read = server::route_permission("GET", "/api/outbox", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "outbox");
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:outbox"));
+}
+
 /// The reviews ledger endpoint reads review spans back from the store:
 /// one row per round-opening item — the round's token, sha, reviewer
 /// and stamp, the fold state, and the recorded decisions — and an
@@ -3664,6 +3674,78 @@ fn test_merge_gate_lists_holds_observations_and_evaluations() {
         serde_json::from_slice::<Value>(&body).unwrap()["error"],
         serde_json::json!("unsupported method")
     );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The outbox endpoint (issue #1594): the delivery state of the owner
+/// notification outbox — per-status counts and the per-item delivery
+/// history — one JSON object. Without a factory root the log answers
+/// empty state; with a seeded store the counts and the history reflect
+/// the log.
+#[test]
+fn test_outbox_endpoint_reports_counts_and_history() {
+    let home = tmp_path("outbox-api");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // An empty store answers 200 with zero counts — the API is there
+    // whenever the server is.
+    let (status, body, headers) = get(port, "/api/outbox");
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["counts"]["pending"], serde_json::json!(0));
+    assert_eq!(payload["counts"]["sent"], serde_json::json!(0));
+    assert_eq!(payload["counts"]["dead_letter"], serde_json::json!(0));
+    assert!(payload["history"].as_object().unwrap().is_empty());
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+
+    // Seed the store: one pending and one sent message on the same item.
+    let store = spiral_store::outbox::OutboxStore::open(&home).unwrap();
+    let resolution = spiral_core::outbox::Resolution {
+        owner_id: "o@x".into(),
+        channel_id: "c1".into(),
+        last_error: None,
+    };
+    let pending = spiral_core::outbox::build_message(
+        Some("126"),
+        "parked",
+        &resolution,
+        "feishu",
+        "work item 126 reached state parked",
+        "2026-12-23T00:00:00Z",
+    );
+    let mut sent = spiral_core::outbox::build_message(
+        Some("126"),
+        "verified",
+        &resolution,
+        "feishu",
+        "work item 126 reached state verified",
+        "2026-12-23T00:00:10Z",
+    );
+    sent = spiral_store::outbox::mark_sent(&sent, "2026-12-23T00:00:11Z");
+    store.append(&pending).unwrap();
+    store.append(&sent).unwrap();
+
+    let (status, body, _) = get(port, "/api/outbox");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["counts"]["pending"], serde_json::json!(1));
+    assert_eq!(payload["counts"]["sent"], serde_json::json!(1));
+    assert_eq!(payload["counts"]["dead_letter"], serde_json::json!(0));
+
+    // The history is grouped by item, newest first, with the delivery
+    // status of every message.
+    let history = payload["history"]["126"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["event"], serde_json::json!("verified"));
+    assert_eq!(history[0]["status"], serde_json::json!("sent"));
+    assert_eq!(history[1]["event"], serde_json::json!("parked"));
+    assert_eq!(history[1]["status"], serde_json::json!("pending"));
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -4243,6 +4325,22 @@ fn building_run_spans(item: &str, at: &str) -> Vec<Span> {
 fn stored_spans(home: &str, item: &str) -> usize {
     let store = TraceStore::open(home).unwrap();
     store.read_item(&item.parse().unwrap()).spans.len()
+}
+
+/// A panicking-free dashboard start: an ephemeral loopback port serving
+/// `home` with these options, or `None` when the bind itself fails —
+/// the test then fails on the assert, not on a panic mid-setup.
+fn start_dashboard(options: Options) -> Option<u16> {
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).ok()?;
+    let port = httpd.local_port();
+    std::thread::spawn(move || httpd.serve_forever());
+    Some(port)
+}
+
+/// A panicking-free ISO stamp from an epoch; the caller asserts on the
+/// payload, so a `None` here fails the test loudly at the assert.
+fn iso_ts(epoch: f64) -> String {
+    spiral_core::lifecycle::iso(Some(epoch)).unwrap_or_default()
 }
 
 /// One dashboard serving `home` on an ephemeral loopback port.
@@ -5711,5 +5809,176 @@ fn test_desktop_spans_land_on_the_record() {
         assert_eq!(span.attrs["status"], serde_json::json!("delivered"));
         assert_eq!(span.attrs["host"], serde_json::json!("hmac"));
     }
+
+    // An empty store answers 200 with zero counts — the API is there
+    // whenever the server is.
+    let (status, body, headers) = get(port, "/api/outbox");
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["counts"]["pending"], serde_json::json!(0));
+    assert_eq!(payload["counts"]["sent"], serde_json::json!(0));
+    assert_eq!(payload["counts"]["dead_letter"], serde_json::json!(0));
+    assert!(payload["history"].as_object().unwrap().is_empty());
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+
+    // Seed the store: one pending and one sent message on the same item.
+    let store = spiral_store::outbox::OutboxStore::open(&home).unwrap();
+    let resolution = spiral_core::outbox::Resolution {
+        owner_id: "o@x".into(),
+        channel_id: "c1".into(),
+        last_error: None,
+    };
+    let pending = spiral_core::outbox::build_message(
+        Some("126"),
+        "parked",
+        &resolution,
+        "feishu",
+        "work item 126 reached state parked",
+        "2026-12-23T00:00:00Z",
+    );
+    let mut sent = spiral_core::outbox::build_message(
+        Some("126"),
+        "verified",
+        &resolution,
+        "feishu",
+        "work item 126 reached state verified",
+        "2026-12-23T00:00:10Z",
+    );
+    sent = spiral_store::outbox::mark_sent(&sent, "2026-12-23T00:00:11Z");
+    store.append(&pending).unwrap();
+    store.append(&sent).unwrap();
+
+    let (status, body, _) = get(port, "/api/outbox");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["counts"]["pending"], serde_json::json!(1));
+    assert_eq!(payload["counts"]["sent"], serde_json::json!(1));
+    assert_eq!(payload["counts"]["dead_letter"], serde_json::json!(0));
+
+    // The history is grouped by item, newest first, with the delivery
+    // status of every message.
+    let history = payload["history"]["126"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["event"], serde_json::json!("verified"));
+    assert_eq!(history[0]["status"], serde_json::json!("sent"));
+    assert_eq!(history[1]["event"], serde_json::json!("parked"));
+    assert_eq!(history[1]["status"], serde_json::json!("pending"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// ------------------------------------------- liveness + Stop (issue #1570)
+
+/// The liveness stamp over the real HTTP loop: `/api/lifecycle` reads the
+/// daemon log, derives each in-flight run's working/stalled/idle state
+/// from span-ingest freshness (never a stored flag), and stamps the
+/// `liveness` key on every in-flight run record.
+#[test]
+fn test_lifecycle_stamps_liveness_on_in_flight_runs() {
+    let base = tmp_path("liveness");
+    assert!(
+        std::fs::create_dir_all(&base).is_ok(),
+        "the temp home creates"
+    );
+    let log_path = format!("{base}/daemon.jsonl");
+    let now = server::system_now_f64();
+    // Two runs, both still in-flight: one whose newest ingest landed
+    // 5s ago (inside the window → working), one whose newest ingest
+    // landed 120s ago (outside → stalled). Same fold, one derivation.
+    let fresh_iso = iso_ts(now - 5.0);
+    let stale_iso = iso_ts(now - 120.0);
+    let lines = [
+        serde_json::json!({"ts": stale_iso, "kind": "run_started", "run_id": 6,
+            "repo": "masoudghanbarii/R", "issue": 38, "event": "issues",
+            "action": "opened", "models": ["ollama-cloud/m"],
+            "log": "/x/run6.log"})
+        .to_string(),
+        serde_json::json!({"ts": fresh_iso, "kind": "run_started", "run_id": 7,
+            "repo": "masoudghanbarii/R", "issue": 39, "event": "issues",
+            "action": "opened", "models": ["llamacpp/q"],
+            "log": "/x/run7.log"})
+        .to_string(),
+    ];
+    assert!(
+        std::fs::write(&log_path, lines.join("\n") + "\n").is_ok(),
+        "the daemon log lands on disk"
+    );
+    let options = make_options(Some(&log_path), None);
+    let Some(port) = start_dashboard(options) else {
+        panic!("the dashboard binds");
+    };
+
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => panic!("the payload is JSON: {e}"),
+    };
+    let inflight = payload["in_flight"].as_array().cloned().unwrap_or_default();
+    assert_eq!(inflight.len(), 2, "both runs are in-flight: {payload}");
+    let run6 = inflight
+        .iter()
+        .find(|run| run["run_id"] == serde_json::json!(6))
+        .cloned();
+    let run7 = inflight
+        .iter()
+        .find(|run| run["run_id"] == serde_json::json!(7))
+        .cloned();
+    assert!(run6.is_some(), "the stale run rides the payload");
+    assert!(run7.is_some(), "the fresh run rides the payload");
+    let run6 = run6.unwrap_or(Value::Null);
+    let run7 = run7.unwrap_or(Value::Null);
+    assert_eq!(
+        run6["liveness"],
+        serde_json::json!("stalled"),
+        "the stale ingest reads stalled"
+    );
+    assert_eq!(
+        run7["liveness"],
+        serde_json::json!("working"),
+        "the fresh ingest reads working"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The Stop control's server-side path, end to end over real HTTP: the
+/// desktop's Stop button posts the cancel, the endpoint refuses a run
+/// that is not in flight, and an in-flight cancel lands the
+/// `run_cancelled` span the trace shows.
+#[test]
+fn test_stop_control_cancel_round_trip() {
+    let home = tmp_path("stop-control");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#1570";
+    // Nothing seeded: a cancel of a run that is not in flight refuses —
+    // the refusal the button's gate never lets through, but the API
+    // owes anyway.
+    let (status, payload) = post_lifecycle(port, item, "cancel", b"{}");
+    assert_eq!(status, 409, "the not-in-flight refusal: {payload}");
+    assert!(
+        payload["error"].as_str().is_some(),
+        "the refusal carries the API's own code: {payload}"
+    );
+    // Seed an in-flight run and cancel it: the span lands.
+    seed_in_flight(&home, item);
+    let (status, payload) = post_lifecycle(port, item, "cancel", b"{}");
+    assert_eq!(status, 200, "the in-flight cancel: {payload}");
+    assert_eq!(payload["item"], serde_json::json!(item));
+    let store = match TraceStore::open(&home) {
+        Ok(s) => s,
+        Err(e) => panic!("the trace store reopens: {e}"),
+    };
+    let item_ref = match item.parse() {
+        Ok(r) => r,
+        Err(e) => panic!("the item ref parses: {e}"),
+    };
+    let trace = store.read_item(&item_ref);
+    let cancel = trace.spans.iter().find(|span| span.kind == "run_cancelled");
+    assert!(cancel.is_some(), "the cancel span is on the trail");
+    assert_eq!(
+        cancel.map(|span| &span.attrs["run"]),
+        Some(&serde_json::json!(7))
+    );
     let _ = std::fs::remove_dir_all(&home);
 }

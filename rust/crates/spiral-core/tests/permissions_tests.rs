@@ -479,6 +479,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
             stage: Mode::On,
             result_delivery: Mode::Off,
             agent_archive: Mode::Off,
+            outbox: Mode::Off,
         },
         promotion: Promotion { after: 5 },
         budgets: Budgets {
@@ -517,6 +518,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
             guard_delta: 0.1,
         },
         frozen: Frozen { paths: vec![] },
+        outbox: None,
         target: vec![Target {
             plugins: Vec::new(),
             identity: None,

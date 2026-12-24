@@ -911,6 +911,21 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
         // explicit continue), so the operator never watches a false
         // "working" signal on a run that has already stopped.
         activity_badge(run.activity, ui);
+        // The working-state indicator (issue #1570): the run's
+        // liveness — derived from span-ingest freshness against the
+        // current time, never a stored flag. Working spins, stalled
+        // and idle sit still; the glyph says it and the color
+        // confirms it (glyph + label, never color alone).
+        liveness_badge(run.liveness, ui);
+        // The Stop control (issue #1570): only while the selected run
+        // is in-flight — the same read the fold gates a press on
+        // (`Msg::StopRun`). A settled run has nothing to stop, so the
+        // button is absent, not disabled.
+        if spiral_core::app::selected_run_live(state) && ui.button("Stop").clicked() {
+            if let Some(item) = state.selected.clone() {
+                msgs.push(Msg::StopRun(item));
+            }
+        }
         // The Follow toggle: the checkbox mirrors the fold's state, so
         // a click only forwards what changed.
         let mut follow = run.follow;
@@ -1011,6 +1026,35 @@ fn activity_badge(activity: Activity, ui: &mut Ui) {
         Activity::SettledFailure | Activity::SettledRejection => ("●", tokens::ERROR),
     };
     ui.colored_label(color, format!("{glyph} {}", activity.label()));
+}
+
+/// The Run tab's working-state indicator (issue #1570): the run's
+/// liveness, derived from span-ingest freshness against the current time
+/// — never from a stored flag, so the desktop view and the JSON API's
+/// `liveness` key can never disagree.
+///
+/// Glyph + label, never color alone: `Working` spins (`◌`, gold),
+/// `Stalled` sits still (`◌`, error red — the run is in-flight but its
+/// newest span is older than the freshness window: a hang or a silent
+/// wait, exactly what the operator must see before a Stop decision),
+/// and `Idle` sits still (`○`, muted — nothing timestamps the run).
+fn liveness_badge(liveness: Option<spiral_core::run_liveness::Liveness>, ui: &mut Ui) {
+    let Some(liveness) = liveness else {
+        // Nothing selected / not yet ticked: no indicator, not a false
+        // "idle" claim.
+        return;
+    };
+    use spiral_core::run_liveness::Liveness;
+    let (glyph, color) = match liveness {
+        // ◌ moving — the only spinning state (`spinning()` is the
+        // predicate the API and every other view read)
+        Liveness::Working => ("◌", tokens::GOLD_400),
+        // ◌ still but in-flight: the stale-span signal
+        Liveness::Stalled => ("◌", tokens::ERROR),
+        // ○ nothing stamps the run at all
+        Liveness::Idle => ("○", tokens::TEXT_MUTED),
+    };
+    ui.colored_label(color, format!("{glyph} {}", liveness.word()));
 }
 
 /// The failure panel (issue #193): the Run tab's collapsible diagnostic
