@@ -109,7 +109,7 @@ pub fn run(flags: &[String]) -> i32 {
         .map(|factory| factory.trusted_authors.as_slice())
         .unwrap_or(&no_authors);
 
-    match ingest_daemon(&store, &dir, &factory_version) {
+    match ingest_daemon(&store, &dir, &factory_version, None) {
         Ok(report) => {
             println!(
                 "{}",
@@ -151,6 +151,10 @@ pub fn run(flags: &[String]) -> i32 {
         trusted_authors,
         &views,
         &factory_version,
+        factory.as_ref().and_then(|factory| factory.flags.as_ref()),
+        factory
+            .as_ref()
+            .and_then(|factory| factory.confidence_gate.as_ref()),
         &now_utc(),
     );
     println!(

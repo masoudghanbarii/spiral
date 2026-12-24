@@ -352,10 +352,12 @@ fn the_committed_check_identifiers_resolve_in_this_checkout() {
     let manifest_text =
         fs::read_to_string(root.join("rust/Cargo.toml")).expect("rust/Cargo.toml reads");
     let members = workspace_members(&manifest_text);
+    // Each member is a real crate directory of the `rust/` workspace
+    // (eight since the activity crate joined for live tool-call visibility, issue #1857).
     assert_eq!(
         members.len(),
-        5,
-        "the workspace declares its five members: {members:?}"
+        8,
+        "the workspace declares its eight members: {members:?}"
     );
     // Each member is a real crate directory of the `rust/` workspace.
     for member in &members {

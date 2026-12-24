@@ -17,6 +17,10 @@
 //! per span; a span whose id is already in the target file is not written
 //! again, so ingest is idempotent (ADR-0001 D4). A full scan of a file is
 //! cheap at this volume (ADR-0001 D4), which is what dedup and reads do.
+//! Concurrent appends of one process are serialized by a per-store mutex
+//! (issue #220's log-write race pitfall): the dedup scan and the write
+//! happen under the lock, so two threads never interleave partial lines
+//! and never both miss the same span id.
 
 use spiral_core::span::{parse_line, to_line, ItemRef, Span};
 use std::env;
@@ -24,13 +28,16 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Map, Value};
 
 /// Directory names under the store home (ADR-0001 D4).
-const TRACES: &str = "traces";
+pub(crate) const TRACES: &str = "traces";
 /// Directory name for per-source ingest positions (ADR-0001 D4).
-const CURSORS: &str = "cursors";
+pub(crate) const CURSORS: &str = "cursors";
 /// The subdirectory of `traces/` holding spans that belong to no work item.
-const FLEET: &str = "_fleet";
+pub(crate) const FLEET: &str = "_fleet";
 
 /// The store's home (ADR-0001 D4, issue #82): `$SPIRAL_HOME` when set
 /// (and non-empty), otherwise the platform's app-support folder — on macOS
@@ -80,6 +87,9 @@ pub struct ItemTrace {
 #[derive(Debug, Clone)]
 pub struct TraceStore {
     home: PathBuf,
+    /// Serializes dedup-scan + append per store instance (issue #220).
+    /// An `Arc` so clones of one store — one home — share the lock.
+    append_lock: Arc<Mutex<()>>,
 }
 
 impl TraceStore {
@@ -101,12 +111,23 @@ impl TraceStore {
             }
             enforce_dir_mode(dir, 0o700)?;
         }
-        Ok(TraceStore { home })
+        Ok(TraceStore {
+            home,
+            append_lock: Arc::new(Mutex::new(())),
+        })
     }
 
     /// The store home, under which `traces/` and `cursors/` live.
     pub fn home(&self) -> &Path {
         &self.home
+    }
+
+    /// The lock-free read-only handle on this store (issue #198): the
+    /// same home, no `append`, no cursor writes. The planning half of a
+    /// reconciliation pass receives only this, so the type system holds
+    /// the read-only promise instead of a convention.
+    pub fn reader(&self) -> TraceStoreReader {
+        TraceStoreReader::open(&self.home)
     }
 
     /// The file holding one item's spans:
@@ -149,7 +170,21 @@ impl TraceStore {
     /// as [`AppendStatus::Duplicate`] and nothing is written. The file is
     /// created with mode `0600` on first append, its directory with
     /// `0700` (ADR-0001 D12).
+    ///
+    /// The per-store append mutex (issue #220) is held for the dedup scan
+    /// and the write — never for validation, path resolution or line
+    /// formatting, which all run before it — so two threads appending the
+    /// same span or racing two `Appended` writes cannot interleave partial
+    /// lines in the JSONL file.
     pub fn append(&self, span: &Span) -> io::Result<AppendStatus> {
+        // Issue #304: every span producer passes through this one write,
+        // so the free-form fields are redacted here, before validation
+        // and dedup — nothing the store writes can carry a
+        // secret-shaped token. The span's `id` was committed by its
+        // producer (it hashes source + raw) and the redaction leaves it
+        // byte-identical, so dedup and the ingest's idempotence are
+        // untouched; redacting an already-redacted span is a no-op.
+        let span = &spiral_core::redact::redact_span(span);
         // Nothing malformed may reach a file: a later read would count the
         // line as an error, so reject it here instead.
         span.validate()
@@ -166,6 +201,16 @@ impl TraceStore {
             }
             enforce_dir_mode(parent, 0o700)?;
         }
+        // The line is formatted before the lock: serialization covers the
+        // filesystem calls only (issue #220).
+        let mut line = to_line(span);
+        line.push('\n');
+        let bytes = line.into_bytes();
+
+        // One writer at a time per store: the dedup scan and the append
+        // are one step, so a duplicated span is seen (dropped) by exactly
+        // one caller and the file's lines stay whole.
+        let _guard = self.append_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.has_id(&path, &span.id)? {
             return Ok(AppendStatus::Duplicate);
         }
@@ -178,8 +223,7 @@ impl TraceStore {
             .map_err(|e| {
                 io::Error::new(e.kind(), format!("could not open {}: {e}", path.display()))
             })?;
-        file.write_all(to_line(span).as_bytes())?;
-        file.write_all(b"\n")?;
+        file.write_all(&bytes)?;
         Ok(AppendStatus::Appended)
     }
 
@@ -212,6 +256,27 @@ impl TraceStore {
         read_file(&self.item_path(item))
     }
 
+    /// The batch query layer's all-items fetch (issue #179): every work
+    /// item's trace in one bulk pass — one store query replacing the
+    /// `list_items` + per-item `read_item` loop the fleet listings ran,
+    /// results in the reader's canonical order with the same per-file
+    /// read semantics. Directory-listing errors propagate exactly like
+    /// `list_items`' did; file reads stay tolerant (absent and unreadable
+    /// files are empty traces). See [`crate::trace_batch`].
+    pub fn read_all_items(&self) -> io::Result<crate::trace_batch::BatchTraces> {
+        crate::trace_batch::read_all(&self.home)
+    }
+
+    /// The batch query layer's explicit-identifier fetch (issue #179):
+    /// the given items deduplicated (first occurrence wins) and chunked
+    /// at [`crate::trace_batch::DEFAULT_CHUNK`], each chunk one bulk
+    /// fetch merged transparently into one map — absent items reading as
+    /// empty traces exactly like [`Self::read_item`]. An empty identifier
+    /// set issues zero queries. See [`crate::trace_batch`].
+    pub fn read_items(&self, items: &[ItemRef]) -> crate::trace_batch::BatchTraces {
+        crate::trace_batch::read_named(&self.home, items, crate::trace_batch::DEFAULT_CHUNK)
+    }
+
     /// Everything for one fleet day, in `read_item`'s shape. A day never
     /// seen (or a `date` that is not `yyyy-mm-dd`) returns an empty trace.
     pub fn read_fleet(&self, date: &str) -> ItemTrace {
@@ -219,6 +284,28 @@ impl TraceStore {
             Ok(date) => read_file(&self.fleet_path(date)),
             Err(_) => ItemTrace::default(),
         }
+    }
+
+    /// The item's trace, strict (issue #212): an item never written is
+    /// an empty trace (the same `NotFound` tolerance the tolerant
+    /// [`Self::read_item`], whose semantics must not change for the
+    /// fold), but any other read failure — a corrupted permission, a
+    /// vanished directory mid-walk — is propagated, never silently
+    /// folded to an empty item. The CI feedback loop's per-PR reads and
+    /// the CLI's `--check` edge go through this one: a decision that
+    /// requeues fix rounds must not be able to read an empty trace out
+    /// of a failing store and mistake it for "no failure recorded".
+    pub fn read_item_strict(&self, item: &ItemRef) -> io::Result<ItemTrace> {
+        read_file_strict(&self.item_path(item))
+    }
+
+    /// One fleet day, strict (issue #212): a day never read yet is an
+    /// empty trace; any other read failure propagates. Odd `date`
+    /// spellings stay the tolerant reader's empty answer — the caller's
+    /// contract, unchanged.
+    pub fn read_fleet_strict(&self, date: &str) -> io::Result<ItemTrace> {
+        let date = date_of(date)?;
+        read_file_strict(&self.fleet_path(date))
     }
 
     /// Every fleet span the store holds — the item-less spans (issue
@@ -270,37 +357,206 @@ impl TraceStore {
     /// Every work item that has a trace file, sorted owner, repo, issue.
     /// Unreadable or odd entries are skipped, never fatal.
     pub fn list_items(&self) -> io::Result<Vec<ItemRef>> {
-        let mut items = Vec::new();
-        for entry in fs::read_dir(self.home.join(TRACES))?.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name == FLEET || !entry.path().is_dir() {
-                continue;
-            }
-            // `owner__repo`: GitHub owners (users and orgs) never contain
-            // underscores, so the first separator is the boundary; repos
-            // may contain `__` and stay intact.
-            let Some((owner, repo)) = name.split_once("__") else {
+        list_items_under(&self.home.join(TRACES))
+    }
+}
+
+// -------------------------------------------------- the lock-free reader
+
+/// The lock-free, read-only handle on the trace store (issue #198): the
+/// type the planning half receives, so it structurally *cannot* mutate —
+/// the reader carries no `append`, no cursor writes, no directory
+/// creation, and no lock a writer ever takes. Reads go straight to the
+/// trace files the way every reader always has; absent files read as
+/// empty, and an absent store home reads as an empty store (nothing is
+/// created on the way). A live writer concurrently appending to the same
+/// store neither fails nor stalls a reader: appends take the per-store
+/// append mutex [^lock] and nothing else, and reads take nothing at all —
+/// a fresh line landing beside a reader's scan is either seen (already
+/// parsable) or missed (the next pass reads it), never a torn read, and
+/// [ADR-0001 D4]'s duplicate drop makes either outcome safe.
+///
+/// Issue #198's structural separation: the planner's functions accept
+/// only this type; the mutating half ([`TraceStore::append`], the cursor
+/// writes) stays with the apply functions that take a real
+/// [`TraceStore`]. The planning module imports no function that writes
+/// to the store.
+///
+/// [^lock]: the in-process mutex the dedup scan and the append share —
+/// itself not a filesystem lock, and invisible to this reader.
+#[derive(Debug, Clone)]
+pub struct TraceStoreReader {
+    home: PathBuf,
+}
+
+impl TraceStoreReader {
+    /// A reader over `home`. Nothing is created, touched or locked; a
+    /// home (or `traces/`) that does not exist reads as an empty store.
+    pub fn open(home: impl Into<PathBuf>) -> TraceStoreReader {
+        TraceStoreReader { home: home.into() }
+    }
+
+    /// The store home, under which `traces/` and `cursors/` live.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// The one item's trace file, as the item-download route reads it
+    /// (issue #124): `traces/<owner>__<repo>/<issue>.jsonl`.
+    pub fn item_file_path(&self, item: &ItemRef) -> PathBuf {
+        self.home
+            .join(TRACES)
+            .join(format!("{}__{}", item.owner, item.repo))
+            .join(format!("{}.jsonl", item.issue))
+    }
+
+    /// Everything about one work item. An item never seen returns an empty
+    /// trace, so readers never fail on absence (ADR-0001 D4); malformed
+    /// lines are skipped and counted.
+    pub fn read_item(&self, item: &ItemRef) -> ItemTrace {
+        read_file(&self.item_file_path(item))
+    }
+
+    /// The strict read: the same spans, but a malformed line is an error
+    /// instead of a counted skip.
+    pub fn read_item_strict(&self, item: &ItemRef) -> io::Result<ItemTrace> {
+        read_file_strict(&self.item_file_path(item))
+    }
+
+    /// Every work item that has a trace file, sorted owner, repo, issue.
+    /// Unreadable or odd entries are skipped, never fatal.
+    pub fn list_items(&self) -> io::Result<Vec<ItemRef>> {
+        list_items_under(&self.home.join(TRACES))
+    }
+
+    /// The all-items bulk fetch (issue #179), through the reader: one
+    /// query, one read per trace file. An absent `traces/` is an empty
+    /// fetch, not an error — the never-created store reads empty.
+    pub fn read_all_items(&self) -> io::Result<crate::trace_batch::BatchTraces> {
+        match fs::read_dir(self.home.join(TRACES)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(crate::trace_batch::BatchTraces {
+                traces: Default::default(),
+                stats: crate::trace_batch::BatchStats {
+                    store_ops: 1,
+                    files_read: 0,
+                },
+            }),
+            _ => crate::trace_batch::read_all(&self.home),
+        }
+    }
+
+    /// The named-identifier bulk fetch, through the reader.
+    pub fn read_items(&self, items: &[ItemRef]) -> crate::trace_batch::BatchTraces {
+        crate::trace_batch::read_named(&self.home, items, crate::trace_batch::DEFAULT_CHUNK)
+    }
+
+    /// One fleet day's spans, or an empty trace when the day was never
+    /// written. Malformed lines are skipped and counted.
+    pub fn read_fleet(&self, date: &str) -> ItemTrace {
+        read_file(
+            &self
+                .home
+                .join(TRACES)
+                .join(FLEET)
+                .join(format!("{date}.jsonl")),
+        )
+    }
+
+    /// The strict read of one fleet day.
+    pub fn read_fleet_strict(&self, date: &str) -> io::Result<ItemTrace> {
+        read_file_strict(
+            &self
+                .home
+                .join(TRACES)
+                .join(FLEET)
+                .join(format!("{date}.jsonl")),
+        )
+    }
+
+    /// Every span of every fleet day, oldest day first.
+    pub fn fleet_spans(&self) -> Vec<Span> {
+        let mut files: Vec<PathBuf> = match fs::read_dir(self.home.join(TRACES).join(FLEET)) {
+            Ok(entries) => entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+                .collect(),
+            Err(_) => return Vec::new(),
+        };
+        files.sort();
+        let mut spans = Vec::new();
+        for file in files {
+            spans.extend(read_file(&file).spans);
+        }
+        spans
+    }
+
+    /// Every fleet day the store holds, as the `yyyy-mm-dd` stem of its
+    /// `traces/_fleet/` file, sorted. Odd entries are skipped, never
+    /// fatal.
+    pub fn fleet_dates(&self) -> Vec<String> {
+        let mut dates = Vec::new();
+        let Ok(entries) = fs::read_dir(self.home.join(TRACES).join(FLEET)) else {
+            return dates;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(date) = name.strip_suffix(".jsonl") else {
                 continue;
             };
-            for file in fs::read_dir(entry.path())?.flatten() {
-                let file_name = file.file_name();
-                let file_name = file_name.to_string_lossy();
-                let Some(issue) = file_name.strip_suffix(".jsonl") else {
-                    continue;
-                };
-                if let Ok(issue) = issue.parse::<u64>() {
-                    items.push(ItemRef {
-                        owner: owner.into(),
-                        repo: repo.into(),
-                        issue,
-                    });
-                }
+            if date_of(date).is_ok() {
+                dates.push(date.to_string());
             }
         }
-        items.sort();
-        Ok(items)
+        dates.sort();
+        dates
     }
+
+    /// One named cursor file under `cursors/` (e.g. `daemon.json`), read
+    /// with the ingest pass's differentiated outcomes: a missing file is
+    /// an empty map, a malformed one is `InvalidData`, anything else
+    /// propagates. Read-only — the reader never writes a cursor back.
+    pub fn cursor_map(&self, name: &str) -> io::Result<Map<String, Value>> {
+        load_cursors(&self.home.join(CURSORS).join(name))
+    }
+}
+
+/// Every work item that has a trace file under `traces/`, sorted owner,
+/// repo, issue. Unreadable or odd entries are skipped, never fatal. The
+/// one listing both store halves share — [`TraceStore::list_items`] and
+/// [`TraceStoreReader::list_items`] read the same walk verbatim, and the
+/// batch layer's all-items query keeps its own shaped twin.
+pub(crate) fn list_items_under(traces_dir: &Path) -> io::Result<Vec<ItemRef>> {
+    let mut items = Vec::new();
+    for entry in fs::read_dir(traces_dir)?.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == FLEET || !entry.path().is_dir() {
+            continue;
+        }
+        // `owner__repo`: GitHub owners (users and orgs) never contain
+        // underscores, so the first separator is the boundary; repos
+        // may contain `__` and stay intact.
+        let Some((owner, repo)) = name.split_once("__") else {
+            continue;
+        };
+        for file in fs::read_dir(entry.path())?.flatten() {
+            let file_name = file.file_name();
+            let file_name = file_name.to_string_lossy();
+            let Some(issue) = file_name.strip_suffix(".jsonl") else {
+                continue;
+            };
+            if let Ok(issue) = issue.parse::<u64>() {
+                items.push(ItemRef {
+                    owner: owner.into(),
+                    repo: repo.into(),
+                    issue,
+                });
+            }
+        }
+    }
+    items.sort();
+    Ok(items)
 }
 
 /// The `yyyy-mm-dd` date prefix of a timestamp, which is where fleet files
@@ -323,8 +579,9 @@ fn date_of(ts: &str) -> Result<&str, io::Error> {
 }
 
 /// Read every line of one trace file into spans, or an empty trace when
-/// the file does not exist.
-fn read_file(path: &Path) -> ItemTrace {
+/// the file does not exist. Shared with the batch query layer (issue
+/// #179), which must keep the exact reader semantics.
+pub(crate) fn read_file(path: &Path) -> ItemTrace {
     let mut trace = ItemTrace::default();
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
@@ -351,6 +608,42 @@ fn read_file(path: &Path) -> ItemTrace {
     trace
 }
 
+/// The strict reader (issue #212): one trace file into spans, the same
+/// line semantics as [`read_file`] (blank lines skipped, odd lines
+/// counted), the error contract changed where it matters — a missing
+/// file is an empty trace (the never-written item), any other read
+/// failure is propagated to the caller instead of reading as an empty
+/// item. Shared with the tolerant reader's shape so both readers
+/// cannot drift apart.
+pub(crate) fn read_file_strict(path: &Path) -> io::Result<ItemTrace> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        // A never-written file is an empty trace; a real failure (a
+        // permission, a vanished directory mid-walk, an I/O error) is
+        // the caller's to see — the strict decision paths must not be
+        // able to mistake a failing store for an empty one
+        // (ADR-0001 D4's appends-and-listing contract, read side).
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ItemTrace::default()),
+        Err(e) => return Err(e),
+    };
+    let mut trace = ItemTrace::default();
+    for line in content.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        match parse_line(line) {
+            Ok(span) => trace.spans.push(span),
+            Err(_) => trace.parse_errors += 1,
+        }
+    }
+    // By `ts`, then `id` (F2) — the same order the tolerant reader
+    // keeps.
+    trace
+        .spans
+        .sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
+    Ok(trace)
+}
+
 /// Keep a directory owner-only (ADR-0001 D12). Creation already happens
 /// with the right mode; this tightens a directory that exists from before,
 /// so a store stays private after the fact too.
@@ -361,4 +654,93 @@ fn enforce_dir_mode(dir: &Path, mode: u32) -> io::Result<()> {
         fs::set_permissions(dir, fs::Permissions::from_mode(mode))?;
     }
     Ok(())
+}
+
+/// One named cursor map from its `cursors/` file, differentiating the
+/// read outcomes (issue #220's error-differentiation pitfall): a missing
+/// file is an empty cursor — the one reset condition; any other I/O
+/// error (permission denied, a failing device) is propagated so the
+/// caller never mistakes a genuine fault for a fresh store; and a
+/// malformed document is an `InvalidData` error, never a silent
+/// blanking. The read half of the cursor file (the write half — atomic
+/// temporary-file rewrite — stays with `ingest`, an apply-side
+/// convenience): issue #198's reader is cursors read-only.
+pub(crate) fn load_cursors(path: &Path) -> io::Result<Map<String, Value>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(e),
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(value) => Ok(value.as_object().cloned().unwrap_or_default()),
+        Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use spiral_core::redact::REDACTED;
+    use spiral_core::span::{span_id, Stage};
+
+    /// Issue #304: the write path is the store's redaction point — a
+    /// span whose free-form fields carry a secret-shaped token reaches
+    /// the file as the placeholder (`[REDACTED]`), while its id and
+    /// identity fields stay byte-identical, so dedup and validation are
+    /// untouched.
+    #[test]
+    fn an_appended_span_stores_redacted() {
+        let dir = std::env::temp_dir().join(format!(
+            "spiral-trace-redact-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|span| span.subsec_nanos())
+                .unwrap_or(0),
+        ));
+        let store = match TraceStore::open(&dir) {
+            Ok(store) => store,
+            Err(e) => panic!("the store opens: {e}"),
+        };
+        let item = match ItemRef::parse("octo/widget#304") {
+            Ok(item) => item,
+            Err(e) => panic!("the item parses: {e}"),
+        };
+        let mut attrs = serde_json::Map::new();
+        attrs.insert(
+            String::from("error"),
+            Value::String(String::from(
+                "401 for key sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6",
+            )),
+        );
+        let span = Span {
+            source_label: Some(String::from("ghp_AbCd3f5G7h9Jk1Lm3No5Pq7Rs9Tv1Wx")),
+            ..Span::new(
+                span_id("spiral", "fixture"),
+                String::from("2026-12-18T10:11:12Z"),
+                Some(item.clone()),
+                Some(7),
+                Stage::Run,
+                String::from("run_failed"),
+                String::from("spiral"),
+                String::from("1e2f3a4b5c6d"),
+                attrs,
+            )
+        };
+        if let Err(e) = store.append(&span) {
+            panic!("the span appends: {e}");
+        }
+        let read = store.read_item(&item);
+        let Some(stored) = read.spans.first() else {
+            panic!("the appended span reads back");
+        };
+        let label = stored.source_label.clone().unwrap_or_default();
+        assert!(label.contains(REDACTED) && !label.contains("AbCd3f5"));
+        let error_text = stored.attrs["error"].as_str().unwrap_or("");
+        assert!(error_text.contains(REDACTED) && !error_text.contains("Q1w2E3r4T5y6"));
+        assert_eq!(stored.id, span.id, "the id is untouched by redaction");
+        assert!(stored.validate().is_ok(), "the stored span still validates");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

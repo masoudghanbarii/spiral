@@ -51,17 +51,16 @@ pub fn experiments_payload(home: &str) -> serde_json::Value {
             return on_error(format!("trace store: {e}"));
         }
     };
-    let items = match store.list_items() {
-        Ok(list) => list,
+    // The batch fetch (issue #179): every item's spans in one pass —
+    // the same per-item map the read loop built, minus the per-item
+    // queries. The listing error keeps the per-item loop's exact path.
+    let spans_by_item: BTreeMap<ItemRef, Vec<Span>> = match store.read_all_items() {
+        Ok(batch) => batch.into_spans().0,
         Err(e) => {
             eprintln!("spiral experiment: could not list work items: {e}");
             return on_error(format!("trace store listing: {e}"));
         }
     };
-    let mut spans_by_item: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
-    for item in items {
-        spans_by_item.insert(item.clone(), store.read_item(&item).spans);
-    }
     serde_json::json!({
         "experiments": experiments_from_spans(&spans_by_item),
     })

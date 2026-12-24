@@ -23,6 +23,7 @@
 
 use crate::factory::{IntakeRouting, Target};
 use crate::intake::WebhookEvent;
+use crate::span::ItemRef;
 
 // ---------------------------------------------------------------------------
 // The event identity
@@ -46,29 +47,50 @@ const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
 /// `None` when the payload names no work item: nothing is claimable
 /// (and the registry is only ever consulted after the gates admitted
 /// the event, which need the item).
+///
+/// The identity reads from the parts, so callers that hold the body as
+/// a value, not a [`WebhookEvent`], derive the same key: the admission
+/// ledger's key (issue #249) reads it from the queued job's payload.
 pub fn intake_event_key(event: &WebhookEvent) -> Option<String> {
-    let item = event.item()?;
-    let action = event.action()?;
-    if event.event == "issue_comment" {
-        return Some(match event.comment_id() {
-            Some(id) => format!("{}:issue_comment:{}:comment:{id}", item, action),
+    event_key_parts(
+        &event.item()?,
+        &event.event,
+        event.action()?,
+        event.comment_id(),
+        event.comment_body(),
+    )
+}
+
+/// [`intake_event_key`] from the parts the webhook body fixes: the work
+/// item, the event type and the action, with the comment's own
+/// discriminator for comment events. The building block the event and
+/// the queued-job paths share, so one event derives one key whichever
+/// of the two holds it (issue #249).
+pub fn event_key_parts(
+    item: &ItemRef,
+    event_type: &str,
+    action: &str,
+    comment_id: Option<u64>,
+    comment_body: Option<&str>,
+) -> Option<String> {
+    if event_type == "issue_comment" {
+        return Some(match comment_id {
+            Some(id) => format!("{item}:issue_comment:{action}:comment:{id}"),
             None => {
-                let body = event.comment_body().unwrap_or_default();
+                let body = comment_body.unwrap_or_default();
                 format!(
-                    "{}:issue_comment:{}:comment:{:016x}",
-                    item,
-                    action,
+                    "{item}:issue_comment:{action}:comment:{:016x}",
                     fnv1a_64(body.as_bytes())
                 )
             }
         });
     }
-    Some(format!("{}:{}:{}", item, event.event, action))
+    Some(format!("{item}:{event_type}:{action}"))
 }
 
 /// FNV-1a 64-bit over `bytes` (the same primitive
 /// `crate::factory::factory_version` hashes the definition files with).
-fn fnv1a_64(bytes: &[u8]) -> u64 {
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash = FNV1A_OFFSET;
     for byte in bytes {
         hash ^= u64::from(*byte);

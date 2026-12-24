@@ -247,6 +247,10 @@ fn record_install_span(
         cost_scope: None,
         created_by_run: None,
         created_by_automation: None,
+        run_context: None,
+        principal: None,
+        environment: None,
+        extensions: Default::default(),
     };
 
     // Append the span to the store. Failures are logged but do not

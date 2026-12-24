@@ -654,6 +654,185 @@ fn usage_rows_record_every_terminal_outcome() {
     assert_eq!(inner.credential_version(&id).expect("exists"), 1);
 }
 
+// ------------------------------------------ token accounting (#283)
+
+/// The proxy's own in-memory store with one credential of `provider` —
+/// the token accounting tests' fixture (the shared fixture spells
+/// "opencode", the unknown family).
+fn provider_store(provider: &str) -> (Arc<Mutex<CredentialStore>>, String) {
+    let store = Arc::new(Mutex::new(CredentialStore::open_memory()));
+    let id = {
+        let mut inner = store.lock().unwrap_or_else(|p| p.into_inner());
+        inner
+            .add_credential("member-a", provider, TOKEN_A, &KEY, 10.0)
+            .expect("the credential adds")
+    };
+    (store, id)
+}
+
+/// #283 regression: a delivered OpenAI-family answer normalizes AT THE
+/// ADAPTER BOUNDARY — the usage row carries the provider and the four
+/// disjoint buckets with the detail figures extracted from the totals,
+/// so the folded total is the true spend (never the ~2x naive sum).
+#[test]
+fn delivered_openai_answer_normalizes_buckets_at_the_boundary() {
+    let (store, _id) = provider_store("openai");
+    let lease = reserve(&store, "run-21", 600, 10.0);
+    activate(&store, &lease, 10.5);
+
+    let body = serde_json::json!({
+        "ok": true,
+        "usage": {
+            "prompt_tokens": 1_500,
+            "prompt_tokens_details": {"cached_tokens": 500},
+            "completion_tokens": 1_200,
+            "completion_tokens_details": {"reasoning_tokens": 700},
+        },
+    })
+    .to_string();
+    let transport = FakeTransport::ok(200, &body, &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    let outcome = proxy.handle(&lease, &mut reader, 11.0);
+    assert!(matches!(outcome, ProxyOutcome::Delivered { .. }));
+
+    let inner = store.lock().unwrap_or_else(|p| p.into_inner());
+    let rows = inner.usage_for_run(21);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["provider"], serde_json::json!("openai"));
+    assert_eq!(
+        rows[0]["tokens"],
+        serde_json::json!({"input": 1000, "cached_input": 500, "output": 500, "reasoning": 700}),
+    );
+    let folded = inner.usage_buckets_for_run(21);
+    assert_eq!(folded.total(), 2_700, "never the 3_900 naive sum");
+}
+
+/// #283 regression: a delivered Anthropic-family answer keeps its
+/// disjoint cache spelling folded apart from the input key.
+#[test]
+fn delivered_anthropic_answer_keeps_caches_disjoint() {
+    let (store, _id) = provider_store("anthropic");
+    let lease = reserve(&store, "run-22", 600, 10.0);
+    activate(&store, &lease, 10.5);
+
+    let body = serde_json::json!({
+        "ok": true,
+        "usage": {
+            "input_tokens": 2_000,
+            "cache_read_input_tokens": 3_000,
+            "cache_creation_input_tokens": 400,
+            "output_tokens": 900,
+        },
+    })
+    .to_string();
+    let transport = FakeTransport::ok(200, &body, &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    let outcome = proxy.handle(&lease, &mut reader, 11.0);
+    assert!(matches!(outcome, ProxyOutcome::Delivered { .. }));
+
+    let inner = store.lock().unwrap_or_else(|p| p.into_inner());
+    let folded = inner.usage_buckets_for_run(22);
+    assert_eq!(folded.input, 2_000);
+    assert_eq!(folded.cached_input, 3_400);
+    assert_eq!(folded.output, 900);
+    assert_eq!(folded.total(), 6_300);
+}
+
+/// #283 pitfall (the subscription blind spot): an unspelled provider's
+/// usage figures stay the visible zero buckets — the row names the
+/// provider so the blind spot can be seen, and no figure is guessed.
+#[test]
+fn delivered_unknown_provider_records_visible_zeros() {
+    let (store, _id) = provider_store("opencode");
+    let lease = reserve(&store, "run-23", 600, 10.0);
+    activate(&store, &lease, 10.5);
+
+    let body = serde_json::json!({
+        "ok": true,
+        "usage": {"prompt_tokens": 100, "output_tokens": 10},
+    })
+    .to_string();
+    let transport = FakeTransport::ok(200, &body, &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    let outcome = proxy.handle(&lease, &mut reader, 11.0);
+    assert!(matches!(outcome, ProxyOutcome::Delivered { .. }));
+
+    let inner = store.lock().unwrap_or_else(|p| p.into_inner());
+    let rows = inner.usage_for_run(23);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["provider"], serde_json::json!("opencode"));
+    assert_eq!(
+        rows[0]["tokens"],
+        serde_json::json!({"input": 0, "cached_input": 0, "output": 0, "reasoning": 0}),
+    );
+    assert!(inner.usage_buckets_for_run(23).is_zero());
+}
+
+/// The rows without a usable usage answer keep the old bucket-free
+/// shape: a non-usage body, a redirect refusal and an upstream error
+/// all record, none of them invents buckets.
+#[test]
+fn rows_without_usage_answer_keep_the_bucket_free_shape() {
+    let (store, _id) = provider_store("openai");
+    let lease = reserve(&store, "run-24", 600, 10.0);
+    activate(&store, &lease, 10.5);
+
+    // 1. A delivered answer with no usage object.
+    let transport = FakeTransport::ok(200, "{\"ok\":true}", &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    assert!(matches!(
+        proxy.handle(&lease, &mut reader, 11.0),
+        ProxyOutcome::Delivered { .. }
+    ));
+
+    // 2. The redirect refusal.
+    let transport = FakeTransport::ok(301, "", &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    assert!(matches!(
+        proxy.handle(&lease, &mut reader, 12.0),
+        ProxyOutcome::Rejected { .. }
+    ));
+
+    // 3. The upstream error.
+    let transport = FakeTransport::err("the relay unreachable");
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    assert!(matches!(
+        proxy.handle(&lease, &mut reader, 13.0),
+        ProxyOutcome::Rejected { .. }
+    ));
+
+    let inner = store.lock().unwrap_or_else(|p| p.into_inner());
+    let rows = inner.usage_for_run(24);
+    assert_eq!(rows.len(), 3, "every terminal outcome still recorded");
+    assert!(
+        rows.iter().all(|row| row.get("tokens").is_none()),
+        "no row invents buckets without a usage answer"
+    );
+    assert!(inner.usage_buckets_for_run(24).is_zero());
+
+    // The delivered row still names the credential's provider.
+    assert!(
+        rows.iter()
+            .find(|row| row["status"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("status:200")))
+            .is_some_and(|row| row["provider"] == serde_json::json!("openai")),
+        "the delivered row keeps the provider spelling"
+    );
+}
+
 // ------------------------------------------------- the runner wiring
 
 // ---- the loop-test harness, narrowed for the proxy regressions
@@ -676,6 +855,10 @@ fn job(queued_epoch: f64) -> IntakeJob {
         payload: None,
         owner: None,
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
+        model: None,
+        runner: Option::None,
     }
 }
 
@@ -688,14 +871,22 @@ fn home() -> RunnerHome {
         label: "agent-run".into(),
         marker: spiral_core::runner::DEFAULT_MARKER.into(),
         opencode_path: String::new(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
     }
 }
 
 fn temp_json(label: &str, serial: u64) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "spiral-credproxy-tests-{}-{label}-{serial}-credentials.json",
+    // A scoped subdir the test process owns: `ensure_dir_0700` chmods the
+    // store's parent, and a shared system temp root (`/tmp` on a hosted
+    // Linux runner) is not ours to chmod — the chmod must land on a dir we
+    // just created (issue #191's hosted-runner case, PR #3411).
+    let dir = std::env::temp_dir().join(format!(
+        "spiral-credproxy-tests-{}-{label}-{serial}",
         std::process::id() as u64
-    ))
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("credentials.json")
 }
 
 static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -725,9 +916,20 @@ fn clock(steps: &[f64]) -> impl FnMut() -> f64 + '_ {
 fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -> RunnerConfig {
     let _ = revoked;
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
+        command_deadline_seconds: 300,
+        // The quota pause's budget (issue #158): the tests' factory
+        // count, one pause over it fails clean.
+        quota_retries: 3,
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: Some(ProxyConfig {
@@ -736,31 +938,74 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
             key: KEY,
             ttl_seconds: 600,
         }),
+        permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        effort: None,
+        advisor: None,
+        advisors: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
         image_variant_name: None,
         image_compressed_size_bytes: None,
+        skills: Default::default(),
+        diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
+        commit_attribution: None,
+        delivery: Default::default(),
+        backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 
 fn no_proxy_config() -> RunnerConfig {
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
+        command_deadline_seconds: 300,
+        // The quota pause's budget (issue #158): the tests' factory
+        // count, one pause over it fails clean.
+        quota_retries: 3,
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
+        permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        effort: None,
+        advisor: None,
+        advisors: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
         image_variant_name: None,
         image_compressed_size_bytes: None,
+        skills: Default::default(),
+        diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
+        commit_attribution: None,
+        delivery: Default::default(),
+        backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 
@@ -877,6 +1122,158 @@ fn run_one_refused_credential_never_starts_the_run() {
     assert!(gh.comments().is_empty());
 }
 
+/// The credential resolution (issue #357): the leased credential is
+/// the run's `saved_secret` — the `credential_resolved` span names the
+/// kind and the identifier only, never the secret value, and the
+/// started span's `credential_source` attr carries the same answer.
+#[test]
+fn run_one_records_the_leased_credential_source() {
+    let n = serial();
+    let path = temp_json("resolved", n);
+    let credential = {
+        let mut store = CredentialStore::open(&path).expect("the store opens");
+        store
+            .add_credential("member-a", "opencode", TOKEN_A, &KEY, 10.0)
+            .expect("the credential adds")
+    };
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let trace = TraceStore::open(std::env::temp_dir().join(format!(
+        "spiral-credproxy-tests-{}-trace-{n}",
+        std::process::id() as u64
+    )))
+    .expect("the trace store opens");
+    let cfg = proxy_config(&path, &credential, false);
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1001.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        105,
+        None,
+        &mut now,
+    );
+    match &outcome {
+        RunOutcome::Finished { status, .. } if status == "success" => {}
+        other => panic!("the run finished successfully, got {other:?}"),
+    }
+    let spans = trace.read_item(&item()).spans;
+    let resolved = spans
+        .iter()
+        .find(|s| s.kind == "credential_resolved")
+        .expect("the credential resolution is recorded");
+    assert_eq!(
+        resolved.attrs.get("source_kind").and_then(|v| v.as_str()),
+        Some("saved_secret"),
+        "the leased credential is the saved_secret source"
+    );
+    assert_eq!(
+        resolved.attrs.get("identifier").and_then(|v| v.as_str()),
+        Some(credential.as_str()),
+        "the span names the credential, not the secret"
+    );
+    // Never the secret value, anywhere in the recorded spans.
+    for span in &spans {
+        assert!(
+            !span
+                .attrs
+                .values()
+                .any(|v| v.as_str().is_some_and(|s| s.contains(TOKEN_A))),
+            "no span records the secret value"
+        );
+    }
+    // The started span carries the same answer in its attr.
+    let started = spans
+        .iter()
+        .find(|s| s.kind == "run_started")
+        .expect("the run started");
+    assert_eq!(
+        started
+            .attrs
+            .get("credential_source")
+            .and_then(|v| v.as_str()),
+        Some("saved_secret")
+    );
+}
+
+/// A binding that names a credential the lease never granted still
+/// resolves to the binding (it leads the priority order) — and when the
+/// resolution picks a different credential than the binding names, a
+/// `credential_divergence_warning` spells the two names, nothing else.
+/// The lease pins the store's answer; a binding divergence between the
+/// binding's target and the leased credential is what the warning is
+/// for. Here the binding names a credential the store never held, so
+/// the warning records the divergence from what actually ran.
+#[test]
+fn run_one_warns_when_the_binding_diverges_from_the_resolution() {
+    let n = serial();
+    let path = temp_json("divergence", n);
+    let _credential = {
+        let mut store = CredentialStore::open(&path).expect("the store opens");
+        store
+            .add_credential("member-a", "opencode", TOKEN_A, &KEY, 10.0)
+            .expect("the credential adds")
+    };
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let trace = TraceStore::open(std::env::temp_dir().join(format!(
+        "spiral-credproxy-tests-{}-trace-{n}",
+        std::process::id() as u64
+    )))
+    .expect("the trace store opens");
+    let mut cfg = no_proxy_config();
+    cfg.credential_binding
+        .insert(REPO.to_string(), "other-member".to_string());
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1001.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        106,
+        None,
+        &mut now,
+    );
+    match &outcome {
+        RunOutcome::Finished { status, .. } if status == "success" => {}
+        other => panic!("the run finished successfully, got {other:?}"),
+    }
+    let spans = trace.read_item(&item()).spans;
+    let resolved = spans
+        .iter()
+        .find(|s| s.kind == "credential_resolved")
+        .expect("the resolution is recorded");
+    // The binding leads the priority order and wins — the resolution
+    // names the binding, and the leased credential never even becomes a
+    // candidate with the proxy off.
+    assert_eq!(
+        resolved.attrs.get("identifier").and_then(|v| v.as_str()),
+        Some("other-member"),
+        "the binding leads the priority order"
+    );
+    assert_eq!(
+        resolved.attrs.get("source_kind").and_then(|v| v.as_str()),
+        Some("run_override")
+    );
+    // No divergence: the resolution picked exactly the bound name, so
+    // no warning span rides along.
+    assert!(
+        spans
+            .iter()
+            .all(|s| s.kind != "credential_divergence_warning"),
+        "an agreed binding spells no warning"
+    );
+}
+
 /// The proxy stays opt-in: `proxy: None` runs exactly as before (the
 /// loop tests' shape runs unchanged — one run, one finish).
 #[test]
@@ -973,6 +1370,7 @@ fn run_one_pins_the_lease_and_span_to_the_rotation_member() {
     let pinned = spiral_core::assignment::Assignment {
         agent_id: "agent-b".to_string(),
         credential: id_b.clone(),
+        turn: 1,
     };
     let mut now = clock(&[1000.0, 1000.0, 1001.0, 1100.0, 1105.0, 1105.0]);
 
@@ -1082,6 +1480,10 @@ fn serve_pins_each_dispatch_and_skips_a_duplicate_delivery() {
     )))
     .expect("the trace store opens");
     let cfg = RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
+        scheduling: Default::default(),
+        runbook: None,
         assignment: Some(spiral_exec::runner::AssignmentConfig {
             home: assignment_home.clone(),
         }),

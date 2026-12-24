@@ -402,6 +402,7 @@ fn every_text_and_background_pair_clears_45() {
     let states = [
         ItemState::Seen,
         ItemState::Queued,
+        ItemState::Planning,
         ItemState::Building,
         ItemState::Verifying,
         ItemState::Merged,

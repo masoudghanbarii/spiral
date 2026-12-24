@@ -1,0 +1,490 @@
+//! spiral_core::notifications — the attention-event detector (issue
+//! #298). Pure, like every decision here (ADR-0001 D2): given one item's
+//! spans it answers which attention events the spans carry — a move the
+//! fold made into [`ItemState::Failed`], one into [`ItemState::Parked`]
+//! (the park's own note rides the detail), or a `merge_gate_held` span
+//! (issue #235's enforce hold) — each with the snapshots the
+//! notification names. The [`Watch`] registry is the detector's only
+//! memory: the span keys it already answered for, so a re-fold of the
+//! same store answers nothing new and one span reaches the dispatch
+//! once. The I/O (the desktop popup, the fallback log, the API) lives
+//! beside the server (`spiral_cli::notify`, `spiral_cli::serve`) and in
+//! the store (`spiral_store::notifications`) — nothing here touches the
+//! disk or a process.
+
+use std::collections::{BTreeSet, HashMap};
+
+use serde::{Deserialize, Serialize};
+
+use crate::span::Span;
+use crate::state::{fold_traced, ItemState};
+
+/// The schema version of one attention event.
+pub const SCHEMA_VERSION: u64 = 1;
+
+/// The event kind of a run failure: any move the fold made into
+/// [`ItemState::Failed`].
+pub const RUN_FAILED: &str = "run_failed";
+/// The event kind of a park: any move the fold made into
+/// [`ItemState::Parked`] — the budget stops, the dispatch denials, an
+/// operator's park.
+pub const ITEM_PARKED: &str = "item_parked";
+/// The event kind of an enforce hold: one `merge_gate_held` span
+/// (issue #235), the gate's refusal of the named head.
+pub const MERGE_GATE_HELD: &str = "merge_gate_held";
+
+/// The user-state key the opt-in lives at (issue #298): the app's
+/// toggle writes it through issue #297's synced store, the watcher
+/// reads it each tick — default off, and an unreadable store is off.
+pub const OPT_IN_KEY: &str = "notifications_enabled";
+
+/// Where the registry stops growing: past the mark the oldest quarter
+/// of the keys drops, so a watcher that runs for years holds a bounded
+/// set.
+const PRUNE_MARK: usize = 50_000;
+const PRUNE_DROP: usize = 12_500;
+
+/// The registry of what the detector already answered (issue #298): the
+/// span keys it emitted events for, so the same span never produces two
+/// notifications across the watcher's ticks. Restart-quiet by design:
+/// the watcher's first pass seeds a fresh registry with everything the
+/// store already holds (attention that happened before the watcher
+/// started stays behind it) by calling [`seed`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Watch {
+    seen: BTreeSet<String>,
+}
+
+impl Watch {
+    /// An empty registry: the watcher's cold start, before seeding.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether `key` is fresh, recording it on the way. `true` says the
+    /// caller may emit — exactly once per key.
+    fn is_fresh(&mut self, key: String) -> bool {
+        self.seen.insert(key)
+    }
+
+    /// How many span keys the registry holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.seen.len()
+    }
+
+    /// Whether the registry holds no keys.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.seen.is_empty()
+    }
+
+    /// The bound ride: past the mark, drop a quarter of the keys ("the
+    /// oldest" by key order — the keys are opaque, what matters is the
+    /// bound and that only that bounded loss of dedup memory ever
+    /// rides the drop; the failure mode of a pruned key is an old
+    /// event re-emitting once, at most).
+    pub fn prune(&mut self) -> usize {
+        if self.seen.len() <= PRUNE_MARK {
+            return 0;
+        }
+        let dropped: Vec<String> = self.seen.iter().take(PRUNE_DROP).cloned().collect();
+        for key in &dropped {
+            self.seen.remove(key);
+        }
+        dropped.len()
+    }
+}
+
+/// One attention event (issue #298): what happened, to which item, in
+/// which run — every snapshot captured at detection time, never re-read
+/// later (a rebuilt backend or a re-run can never make an old event
+/// name the wrong thing). The kinds are the three consts above;
+/// `detail` is the causing span's own words when it carries any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionEvent {
+    /// Schema version; [`SCHEMA_VERSION`] today.
+    pub v: u64,
+    /// The kind (`run_failed`, `item_parked`, `merge_gate_held`).
+    pub kind: String,
+    /// The work item, string form (`owner/repo#issue`).
+    pub item: String,
+    /// The agent run, when one carried the attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<u64>,
+    /// The causing span's RFC 3339 UTC timestamp.
+    pub ts: String,
+    /// The causing span's id — one span, one event, ever.
+    pub span_id: String,
+    /// The causing span's own words (its note/reason/detail attrs), or
+    /// the kind's plain fallback.
+    pub detail: String,
+    /// The factory version the causing span stamped (ADR-0001 D9).
+    pub factory: String,
+    /// The causing span's event source (`daemon`, `ci`, `human`, …).
+    pub source: String,
+}
+
+impl AttentionEvent {
+    /// The notification's title: the kind's plain words.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        match self.kind.as_str() {
+            RUN_FAILED => "Spiral — a work item failed",
+            ITEM_PARKED => "Spiral — a work item parked",
+            MERGE_GATE_HELD => "Spiral — the merge gate held a head",
+            _ => "Spiral",
+        }
+    }
+
+    /// The notification's body: the item and the detail.
+    #[must_use]
+    pub fn body(&self) -> String {
+        format!("{}: {}", self.item, self.detail)
+    }
+}
+
+/// Record what the store already holds, dispatching nothing: the
+/// watcher's first pass over a fresh registry, so a restart stays
+/// quiet (issue #298). The registry keeps everything the spans answer
+/// for, exactly as a dispatching pass would have.
+pub fn seed(spans: &[Span], watch: &mut Watch) {
+    let _ = detect(spans, watch);
+}
+
+/// Detect one item's unreported attention events: fold the whole
+/// history (the fold is order-dependent, so the full slice is the only
+/// honest input) and report the moves into Failed and Parked plus the
+/// `merge_gate_held` spans the registry has not answered yet. Every
+/// reported span lands in the registry, whether or not the event
+/// dispatches — a key is answered exactly once, and the returned
+/// events, in the fold's `ts` order, are the ones to dispatch.
+///
+/// Fleet-level spans (`item: None`) name no item and produce nothing;
+/// an item whose newest state is far past the attention move still
+/// reports its unseen failure and park spans — the spans appended
+/// while the watcher was away speak when it is back, exactly once.
+#[must_use]
+pub fn detect(spans: &[Span], watch: &mut Watch) -> Vec<AttentionEvent> {
+    // The causing spans by id, for the events' details and snapshots.
+    let mut by_id: HashMap<&str, &Span> = HashMap::new();
+    for span in spans {
+        by_id.insert(span.id.as_str(), span);
+    }
+
+    // The transitions into the attention states (issue #209's trace):
+    // exactly the moves the fold made, attributed to their spans.
+    let mut trace: Vec<crate::state::Transition> = Vec::new();
+    fold_traced(spans, Some(&mut trace));
+
+    let mut events: Vec<AttentionEvent> = Vec::new();
+    for transition in &trace {
+        // The attention kinds only; everything else the fold moved
+        // through is no one's desktop popup. `push_event` re-derives
+        // the item from the causing span (and skips fleet-level
+        // spans), so a bare state name is all the transition owes.
+        let Some(to) = transition.to else {
+            continue;
+        };
+        let kind = match to {
+            ItemState::Failed => RUN_FAILED,
+            ItemState::Parked => ITEM_PARKED,
+            _ => continue,
+        };
+        if let Some(span) = by_id.get(transition.span_id.as_str()) {
+            push_event(&mut events, watch, kind, span);
+        }
+    }
+
+    // The enforce holds (issue #235): one event per unseen
+    // `merge_gate_held` span, in the store's appended order.
+    for span in spans.iter().filter(|s| s.kind == "merge_gate_held") {
+        push_event(&mut events, watch, MERGE_GATE_HELD, span);
+    }
+
+    events
+}
+
+/// The one event one causing span deserves, when its key is fresh:
+/// build it from the span's snapshots, register the key either way.
+fn push_event(events: &mut Vec<AttentionEvent>, watch: &mut Watch, kind: &str, span: &Span) {
+    // The registry key is kind-scoped, so two attention kinds off one
+    // span (a hold whose run also fails) are two events; the same kind
+    // refolding the same span is still one.
+    let key = format!("{kind}:{}", span.id);
+    if !watch.is_fresh(key) {
+        return;
+    }
+    let Some(item) = &span.item else {
+        return;
+    };
+    events.push(AttentionEvent {
+        v: SCHEMA_VERSION,
+        kind: kind.to_string(),
+        item: item.to_string(),
+        run: span.run,
+        ts: span.ts.clone(),
+        span_id: span.id.clone(),
+        detail: span_detail(span, kind),
+        factory: span.factory.clone(),
+        source: span.source.clone(),
+    });
+}
+
+/// The causing span's own words: the first of its note-like attrs
+/// (issue #186's park spelling), or the kind's plain fallback.
+fn span_detail(span: &Span, kind: &str) -> String {
+    ["note", "detail", "reason", "message"]
+        .iter()
+        .find_map(|name| span.attrs.get(*name).and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map_or_else(|| kind_words(kind).to_string(), str::to_string)
+}
+
+/// The kind's plain words, the detail no span note offers.
+fn kind_words(kind: &str) -> &str {
+    match kind {
+        RUN_FAILED => "the run failed",
+        ITEM_PARKED => "the item parked",
+        MERGE_GATE_HELD => "the gate held the head until it clears",
+        _ => "attention",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::span::ItemRef;
+
+    const ITEM: &str = "owner/repo#298";
+    const FACTORY: &str = "3fa9c1e2b7d0";
+
+    /// One span of [`ITEM`]: timestamp + kind + attrs, a `daemon`
+    /// source, run 11 — the exact shape the spans carry.
+    fn sp(ts: &str, run: Option<u64>, kind: &str, attrs: serde_json::Value) -> Span {
+        Span::new(
+            crate::span::span_id("daemon", &format!("{ts}:{kind}")),
+            ts.into(),
+            Some(ITEM.parse::<ItemRef>().unwrap()),
+            run,
+            crate::span::Stage::Run,
+            kind,
+            "daemon",
+            FACTORY,
+            attrs.as_object().cloned().unwrap_or_default(),
+        )
+    }
+
+    /// One fleet-level span (item `None`).
+    fn fleet_sp(ts: &str, kind: &str) -> Span {
+        Span::new(
+            crate::span::span_id("daemon", &format!("{ts}:{kind}")),
+            ts.into(),
+            None,
+            None,
+            crate::span::Stage::Run,
+            kind,
+            "daemon",
+            FACTORY,
+            serde_json::Map::new(),
+        )
+    }
+
+    #[test]
+    fn a_run_failure_reports_once_and_not_again() {
+        let spans = [
+            sp("2026-12-18T09:00:00Z", Some(11), "run_started", json!({})),
+            sp(
+                "2026-12-18T09:30:00Z",
+                Some(11),
+                "action_failed",
+                json!({"status": "failed"}),
+            ),
+        ];
+        let mut watch = Watch::new();
+        let events = detect(&spans, &mut watch);
+        assert_eq!(events.len(), 1, "one failure move, one event");
+        let failed = &events[0];
+        assert_eq!(failed.kind, RUN_FAILED);
+        assert_eq!(failed.item, ITEM);
+        assert_eq!(failed.run, Some(11));
+        assert_eq!(failed.factory, FACTORY);
+        assert_eq!(failed.source, "daemon");
+        // The fold again answers nothing: the registry holds the span.
+        assert!(detect(&spans, &mut watch).is_empty());
+        // The same spans in a fresh registry report again — a restart
+        // without seeding is a replays story, and seeding is the fix.
+        let mut fresh = Watch::new();
+        assert_eq!(detect(&spans, &mut fresh).len(), 1);
+    }
+
+    #[test]
+    fn a_park_reports_with_the_span_s_own_words() {
+        // Two real moves into Parked, the fold's order: the item must
+        // leave Parked in between (a park while parked is no state
+        // move, so it is no news). Each causing span's own words ride.
+        let spans = [
+            sp("2026-12-18T09:00:00Z", Some(11), "run_started", json!({})),
+            sp(
+                "2026-12-18T10:00:00Z",
+                None,
+                "parked",
+                json!({"note": "budget exhausted"}),
+            ),
+            sp("2026-12-18T11:00:00Z", Some(12), "run_started", json!({})),
+            sp(
+                "2026-12-18T12:00:00Z",
+                None,
+                "run_denied",
+                json!({"reason": "the owner's authority lapsed"}),
+            ),
+        ];
+        let mut watch = Watch::new();
+        let events = detect(&spans, &mut watch);
+        assert_eq!(events.len(), 2, "both park moves report");
+        assert_eq!(events[0].detail, "budget exhausted");
+        assert_eq!(events[1].detail, "the owner's authority lapsed");
+        assert_eq!(events[0].kind, ITEM_PARKED);
+        assert!(events[0].title().contains("parked"));
+    }
+
+    #[test]
+    fn a_park_without_a_note_falls_back_to_the_kind_s_words() {
+        let spans = [sp("2026-12-18T10:00:00Z", None, "parked", json!({}))];
+        let mut watch = Watch::new();
+        let events = detect(&spans, &mut watch);
+        assert_eq!(events[0].detail, "the item parked");
+        assert_eq!(events[0].body(), format!("{ITEM}: the item parked"));
+    }
+
+    #[test]
+    fn gate_holds_report_once_per_span() {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("sha".into(), json!("deadbeefcafe1234"));
+        attrs.insert(
+            "detail".into(),
+            json!("the head holds until the merge gate clears"),
+        );
+        let span = Span::new(
+            crate::span::span_id("gate", "merge_gate_held:deadbeef"),
+            "2026-12-18T11:00:00Z".into(),
+            Some(ITEM.parse::<ItemRef>().unwrap()),
+            Some(9),
+            crate::span::Stage::Verify,
+            "merge_gate_held",
+            "github",
+            FACTORY,
+            attrs,
+        );
+        let mut watch = Watch::new();
+        let events = detect(
+            &[
+                sp("2026-12-18T11:01:00Z", Some(9), "queued", json!({})),
+                span.clone(),
+            ],
+            &mut watch,
+        );
+        assert_eq!(events.len(), 1, "the hold reports, the queue move does not");
+        assert_eq!(events[0].kind, MERGE_GATE_HELD);
+        assert_eq!(events[0].title(), "Spiral — the merge gate held a head");
+        assert!(detect(std::slice::from_ref(&span), &mut watch).is_empty());
+    }
+
+    #[test]
+    fn fleet_level_spans_name_no_item_and_report_nothing() {
+        let mut watch = Watch::new();
+        assert!(detect(
+            &[
+                fleet_sp("2026-12-18T09:00:00Z", "run_started"),
+                fleet_sp("2026-12-18T09:30:00Z", "action_failed",)
+            ],
+            &mut watch
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn seed_keeps_a_restart_quiet() {
+        let spans = [
+            sp("2026-12-18T09:00:00Z", Some(11), "run_started", json!({})),
+            sp(
+                "2026-12-18T09:30:00Z",
+                Some(11),
+                "action_failed",
+                json!({"status": "failed"}),
+            ),
+        ];
+        let mut watch = Watch::new();
+        seed(&spans, &mut watch);
+        assert!(
+            detect(&spans, &mut watch).is_empty(),
+            "the seed swallowed it"
+        );
+        // The next tick's new failure still speaks.
+        let more = [
+            spans.as_slice(),
+            &[
+                sp("2026-12-18T15:00:00Z", Some(12), "run_started", json!({})),
+                sp(
+                    "2026-12-18T15:30:00Z",
+                    Some(12),
+                    "action_failed",
+                    json!({"status": "failed"}),
+                ),
+            ],
+        ]
+        .concat();
+        let events = detect(&more, &mut watch);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].run, Some(12));
+    }
+
+    #[test]
+    fn the_registry_prunes_beyond_its_bound() {
+        // A registry pushed past the mark drops its quarter exactly
+        // once per call and reports the count. One item bouncing
+        // between Building and Failed gives every failed span its own
+        // transition — its own registry key — past the mark.
+        let mut watch = Watch::new();
+        let loops = PRUNE_MARK + 10;
+        let mut spans = Vec::with_capacity(loops * 2);
+        for i in 0..loops {
+            let started = format!("2026-12-17T09:00:{:06}", i);
+            spans.push(sp(&started, Some(11), "run_started", json!({})));
+            let failed = format!("2026-12-17T10:00:{:06}", i);
+            spans.push(sp(
+                &failed,
+                Some(11),
+                "action_failed",
+                json!({"status": "failed"}),
+            ));
+        }
+        let reported = detect(&spans, &mut watch);
+        assert_eq!(reported.len(), loops, "every failure move is one event");
+        assert!(watch.len() > PRUNE_MARK);
+        assert_eq!(watch.prune(), PRUNE_DROP);
+        assert_eq!(watch.len(), loops - PRUNE_DROP);
+        assert_eq!(watch.prune(), 0, "below the mark the prune is a no-op");
+    }
+
+    #[test]
+    fn the_event_serialises_beyond_its_schema_field() {
+        let span = sp(
+            "2026-12-18T09:30:00Z",
+            Some(11),
+            "parked",
+            json!({"reason": "budget"}),
+        );
+        let mut watch = Watch::new();
+        let events = detect(std::slice::from_ref(&span), &mut watch);
+        let text = serde_json::to_string(&events[0]).expect("the event serialises");
+        assert!(text.contains("\"v\":1"), "{text}");
+        assert!(text.contains("\"kind\":\"item_parked\""), "{text}");
+        let back: AttentionEvent = serde_json::from_str(&text).expect("the event deserialises");
+        assert_eq!(back, events[0]);
+    }
+}

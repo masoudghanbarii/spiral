@@ -1,0 +1,18 @@
+# Baseline of mutable `uses:` refs in .github/workflows (issue #362).
+#
+# The workflows are owner-maintained (ADR-0001 D11): this baseline
+# records the mutable tag refs they currently use until the owner
+# pins them to commit SHAs. Each entry MUST have a SHA resolution
+# recorded in docs/audit/workflow-pins.md; scripts/check_workflow_pins.py
+# fails when an entry has no audit record, and fails when a baselined
+# ref disappears from the workflows (stale entry).
+#
+# Format: one `repo/action@ref` per line; `#` comments and blank
+# lines ignored.
+
+actions/checkout@v7
+actions/setup-python@v7
+actions/cache@v6
+actions/upload-artifact@v7
+actions/setup-node@v7
+peaceiris/actions-gh-pages@v4

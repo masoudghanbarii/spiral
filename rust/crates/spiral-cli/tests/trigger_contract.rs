@@ -416,6 +416,8 @@ fn get_json(port: u16, path: &str) -> (u16, serde_json::Value) {
 
 fn api_options(home: &Path) -> Options {
     Options {
+        client_dir: String::new(),
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),
@@ -423,7 +425,9 @@ fn api_options(home: &Path) -> Options {
         daemon_log: String::new(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: home.to_string_lossy().to_string(),
+        factory_root: String::new(),
     }
 }
 
