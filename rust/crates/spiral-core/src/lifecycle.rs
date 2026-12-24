@@ -2020,7 +2020,7 @@ pub fn build_lifecycle(
     // time.time(); here the edge layer always passes the wall-clock now
     // (spiral-cli::serve), so None falls back to the epoch for direct
     // library calls.
-    let now_resolved = Some(now.unwrap_or(0.0));
+    let now_resolved = now.unwrap_or(0.0);
     // Python degrades to the exception payload inside the try; the `now`
     // local is only unassigned if resolution itself raised — impossible
     // here, so the raw arg suffices for the degraded branch.
@@ -2064,7 +2064,7 @@ pub fn build_lifecycle(
 
     let (entries, parse_errors, per_source) = parse_logs(log_texts, tail);
 
-    let runs = pair_runs(&entries, &ledger_runs, now_resolved);
+    let runs = pair_runs(&entries, &ledger_runs, Some(now_resolved));
     let in_flight: Vec<Value> = runs
         .iter()
         .filter(|r| r.get("in_flight").map(truthy).unwrap_or(false))
@@ -2079,11 +2079,8 @@ pub fn build_lifecycle(
     let in_flight: Vec<Value> = in_flight
         .into_iter()
         .map(|mut run| {
-            let liveness = crate::run_liveness::derive_liveness_from_run(
-                &run,
-                now_resolved.unwrap_or(0.0),
-                None,
-            );
+            let liveness =
+                crate::run_liveness::derive_liveness_from_run(&run, now_resolved, None);
             if let Some(obj) = run.as_object_mut() {
                 obj.insert(
                     "liveness".into(),
@@ -2102,23 +2099,23 @@ pub fn build_lifecycle(
     }); // stable, oldest first (Python parity)
     ranked.reverse();
     let recent: Vec<Value> = ranked.into_iter().take(RECENT_RUNS).collect();
-    let queue = queue_snapshot(&entries, QUEUE_LIMIT, now_resolved);
+    let queue = queue_snapshot(&entries, QUEUE_LIMIT, Some(now_resolved));
     let drops = queue_drops(&entries, QUEUE_DROPS_LIMIT);
 
     let mut p = Map::new();
     p.insert(
         "generated_ts".into(),
-        iso(now_resolved).map(Value::String).unwrap_or(Value::Null),
+        iso(Some(now_resolved)).map(Value::String).unwrap_or(Value::Null),
     );
     p.insert("in_flight".into(), Value::Array(in_flight));
-    p.insert("assignments".into(), assignment_map(&runs, now_resolved));
+    p.insert("assignments".into(), assignment_map(&runs, Some(now_resolved)));
     p.insert("queue".into(), Value::Array(queue));
     p.insert("queue_drops".into(), Value::Array(drops));
     p.insert("recent_runs".into(), Value::Array(recent));
-    p.insert("stream".into(), stream_health(&entries, now_resolved));
+    p.insert("stream".into(), stream_health(&entries, Some(now_resolved)));
     p.insert(
         "daemon".into(),
-        daemon_info(&entries, now_resolved).unwrap_or(Value::Null),
+        daemon_info(&entries, Some(now_resolved)).unwrap_or(Value::Null),
     );
     p.insert(
         "ledger_stats".into(),

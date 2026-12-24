@@ -144,6 +144,26 @@ fn run_freshness_ts(run: &Value) -> Option<f64> {
     newest
 }
 
+/// The liveness of a single timestamp — the newest span ts a caller
+/// already holds — against the current time.
+///
+/// The shape the desktop fold reads: [`crate::state::ItemView::last_ts`]
+/// (the selected item's newest span ts, a raw ISO string) is the item's
+/// span-ingest freshness, and the window classification is the same one
+/// every other shape gets — one derivation, every view (pitfall 1).
+/// `None` reads [`Liveness::Idle`] — no readable stamp, no liveness.
+/// `freshness_window_s` overrides the default window.
+pub fn derive_liveness_from_ts(
+    newest_ts: Option<&str>,
+    now: f64,
+    freshness_window_s: Option<f64>,
+) -> Liveness {
+    let epoch = newest_ts.and_then(|ts| {
+        to_epoch_scalar(Some(&Value::String(ts.to_string())))
+    });
+    classify_freshness(epoch, now, freshness_window_s)
+}
+
 /// The window classification: no stamp → idle; stamp within the window →
 /// working; older → stalled. A stamp in the future (a clock skew between
 /// the daemon and the viewer) reads as working — the run cannot be stale
@@ -171,7 +191,9 @@ mod tests {
     use serde_json::json;
 
     // A fixed "now" far from any real date, so tests never touch a clock.
-    const NOW: f64 = 1_705_312_245.0;
+    /// `2024-01-15T07:50:45Z` — the epoch of the ISO strings the tests
+    /// use, so ISO and epoch stamps read the same instant.
+    const NOW: f64 = 1_705_305_045.0;
 
     fn run_with(started: f64) -> Value {
         json!({"repo": "owner/repo", "issue": 123, "started_ts": started})
@@ -295,5 +317,36 @@ mod tests {
         assert!(Liveness::Working.spinning());
         assert!(!Liveness::Stalled.spinning());
         assert!(!Liveness::Idle.spinning());
+    }
+
+    #[test]
+    fn ts_shape_working_from_recent_iso() {
+        // NOW is 2024-01-15T07:50:45Z: 5s earlier, inside the window.
+        let ts = "2024-01-15T07:50:40Z";
+        assert_eq!(derive_liveness_from_ts(Some(ts), NOW, None), Liveness::Working);
+    }
+
+    #[test]
+    fn ts_shape_working_from_recent_epoch_string() {
+        let ts = (NOW - 10.0).to_string();
+        assert_eq!(derive_liveness_from_ts(Some(&ts), NOW, None), Liveness::Working);
+    }
+
+    #[test]
+    fn ts_shape_stalled_from_stale_stamp() {
+        let ts = (NOW - 60.0).to_string();
+        assert_eq!(derive_liveness_from_ts(Some(&ts), NOW, None), Liveness::Stalled);
+    }
+
+    #[test]
+    fn ts_shape_idle_from_none_or_unreadable() {
+        assert_eq!(derive_liveness_from_ts(None, NOW, None), Liveness::Idle);
+        assert_eq!(derive_liveness_from_ts(Some("not a timestamp"), NOW, None), Liveness::Idle);
+    }
+
+    #[test]
+    fn ts_shape_future_stamp_reads_working() {
+        let ts = (NOW + 10.0).to_string();
+        assert_eq!(derive_liveness_from_ts(Some(&ts), NOW, None), Liveness::Working);
     }
 }

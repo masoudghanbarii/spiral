@@ -239,6 +239,17 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     item,
                 });
             }
+            // The Stop control (issue #1570): one POST against the serve
+            // process's cancel endpoint — the same subprocess edge as the
+            // manual run — and the trace store is never touched from
+            // here. The endpoint appends the `run_cancelled` span; one
+            // StopRunFinished answer, the toast's words both ways.
+            Effect::StopRun { item } => {
+                let _ = out.send(Msg::StopRunFinished {
+                    result: stop_run(serve_base().as_str(), &item),
+                    item,
+                });
+            }
             // The rename (issue #1595): one POST against the serve
             // process's rename endpoint — the same subprocess edge as
             // the manual run — carrying the title and the expected
@@ -473,6 +484,53 @@ fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
     };
     match code {
         Some(status) => force_start_answer(status, body, &path),
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// One Stop request (issue #1570): POST the item to the serve process's
+/// cancel endpoint with `curl` — the same subprocess edge as the manual
+/// run, no credential headers, exactly the loopback trust the shipped
+/// dashboard keeps. The endpoint appends the `run_cancelled` span; this
+/// function only carries the answer's words: a cancelled run names the
+/// item, a refusal carries the API's own message (the not-in-flight
+/// refusal among them), an unreachable serve says so in plain text.
+fn stop_run(base: &str, item: &ItemRef) -> Result<String, String> {
+    let path = format!("/api/runs/{item}/cancel");
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            "{}",
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the stop control: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    // `curl -w` appends the status as the last line; the body is all
+    // before it. No line that parses means the POST never reached HTTP —
+    // the stderr text is the honest words.
+    let (body, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) => stop_run_answer(status, body, &path),
         None => Err(format!(
             "spiral serve on {base} did not answer: {}",
             String::from_utf8_lossy(&output.stderr).trim()
@@ -885,6 +943,28 @@ fn force_start_answer(status: u16, body: &str, endpoint: &str) -> Result<String,
             .and_then(|item| item.as_str())
             .unwrap_or("");
         Ok(format!("Force-started {item} — the manual run is queued."))
+    } else {
+        Err(
+            spiral_core::refresh::normalize_response(status, None, body.as_bytes(), endpoint)
+                .description,
+        )
+    }
+}
+
+/// The stop control's answer (issue #1570): the same words both ways —
+/// a cancelled run names the item, a refusal carries the API's own
+/// message (the not-in-flight refusal among them), and the JSON
+/// vocabulary stays the API's (`normalize_response` owns it). Pure, so
+/// the tests can cover the words without a server.
+fn stop_run_answer(status: u16, body: &str, endpoint: &str) -> Result<String, String> {
+    if status == 200 {
+        let value: spiral_core::serde_json::Value =
+            spiral_core::serde_json::from_str(body).unwrap_or_default();
+        let item = value
+            .get("item")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        Ok(format!("Stopped {item} — the run was cancelled."))
     } else {
         Err(
             spiral_core::refresh::normalize_response(status, None, body.as_bytes(), endpoint)

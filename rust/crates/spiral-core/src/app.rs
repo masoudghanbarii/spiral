@@ -51,6 +51,7 @@ use crate::factory::{Budgets, Factory, Mode};
 use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
 use crate::observability::IntegrationsView;
 use crate::pipeline::{LiveLoop, PipelineDefinition};
+use crate::run_liveness::Liveness;
 use crate::run_summary::{self, SnapshotStatus};
 use crate::running::RunningSnapshot;
 use crate::scorecard::{attr_arr, attr_str, scorecards, Outcome, Scorecard};
@@ -1248,6 +1249,12 @@ pub struct RunView {
     /// the operator never watches a false-positive "working" signal on a
     /// run that has already stopped making progress.
     pub activity: crate::turn_activity::Activity,
+    /// The run's working/stalled/idle liveness (issue #1570): derived
+    /// from the selected item's span-ingest freshness
+    /// ([`crate::state::ItemView::last_ts`]) against the current time,
+    /// recomputed every [`Msg::Tick`]. `None` until the first tick or
+    /// while nothing selected.
+    pub liveness: Option<Liveness>,
 }
 
 impl Default for RunView {
@@ -1267,6 +1274,7 @@ impl Default for RunView {
             failure: None,
             failure_open: false,
             activity: crate::turn_activity::Activity::Active,
+            liveness: None,
         }
     }
 }
@@ -1464,6 +1472,14 @@ fn selected_live(state: &AppState) -> bool {
                 .find(|view| view.item.as_ref() == Some(item))
         })
         .is_some_and(|view| matches!(view.state, Some(ItemState::Building | ItemState::Verifying)))
+}
+
+/// Is the selected item's run live (issue #1570)? The public read the
+/// desktop's Run tab paints the Stop control from — the same gate the
+/// fold's [`Msg::StopRun`] handler lets a press through, so the button
+/// and its gate can never disagree.
+pub fn selected_run_live(state: &AppState) -> bool {
+    selected_live(state)
 }
 
 // ---------------------------------------------------------------------------
@@ -2824,6 +2840,21 @@ pub enum Msg {
         item: ItemRef,
         result: Result<String, String>,
     },
+    /// The operator pressed the Stop button (issue #1570): the fold
+    /// gates on the run being in-flight (`ItemState::Building |
+    /// ItemState::Verifying`) and forwards [`Effect::StopRun`]. The
+    /// Stop control is only visible while the run is live, so the
+    /// gate mirrors the button's own render condition.
+    StopRun(ItemRef),
+    /// [`Effect::StopRun`] finished: the JSON API's answer as the
+    /// toast's words both ways — a success names the item and asks
+    /// for the item's detail re-read (so the trace shows the
+    /// `run_cancelled` span at once); a failure raises the API's
+    /// words (the refusal's message among them).
+    StopRunFinished {
+        item: ItemRef,
+        result: Result<String, String>,
+    },
     /// [`Effect::LoadAliases`] finished (issue #1673): the alias
     /// table as the JSON API read it, wrapped with the request's
     /// supersession token (issue #353). A failure keeps the cached
@@ -3048,6 +3079,14 @@ pub enum Effect {
     /// into the elevated queue entry. Answered with
     /// `Msg::ForceStartFinished`.
     ForceStart { item: ItemRef },
+    /// Stop one in-flight run through the serve process's JSON API
+    /// (issue #1570): the app cancels the run the way it performs
+    /// every other human action — through a subprocess edge, here
+    /// `curl` against `spiral serve` — and never writes the trace
+    /// store itself (ADR-0001 D15). The endpoint appends the
+    /// `run_cancelled` span; the fold's re-read shows the settled
+    /// state at once. Answered with `Msg::StopRunFinished`.
+    StopRun { item: ItemRef },
     /// Rename one work item through the serve process's JSON API
     /// (issue #1595): the app performs the write the way it performs
     /// every other human action — through a subprocess edge, here
@@ -4646,6 +4685,45 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 Vec::new()
             }
         },
+        // The Stop control (issue #1570): the fold gates on the run
+        // being in-flight — the same `selected_live` read the button
+        // renders from — so a press on a settled run is a no-op (the
+        // disabled button never sends it anyway). The effect posts to
+        // the cancel endpoint; `Msg::StopRunFinished` toasts the
+        // answer.
+        Msg::StopRun(item) => {
+            if selected_live(state) {
+                vec![Effect::StopRun { item }]
+            } else {
+                Vec::new()
+            }
+        }
+        Msg::StopRunFinished { item, result } => match result {
+            Ok(text) => {
+                state.toast = Some(Toast {
+                    ok: true,
+                    text,
+                    since: state.now,
+                });
+                // The span landed in the store: ask for the item's
+                // detail re-read now, so the trace shows the
+                // `run_cancelled` span and the settled state right
+                // away.
+                let token = state.loads.detail.begin();
+                vec![Effect::LoadDetail(token, item)]
+            }
+            Err(text) => {
+                // The refusal carries the API's words — the
+                // not-in-flight refusal among them — and the toast
+                // says so.
+                state.toast = Some(Toast {
+                    ok: false,
+                    text,
+                    since: state.now,
+                });
+                Vec::new()
+            }
+        },
         // -- The desktop-control channel (issue #1695) ---------------------
         Msg::OpenFolderRequested(path) => {
             // The palette's typed path rides the JSON API edge: the
@@ -5078,6 +5156,26 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 .is_some_and(|(_, since)| now >= since + FORCE_START_ACK_SECONDS)
             {
                 state.force_start_sent = None;
+            }
+            // The run's working/stalled/idle liveness (issue #1570):
+            // recomputed every tick from the selected item's span-ingest
+            // freshness (`last_ts`) against the current time. The items
+            // reload every `LOAD_INTERVAL_SECONDS` (2s), so the freshness
+            // stays live; the Run tab paints the indicator from this.
+            if let Some(item) = &state.selected {
+                let last_ts = state
+                    .items
+                    .iter()
+                    .find(|view| view.item.as_ref() == Some(item))
+                    .and_then(|view| view.last_ts.as_deref());
+                let liveness = crate::run_liveness::derive_liveness_from_ts(
+                    last_ts,
+                    now as f64,
+                    None,
+                );
+                state.run.liveness = Some(liveness);
+            } else {
+                state.run.liveness = None;
             }
             // The user-state sync's re-ask (issue #297): a backend that
             // has not answered yet is fetched again, and an offline
