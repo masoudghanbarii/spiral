@@ -1060,13 +1060,17 @@ reviewers = []
 # Ratchet (#1595): panicking_calls 6284 -> 6322 for the rename module's
 # span builder, the rename endpoint's row lock and store open, its 5
 # contract tests and the rename UI tests' token assertions.
+#
+# Ratchet (#1579): lint_suppressions 68 -> 69 — the fleet sleep paint's
+# flat 32px row builder (`work_item_row`) carries a `too_many_arguments`
+# allow as the other routed builders do; every other limit is untouched.
 
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 68
-since = "2026-12-23T00:00:00Z"
+limit = 69
+since = "2026-12-24T00:00:00Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
 limit = 6322

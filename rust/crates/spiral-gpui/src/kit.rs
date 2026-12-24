@@ -19,6 +19,13 @@ use crate::theme::{
     TITLE_WEIGHT, WARNING,
 };
 
+/// The sleep dim (issue #1579): a parked item's row drops to this
+/// opacity — one flat layer on the row itself, never compounded down
+/// the children, so the row reads as "asleep" without losing its
+/// glyph or label legibility. Opacity, not a color: the row keeps its
+/// WARNING token colors underneath.
+pub const SLEEP_DIM: f32 = 0.55;
+
 /// A flat surface panel: hairline border, 12px radius, 16px padding.
 pub fn panel(title: Option<SharedString>, body: impl IntoElement) -> impl IntoElement {
     let mut panel = div()
@@ -90,7 +97,13 @@ pub fn tab_card(
     card
 }
 
-/// One work item, 32px row: glyph, title, meta, state label.
+/// One work item, 32px row: glyph, title, meta, state label. `dim`
+/// sleeps the row (issue #1579): a parked item's whole row — glyph,
+/// label and meta together — drops to [`SLEEP_DIM`] opacity, applied
+/// once on the row itself so the dim never compounds down the children.
+// The arguments are one flat data bundle (the row's painted fields);
+// grouping them would hide the flat 32px row's structure.
+#[allow(clippy::too_many_arguments)]
 pub fn work_item_row(
     glyph: SharedString,
     glyph_color: u32,
@@ -99,6 +112,7 @@ pub fn work_item_row(
     state: SharedString,
     elapsed: Option<SharedString>,
     live: bool,
+    dim: bool,
 ) -> impl IntoElement {
     let mut row = div()
         .flex()
@@ -110,6 +124,7 @@ pub fn work_item_row(
     if live {
         row = row.child(div().w(px(2.0)).h_full().bg(rgb(GOLD400)));
     }
+    row = row.when(dim, |row| row.opacity(SLEEP_DIM));
     row.child(
         div()
             .flex()
