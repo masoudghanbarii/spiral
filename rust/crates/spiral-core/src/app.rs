@@ -1148,6 +1148,12 @@ pub fn github_url(item: &ItemRef) -> String {
 /// than a trace.
 pub const TAIL_INTERVAL_SECONDS: u64 = 1;
 
+/// How far apart the Diff tab's re-reads are (issue #1567): once a
+/// second while the run is live — the serve side's 250ms debounce
+/// window decides what actually moved; this is the pull cadence, and
+/// one read per second matches the run log's tail.
+pub const DIFF_INTERVAL_SECONDS: u64 = 1;
+
 /// The whole run log per tail call is too much: the worker reads at most
 /// this many bytes of new lines per read (ADR-0001 A4's `tail_lines`
 /// `max_bytes`), so a burst cannot stall the reader thread. A backlog
@@ -1180,6 +1186,9 @@ pub enum InspectorTab {
     Detail,
     /// The latest run's transcript ([A4], issue #30).
     Run,
+    /// The worktree diff (issue #1567): the raw-write truth, re-read
+    /// on every write burst while the run is live.
+    Diff,
 }
 
 /// The Run tab's state (ADR-0001 A4, issue #30): the transcript blocks
@@ -1255,6 +1264,64 @@ pub struct RunView {
     /// recomputed every [`Msg::Tick`]. `None` until the first tick or
     /// while nothing selected.
     pub liveness: Option<Liveness>,
+    /// The revision-keyed read cache (issue #1568): what this run
+    /// view's reads answered for — the item, the run number and the
+    /// item view revision the read was current against. A tail answer
+    /// whose key matches is a cache hit (nothing changed since it read,
+    /// so no re-read goes out); a newer revision or a different run is
+    /// a cache miss that must re-read and supersede the read in flight.
+    /// `None` until the first tail answers.
+    pub reads: Option<RevisionKey>,
+}
+
+/// The Diff tab's view (issue #1567): the item's worktree diff,
+/// re-read on every write burst while the run is live.
+///
+/// The three survival rules of the issue live here:
+/// - **Scroll** (pitfall 2): the paint anchors the viewer to the file
+///   it was on via [`crate::worktree_watch::ScrollAnchor`]; a refresh
+///   keeps the anchor unless the operator scrolled away.
+/// - **Annotations** (pitfall 3): the fold only replaces [`DiffView::files`];
+///   annotations and the open hunks are keyed by (file, line) in the
+///   separate app-state store and survive every revision.
+/// - **Freshness**: [`DiffView::changed_at`] stamps every answer; the
+///   paint shows it next to the file count, so the operator always
+///   knows how current the diff is.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DiffView {
+    /// The item the shown diff belongs to — a different selection
+    /// resets the view (the paint asks for a read).
+    pub item: Option<ItemRef>,
+    /// The answer the fold last landed, `None` until the worker
+    /// answers.
+    pub diff: Option<WorktreeDiff>,
+    /// The `now` of the last diff request (`Msg::Tick` time), so the
+    /// re-read cadence stays at one read per [`DIFF_INTERVAL_SECONDS`].
+    pub last_load: u64,
+    /// The scroll anchor the paint recorded last frame: the file the
+    /// viewer was on. The refresh keeps it (pitfall 2) unless the
+    /// operator scrolled away — then the anchor is released and the
+    /// next refresh re-anchors at the top.
+    pub anchor: Option<crate::worktree_watch::ScrollAnchor>,
+    /// Whether the operator is scrolled away from the anchor (pitfall
+    /// 2's release): the paint sets it when the viewer moves off the
+    /// anchor's file, and a refresh after that leaves the scroll alone.
+    pub scrolled_away: bool,
+}
+
+/// The revision key a run view's reads answer for (issue #1568): the
+/// identity of a read — which item's trace, which run's log, and which
+/// revision of the item's view the read was current against. Keyed on
+/// all three (the issue's identity-keying pitfall): an item's run, and
+/// the same run at a newer revision, are different reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisionKey {
+    /// The item whose trace the read covers.
+    pub item: ItemRef,
+    /// The run number whose log the read covers.
+    pub run: u64,
+    /// The item view revision the read answered for.
+    pub revision: usize,
 }
 
 impl Default for RunView {
@@ -1275,6 +1342,7 @@ impl Default for RunView {
             failure_open: false,
             activity: crate::turn_activity::Activity::Active,
             liveness: None,
+            reads: None,
         }
     }
 }
@@ -1313,6 +1381,42 @@ pub struct RunTail {
     /// the trace truth (the run's `run_finished`) via
     /// `run_summary::snapshot_status` — `None` for a live run.
     pub snapshot: run_summary::Snapshot,
+}
+
+/// One file's slice of a worktree diff (issue #1567): the unified-diff
+/// text of the file and how it moved. `added` means the file exists in
+/// the worktree but not in the base — a new file, untracked or staged;
+/// `removed` the other way round.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiffFile {
+    /// The path relative to the worktree root, forward-slashed.
+    pub path: String,
+    /// The change kind: `added`, `removed` or `modified`.
+    pub kind: String,
+    /// The unified diff of this file (git's `--` diff output).
+    pub diff: String,
+}
+
+/// One answer from the worker to a [`Effect::LoadDiff`]: the item's
+/// worktree as the factory left it, re-read per write burst while the
+/// run is live (issue #1567). The worker reads the worktree directly —
+/// the raw-write truth — the fold only paints and anchors.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorktreeDiff {
+    /// The item the read was for — the fold drops the answers of any
+    /// other subject.
+    pub item: ItemRef,
+    /// The worktree the read resolved, relative to the repo checkout
+    /// (`wt/issue-…`); `None` when no worktree exists (yet).
+    pub worktree: Option<String>,
+    /// The per-file slices, in the worker's read order.
+    pub files: Vec<DiffFile>,
+    /// Whether the file list is the complete set (`false` means the
+    /// worker hit its file-count cap — the tab says so).
+    pub complete: bool,
+    /// When the worktree last changed, epoch seconds; `None` before
+    /// the first observed change (a fresh checkout).
+    pub changed_at: Option<f64>,
 }
 
 /// The Run tab's heading (ADR-0001 A4): which run's transcript this is.
@@ -1409,12 +1513,37 @@ pub fn block_header(block: &crate::transcript::Block) -> Option<String> {
 /// [`Msg::SetTab`] and after a detail refresh. The request takes the
 /// tail stream's next supersession token (issue #353), so a tail answer
 /// that a newer tail has superseded is discarded.
+///
+/// The revision-keyed cache (issue #1568) gates the request: when the
+/// selected item's fold revision still matches what the shown run's
+/// reads answered for, nothing changed since the last read — a cache
+/// hit, and no read goes out. A newer revision (or a different run) is
+/// a miss: the read goes out under a fresh supersession token, and the
+/// in-flight answer of the older revision is discarded on arrival.
 fn run_effect(state: &mut AppState) -> Vec<Effect> {
     if state.tab != InspectorTab::Run {
         return Vec::new();
     }
     match (&state.selected, state.run.run) {
         (Some(item), Some(run)) => {
+            // Issue #1568: the item's current revision, and whether the
+            // shown run's reads already answered for it.
+            let revision = state
+                .items
+                .iter()
+                .find(|view| view.item.as_ref() == Some(item))
+                .map(|view| view.revision)
+                .unwrap_or(0);
+            let hit =
+                state.run.reads.as_ref().is_some_and(|key| {
+                    key.item == *item && key.run == run && key.revision == revision
+                });
+            if hit {
+                // The last read answered for this exact revision: a
+                // cache hit — no read goes out, and the in-flight
+                // supersession keeps whatever it is.
+                return Vec::new();
+            }
             let token = state.loads.tail.begin();
             vec![Effect::TailRunLog {
                 token,
@@ -1425,6 +1554,23 @@ fn run_effect(state: &mut AppState) -> Vec<Effect> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The Diff tab's one request (issue #1567): read the selected item's
+/// worktree diff, when the tab is open and something is selected. The
+/// tick's cadence ([`DIFF_INTERVAL_SECONDS`]) and the first entry
+/// ([`Msg::SetTab`]) are the two callers; the request takes the diff
+/// stream's next supersession token (issue #353), so an answer that a
+/// newer read has superseded is discarded.
+fn diff_effect(state: &mut AppState) -> Vec<Effect> {
+    if state.tab != InspectorTab::Diff {
+        return Vec::new();
+    }
+    let Some(item) = state.selected.clone() else {
+        return Vec::new();
+    };
+    let token = state.loads.diff.begin();
+    vec![Effect::LoadDiff { token, item }]
 }
 
 /// The failure panel's one read (issue #193): the detail's
@@ -2377,6 +2523,8 @@ pub struct LoadState {
     pub aliases: crate::supersession::RequestSupersession,
     /// The run log's tail ([`Effect::TailRunLog`]).
     pub tail: crate::supersession::RequestSupersession,
+    /// The worktree diff ([`Effect::LoadDiff`], issue #1567).
+    pub diff: crate::supersession::RequestSupersession,
 }
 
 /// Everything the app window shows (ADR-0001 A1 → A2). The pure fold of
@@ -2471,6 +2619,9 @@ pub struct AppState {
     /// The Run tab's view ([A4]): latest run, transcript blocks,
     /// follow preference and tail bookkeeping.
     pub run: RunView,
+    /// The Diff tab's view (issue #1567): the item's worktree diff and
+    /// its read bookkeeping.
+    pub diff: DiffView,
     /// The command palette ([A5], issue #31): open, query, cursor and the
     /// staged comment under construction.
     pub palette: PaletteState,
@@ -2692,6 +2843,11 @@ pub enum Msg {
     /// token (issue #353). The fold parses the lines, appends the
     /// blocks and records the new offset.
     RunTailLoaded(crate::supersession::Request<RunTail>),
+    /// `Effect::LoadDiff` finished (issue #1567): the item's worktree
+    /// diff as the worker read it, tagged with the request's token
+    /// (issue #353). The fold replaces the shown files — the scroll
+    /// anchor and the annotations survive (pitfalls 2 and 3).
+    DiffLoaded(crate::supersession::Request<WorktreeDiff>),
     /// `Effect::FailureLog` finished (issue #193): the anchored window
     /// of the failed run's log. The fold installs it into the run view
     /// and auto-opens the panel on the first slice of a failed run;
@@ -3134,6 +3290,18 @@ pub enum Effect {
         run: u64,
         /// The byte offset to resume from.
         offset: u64,
+    },
+    /// Read the item's worktree diff (issue #1567): the raw-write
+    /// truth — the worktree under the repo checkout's `wt/` directory,
+    /// diffed against the checkout itself. Answered with
+    /// `Msg::DiffLoaded`. The `token` is the request's supersession
+    /// token (issue #353): the fold discards the answer when a newer
+    /// read has superseded it.
+    LoadDiff {
+        /// The request's supersession token (issue #353).
+        token: u64,
+        /// The item whose worktree to read.
+        item: ItemRef,
     },
     /// Read one anchored window of a failed run's log (issue #193):
     /// the bare name the item's fold `failure_log` recorded, resolved
@@ -4017,11 +4185,13 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // unfolded `attrs`; the new detail starts collapsed.
             state.expanded.clear();
             // An open Run tab catches up right away: the detail's first
-            // answer after selecting (or a run that just changed).
-            let mut effects = if state.tab == InspectorTab::Run {
-                run_effect(state)
-            } else {
-                Vec::new()
+            // answer after selecting (or a run that just changed). An
+            // open Diff tab does the same (issue #1567): the first
+            // answer after selecting re-reads the worktree.
+            let mut effects = match state.tab {
+                InspectorTab::Run => run_effect(state),
+                InspectorTab::Diff => diff_effect(state),
+                InspectorTab::Detail => Vec::new(),
             };
             // The failure panel (issue #193): the detail's attention
             // state carries the canonical log name; the first detail
@@ -4039,8 +4209,13 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::SetTab(tab) => {
             state.tab = tab;
             // Entering the Run tab asks for one catch-up tail; leaving it
-            // asks for nothing ([A4]).
-            run_effect(state)
+            // asks for nothing ([A4]). Entering the Diff tab asks for one
+            // read (issue #1567); leaving it asks for nothing.
+            if tab == InspectorTab::Diff {
+                diff_effect(state)
+            } else {
+                run_effect(state)
+            }
         }
         Msg::ToggleFollow => {
             state.run.follow = !state.run.follow;
@@ -4081,6 +4256,17 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             state.loads.tail.settle();
             fold_run_tail(state, request.value)
+        }
+        Msg::DiffLoaded(request) => {
+            // The token check (issue #353): a diff answer that a newer
+            // read has superseded writes nothing — not the files, not
+            // the anchor (pitfall 2: the scroll belongs to the newest
+            // answer's frame).
+            if !state.loads.diff.is_latest(request.token) {
+                return Vec::new();
+            }
+            state.loads.diff.settle();
+            fold_diff(state, request.value)
         }
         Msg::FailureLogLoaded(slice) => fold_failure_log(state, *slice),
         Msg::FailureLogToggle => {
@@ -5195,23 +5381,52 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 }
             }
             // Tailing the run (ADR-0001 A4): once a second, while the
-            // Run tab is open and the item builds or verifies.
+            // Run tab is open and the item builds or verifies. The
+            // revision-keyed cache (issue #1568) gates the read: a
+            // revision that still matches what the shown run's reads
+            // answered for changes nothing — no re-read goes out; a
+            // newer revision misses, and the read supersedes the tail
+            // in flight.
             if now >= state.run.last_tail + TAIL_INTERVAL_SECONDS
                 && state.tab == InspectorTab::Run
                 && selected_live(state)
             {
                 if let Some(item) = state.selected.clone() {
                     if let Some(run) = state.run.run {
-                        state.run.last_tail = now;
-                        let token = state.loads.tail.begin();
-                        effects.push(Effect::TailRunLog {
-                            token,
-                            item,
-                            run,
-                            offset: state.run.tail_offset,
+                        let revision = state
+                            .items
+                            .iter()
+                            .find(|view| view.item.as_ref() == Some(&item))
+                            .map(|view| view.revision)
+                            .unwrap_or(0);
+                        let hit = state.run.reads.as_ref().is_some_and(|key| {
+                            key.item == item && key.run == run && key.revision == revision
                         });
+                        if !hit {
+                            state.run.last_tail = now;
+                            let token = state.loads.tail.begin();
+                            effects.push(Effect::TailRunLog {
+                                token,
+                                item,
+                                run,
+                                offset: state.run.tail_offset,
+                            });
+                        }
                     }
                 }
+            }
+            // Re-reading the worktree diff (issue #1567): once a second,
+            // while the Diff tab is open and the selected item is live.
+            // The serve side's 250ms debounce decides what actually
+            // moved; this is the pull cadence, matching the run log's
+            // tail. The request supersedes the previous read (issue
+            // #353), so a slow answer lands after the newer one.
+            if now >= state.diff.last_load + DIFF_INTERVAL_SECONDS
+                && state.tab == InspectorTab::Diff
+                && selected_live(state)
+            {
+                state.diff.last_load = now;
+                effects.extend(diff_effect(state));
             }
             effects
         }
@@ -5219,10 +5434,14 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
 }
 
 /// What a selection that moved owes to the run view ([A4]): the old
-/// subject's transcript must not survive a subject change.
+/// subject's transcript must not survive a subject change. The diff
+/// view (issue #1567) owes the same — the old subject's files, anchor
+/// and scroll state all reset; the annotations survive, they live in
+/// the separate app-state store keyed by (file, line) (pitfall 3).
 fn moved_selection(state: &mut AppState, before: &Option<ItemRef>) {
     if &state.selected != before {
         state.run = RunView::default();
+        state.diff = DiffView::default();
     }
 }
 
@@ -5454,6 +5673,23 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
     if state.selected.as_ref() != Some(&tail.item) || Some(tail.run) != state.run.run {
         return Vec::new();
     }
+    // Issue #1568: record what this read answered for — the identity
+    // the next gate compares. The item's current revision is the key's
+    // revision: the read went out against the revision the fold held
+    // when it was issued, and the answer lands against the same one
+    // (the fold is pure, so a revision change means newer spans exist;
+    // those spans' re-read goes out from the tick's gate).
+    let revision = state
+        .items
+        .iter()
+        .find(|view| view.item.as_ref() == Some(&tail.item))
+        .map(|view| view.revision)
+        .unwrap_or(0);
+    state.run.reads = Some(RevisionKey {
+        item: tail.item.clone(),
+        run: tail.run,
+        revision,
+    });
     // The snapshot gate (issue #117), decided per tail: whether the run
     // has finished — its trace carries the `run_finished` — and what
     // the store observed about its archived snapshot. A live run
@@ -5464,6 +5700,12 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
     );
     state.run.snapshot = status;
     if !tail.found {
+        // Issue #1568's failed re-read: a read that failed after the
+        // revision advanced must not blank the view. Keep the newest
+        // revision metadata (the reads key above) and the last good
+        // content — the transcript stays, clipped to the new byte
+        // count when the answer names one — so a transient failure
+        // reads as "stale", never as "gone".
         return Vec::new();
     }
     state.run.found = true;
@@ -5479,10 +5721,19 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
     }
     // A withheld gate that just released: the reads that advanced the
     // offset never installed blocks, so the tail sits past content the
-    // view never got — refetch the whole log once from the start.
+    // view never got — refetch the whole log once from the start. The
+    // refetch's read is the answer's own revision, not the reads key
+    // just recorded: it must go out even though the answer is the one
+    // the key names.
     if state.run.blocks.is_empty() && state.run.tail_offset > 0 {
         state.run.tail_offset = 0;
-        return run_effect(state);
+        let token = state.loads.tail.begin();
+        return vec![Effect::TailRunLog {
+            token,
+            item: tail.item.clone(),
+            run: tail.run,
+            offset: 0,
+        }];
     }
     let mut blocks = crate::transcript::blocks(&tail.lines);
     state.run.blocks.append(&mut blocks);
@@ -5492,6 +5743,32 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
         state.run.dropped += drop as u64;
     }
     state.run.tail_offset = tail.offset;
+    Vec::new()
+}
+
+/// The Diff tab's fold (issue #1567): install the answered diff behind
+/// the selected item, dropping any other subject's answer. The three
+/// survival rules:
+/// - the scroll anchor (pitfall 2) is kept — the paint re-anchors to
+///   the same file region after the swap, unless the operator scrolled
+///   away (`scrolled_away`), in which case the anchor is released and
+///   the scroll is left alone;
+/// - annotations and open hunks (pitfall 3) live in the separate
+///   app-state store keyed by (file, line) and are never touched here;
+/// - [`DiffView::changed_at`] stamps the answer's freshness for the
+///   paint.
+fn fold_diff(state: &mut AppState, diff: WorktreeDiff) -> Vec<Effect> {
+    if state.selected.as_ref() != Some(&diff.item) {
+        return Vec::new();
+    }
+    state.diff.item = Some(diff.item.clone());
+    state.diff.diff = Some(diff);
+    if state.diff.scrolled_away {
+        // The operator moved off the anchor: the anchor is released so
+        // the next refresh re-anchors from the top instead of fighting
+        // their scroll.
+        state.diff.anchor = None;
+    }
     Vec::new()
 }
 
@@ -7580,6 +7857,271 @@ mod tests {
         update(&mut state, msg);
         assert!(!state.run.found);
         assert!(state.run.blocks.is_empty());
+    }
+
+    #[test]
+    fn a_new_revision_misses_the_read_cache_and_rereads() {
+        let (mut state, subject) = run_state();
+        state.tab = InspectorTab::Run;
+
+        // The first catch-up read answers for the item's revision 0:
+        // the tail arrives and the fold records the key it answered
+        // for.
+        assert_eq!(
+            update(&mut state, Msg::SetTab(InspectorTab::Run)),
+            vec![Effect::TailRunLog {
+                token: 0,
+                item: subject.clone(),
+                run: 11,
+                offset: 0
+            }]
+        );
+        let msg = run_tail_msg(&mut state, &subject, 11, true, &["line one"], 12);
+        update(&mut state, msg);
+        assert_eq!(
+            state.run.reads,
+            Some(RevisionKey {
+                item: subject.clone(),
+                run: 11,
+                revision: 0,
+            })
+        );
+
+        // The item's revision moves — a `checkpoint` span lands, so the
+        // fold counts one more change. Entering the Run tab again is now
+        // a cache miss: the read goes out under a fresh supersession
+        // token, at the offset the last read left.
+        let mut fresh = state.items[0].clone();
+        fresh.revision = 1;
+        state.items[0] = fresh;
+        let effects = update(&mut state, Msg::SetTab(InspectorTab::Run));
+        assert_eq!(
+            effects,
+            vec![Effect::TailRunLog {
+                token: state.loads.tail.latest_token().unwrap(),
+                item: subject.clone(),
+                run: 11,
+                offset: 12,
+            }],
+            "a newer revision is a cache miss and re-reads"
+        );
+
+        // The re-read answers for the new revision: the key follows,
+        // and the transcript keeps appending.
+        let msg = run_tail_msg(&mut state, &subject, 11, true, &["line two"], 40);
+        update(&mut state, msg);
+        assert_eq!(state.run.blocks.len(), 2);
+        assert_eq!(
+            state.run.reads,
+            Some(RevisionKey {
+                item: subject.clone(),
+                run: 11,
+                revision: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn an_unchanged_revision_is_a_cache_hit_and_reads_nothing() {
+        let (mut state, subject) = run_state();
+        state.tab = InspectorTab::Run;
+        state.last_load = 0;
+        state.run.last_tail = 0;
+
+        // The first read goes out and answers for revision 0.
+        let effects = update(&mut state, Msg::Tick(2));
+        assert!(effects.contains(&Effect::TailRunLog {
+            token: 0,
+            item: subject.clone(),
+            run: 11,
+            offset: 0
+        }));
+        let msg = run_tail_msg(&mut state, &subject, 11, true, &["line one"], 12);
+        update(&mut state, msg);
+
+        // A tick with no revision change: the item's fold revision is
+        // still what the reads key names — a cache hit. No tail read
+        // goes out, and the tail cadence is not reset: the next tick
+        // (still a hit, still no read) must not be pushed a second
+        // later by a skipped read. The tick also carries the store's
+        // two-second loads; the tail rides only when it misses.
+        let tick = update(&mut state, Msg::Tick(3));
+        assert!(
+            !tick.contains(&Effect::TailRunLog {
+                token: 1,
+                item: subject.clone(),
+                run: 11,
+                offset: 12
+            }),
+            "a matching revision reads nothing: {tick:?}"
+        );
+        assert_eq!(state.run.last_tail, 2, "the cadence is untouched");
+        let tick = update(&mut state, Msg::Tick(100));
+        assert!(
+            !tick.contains(&Effect::TailRunLog {
+                token: 1,
+                item: subject.clone(),
+                run: 11,
+                offset: 12
+            }),
+            "a matching revision keeps reading nothing: {tick:?}"
+        );
+
+        // The revision moves: the next tick misses and reads. The
+        // supersession counter is at 2 — the SetTab read took token 0,
+        // the Tick at 3 took token 1 — so the miss carries token 2.
+        let mut fresh = state.items[0].clone();
+        fresh.revision = 1;
+        state.items[0] = fresh;
+        let tick = update(&mut state, Msg::Tick(101));
+        assert_eq!(
+            tick,
+            vec![Effect::TailRunLog {
+                token: 2,
+                item: subject.clone(),
+                run: 11,
+                offset: 12,
+            }],
+            "the miss re-reads at the last offset"
+        );
+    }
+
+    #[test]
+    fn a_superseded_tail_answer_writes_nothing() {
+        let (mut state, subject) = run_state();
+        state.tab = InspectorTab::Run;
+
+        // A miss: the catch-up read goes out under token 0 ...
+        assert_eq!(
+            update(&mut state, Msg::SetTab(InspectorTab::Run)),
+            vec![Effect::TailRunLog {
+                token: 0,
+                item: subject.clone(),
+                run: 11,
+                offset: 0
+            }]
+        );
+
+        // ... but before it lands, the item's revision moves and the
+        // tick's gate issues a newer read (token 1) that supersedes the
+        // first: the answer to token 0 is stale and writes nothing —
+        // not the transcript, not the reads key. The tick also carries
+        // the store's two-second loads.
+        let mut fresh = state.items[0].clone();
+        fresh.revision = 1;
+        state.items[0] = fresh;
+        state.run.last_tail = 0;
+        state.last_load = 0;
+        let effects = update(&mut state, Msg::Tick(3));
+        assert_eq!(
+            effects,
+            [
+                Effect::LoadItems(0),
+                Effect::LoadHealth(0),
+                Effect::LoadTriggers(0),
+                Effect::LoadAliases(0),
+                Effect::TailRunLog {
+                    token: 1,
+                    item: subject.clone(),
+                    run: 11,
+                    offset: 0
+                }
+            ],
+            "the newer revision's read supersedes the tail in flight"
+        );
+
+        // The stale answer arrives after the newer one ...
+        let stale = Msg::RunTailLoaded(Request::new(
+            0,
+            run_tail(&subject, 11, true, &["stale"], 100),
+        ));
+        assert!(update(&mut state, stale).is_empty());
+        assert!(
+            state.run.blocks.is_empty(),
+            "the stale answer lands nowhere"
+        );
+        assert_eq!(state.run.reads, None, "the stale answer writes no key");
+
+        // ... and the current answer still lands: the reads key names
+        // the revision it answered for.
+        let current = run_tail_msg(&mut state, &subject, 11, true, &["current"], 200);
+        update(&mut state, current);
+        assert_eq!(state.run.blocks.len(), 1);
+        assert_eq!(state.run.tail_offset, 200);
+        assert_eq!(
+            state.run.reads,
+            Some(RevisionKey {
+                item: subject.clone(),
+                run: 11,
+                revision: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn a_failed_reread_keeps_the_last_good_transcript() {
+        let (mut state, subject) = run_state();
+        state.tab = InspectorTab::Run;
+
+        // The first read lands: the transcript has one block, the
+        // offset moved, and the reads key names revision 0.
+        let msg = run_tail_msg(&mut state, &subject, 11, true, &["line one"], 42);
+        update(&mut state, msg);
+        assert_eq!(state.run.blocks.len(), 1);
+        assert_eq!(state.run.tail_offset, 42);
+
+        // The revision advances and the re-read fails: the worker
+        // answers "no log". The view keeps the last good content —
+        // blocks, offset, found flag — and the reads key moves to the
+        // new revision, so the next tick's gate retries rather than
+        // treating the failure as fresh content.
+        let mut fresh = state.items[0].clone();
+        fresh.revision = 1;
+        state.items[0] = fresh;
+        let effects = update(&mut state, Msg::SetTab(InspectorTab::Run));
+        assert_eq!(
+            effects,
+            vec![Effect::TailRunLog {
+                token: state.loads.tail.latest_token().unwrap(),
+                item: subject.clone(),
+                run: 11,
+                offset: 42,
+            }],
+            "the newer revision misses and re-reads"
+        );
+        let failed = run_tail_msg(&mut state, &subject, 11, false, &[], 42);
+        update(&mut state, failed);
+
+        assert!(
+            state.run.found,
+            "the last good found flag survives a failed re-read"
+        );
+        assert_eq!(state.run.blocks.len(), 1, "the last good blocks survive");
+        assert_eq!(state.run.tail_offset, 42, "the offset survives");
+        assert_eq!(
+            state.run.reads,
+            Some(RevisionKey {
+                item: subject.clone(),
+                run: 11,
+                revision: 1,
+            }),
+            "the failure records the revision it failed for, so the next \
+             tick retries instead of treating it as fresh"
+        );
+
+        // A retry that succeeds lands normally and moves the key again.
+        let retry = run_tail_msg(&mut state, &subject, 11, true, &["line two"], 84);
+        update(&mut state, retry);
+        assert_eq!(state.run.blocks.len(), 2);
+        assert_eq!(state.run.tail_offset, 84);
+        assert_eq!(
+            state.run.reads,
+            Some(RevisionKey {
+                item: subject.clone(),
+                run: 11,
+                revision: 1,
+            })
+        );
     }
 
     #[test]

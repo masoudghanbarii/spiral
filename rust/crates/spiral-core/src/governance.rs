@@ -656,6 +656,10 @@ pub fn intake_verdict(proposal: &Proposal) -> Result<(), Vec<String>> {
 /// precedent) — a proposal the protocol cannot prove never advances.
 /// Routed like [`anti_churn_span`]; the attrs carry the lane, the
 /// named invariants and pillar, the decision and the reasons.
+///
+/// The id hashes the judged record — item, run, proposal and reasons —
+/// and never `ts` (ADR-0001 D4): judging the same block again for the
+/// same run is one span, however much later the re-run happens.
 pub fn intake_span(
     item: &ItemRef,
     run: Option<u64>,
@@ -681,8 +685,20 @@ pub fn intake_span(
     attrs.insert("pillar".into(), json!(proposal.pillar));
     attrs.insert("mixed_lanes".into(), json!(proposal.mixed_lanes));
     attrs.insert("reasons".into(), json!(reasons));
+    // JSON keeps the free-text fields apart: no two records share a key.
+    let record = json!([
+        run,
+        proposal.lane.as_str(),
+        proposal.invariants,
+        proposal.pillar,
+        proposal.evidence,
+        proposal.self_assessment,
+        proposal.gate_report,
+        proposal.mixed_lanes,
+        reasons,
+    ]);
     runner_span(
-        format!("governance_intake:{item}:{ts}"),
+        format!("governance_intake:{item}:{record}"),
         ts,
         Some(item.clone()),
         run,
