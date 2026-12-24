@@ -95,6 +95,7 @@ pub mod notifications;
 pub mod notify;
 pub mod observability;
 pub mod operations;
+pub mod outbox;
 pub mod owners;
 pub mod permissions;
 pub mod pipeline;

@@ -36,6 +36,7 @@ pub mod model_discovery_state;
 pub mod models;
 pub mod notify;
 pub mod observe;
+pub mod outbox;
 pub mod owner;
 pub mod page;
 pub mod pr;

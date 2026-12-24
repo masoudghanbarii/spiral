@@ -3272,6 +3272,16 @@ fn test_reviews_route_permissions() {
     assert!(server::DASHBOARD_SCOPES.contains(&"write:reviews"));
 }
 
+/// The served outbox route permission (issue #1594): reads need
+/// `read:outbox`, and the resource is in the shipped scope vocabulary.
+#[test]
+fn test_outbox_route_permission() {
+    let read = server::route_permission("GET", "/api/outbox", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "outbox");
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:outbox"));
+}
+
 /// The reviews ledger endpoint reads review spans back from the store:
 /// one row per round-opening item — the round's token, sha, reviewer
 /// and stamp, the fold state, and the recorded decisions — and an
@@ -3664,6 +3674,78 @@ fn test_merge_gate_lists_holds_observations_and_evaluations() {
         serde_json::from_slice::<Value>(&body).unwrap()["error"],
         serde_json::json!("unsupported method")
     );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The outbox endpoint (issue #1594): the delivery state of the owner
+/// notification outbox — per-status counts and the per-item delivery
+/// history — one JSON object. Without a factory root the log answers
+/// empty state; with a seeded store the counts and the history reflect
+/// the log.
+#[test]
+fn test_outbox_endpoint_reports_counts_and_history() {
+    let home = tmp_path("outbox-api");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // An empty store answers 200 with zero counts — the API is there
+    // whenever the server is.
+    let (status, body, headers) = get(port, "/api/outbox");
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["counts"]["pending"], serde_json::json!(0));
+    assert_eq!(payload["counts"]["sent"], serde_json::json!(0));
+    assert_eq!(payload["counts"]["dead_letter"], serde_json::json!(0));
+    assert!(payload["history"].as_object().unwrap().is_empty());
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+
+    // Seed the store: one pending and one sent message on the same item.
+    let store = spiral_store::outbox::OutboxStore::open(&home).unwrap();
+    let resolution = spiral_core::outbox::Resolution {
+        owner_id: "o@x".into(),
+        channel_id: "c1".into(),
+        last_error: None,
+    };
+    let pending = spiral_core::outbox::build_message(
+        Some("126"),
+        "parked",
+        &resolution,
+        "feishu",
+        "work item 126 reached state parked",
+        "2026-12-23T00:00:00Z",
+    );
+    let mut sent = spiral_core::outbox::build_message(
+        Some("126"),
+        "verified",
+        &resolution,
+        "feishu",
+        "work item 126 reached state verified",
+        "2026-12-23T00:00:10Z",
+    );
+    sent = spiral_store::outbox::mark_sent(&sent, "2026-12-23T00:00:11Z");
+    store.append(&pending).unwrap();
+    store.append(&sent).unwrap();
+
+    let (status, body, _) = get(port, "/api/outbox");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["counts"]["pending"], serde_json::json!(1));
+    assert_eq!(payload["counts"]["sent"], serde_json::json!(1));
+    assert_eq!(payload["counts"]["dead_letter"], serde_json::json!(0));
+
+    // The history is grouped by item, newest first, with the delivery
+    // status of every message.
+    let history = payload["history"]["126"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["event"], serde_json::json!("verified"));
+    assert_eq!(history[0]["status"], serde_json::json!("sent"));
+    assert_eq!(history[1]["event"], serde_json::json!("parked"));
+    assert_eq!(history[1]["status"], serde_json::json!("pending"));
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -5711,6 +5793,62 @@ fn test_desktop_spans_land_on_the_record() {
         assert_eq!(span.attrs["status"], serde_json::json!("delivered"));
         assert_eq!(span.attrs["host"], serde_json::json!("hmac"));
     }
+
+    // An empty store answers 200 with zero counts — the API is there
+    // whenever the server is.
+    let (status, body, headers) = get(port, "/api/outbox");
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["counts"]["pending"], serde_json::json!(0));
+    assert_eq!(payload["counts"]["sent"], serde_json::json!(0));
+    assert_eq!(payload["counts"]["dead_letter"], serde_json::json!(0));
+    assert!(payload["history"].as_object().unwrap().is_empty());
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+
+    // Seed the store: one pending and one sent message on the same item.
+    let store = spiral_store::outbox::OutboxStore::open(&home).unwrap();
+    let resolution = spiral_core::outbox::Resolution {
+        owner_id: "o@x".into(),
+        channel_id: "c1".into(),
+        last_error: None,
+    };
+    let pending = spiral_core::outbox::build_message(
+        Some("126"),
+        "parked",
+        &resolution,
+        "feishu",
+        "work item 126 reached state parked",
+        "2026-12-23T00:00:00Z",
+    );
+    let mut sent = spiral_core::outbox::build_message(
+        Some("126"),
+        "verified",
+        &resolution,
+        "feishu",
+        "work item 126 reached state verified",
+        "2026-12-23T00:00:10Z",
+    );
+    sent = spiral_store::outbox::mark_sent(&sent, "2026-12-23T00:00:11Z");
+    store.append(&pending).unwrap();
+    store.append(&sent).unwrap();
+
+    let (status, body, _) = get(port, "/api/outbox");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["counts"]["pending"], serde_json::json!(1));
+    assert_eq!(payload["counts"]["sent"], serde_json::json!(1));
+    assert_eq!(payload["counts"]["dead_letter"], serde_json::json!(0));
+
+    // The history is grouped by item, newest first, with the delivery
+    // status of every message.
+    let history = payload["history"]["126"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["event"], serde_json::json!("verified"));
+    assert_eq!(history[0]["status"], serde_json::json!("sent"));
+    assert_eq!(history[1]["event"], serde_json::json!("parked"));
+    assert_eq!(history[1]["status"], serde_json::json!("pending"));
     let _ = std::fs::remove_dir_all(&home);
 }
 
