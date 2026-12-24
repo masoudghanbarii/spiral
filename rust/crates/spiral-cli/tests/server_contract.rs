@@ -2992,13 +2992,13 @@ fn test_rename_endpoint_records_a_title() {
     let (status, body, _) = post(
         port,
         RENAME_PATH,
-        br#"{"title": "  Sharper title  ", "actor": "owner", "expected_revision": 0, "operator": "ada", "note": "clearer"}"#,
+        br#"{"title": "  Sharper title  ", "actor": "owner", "expected_revision": 2, "operator": "ada", "note": "clearer"}"#,
     );
     assert_eq!(status, 200);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["ok"], serde_json::json!(true));
     assert_eq!(payload["title"], serde_json::json!("Sharper title"));
-    assert_eq!(payload["revision"], serde_json::json!(1));
+    assert_eq!(payload["revision"], serde_json::json!(3));
 
     // The span the endpoint appended: item-linked (never run-scoped),
     // carrying the trimmed title and the provenance the caller gave.
@@ -3036,7 +3036,7 @@ fn test_rename_endpoint_records_a_title() {
         .clone();
     assert_eq!(row["state"], serde_json::json!("queued"));
     assert_eq!(row["title"], serde_json::json!("Sharper title"));
-    assert_eq!(row["revision"], serde_json::json!(1));
+    assert_eq!(row["revision"], serde_json::json!(3));
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -3048,7 +3048,8 @@ fn test_rename_endpoint_records_a_title() {
 fn test_rename_refuses_a_stale_revision() {
     let home = tmp_path("rename-conflict");
     let port = rename_dashboard(home.clone());
-    // The fixture's revision is 0 (no rename folded yet): a stale editor
+    // The fixture's revision is 2 (both the event_seen and queued spans
+    // count under the change-carrying span revision): a stale editor
     // is one carrying a revision from the future.
     let (status, body, _) = post(
         port,
@@ -3058,18 +3059,18 @@ fn test_rename_refuses_a_stale_revision() {
     assert_eq!(status, 409);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["error"], serde_json::json!("revision_conflict"));
-    assert_eq!(payload["current_revision"], serde_json::json!(0));
+    assert_eq!(payload["current_revision"], serde_json::json!(2));
     // The refusal left the row free: a fresh editor with the current
     // revision is accepted.
     let (status, body, _) = post(
         port,
         RENAME_PATH,
-        br#"{"title": "Fresh", "actor": "owner", "expected_revision": 0}"#,
+        br#"{"title": "Fresh", "actor": "owner", "expected_revision": 2}"#,
     );
     assert_eq!(status, 200);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["title"], serde_json::json!("Fresh"));
-    assert_eq!(payload["revision"], serde_json::json!(1));
+    assert_eq!(payload["revision"], serde_json::json!(3));
     // The stale request never appended: the store carries exactly one
     // rename.
     let store = TraceStore::open(&home).unwrap();
@@ -3146,7 +3147,7 @@ fn test_rename_contract_shapes() {
     let (status, body, _) = post(
         port,
         "/api/v1/runs/masoudghanbarii%2Fspiral%231595/rename",
-        br#"{"title": "Alias", "actor": "bot", "expected_revision": 0}"#,
+        br#"{"title": "Alias", "actor": "bot", "expected_revision": 2}"#,
     );
     assert_eq!(status, 200);
     let payload: Value = serde_json::from_slice(&body).unwrap();
@@ -3171,7 +3172,7 @@ fn test_rename_contract_shapes() {
     let (status, _, _) = post(
         port,
         RENAME_PATH,
-        br#"{"title": "Still here", "actor": "owner", "expected_revision": 1}"#,
+        br#"{"title": "Still here", "actor": "owner", "expected_revision": 3}"#,
     );
     assert_eq!(
         status, 200,
@@ -3188,9 +3189,9 @@ fn test_rename_refuses_a_blank_title() {
     let home = tmp_path("rename-blank");
     let port = rename_dashboard(home.clone());
     for body in [
-        br#"{"title": "", "actor": "owner", "expected_revision": 0}"#.as_slice(),
-        br#"{"title": "   ", "actor": "owner", "expected_revision": 0}"#,
-        br#"{"title": 42, "actor": "owner", "expected_revision": 0}"#,
+        br#"{"title": "", "actor": "owner", "expected_revision": 2}"#.as_slice(),
+        br#"{"title": "   ", "actor": "owner", "expected_revision": 2}"#,
+        br#"{"title": 42, "actor": "owner", "expected_revision": 2}"#,
     ] {
         let (status, resp, _) = post(port, RENAME_PATH, body);
         assert_eq!(status, 400);
@@ -3215,7 +3216,7 @@ fn test_rename_refuses_a_blank_title() {
     let (status, _, _) = post(
         port,
         RENAME_PATH,
-        br#"{"title": "Valid", "actor": "owner", "expected_revision": 0}"#,
+        br#"{"title": "Valid", "actor": "owner", "expected_revision": 2}"#,
     );
     assert_eq!(
         status, 200,
