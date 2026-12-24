@@ -1,6 +1,6 @@
 ---
 issue: 3781
-pr: 3781
+pr: 3782
 area: ui
 status: shipped
 date: 2026-12-24
