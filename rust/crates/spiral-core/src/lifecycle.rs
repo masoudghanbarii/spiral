@@ -2070,6 +2070,30 @@ pub fn build_lifecycle(
         .filter(|r| r.get("in_flight").map(truthy).unwrap_or(false))
         .cloned()
         .collect();
+
+    // Issue #1570: stamp each in-flight run with its derived liveness
+    // (working/stalled/idle), computed from span ingest freshness. This
+    // is the single source of truth every view reads — the desktop UI's
+    // working indicator and Stop control, the JSON API, the CLI tables —
+    // so they can never disagree (pitfall 1).
+    let in_flight: Vec<Value> = in_flight
+        .into_iter()
+        .map(|mut run| {
+            let liveness = crate::run_liveness::derive_liveness_from_run(
+                &run,
+                now_resolved.unwrap_or(0.0),
+                None,
+            );
+            if let Some(obj) = run.as_object_mut() {
+                obj.insert(
+                    "liveness".into(),
+                    serde_json::Value::String(liveness.word().to_string()),
+                );
+            }
+            run
+        })
+        .collect();
+
     let mut ranked: Vec<Value> = runs.clone();
     ranked.sort_by(|a, b| {
         run_sort_ts(a)
