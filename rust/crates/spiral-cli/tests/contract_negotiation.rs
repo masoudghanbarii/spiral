@@ -224,9 +224,14 @@ fn get_manifest_serves_this_builds_contract() {
         Some(routes) => routes,
         None => panic!("the manifest names no routes: {manifest}"),
     };
-    assert_eq!(routes.len(), 10, "every registered route publishes");
+    assert_eq!(routes.len(), 11, "every registered route publishes");
     assert_eq!(routes["/api/triggers"], Some(8), "the v1 trigger fields");
     assert_eq!(routes["/api/runs/retry"], Some(2));
+    assert_eq!(
+        routes["/api/runs/rename"],
+        Some(5),
+        "the rename's five fields (issue #1595)"
+    );
     assert_eq!(
         routes["/api/runs/pause"],
         Some(4),

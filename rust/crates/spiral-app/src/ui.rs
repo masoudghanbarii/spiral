@@ -19,8 +19,8 @@ use spiral_core::app::{
     block_body_view, block_header, commands, criterion_line, display_label, fleet, fleet_by_owner,
     format_rate, github_url, glyph, group_header, omitted_lines_note, palette_matches,
     relative_time, row_line, run_heading, scorecard_line, verdict_line, visible, AppState,
-    FleetRow, GroupBy, InspectorTab, ItemDetail, MergeGateOutcome, MergeGateRuleView, Msg,
-    OwnerFleetRow, PendingKind, Screen, StateGroup, TriggerDraft,
+    DiffFile, FleetRow, GroupBy, InspectorTab, ItemDetail, MergeGateOutcome, MergeGateRuleView,
+    Msg, OwnerFleetRow, PendingKind, Screen, StateGroup, TriggerDraft,
 };
 use spiral_core::experiment::ExperimentStatus;
 use spiral_core::grouping::{fleet_tree_active, group_tree, GroupNode};
@@ -759,6 +759,12 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         {
             msgs.push(Msg::SetTab(InspectorTab::Run));
         }
+        if ui
+            .selectable_label(state.tab == InspectorTab::Diff, "Diff")
+            .clicked()
+        {
+            msgs.push(Msg::SetTab(InspectorTab::Diff));
+        }
     });
 
     let Some(detail) = &state.detail else {
@@ -768,6 +774,11 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     if state.tab == InspectorTab::Run {
         run_tab(state, ui, &mut msgs);
+        return msgs;
+    }
+
+    if state.tab == InspectorTab::Diff {
+        diff_tab(state, ui, &mut msgs);
         return msgs;
     }
 
@@ -911,6 +922,21 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
         // explicit continue), so the operator never watches a false
         // "working" signal on a run that has already stopped.
         activity_badge(run.activity, ui);
+        // The working-state indicator (issue #1570): the run's
+        // liveness — derived from span-ingest freshness against the
+        // current time, never a stored flag. Working spins, stalled
+        // and idle sit still; the glyph says it and the color
+        // confirms it (glyph + label, never color alone).
+        liveness_badge(run.liveness, ui);
+        // The Stop control (issue #1570): only while the selected run
+        // is in-flight — the same read the fold gates a press on
+        // (`Msg::StopRun`). A settled run has nothing to stop, so the
+        // button is absent, not disabled.
+        if spiral_core::app::selected_run_live(state) && ui.button("Stop").clicked() {
+            if let Some(item) = state.selected.clone() {
+                msgs.push(Msg::StopRun(item));
+            }
+        }
         // The Follow toggle: the checkbox mirrors the fold's state, so
         // a click only forwards what changed.
         let mut follow = run.follow;
@@ -994,6 +1020,99 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
     });
 }
 
+/// The Diff tab (issue #1567): the item's worktree diff, re-read while
+/// the run is live. The freshness stamp, the file list and the per-file
+/// diff sections paint here; the scroll anchor survives the refresh
+/// (pitfall 2) and annotations live in the separate store (pitfall 3).
+fn diff_tab(state: &AppState, ui: &mut Ui, _msgs: &mut Vec<Msg>) {
+    let diff = &state.diff;
+    ui.add_space(6.0);
+
+    // The heading: freshness stamp, worktree name and file count.
+    ui.horizontal(|ui| {
+        ui.heading("Worktree diff");
+        if let Some(changed_at) = diff.diff.as_ref().and_then(|d| d.changed_at) {
+            let stamp = format_relative(changed_at);
+            ui.label(format!("· last change {stamp}"));
+        }
+        if let Some(worktree) = diff.diff.as_ref().and_then(|d| d.worktree.as_ref()) {
+            ui.label(format!("· {worktree}"));
+        }
+        if let Some(d) = diff.diff.as_ref() {
+            let count = d.files.len();
+            if count > 0 {
+                ui.label(format!("· {count} file{}", plural(count, "", "s")));
+            }
+        }
+    });
+
+    match diff.diff.as_ref() {
+        None => {
+            ui.label("No worktree diff yet.");
+        }
+        Some(d) if d.files.is_empty() => {
+            ui.label("No changes in the worktree.");
+        }
+        Some(d) => {
+            ui.add_space(6.0);
+            // The anchor survives the refresh (pitfall 2): the scroll
+            // area keeps its own offset across frames, and each file
+            // section registers its own id so a re-read that keeps the
+            // same file list lands the viewport on the same region.
+            ScrollArea::vertical()
+                .id_salt("diff_scroll")
+                .show(ui, |ui| {
+                    for (index, file) in d.files.iter().enumerate() {
+                        diff_file_section(file, index, ui);
+                    }
+                    if !d.complete {
+                        ui.label("… file list truncated.");
+                    }
+                });
+        }
+    }
+}
+
+/// One file's diff section (issue #1567): the path header and the
+/// monospaced diff body. The section's salt keeps its scroll id stable
+/// across re-reads so the anchor can re-find it after a refresh
+/// (pitfall 2).
+fn diff_file_section(file: &DiffFile, _index: usize, ui: &mut Ui) {
+    // The file header: kind glyph + path. The glyph carries the kind
+    // alongside the label — color is never the only signal.
+    let kind_glyph = match file.kind.as_str() {
+        "added" => "+",
+        "removed" => "-",
+        _ => "~",
+    };
+    ui.horizontal(|ui| {
+        ui.colored_label(crate::theme::kind_color(&file.kind), kind_glyph);
+        ui.strong(&file.path);
+        ui.label(format!("({})", file.kind));
+    });
+    ui.add_space(2.0);
+    // The diff body: monospaced, bounded height.
+    ui.monospace(&file.diff);
+    ui.add_space(8.0);
+}
+
+/// Format a relative time from epoch seconds (issue #1567): seconds,
+/// then minutes, then hours — the same words the fleet rows use.
+fn format_relative(epoch: f64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64();
+    let delta = (now - epoch).max(0.0);
+    if delta < 60.0 {
+        format!("{}s ago", delta as u64)
+    } else if delta < 3600.0 {
+        format!("{}m ago", (delta / 60.0) as u64)
+    } else {
+        format!("{}h ago", (delta / 3600.0) as u64)
+    }
+}
+
 /// The Run tab's activity indicator (issue #349): a leading glyph and the
 /// resolved activity's stable label.
 ///
@@ -1011,6 +1130,35 @@ fn activity_badge(activity: Activity, ui: &mut Ui) {
         Activity::SettledFailure | Activity::SettledRejection => ("●", tokens::ERROR),
     };
     ui.colored_label(color, format!("{glyph} {}", activity.label()));
+}
+
+/// The Run tab's working-state indicator (issue #1570): the run's
+/// liveness, derived from span-ingest freshness against the current time
+/// — never from a stored flag, so the desktop view and the JSON API's
+/// `liveness` key can never disagree.
+///
+/// Glyph + label, never color alone: `Working` spins (`◌`, gold),
+/// `Stalled` sits still (`◌`, error red — the run is in-flight but its
+/// newest span is older than the freshness window: a hang or a silent
+/// wait, exactly what the operator must see before a Stop decision),
+/// and `Idle` sits still (`○`, muted — nothing timestamps the run).
+fn liveness_badge(liveness: Option<spiral_core::run_liveness::Liveness>, ui: &mut Ui) {
+    let Some(liveness) = liveness else {
+        // Nothing selected / not yet ticked: no indicator, not a false
+        // "idle" claim.
+        return;
+    };
+    use spiral_core::run_liveness::Liveness;
+    let (glyph, color) = match liveness {
+        // ◌ moving — the only spinning state (`spinning()` is the
+        // predicate the API and every other view read)
+        Liveness::Working => ("◌", tokens::GOLD_400),
+        // ◌ still but in-flight: the stale-span signal
+        Liveness::Stalled => ("◌", tokens::ERROR),
+        // ○ nothing stamps the run at all
+        Liveness::Idle => ("○", tokens::TEXT_MUTED),
+    };
+    ui.colored_label(color, format!("{glyph} {}", liveness.word()));
 }
 
 /// The failure panel (issue #193): the Run tab's collapsible diagnostic
@@ -1376,14 +1524,43 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
 /// One central item row (ADR-0001 A2, issue #360): glyph, item
 /// reference, state, run count, retry count and the relative age of the
-/// last activity. Clicking forwards `Msg::Select`. The store drops folds
+/// last activity. Clicking forwards `Msg::Select`; double-clicking opens
+/// the inline title editor (issue #1595). While this item's rename draft
+/// is open the row becomes a text edit instead. The store drops folds
 /// that lost their identity already; this is just paint-side care.
 fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec<Msg>) {
     let Some(item) = &view.item else { return };
+    // The rename editor (issue #1595): while this item's draft is open,
+    // the row paints as a single-line text edit seeded from the draft —
+    // Enter submits (through the keybindings gate), Escape cancels (same
+    // gate), and a blur or a click elsewhere simply leaves the draft in
+    // place until the operator acts. The edit's answer is the draft;
+    // every keystroke forwards it so the state stays the one truth.
+    if state.rename_target.as_ref() == Some(item) {
+        let mut draft = state.rename_draft.clone();
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut draft)
+                .hint_text("New title…")
+                .desired_width(f32::INFINITY),
+        );
+        if response.changed() {
+            msgs.push(Msg::RenameDraft(draft));
+        }
+        // Focus the field the first frame it shows so the operator can
+        // type immediately; egui keeps the caret until Escape or a
+        // submit.
+        if !response.has_focus() {
+            response.request_focus();
+        }
+        return;
+    }
     let selected = state.selected.as_ref() == Some(item);
     let response = ui.selectable_label(selected, row_text(view, state));
     if response.clicked() {
         msgs.push(Msg::Select(item.clone()));
+    }
+    if response.double_clicked() {
+        msgs.push(Msg::StartRename(item.clone()));
     }
 }
 
@@ -1391,12 +1568,18 @@ fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec
 /// state, run count, retry count and the relative age of the last
 /// activity, counted against `state.now`. The display label is the
 /// item's alias when the table holds one (issue #1673), the item
-/// reference itself otherwise.
+/// reference itself otherwise; a folded title (issue #1595) rides after
+/// the label so the rename is visible in the fleet view.
 fn row_text(view: &ItemView, state: &AppState) -> String {
     let item = display_label(&state.aliases, view.item.as_ref());
     let runs = view.runs.len();
+    let title = view
+        .title
+        .as_deref()
+        .map(|title| format!(" — {title}"))
+        .unwrap_or_default();
     format!(
-        "{} {} · {} · {} {} · {} {} · {}",
+        "{}{title} {} · {} · {} {} · {} {} · {}",
         view.state.map(glyph).unwrap_or("·"),
         item,
         view.state

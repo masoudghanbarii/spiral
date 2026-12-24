@@ -404,7 +404,8 @@ impl Render for FleetSidebarPreview {
             FleetAgent {
                 name: "claude-sonnet".into(),
                 shortcut: "⌘5".into(),
-                glyph: "⚡".into(),
+                // Parked sleeps (issue #1579): the moon glyph, never ⚡.
+                glyph: "🌙".into(),
                 glyph_color: crate::theme::WARNING,
                 detail: "parked · spiral#115".into(),
                 active: false,
@@ -457,9 +458,13 @@ impl Render for TitleBarPreview {
     }
 }
 
-fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32) {
+/// The state's paint triple, plus whether the row sleeps (issue #1579):
+/// glyph, label and dim all come from the same fold, so a state flip
+/// turns all three in one render pass. The dim flag is `true` only for
+/// the parked state — the moon paints a parked item asleep.
+fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32, bool) {
     let Some(state) = state else {
-        return ("○", "—".to_string(), TEXT_MUTED);
+        return ("○", "—".to_string(), TEXT_MUTED, false);
     };
     let color = match state {
         ItemState::Planning | ItemState::Building => crate::theme::GOLD400,
@@ -478,10 +483,15 @@ fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32) {
         ItemState::Failed | ItemState::RolledBack => ERROR,
         ItemState::Parked | ItemState::Interrupted => crate::theme::WARNING,
     };
+    // A parked item sleeps (issue #1579): moon glyph + dimmed row. The
+    // dim is applied exactly once, on the row itself — never compounded
+    // down the children.
+    let dim = matches!(state, ItemState::Parked);
     (
         spiral_core::app::glyph(state),
         state.as_name().replace('_', " "),
         color,
+        dim,
     )
 }
 
@@ -549,7 +559,7 @@ pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement
                 )),
         );
     for (index, row) in rows.iter().enumerate() {
-        let (glyph, label, color) = state_parts(row.view.state);
+        let (glyph, label, color, dim) = state_parts(row.view.state);
         let issue = row
             .view
             .item
@@ -569,6 +579,7 @@ pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement
             label.into(),
             row.elapsed.clone(),
             index == active,
+            dim,
         ));
     }
     panel.child(
@@ -591,7 +602,7 @@ pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement
 /// It is only composed while an item is selected.
 pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
     let view = &row.view;
-    let (glyph, label, color) = state_parts(view.state);
+    let (glyph, label, color, _dim) = state_parts(view.state);
     let issue = view
         .item
         .as_ref()
@@ -871,7 +882,8 @@ impl Render for ThreeZonePreview {
             FleetAgent {
                 name: "claude-sonnet".into(),
                 shortcut: "⌘5".into(),
-                glyph: "⚡".into(),
+                // Parked sleeps (issue #1579): the moon glyph, never ⚡.
+                glyph: "🌙".into(),
                 glyph_color: crate::theme::WARNING,
                 detail: "parked · spiral#115".into(),
                 active: false,
@@ -1057,7 +1069,7 @@ impl Render for PalettePreview {
 /// counted in the detail. A missing agent stays "unassigned".
 pub fn fleet_agents(rows: &[WorkItemRow]) -> Vec<FleetAgent> {
     fn agent_for(row: &WorkItemRow) -> FleetAgent {
-        let (glyph, label, color) = state_parts(row.view.state);
+        let (glyph, label, color, _dim) = state_parts(row.view.state);
         let issue = row
             .view
             .item
@@ -1186,5 +1198,60 @@ mod tests {
         assert_eq!(agents[0].glyph.as_ref(), "●");
         assert!(agents[0].detail.contains("building"));
         assert!(agents[0].detail.contains("2 items"));
+    }
+
+    // ---- Issue #1579: sleep-state visuals for parked workspaces. ----
+
+    /// A parked state paints the moon glyph and a dim, never ⚡ and a
+    /// bright row; a failed state stays bright (the attention glyph).
+    #[test]
+    fn state_parts_fold_the_sleep_and_attention_paints() {
+        use spiral_core::state::ItemState;
+
+        // Parked: moon + dim, one flat layer.
+        let (glyph, label, color, dim) = super::state_parts(Some(ItemState::Parked));
+        assert_eq!(glyph, "🌙", "a parked item sleeps under the moon");
+        assert_eq!(label, "parked");
+        assert_eq!(color, crate::theme::WARNING, "the WARNING token");
+        assert!(dim, "the parked row dims");
+
+        // Failed: bright attention, no dim.
+        let (glyph, _label, color, dim) = super::state_parts(Some(ItemState::Failed));
+        assert_eq!(glyph, "⚡", "failed keeps the bright attention glyph");
+        assert_eq!(color, crate::theme::ERROR);
+        assert!(!dim, "failed is not sleep");
+
+        // Interrupted: WARNING but awake.
+        let (glyph, _label, color, dim) = super::state_parts(Some(ItemState::Interrupted));
+        assert_eq!(glyph, "⚡");
+        assert_eq!(color, crate::theme::WARNING);
+        assert!(!dim, "interrupted is not sleep");
+
+        // Live states never sleep.
+        for state in [
+            ItemState::Building,
+            ItemState::Verifying,
+            ItemState::Merged,
+            ItemState::Queued,
+        ] {
+            let (_glyph, _label, _color, dim) = super::state_parts(Some(state));
+            assert!(!dim, "{state:?} does not sleep");
+        }
+    }
+
+    /// The glyph, label and dim all derive from the same state, so a
+    /// parked fold turns all three in one render pass — no stale
+    /// sleeping indicator can outlive the fold.
+    #[test]
+    fn sleep_paint_flips_with_the_fold_in_one_pass() {
+        use spiral_core::state::ItemState;
+        let (glyph, label, _color, dim) = super::state_parts(Some(ItemState::Parked));
+        assert_eq!(glyph, "🌙");
+        assert_eq!(label, "parked");
+        assert!(dim);
+        let (glyph, label, _color, dim) = super::state_parts(Some(ItemState::Building));
+        assert_eq!(glyph, "●");
+        assert_eq!(label, "building");
+        assert!(!dim);
     }
 }

@@ -78,6 +78,7 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <button id="failLogOlder" type="button" class="lens" style="display:none;margin-top:4px">older lines…</button></div>
 <h2>Run scorecards</h2><div class="panel" id="scorecards"></div>
 <h2>Factory metrics</h2><div class="panel" id="metrics"></div>
+<h2>Owner notifications</h2><div class="panel" id="outbox"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
 <h2>Stream health</h2><div class="panel" id="stream"></div>
 <h2>Daemon</h2><div class="panel" id="daemon"></div>
@@ -747,6 +748,23 @@ async function pollProviders(){try{const res=await fetch('/api/providers',{cache
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderProviders(await res.json());}catch(e){document.getElementById('providers').innerHTML=
 '<span class="dim">providers fetch failed: '+esc(String(e))+'</span>';}}
+function renderOutbox(d){const el=document.getElementById('outbox');
+const c=d.counts||{};
+if(!c.pending&&!c.sent&&!c.dead_letter){el.innerHTML='<span class="dim">no owner notifications queued yet</span>';return;}
+let rows='';const hist=d.history||{};
+Object.keys(hist).sort().forEach(item=>{const msgs=hist[item]||[];
+msgs.forEach(m=>{const cls=(m.status==='sent')?'ok':((m.status==='dead_letter')?'bad':'warn');
+rows+='<tr><td><code>'+esc(item)+'</code></td><td>'+esc(m.event||'')+'</td><td>'+esc(m.channel||'')+'</td>'+
+'<td>'+pill(cls,esc(m.status||''))+'</td><td>'+esc(m.attempts==null?0:m.attempts)+'</td>'+
+'<td>'+(m.last_error?('<span class="dim">'+esc(m.last_error)+'</span>'):'—')+'</td></tr>';});});
+el.innerHTML='<div style="padding:6px 8px">pending '+pill('warn',c.pending||0)+' · sent '+
+pill('ok',c.sent||0)+' · dead-letter '+pill('bad',c.dead_letter||0)+'</div>'+
+(rows?'<table><tr><th>item</th><th>event</th><th>channel</th><th>state</th><th>attempts</th><th>last error</th></tr>'+rows+'</table>':'')+
+'<div class="dim" style="padding:6px 8px 0">delivery history from the outbox store (issue #1594)</div>';}
+async function pollOutbox(){try{const res=await fetch('/api/outbox',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+renderOutbox(await res.json());}catch(e){document.getElementById('outbox').innerHTML=
+'<span class="dim">outbox fetch failed: '+esc(String(e))+'</span>';}}
 poll();
 // The running-agents poll rides the lifecycle poll's backoff schedule
 // (issue #260/#1709): poll() calls pollRunning() each tick, so one timer
@@ -762,5 +780,6 @@ pollMetrics();setInterval(pollMetrics,5000);
 pollPipelines();setInterval(pollPipelines,5000);
 pollAutomations();setInterval(pollAutomations,5000);
 pollProviders();setInterval(pollProviders,10000);
+pollOutbox();setInterval(pollOutbox,5000);
 </script></body></html>
 """#;

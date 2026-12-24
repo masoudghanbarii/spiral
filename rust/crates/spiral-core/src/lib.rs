@@ -94,6 +94,8 @@ pub mod notification_grace;
 pub mod notifications;
 pub mod notify;
 pub mod observability;
+pub mod operations;
+pub mod outbox;
 pub mod owners;
 pub mod permissions;
 pub mod pipeline;
@@ -111,6 +113,7 @@ pub mod redact;
 pub mod redact_patterns;
 pub mod refresh;
 pub mod release;
+pub mod rename;
 pub mod repair_intake;
 pub mod repo_slug;
 pub mod result_delivery;
@@ -121,6 +124,10 @@ pub mod run_artifact;
 pub mod run_control;
 pub mod run_events;
 pub mod run_lifecycle;
+/// The derived working/stalled/idle liveness state for runs (issue
+/// #1570): computed from span ingest freshness, not from an explicit
+/// daemon flag, so every view reads the same fold and cannot disagree.
+pub mod run_liveness;
 pub mod run_summary;
 pub mod run_type;
 pub mod run_view_merge;
@@ -167,6 +174,12 @@ pub mod watch;
 pub mod work_session;
 pub mod workspace;
 pub mod workspace_scope;
+/// The pure logic of the auto-refreshing diff tabs (issue #1567): a
+/// per-run worktree write watcher's debounce window, the freshness stamp
+/// a diff tab shows, the content-hash change detector, and the scroll
+/// anchor that survives a refresh. Filesystem reads, the `git` spawns and
+/// the clock live in the serve layer (ADR-0001 D2).
+pub mod worktree_watch;
 
 /// The JSON vocabulary `span.attrs` is spelt in, re-exported so tests and
 /// tools that build spans can name it as `spiral_core::serde_json` without
