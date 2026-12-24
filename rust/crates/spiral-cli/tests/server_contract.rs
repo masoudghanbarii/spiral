@@ -5713,3 +5713,100 @@ fn test_desktop_spans_land_on_the_record() {
     }
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// ------------------------------------------- liveness + Stop (issue #1570)
+
+/// The liveness stamp over the real HTTP loop: `/api/lifecycle` reads the
+/// daemon log, derives each in-flight run's working/stalled/idle state
+/// from span-ingest freshness (never a stored flag), and stamps the
+/// `liveness` key on every in-flight run record.
+#[test]
+fn test_lifecycle_stamps_liveness_on_in_flight_runs() {
+    let base = tmp_path("liveness");
+    std::fs::create_dir_all(&base).unwrap();
+    let log_path = format!("{base}/daemon.jsonl");
+    let now = server::system_now_f64();
+    // Two runs, both still in-flight: one whose newest ingest landed
+    // 5s ago (inside the window → working), one whose newest ingest
+    // landed 120s ago (outside → stalled). Same fold, one derivation.
+    let fresh_iso = spiral_core::lifecycle::iso(Some(now - 5.0)).unwrap();
+    let stale_iso = spiral_core::lifecycle::iso(Some(now - 120.0)).unwrap();
+    let lines = [
+        serde_json::json!({"ts": stale_iso, "kind": "run_started", "run_id": 6,
+            "repo": "masoudghanbarii/R", "issue": 38, "event": "issues",
+            "action": "opened", "models": ["ollama-cloud/m"],
+            "log": "/x/run6.log"})
+        .to_string(),
+        serde_json::json!({"ts": fresh_iso, "kind": "run_started", "run_id": 7,
+            "repo": "masoudghanbarii/R", "issue": 39, "event": "issues",
+            "action": "opened", "models": ["llamacpp/q"],
+            "log": "/x/run7.log"})
+        .to_string(),
+    ];
+    std::fs::write(&log_path, lines.join("\n") + "\n").unwrap();
+    let options = make_options(Some(&log_path), None);
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let inflight = payload["in_flight"].as_array().unwrap();
+    assert_eq!(inflight.len(), 2, "both runs are in-flight: {payload}");
+    let run6 = inflight
+        .iter()
+        .find(|run| run["run_id"] == serde_json::json!(6))
+        .cloned()
+        .expect("the stale run rides the payload");
+    let run7 = inflight
+        .iter()
+        .find(|run| run["run_id"] == serde_json::json!(7))
+        .cloned()
+        .expect("the fresh run rides the payload");
+    assert_eq!(
+        run6["liveness"],
+        serde_json::json!("stalled"),
+        "the stale ingest reads stalled"
+    );
+    assert_eq!(
+        run7["liveness"],
+        serde_json::json!("working"),
+        "the fresh ingest reads working"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The Stop control's server-side path, end to end over real HTTP: the
+/// desktop's Stop button posts the cancel, the endpoint refuses a run
+/// that is not in flight, and an in-flight cancel lands the
+/// `run_cancelled` span the trace shows.
+#[test]
+fn test_stop_control_cancel_round_trip() {
+    let home = tmp_path("stop-control");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#1570";
+    // Nothing seeded: a cancel of a run that is not in flight refuses —
+    // the refusal the button's gate never lets through, but the API
+    // owes anyway.
+    let (status, payload) = post_lifecycle(port, item, "cancel", b"{}");
+    assert_eq!(status, 409, "the not-in-flight refusal: {payload}");
+    assert!(
+        payload["error"].as_str().is_some(),
+        "the refusal carries the API's own code: {payload}"
+    );
+    // Seed an in-flight run and cancel it: the span lands.
+    seed_in_flight(&home, item);
+    let (status, payload) = post_lifecycle(port, item, "cancel", b"{}");
+    assert_eq!(status, 200, "the in-flight cancel: {payload}");
+    assert_eq!(payload["item"], serde_json::json!(item));
+    let store = TraceStore::open(&home).unwrap();
+    let trace = store.read_item(&item.parse().unwrap());
+    let cancel = trace
+        .spans
+        .iter()
+        .find(|span| span.kind == "run_cancelled")
+        .expect("the cancel span is on the trail");
+    assert_eq!(cancel.attrs["run"], serde_json::json!(7));
+    let _ = std::fs::remove_dir_all(&home);
+}

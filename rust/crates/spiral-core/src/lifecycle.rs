@@ -2079,8 +2079,7 @@ pub fn build_lifecycle(
     let in_flight: Vec<Value> = in_flight
         .into_iter()
         .map(|mut run| {
-            let liveness =
-                crate::run_liveness::derive_liveness_from_run(&run, now_resolved, None);
+            let liveness = crate::run_liveness::derive_liveness_from_run(&run, now_resolved, None);
             if let Some(obj) = run.as_object_mut() {
                 obj.insert(
                     "liveness".into(),
@@ -2105,10 +2104,15 @@ pub fn build_lifecycle(
     let mut p = Map::new();
     p.insert(
         "generated_ts".into(),
-        iso(Some(now_resolved)).map(Value::String).unwrap_or(Value::Null),
+        iso(Some(now_resolved))
+            .map(Value::String)
+            .unwrap_or(Value::Null),
     );
     p.insert("in_flight".into(), Value::Array(in_flight));
-    p.insert("assignments".into(), assignment_map(&runs, Some(now_resolved)));
+    p.insert(
+        "assignments".into(),
+        assignment_map(&runs, Some(now_resolved)),
+    );
     p.insert("queue".into(), Value::Array(queue));
     p.insert("queue_drops".into(), Value::Array(drops));
     p.insert("recent_runs".into(), Value::Array(recent));

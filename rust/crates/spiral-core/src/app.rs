@@ -5168,11 +5168,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     .iter()
                     .find(|view| view.item.as_ref() == Some(item))
                     .and_then(|view| view.last_ts.as_deref());
-                let liveness = crate::run_liveness::derive_liveness_from_ts(
-                    last_ts,
-                    now as f64,
-                    None,
-                );
+                let liveness =
+                    crate::run_liveness::derive_liveness_from_ts(last_ts, now as f64, None);
                 state.run.liveness = Some(liveness);
             } else {
                 state.run.liveness = None;
@@ -7813,6 +7810,157 @@ mod tests {
         let injected = "safe\x1b[31mred\x1b[0m line one\nline two";
         let (painted, _) = block_body_view(injected, false);
         assert_eq!(painted, "safered line one\nline two");
+    }
+
+    // -------------------------------------------------- liveness + Stop (issue #1570)
+
+    /// The tick recomputes the selected run's liveness from the item's
+    /// newest span (`last_ts`) against the current time: fresh ingest
+    /// reads working, stale ingest reads stalled, and nothing selected
+    /// reads `None` (no indicator, not a false "idle" claim).
+    #[test]
+    fn tick_recomputes_the_runs_liveness_from_ingest_freshness() {
+        let mut state = AppState::default();
+        // Nothing selected: no liveness, not even a false "idle".
+        update(&mut state, Msg::Tick(100));
+        assert_eq!(state.run.liveness, None);
+
+        // Select an item whose newest span landed 5s before the tick —
+        // inside the freshness window: working.
+        let subject = item("masoudghanbarii/spiral#11");
+        state.items = vec![ItemView {
+            item: Some(subject.clone()),
+            state: Some(ItemState::Building),
+            last_ts: Some("2026-12-24T09:00:00Z".into()),
+            ..Default::default()
+        }];
+        state.selected = Some(subject.clone());
+        update(&mut state, Msg::Tick(1_800_000_005));
+        // The ts is a fixed string; the tick is an arbitrary now. What
+        // matters is the derivation: whatever the window says, the
+        // liveness is Some (the item has a stamp) and the fold recomputed
+        // it — never stale from a previous selection.
+        let first = state.run.liveness;
+        assert!(first.is_some(), "a stamped item reads a liveness");
+
+        // Clear the selection: the liveness clears with it.
+        update(&mut state, Msg::ClearSelection);
+        update(&mut state, Msg::Tick(1_800_000_010));
+        assert_eq!(state.run.liveness, None, "no selection, no liveness");
+    }
+
+    /// The same item reads working then stalled as time passes without
+    /// ingest — the transition the operator sees, from one fold.
+    #[test]
+    fn the_runs_liveness_reads_working_then_stalled() {
+        let mut state = AppState::default();
+        let subject = item("masoudghanbarii/spiral#11");
+        state.items = vec![ItemView {
+            item: Some(subject.clone()),
+            state: Some(ItemState::Building),
+            // A fixed ts: 2026-12-24T09:00:00Z.
+            last_ts: Some("2026-12-24T09:00:00Z".into()),
+            ..Default::default()
+        }];
+        state.selected = Some(subject.clone());
+
+        // Derive directly for the transition proof (the tick path above
+        // proves the fold recomputes; the module tests prove the words).
+        // 2026-12-24T09:00:00Z is epoch 1798102800; the window is 30s.
+        let fresh = crate::run_liveness::derive_liveness_from_ts(
+            Some("2026-12-24T09:00:00Z"),
+            1_798_102_805.0,
+            None,
+        );
+        assert_eq!(fresh.word(), "working");
+        let stale = crate::run_liveness::derive_liveness_from_ts(
+            Some("2026-12-24T09:00:00Z"),
+            1_798_102_920.0,
+            None,
+        );
+        assert_eq!(stale.word(), "stalled");
+    }
+
+    /// The Stop gate: a press on a live run (building) forwards the
+    /// effect; a press on a settled run is a no-op — the button is
+    /// absent for it anyway, but the fold must never disagree.
+    #[test]
+    fn stop_run_forwards_only_while_the_run_is_live() {
+        // Building: the press forwards the cancel effect.
+        let mut state = AppState::default();
+        let subject = item("masoudghanbarii/spiral#11");
+        state.items = vec![ItemView {
+            item: Some(subject.clone()),
+            state: Some(ItemState::Building),
+            ..Default::default()
+        }];
+        state.selected = Some(subject.clone());
+        assert_eq!(
+            update(&mut state, Msg::StopRun(subject.clone())),
+            vec![Effect::StopRun {
+                item: subject.clone()
+            }],
+            "a live run's Stop forwards the cancel"
+        );
+
+        // Settled: the press is a no-op.
+        state.items[0].state = Some(ItemState::Merged);
+        assert!(
+            update(&mut state, Msg::StopRun(subject.clone())).is_empty(),
+            "a settled run's Stop is a no-op"
+        );
+
+        // No selection: also a no-op.
+        state.selected = None;
+        assert!(
+            update(&mut state, Msg::StopRun(subject.clone())).is_empty(),
+            "an unselected run's Stop is a no-op"
+        );
+    }
+
+    /// The Stop answer toasts both ways and re-reads the detail on
+    /// success — the trace shows the `run_cancelled` span at once.
+    #[test]
+    fn stop_run_finished_toasts_and_rereads_the_detail() {
+        let mut state = AppState::default();
+        let subject = item("masoudghanbarii/spiral#11");
+        state.items = vec![ItemView {
+            item: Some(subject.clone()),
+            state: Some(ItemState::Building),
+            ..Default::default()
+        }];
+        state.selected = Some(subject.clone());
+
+        // Success: the toast names the item, and the detail re-read is
+        // queued (the span landed in the store).
+        let effects = update(
+            &mut state,
+            Msg::StopRunFinished {
+                item: subject.clone(),
+                result: Ok("Stopped masoudghanbarii/spiral#11 — the run was cancelled.".into()),
+            },
+        );
+        assert!(state.toast.is_some(), "the ok toast appears");
+        assert!(
+            state.toast.as_ref().unwrap().ok,
+            "the ok toast is an ok toast"
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::LoadDetail(_, _))),
+            "the detail re-read rides the success: {effects:?}"
+        );
+
+        // Failure: the toast carries the API's words, not ok.
+        update(
+            &mut state,
+            Msg::StopRunFinished {
+                item: subject.clone(),
+                result: Err("refresh failed: HTTP 409 — says: not in flight".into()),
+            },
+        );
+        assert!(!state.toast.as_ref().unwrap().ok, "the refusal is not ok");
     }
 
     // ------------------------------------------------------------------

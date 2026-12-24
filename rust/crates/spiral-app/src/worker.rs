@@ -1933,6 +1933,68 @@ mod tests {
         );
     }
 
+    // -- The Stop control's answer shapes (issue #1570) ----------------
+
+    /// The stop endpoint, as the toast's records name it.
+    const STOP_ENDPOINT: &str = "/api/runs/octo/widget#7/cancel";
+
+    /// The cancelled answer names the item, the toast's ok line
+    /// (issue #1570).
+    #[test]
+    fn a_cancelled_answer_names_the_item() {
+        assert_eq!(
+            stop_run_answer(
+                200,
+                r#"{"ok":true,"item":"octo/widget#7","span":"s1","run":7}"#,
+                STOP_ENDPOINT,
+            ),
+            Ok("Stopped octo/widget#7 — the run was cancelled.".into()),
+        );
+    }
+
+    /// The not-in-flight refusal carries the API's own words, the status
+    /// and the endpoint — the structured record's one line (issue #192's
+    /// shape, issue #1570's refusal).
+    #[test]
+    fn a_stop_refusal_carries_the_apis_words() {
+        assert_eq!(
+            stop_run_answer(
+                409,
+                r#"{"error":"not_in_flight","message":"the run is not in flight — nothing to stop"}"#,
+                STOP_ENDPOINT,
+            ),
+            Err(concat!(
+                "refresh failed: HTTP 409 from /api/runs/octo/widget#7/cancel — ",
+                "says: the run is not in flight — nothing to stop"
+            )
+            .into()),
+        );
+    }
+
+    /// A body that is not the JSON envelope at all — a gateway's HTML
+    /// interstitial — condenses to one structured line: the status, the
+    /// endpoint, the page's plain-text title, never markup (issue #1570's
+    /// unparseable-answer path).
+    #[test]
+    fn a_gateway_502_page_becomes_one_structured_line_for_stop() {
+        let words = stop_run_answer(
+            502,
+            "<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>",
+            STOP_ENDPOINT,
+        )
+        .expect_err("a 502 is refused");
+        assert!(words.contains("HTTP 502"), "{words:?}");
+        assert!(words.contains(STOP_ENDPOINT), "{words:?}");
+        assert!(
+            !words.contains('<'),
+            "no markup reaches the toast: {words:?}"
+        );
+        assert!(
+            words.len() <= spiral_core::refresh::MAX_DESCRIPTION_BYTES,
+            "{words:?}"
+        );
+    }
+
     // -- The user-state client's answer shapes (issue #297) ------------
 
     /// A 200 map answers its entries as the merge's input (issue #297):

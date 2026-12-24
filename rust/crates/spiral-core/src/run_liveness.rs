@@ -82,11 +82,7 @@ impl Liveness {
 /// (the span shape) or an epoch number. The newest readable ts wins; when
 /// none is readable the run is [`Liveness::Idle`] (no spans, or none the
 /// parser can read). `freshness_window_s` overrides the default window.
-pub fn derive_liveness(
-    spans: &[Value],
-    now: f64,
-    freshness_window_s: Option<f64>,
-) -> Liveness {
+pub fn derive_liveness(spans: &[Value], now: f64, freshness_window_s: Option<f64>) -> Liveness {
     classify_freshness(newest_span_ts(spans), now, freshness_window_s)
 }
 
@@ -96,7 +92,9 @@ fn newest_span_ts(spans: &[Value]) -> Option<f64> {
     spans
         .iter()
         .filter_map(|span| to_epoch_scalar(span.get("ts")))
-        .fold(None, |acc: Option<f64>, t| Some(acc.map_or(t, |a| a.max(t))))
+        .fold(None, |acc: Option<f64>, t| {
+            Some(acc.map_or(t, |a| a.max(t)))
+        })
 }
 
 /// The liveness of a lifecycle run record (the folded `Value` shape),
@@ -158,9 +156,7 @@ pub fn derive_liveness_from_ts(
     now: f64,
     freshness_window_s: Option<f64>,
 ) -> Liveness {
-    let epoch = newest_ts.and_then(|ts| {
-        to_epoch_scalar(Some(&Value::String(ts.to_string())))
-    });
+    let epoch = newest_ts.and_then(|ts| to_epoch_scalar(Some(&Value::String(ts.to_string()))));
     classify_freshness(epoch, now, freshness_window_s)
 }
 
@@ -168,11 +164,7 @@ pub fn derive_liveness_from_ts(
 /// working; older → stalled. A stamp in the future (a clock skew between
 /// the daemon and the viewer) reads as working — the run cannot be stale
 /// before it started.
-fn classify_freshness(
-    newest: Option<f64>,
-    now: f64,
-    freshness_window_s: Option<f64>,
-) -> Liveness {
+fn classify_freshness(newest: Option<f64>, now: f64, freshness_window_s: Option<f64>) -> Liveness {
     let Some(ts) = newest else {
         return Liveness::Idle;
     };
@@ -231,14 +223,8 @@ mod tests {
     #[test]
     fn custom_freshness_window() {
         let spans = vec![json!({"ts": NOW - 20.0})];
-        assert_eq!(
-            derive_liveness(&spans, NOW, Some(30.0)),
-            Liveness::Working
-        );
-        assert_eq!(
-            derive_liveness(&spans, NOW, Some(10.0)),
-            Liveness::Stalled
-        );
+        assert_eq!(derive_liveness(&spans, NOW, Some(30.0)), Liveness::Working);
+        assert_eq!(derive_liveness(&spans, NOW, Some(10.0)), Liveness::Stalled);
     }
 
     #[test]
@@ -323,30 +309,45 @@ mod tests {
     fn ts_shape_working_from_recent_iso() {
         // NOW is 2024-01-15T07:50:45Z: 5s earlier, inside the window.
         let ts = "2024-01-15T07:50:40Z";
-        assert_eq!(derive_liveness_from_ts(Some(ts), NOW, None), Liveness::Working);
+        assert_eq!(
+            derive_liveness_from_ts(Some(ts), NOW, None),
+            Liveness::Working
+        );
     }
 
     #[test]
     fn ts_shape_working_from_recent_epoch_string() {
         let ts = (NOW - 10.0).to_string();
-        assert_eq!(derive_liveness_from_ts(Some(&ts), NOW, None), Liveness::Working);
+        assert_eq!(
+            derive_liveness_from_ts(Some(&ts), NOW, None),
+            Liveness::Working
+        );
     }
 
     #[test]
     fn ts_shape_stalled_from_stale_stamp() {
         let ts = (NOW - 60.0).to_string();
-        assert_eq!(derive_liveness_from_ts(Some(&ts), NOW, None), Liveness::Stalled);
+        assert_eq!(
+            derive_liveness_from_ts(Some(&ts), NOW, None),
+            Liveness::Stalled
+        );
     }
 
     #[test]
     fn ts_shape_idle_from_none_or_unreadable() {
         assert_eq!(derive_liveness_from_ts(None, NOW, None), Liveness::Idle);
-        assert_eq!(derive_liveness_from_ts(Some("not a timestamp"), NOW, None), Liveness::Idle);
+        assert_eq!(
+            derive_liveness_from_ts(Some("not a timestamp"), NOW, None),
+            Liveness::Idle
+        );
     }
 
     #[test]
     fn ts_shape_future_stamp_reads_working() {
         let ts = (NOW + 10.0).to_string();
-        assert_eq!(derive_liveness_from_ts(Some(&ts), NOW, None), Liveness::Working);
+        assert_eq!(
+            derive_liveness_from_ts(Some(&ts), NOW, None),
+            Liveness::Working
+        );
     }
 }
